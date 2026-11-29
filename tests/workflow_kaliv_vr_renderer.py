@@ -523,6 +523,32 @@ check(
     "MToon10 and UniUnlit are committed runtime shader authority",
 )
 
+# Review on #2403 (Codex P1/P2), taken over 29/11.
+_relocate = APP.split("IEnumerator TryCandidates(", 1)[-1].split("public void SelectModel", 1)[0]
+check(
+    "IEnumerator TryCandidates(" in APP and "Token" not in _relocate and "ListModels" not in _relocate,
+    "relocation never sends the bearer token to an unauthenticated discovery candidate",
+)
+_run_turn = APP.split("private void RunTurn(", 1)[-1].split("private void BeginTurn(", 1)[0]
+check(
+    "var toolsHistory = " in _run_turn
+    and _run_turn.find("var toolsHistory = ") < _run_turn.find("BeginTurn(")
+    and "toolsHistory, plan.ToolsWithRag" in _run_turn
+    and "History(excludeLast: true), plan.ToolsWithRag" not in _run_turn,
+    "tools history is captured before the assistant placeholder, so the prompt is not sent twice",
+)
+_scroll = PANEL.split("public bool ScrollListPage(int direction)", 1)[-1].split("public void MediaListLoadFailed", 1)[0]
+check(
+    "if (!_listScroll)" in _scroll and "_listTop + visible < _listRows.Count" in _scroll
+    and "if (!_listScroll) return false;" not in _scroll,
+    "a rig gallery page is walked six rows at a time before asking the rig for the next page",
+)
+_toggle = APP.split("public void ToggleVoice()", 1)[-1].split("private void SendVoice(", 1)[0]
+check(
+    "if (_voice.HasCapture)" in _toggle,
+    "a capture stopped at the 60 s cap is sent, not overwritten, by the next tap",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

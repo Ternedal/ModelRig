@@ -271,10 +271,12 @@ namespace Kaliv.VR
         private bool _relocating;
 
         /// <summary>
-        /// The rig cannot be reached at the saved address. Scan for it, and move to an address
-        /// where THIS headset's token is accepted — proof it is the same rig, not just any
-        /// ModelRig on the network. The token only ever goes to addresses that answered as a
-        /// ModelRig backend, and nothing changes unless that rig says yes to it.
+        /// The rig cannot be reached at the saved address. Scan the network and REPORT what was
+        /// found, but never send this headset's bearer token to a candidate: discovery only sees
+        /// the unauthenticated /healthz answer, which any service on the subnet can imitate, so
+        /// an accepted token would prove nothing and hand the credential to an impostor
+        /// (Codex P1 on #2403). Moving automatically needs a pairing-bound rig identity; until
+        /// that ADR is decided, the user re-pairs, which re-establishes trust explicitly.
         /// </summary>
         private void Relocate()
         {
@@ -291,27 +293,19 @@ namespace Kaliv.VR
 
         private IEnumerator TryCandidates(List<KalivFoundRig> candidates, string oldUrl)
         {
+            // Deliberately no request carrying Token here: see Relocate().
+            string moved = null;
             foreach (var rig in candidates)
             {
                 if (string.Equals(rig.Url, oldUrl, StringComparison.OrdinalIgnoreCase)) continue;
-                bool accepted = false;
-                yield return _client.ListModels(rig.Url, Token, _ => accepted = true, _ => { });
-                if (!accepted) continue;
-
-                BaseUrl = rig.Url;
-                PlayerPrefs.SetString(BaseUrlKey, BaseUrl);
-                PlayerPrefs.Save();
-                _relocating = false;
-                _panel.SetConnectionDefaults(BaseUrl, "");
-                _renderEngine.Connect(BaseUrl, Token);
-                _panel.SetStatus($"Riggen er flyttet til {BaseUrl} — forbundet igen.", false);
-                RefreshModels();
-                yield break;
+                moved = rig.Url;
+                break;
             }
             _relocating = false;
-            _panel.SetStatus(candidates.Count == 0
+            _panel.SetStatus(moved == null
                 ? "Riggen kan ikke nås, og den blev ikke fundet på netværket. Kører den?"
-                : "Der er en rig på netværket, men den kender ikke dette headset. Glem riggen og par igen.", true);
+                : $"Der svarer en rig på {moved}. Glem riggen og par igen for at bruge den.", true);
+            yield break;
         }
 
         public void SelectModel(string model)
@@ -391,7 +385,7 @@ namespace Kaliv.VR
             if (!Paired) { _panel.SetStatus("Kaliv VR er ikke parret med en rig endnu.", true); return false; }
             if (string.IsNullOrWhiteSpace(Model)) { _panel.SetStatus("Vælg en model først.", true); return false; }
             if (_busy || _pendingConfirmation != null) return false;   // one turn at a time
-            if (_voice != null && _voice.IsRecording) return false;    // the mic is open: that IS the turn
+            if (_voice != null && _voice.HasCapture) return false;     // a capture is open or awaiting SEND: that IS the turn
             return true;
         }
 
@@ -399,6 +393,10 @@ namespace Kaliv.VR
         private void RunTurn(string prompt)
         {
             var plan = KalivTurnPlan.For(ToolsMode, RagMode);
+            // The tools endpoint takes the current message separately. Capture history now, while
+            // the user message is still the last entry, so excludeLast drops IT and not the
+            // assistant placeholder BeginTurn adds (Codex P2 on #2403: duplicate prompt).
+            var toolsHistory = plan.Route == KalivTurnRoute.Tools ? _conversation.History(excludeLast: true) : null;
             BeginTurn(KalivTurnStatus.ForPlan(plan));
 
             switch (plan.Route)
@@ -406,7 +404,7 @@ namespace Kaliv.VR
                 case KalivTurnRoute.Tools:
                     // The current message goes separately; history is everything before it.
                     StartCoroutine(_client.ToolsChatStream(BaseUrl, Token, prompt, Model,
-                        _conversation.ConversationId, _conversation.History(excludeLast: true), plan.ToolsWithRag,
+                        _conversation.ConversationId, toolsHistory, plan.ToolsWithRag,
                         RagSource, OnPhase, OnToolResult, OnStopped, OnFailed, RegisterCancel));
                     break;
 
@@ -612,7 +610,9 @@ namespace Kaliv.VR
         /// <summary>Tap to talk; tap again to send. Talking over Kaliv stops her (barge-in).</summary>
         public void ToggleVoice()
         {
-            if (_voice.IsRecording)
+            // HasCapture, not IsRecording: at the 60 s cap the mic stops by itself, but the clip
+            // is still waiting to be sent. The next tap must send it, not start over (Codex P2).
+            if (_voice.HasCapture)
             {
                 byte[] wav = _voice.StopRecording(out string reason);
                 if (wav == null) { _panel.SetStatus(reason, true); return; }
@@ -960,7 +960,7 @@ namespace Kaliv.VR
         {
             // The talk button shows level and elapsed time while recording.
             if (_voice != null)
-                _panel?.SetVoiceState(_voice.IsRecording, _voice.Level, _voice.RecordedSeconds,
+                _panel?.SetVoiceState(_voice.HasCapture, _voice.Level, _voice.RecordedSeconds,
                     !_busy && _pendingConfirmation == null && Paired);
 
             if (_mediaOpen)

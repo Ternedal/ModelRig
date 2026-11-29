@@ -1335,8 +1335,8 @@ namespace Kaliv.VR
                 }
             }
 
-            bool prev = _listScroll ? _listTop > 0 : _pagedPrev;
-            bool more = _listScroll ? (_listTop + visible < _listRows.Count || _listHasMore) : _pagedMore;
+            bool prev = _listTop > 0 || (!_listScroll && _pagedPrev);
+            bool more = _listTop + visible < _listRows.Count || (_listScroll ? _listHasMore : _pagedMore);
             if (_mediaPrev != null) _mediaPrev.gameObject.SetActive(prev);
             if (_mediaMore != null) _mediaMore.gameObject.SetActive(more);
             UpdateEmpty();
@@ -1356,8 +1356,16 @@ namespace Kaliv.VR
         /// <summary>FORRIGE/FLERE in a long list: a screenful at a time. False: the app pages instead.</summary>
         public bool ScrollListPage(int direction)
         {
-            if (!_listScroll) return false;
-            _listTop += direction * _mediaRows.Count;
+            int visible = _mediaRows.Count;
+            if (!_listScroll)
+            {
+                // The rig's gallery: a page holds up to 50 items but only six rows show. Walk
+                // through the loaded page first; only past its ends ask the app for the rig's
+                // previous/next page (Codex P2 on #2403: items 7-50 were unreachable).
+                bool inside = direction > 0 ? _listTop + visible < _listRows.Count : _listTop > 0;
+                if (!inside) return false;
+            }
+            _listTop += direction * visible;
             RenderList();
             return true;
         }

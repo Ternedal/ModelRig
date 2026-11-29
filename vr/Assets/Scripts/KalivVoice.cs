@@ -39,6 +39,11 @@ namespace Kaliv.VR
         private bool _speaking;
 
         public bool IsRecording => _recording != null && Microphone.IsRecording(_device);
+        /// <summary>
+        /// A capture exists that has not been sent or cancelled — including one the microphone
+        /// stopped on its own at <see cref="MaxRecordSeconds"/>. StopRecording handles both.
+        /// </summary>
+        public bool HasCapture => _recording != null;
         public bool IsSpeaking => _speaking || _pending.Count > 0;
         /// <summary>0..1 peak of the last ~100 ms, for the "Kaliv hears you" indicator.</summary>
         public float Level => _level;
