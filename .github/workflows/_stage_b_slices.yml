@@ -15,8 +15,18 @@ jobs:
     name: stage-b-admission
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    # One admission lane per calling workflow and SHA. A lane shared by every
+    # caller of the same SHA evicted gates: on a push to main, ci,
+    # agent3-full-diagnostics and exact-head-qualification all start Stage-B
+    # at once, GitHub keeps one running and ONE pending member per group, and
+    # the third arrival replaced the pending one (exact-head 40773791392 on
+    # c68ba07e, 28 Oct 2026). In a called workflow github.workflow is the
+    # caller's name. The per-SHA cache below still serves a later admission.
+    # Tradeoff, chosen deliberately: on a main push, concurrent admissions
+    # no longer share one build. That costs extra runner time and
+    # concurrency, which is not free just because the repository is public.
     concurrency:
-      group: modelrig-stage-b-admission-${{ inputs.head_sha }}
+      group: modelrig-stage-b-admission-${{ inputs.head_sha }}-${{ github.workflow }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,18 +43,18 @@ jobs:
             exit 1
           }
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Restore exact-head Stage-B shared cache
         id: stage_b_shared_cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/modelrig-stage-b-cache
           key: modelrig-stage-b-admission-v1-${{ inputs.head_sha }}
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
         with:
           go-version: "1.23"
@@ -83,7 +93,7 @@ jobs:
         run: python3 scripts/stage_b_cache_manifest.py verify --root "$CACHE_ROOT" --head-sha "$EXPECTED_SHA"
 
       - name: Upload exact-head Stage-B cache
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage-b-cache-${{ inputs.head_sha }}
           path: ${{ runner.temp }}/modelrig-stage-b-cache
@@ -105,21 +115,33 @@ jobs:
           - name: midchain-1
             slice: midchain
             shard: "1/3"
+          # Keep the established midchain-2 status context while splitting
+          # its serial contracts across two separately gated hosted jobs.
+          # Both jobs are part of this matrix and must succeed for the
+          # reusable Stage-B workflow / exact-head qualifier to pass.
           - name: midchain-2
             slice: midchain
-            shard: "2/3"
+            shard: "2a/3"
+          - name: midchain-2b
+            slice: midchain
+            shard: "2b/3"
           - name: midchain-3
             slice: midchain
             shard: "3/3"
+          # Downstream is the chain's critical path (#1682: 158 min on the worst
+          # strided shard). Four cost-weighted shards keep each under ~90 min.
           - name: downstream-1
             slice: downstream
-            shard: "1/3"
+            shard: "1/4"
           - name: downstream-2
             slice: downstream
-            shard: "2/3"
+            shard: "2/4"
           - name: downstream-3
             slice: downstream
-            shard: "3/3"
+            shard: "3/4"
+          - name: downstream-4
+            slice: downstream
+            shard: "4/4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,12 +157,12 @@ jobs:
             exit 1
           }
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Download exact-head Stage-B cache
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stage-b-cache-${{ inputs.head_sha }}
           path: ${{ runner.temp }}/modelrig-stage-b-cache
@@ -152,7 +174,7 @@ jobs:
         shell: bash
         run: python3 scripts/stage_b_cache_manifest.py verify --root "$CACHE_ROOT" --head-sha "$EXPECTED_SHA"
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.23"
 
