@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scripts.kaliv_vr_fixture_preflight import inspect, inspect_bytes
-from support.kaliv_vr_fixtures import BONES, glb, mutated, rigged_vrm
+from support.kaliv_vr_fixtures import BONES, glb, mutated, rigged_bin, rigged_vrm, rigged_vrm_document
 
 
 def vrm_ext(doc):
@@ -124,6 +124,125 @@ class FixturePreflightTests(unittest.TestCase):
     def test_rejects_missing_weights_attribute(self):
         self.rejects(mutated(lambda d: d["meshes"][0]["primitives"][0]["attributes"].pop("WEIGHTS_0")),
                      "JOINTS_0/WEIGHTS_0")
+
+    # ---- ChatGPT P2.1 on 36b821cf: accessor CONTENT, not just indices ----
+
+    def test_rejects_skinned_mesh_without_bin_chunk(self):
+        self.rejects(glb(rigged_vrm_document()), "no GLB BIN chunk backs it")
+
+    def test_rejects_external_buffer_uri(self):
+        self.rejects(mutated(lambda d: d["buffers"][0].update(uri="avatar.bin")), "only the embedded GLB BIN")
+
+    def test_rejects_buffer_longer_than_bin(self):
+        self.rejects(mutated(lambda d: d["buffers"][0].update(byteLength=200)), "exceeds the GLB BIN chunk")
+
+    def test_rejects_buffer_view_out_of_bounds(self):
+        self.rejects(mutated(lambda d: d["bufferViews"][2].update(byteLength=64)), "bufferView 2: out of bounds")
+
+    def test_rejects_accessor_data_beyond_view(self):
+        self.rejects(mutated(lambda d: d["accessors"][2].update(count=4)), "exceeds its bufferView")
+
+    def test_rejects_accessor_without_buffer_view(self):
+        self.rejects(mutated(lambda d: d["accessors"][1].pop("bufferView")), "JOINTS_0: accessor needs a dense bufferView")
+
+    def test_rejects_sparse_accessor(self):
+        self.rejects(mutated(lambda d: d["accessors"][2].update(sparse={})), "WEIGHTS_0: accessor needs a dense")
+
+    def test_rejects_wrong_joint_component_type(self):
+        self.rejects(mutated(lambda d: d["accessors"][1].update(componentType=5126)), "JOINTS_0: accessor must be")
+
+    def test_rejects_wrong_weight_type(self):
+        self.rejects(mutated(lambda d: d["accessors"][2].update(type="VEC3")), "WEIGHTS_0: accessor must be")
+
+    def test_rejects_wrong_position_type(self):
+        self.rejects(mutated(lambda d: d["accessors"][0].update(type="VEC2")), "POSITION: accessor must be")
+
+    def test_rejects_missing_position(self):
+        self.rejects(mutated(lambda d: d["meshes"][0]["primitives"][0]["attributes"].pop("POSITION")),
+                     "POSITION/JOINTS_0/WEIGHTS_0")
+
+    def test_rejects_count_mismatch(self):
+        def edit(d):
+            d["accessors"][0].update(count=2)
+        self.rejects(mutated(edit), "counts differ")
+
+    def test_rejects_weights_not_summing_to_one(self):
+        binary = bytearray(rigged_bin())
+        struct.pack_into("<4f", binary, 48, 0.5, 0.0, 0.0, 0.0)
+        self.rejects(mutated(lambda d: None, bytes(binary)), "sum to 1")
+
+    def test_rejects_negative_weight(self):
+        binary = bytearray(rigged_bin())
+        struct.pack_into("<4f", binary, 48, 1.5, -0.5, 0.0, 0.0)
+        self.rejects(mutated(lambda d: None, bytes(binary)), "finite and non-negative")
+
+    def test_rejects_nan_weight(self):
+        binary = bytearray(rigged_bin())
+        struct.pack_into("<4f", binary, 48, float("nan"), 0.0, 0.0, 0.0)
+        self.rejects(mutated(lambda d: None, bytes(binary)), "finite and non-negative")
+
+    def test_rejects_infinite_weight(self):
+        binary = bytearray(rigged_bin())
+        struct.pack_into("<4f", binary, 48, float("inf"), 0.0, 0.0, 0.0)
+        self.rejects(mutated(lambda d: None, bytes(binary)), "finite and non-negative")
+
+    def test_rejects_zero_vertex_primitive(self):
+        self.rejects(mutated(lambda d: [a.update(count=0) for a in d["accessors"]]), "count must be positive")
+
+    def test_rejects_joint_index_outside_skin(self):
+        binary = bytearray(rigged_bin())
+        struct.pack_into("<4B", binary, 36, 200, 0, 0, 0)
+        self.rejects(mutated(lambda d: None, bytes(binary)), "outside the skin")
+
+    def test_rejects_unnormalized_integer_weights(self):
+        def edit(d):
+            d["accessors"][2].update(componentType=5121)
+            d["bufferViews"][2].update(byteLength=12)
+            d["buffers"][0].update(byteLength=60)
+        binary = rigged_bin()[:48] + b"".join(struct.pack("<4B", 255, 0, 0, 0) for _ in range(3))
+        self.rejects(mutated(edit, binary), "must be normalized")
+
+    def test_accepts_normalized_integer_weights(self):
+        def edit(d):
+            d["accessors"][2].update(componentType=5121, normalized=True)
+            d["bufferViews"][2].update(byteLength=12)
+            d["buffers"][0].update(byteLength=60)
+        binary = rigged_bin()[:48] + b"".join(struct.pack("<4B", 255, 0, 0, 0) for _ in range(3))
+        self.assertEqual(inspect_bytes(mutated(edit, binary))["status"], "structural preflight PASS")
+
+    # ---- ChatGPT P2.2: the whole GLB container ----
+
+    def test_rejects_trailing_bytes_after_chunks(self):
+        data = bytearray(rigged_vrm() + b"\0\0\0\0")
+        struct.pack_into("<I", data, 8, len(data))
+        self.rejects(bytes(data), "Truncated GLB chunk header")
+
+    def test_rejects_misaligned_chunk(self):
+        good = rigged_vrm()
+        json_len = struct.unpack_from("<I", good, 12)[0]
+        data = bytearray(good)
+        struct.pack_into("<I", data, 20 + json_len, 95)   # BIN chunk length not 4-aligned
+        self.rejects(bytes(data), "chunk length/alignment")
+
+    def test_rejects_chunk_beyond_file(self):
+        good = rigged_vrm()
+        json_len = struct.unpack_from("<I", good, 12)[0]
+        data = bytearray(good)
+        struct.pack_into("<I", data, 20 + json_len, 1000)
+        self.rejects(bytes(data), "chunk length/alignment")
+
+    def test_rejects_bin_chunk_out_of_place(self):
+        extra = struct.pack("<I4s", 4, b"XTRA") + b"\0\0\0\0" + struct.pack("<I4s", 4, b"BIN\0") + b"\0\0\0\0"
+        data = bytearray(rigged_vrm() + extra)
+        struct.pack_into("<I", data, 8, len(data))
+        self.rejects(bytes(data), "single chunk after JSON")
+
+    # ---- ChatGPT P2.3: null / wrong-typed arrays fail cleanly ----
+
+    def test_rejects_non_list_arrays_with_value_error(self):
+        for key in ("nodes", "skins", "meshes", "accessors", "bufferViews", "buffers", "animations"):
+            with self.subTest(key=key):
+                self.rejects(mutated(lambda d, k=key: d.update({k: None})), f"glTF {key} must be a list")
 
     def test_cli_reports_fail_without_traceback(self):
         import subprocess
