@@ -1,6 +1,6 @@
 # ADR-SYS-004 — Rig identity before a client sends its token to a new address
 
-**Status:** PROPOSED, rev. 2. Drafted by Claude 29/11-2026; revised the same evening after ChatGPT's review of `046900fe` (B is not a real defence). Awaiting Anders' decision. Decision documents are Anders' alone to dispose of.
+**Status:** DECIDED by Anders 29/11-2026 at 23:38 CET ("Kør" to the two decisions in §5 of rev. 2): **A is the binding interim, B is rejected, C is the long-term goal.** C itself is not decided; it needs its own follow-up decision (§3 C, points 1–5). Drafted by Claude 29/11-2026; rev. 2 after ChatGPT's review of `046900fe`. Decision documents are Anders' alone to dispose of.
 **Trigger:** Codex P1 on #2403 (Kaliv VR client), `vr/Assets/Scripts/KalivVrApp.cs` relocation.
 **Scope:** every Kaliv client that may contact a rig at an address other than the one it paired with. Today that is only the VR client. Android has no relocation.
 
@@ -74,6 +74,6 @@ Otherwise C only moves the identity problem to pairing:
 
 **Stop rule:** no B or C code lands before this ADR is decided.
 
-## 5. What Anders decides
-1. **Adopt A as the binding interim**, and record B as rejected.
-2. **Whether C is the long-term goal.** If yes, it gets its own follow-up decision once points 1–5 in §3 are specified (separate ADR or rev. 3 of this one).
+## 5. Decision (Anders, 29/11-2026 at 23:38 CET)
+1. **A is the binding interim.** No Kaliv client sends its device token to an address it did not pair with. A move means re-pairing. B is rejected and is not implemented.
+2. **C is the long-term goal.** It gets its own follow-up decision once points 1–5 in §3 C are specified. Until then, no C code (stop rule).
