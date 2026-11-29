@@ -3,6 +3,11 @@
 
 This intentionally skips source/model generation. The package goes through
 the regular ModelRig body store and API; no VR-client bypass is needed.
+
+The VRM must pass scripts/kaliv_vr_fixture_preflight.py first. The package
+carries NO identity_content stage: a fixture has no BodyRig identity bundle,
+so it must not claim one of mrbody.IDENTITY_CONTENT_AUTHORITIES. Its
+identity_content_id is therefore None.
 """
 from __future__ import annotations
 
@@ -19,8 +24,10 @@ from bodyrig.mrbody import (
     MRBODY_BUILDER_VERSION, REQUIRED_PATHS, _canonical_json_bytes,
     _zip_info, validate_mrbody, validate_png_bytes, validate_vrm1_bytes,
 )
+from scripts.kaliv_vr_fixture_preflight import inspect_bytes
 
 def package(vrm: bytes, thumbnail: bytes, name: str) -> bytes:
+    inspect_bytes(vrm)
     validate_vrm1_bytes(vrm)
     validate_png_bytes(thumbnail)
     # Stable fixture identity derived from source VRM bytes, not a claimed
@@ -46,8 +53,6 @@ def package(vrm: bytes, thumbnail: bytes, name: str) -> bytes:
         "pipeline": [
             {"stage": "fixture_packaging", "adapter": "kaliv_vr_fixture",
              "revision": "v1"},
-            {"stage": "identity_content", "adapter": "bodyrig.portable_identity",
-             "revision": revision},
         ],
     }
     payload = {
@@ -67,7 +72,11 @@ def package(vrm: bytes, thumbnail: bytes, name: str) -> bytes:
         for path in REQUIRED_PATHS:
             archive.writestr(_zip_info(path), entries[path])
     data = output.getvalue()
-    validate_mrbody(data, expected_identity_id=body_id)
+    inspection = validate_mrbody(data)
+    if inspection.body_id != body_id:
+        raise ValueError("fixture body id did not survive validation")
+    if inspection.identity_content_id is not None:
+        raise ValueError("fixture must not claim a canonical identity binding")
     return data
 
 def main() -> int:
