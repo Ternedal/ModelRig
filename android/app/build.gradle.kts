@@ -46,8 +46,8 @@ android {
         applicationId = "dk.ternedal.modelrig"
         minSdk = 26
         targetSdk = 35
-        versionCode = 299          // monotonic, bumped every release (not tied to semver)
-        versionName = "2.0.19"
+        versionCode = 301          // monotonic, bumped every release (not tied to semver)
+        versionName = "2.0.21"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -117,14 +117,14 @@ dependencies {
     //  * CameraX giver et livscyklus-bundet kamera uden at vi skal skrive
     //    Camera2-state selv. Vi tager kun de fire moduler vi bruger.
     implementation("com.google.zxing:core:3.5.4")
-    implementation("androidx.camera:camera-core:1.4.2")
-    implementation("androidx.camera:camera-camera2:1.4.2")
-    implementation("androidx.camera:camera-lifecycle:1.4.2")
-    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("androidx.camera:camera-core:1.7.0")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
     testImplementation("junit:junit:4.13.2")
     // Screenshot-regression: Robolectric 4.17 (SDK 36 + JDK 21) + Roborazzi.
     testImplementation("org.robolectric:robolectric:4.17")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.77.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.79.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.77.0")
     testImplementation(platform("androidx.compose:compose-bom:2026.08.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
