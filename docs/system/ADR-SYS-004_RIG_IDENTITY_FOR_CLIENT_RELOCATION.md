@@ -1,6 +1,6 @@
 # ADR-SYS-004 — Rig identity before a client sends its token to a new address
 
-**Status:** PROPOSED. Drafted by Claude 29/11-2026; awaiting Anders' decision. Decision documents are Anders' alone to dispose of.
+**Status:** PROPOSED, rev. 2. Drafted by Claude 29/11-2026; revised the same evening after ChatGPT's review of `046900fe` (B is not a real defence). Awaiting Anders' decision. Decision documents are Anders' alone to dispose of.
 **Trigger:** Codex P1 on #2403 (Kaliv VR client), `vr/Assets/Scripts/KalivVrApp.cs` relocation.
 **Scope:** every Kaliv client that may contact a rig at an address other than the one it paired with. Today that is only the VR client. Android has no relocation.
 
@@ -28,7 +28,7 @@ When the saved rig address stops answering, the VR client scanned the subnet. Fo
 - **+** No new protocol and no new secret. The client never shows its credential to anyone new.
 - **−** Friction after DHCP or address changes. It requires a pairing code at the rig.
 
-### B. Token-proof challenge before the token is sent (**recommended**)
+### B. Token-proof challenge before the token is sent (**rejected in rev. 2**)
 A new **unauthenticated** endpoint:
 
 ```
@@ -40,8 +40,10 @@ POST /api/v1/identity/proof   {"device_id": "<id>", "nonce": "<32 random bytes, 
 The client computes the same HMAC from `sha256(token)`, compares in constant time, and only then sends the bearer token to that address. If the proof fails, nothing is sent and nothing changes.
 
 - **+** No new long-lived secret on the rig. It reuses what the store already holds. It is small: one Go handler and one client check. It applies to every client.
-- **+** It reduces the attacker from "any process that can answer `/healthz`" to "an attacker that actively relays to the real rig".
-- **−** **It is relayable.** An impostor can forward the nonce to the real rig and pass the proof back. Without channel binding, no challenge-response stops that. Over plain HTTP, such an on-path attacker can already read the token from normal traffic, so B does not widen today's exposure, but it also does not close it.
+- **−** **It does not stop the attacker Codex described.** Rev. 1 claimed B narrowed the threat to "an on-path relay". That is wrong. The fake rig does not need to sit between the headset and the real rig: it is simply another host on the LAN.
+  - It receives the nonce, sends its own `POST /identity/proof` to the real rig (which the endpoint answers unauthenticated), and returns the valid proof.
+  - The headset then sends its bearer token to the fake rig.
+  - So B only stops a passive look-alike, and an attacker that already answers `/healthz` deliberately is not passive. Any challenge-response without channel binding has this property (ChatGPT review, 29/11).
 - **Requirements if chosen:**
   - An unknown `device_id` gets the same response shape as a known one (a random proof), so the endpoint is not a device-enumeration oracle.
   - Per-IP rate limit.
@@ -55,13 +57,23 @@ At first start, the rig generates an Ed25519/ECDSA identity, and the client pins
 - **+** This is the only option that also stops relays and passive sniffing. It protects every request, not just relocation.
 - **−** It is a transport change across backend, Android, VR, updater and validation scripts. It adds key storage, rotation and recovery. It is release-chain work far beyond #2403.
 
-## 4. Recommendation
+### What C must specify before it can be decided
+Otherwise C only moves the identity problem to pairing:
+1. **Trust bootstrap at first pairing.** The client must get the rig's key fingerprint over a channel the attacker cannot rewrite. Candidates: in the QR/pairing code shown on the rig's own screen (the code already requires physical access to the rig), or shown on the rig and confirmed by the user on the client. A fingerprint learned over plain HTTP from the same LAN is no bootstrap.
+2. **Key protection on the rig.** Where the private key lives (DPAPI or a file ACL under the appliance's data dir), and what a rig compromise means: every paired client must re-pair.
+3. **Rotation.** How a new key is announced (signed by the old key), and how long clients accept both keys.
+4. **Recovery.** A lost or reinstalled rig key means a new fingerprint, so clients must re-pair, with the same UX as A. There is no silent re-trust.
+5. **Backward compatibility.** Android, the VR client, the updater and the validation scripts during migration; whether plain HTTP is switched off or runs in parallel, and for how long.
 
-**B now, C only if the threat model is raised to an active attacker on the home LAN.** B removes the failure Codex found: a passive look-alike service harvesting the token. It does so with one small, testable addition. The residual risk, an active relay, is the same class of attacker that plain HTTP already exposes the token to, and only C addresses it.
+## 4. Recommendation (rev. 2)
 
-**Until Anders decides, A stays in force.** No B or C code lands before this ADR is decided (stop rule: ADR first, then code).
+**A now. C as the long-term goal. B is not implemented.**
+- A is already in place (#2403, `3a273565`), with a contract guard. The VR client never sends its token to an address it did not pair with. The cost is re-pairing after a move.
+- B costs a new unauthenticated endpoint and adds no protection against the attacker in question (§3 B), so it is not worth building.
+- C is the real fix. Before it can be decided, it must specify the five points above, so it is a separate, later decision. Neither C nor this ADR should delay the physical VR test, because A already holds the line.
+
+**Stop rule:** no B or C code lands before this ADR is decided.
 
 ## 5. What Anders decides
-1. A, B or C.
-2. If B: whether relocation may be automatic, or must show "Rig at X proved its identity. Use it?" and wait for a click.
-3. Whether the threat model includes an active attacker on the home LAN. A yes points to C.
+1. **Adopt A as the binding interim**, and record B as rejected.
+2. **Whether C is the long-term goal.** If yes, it gets its own follow-up decision once points 1–5 in §3 are specified (separate ADR or rev. 3 of this one).
