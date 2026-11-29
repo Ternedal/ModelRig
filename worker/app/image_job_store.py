@@ -48,6 +48,9 @@ from typing import Callable
 from .media_generation_contract import is_plain_file_name
 
 
+RECENT_MAX = 50  # recent_for: the most jobs one answer lists
+
+
 class ImageJobError(ValueError):
     pass
 
@@ -191,6 +194,8 @@ class ImageJobStore:
                 db.execute("ALTER TABLE image_jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
             if "deferred_since" not in columns:  # G4: when a job first had to wait for VRAM
                 db.execute("ALTER TABLE image_jobs ADD COLUMN deferred_since REAL")
+            if "effective_prompt" not in columns:  # the prompt the model rendered when translation changed it
+                db.execute("ALTER TABLE image_jobs ADD COLUMN effective_prompt TEXT")
             # A database written before every connection had secure_delete on may hold old prompt
             # text in free space (a state update can move a row and free its old copy without
             # zeroing it). The first time this version opens it, a scrub is owed; purge_prompts
@@ -240,8 +245,8 @@ class ImageJobStore:
         cutoff = (time.time() if now is None else now) - older_than_s
         with self._db() as db:
             purged = db.execute(
-                f"UPDATE image_jobs SET prompt='' WHERE state IN ({','.join('?' * len(_FINISHED))}) "
-                "AND updated < ? AND prompt != ''", (*_FINISHED, cutoff)).rowcount
+                f"UPDATE image_jobs SET prompt='', effective_prompt=NULL WHERE state IN ({','.join('?' * len(_FINISHED))}) "
+                "AND updated < ? AND (prompt != '' OR effective_prompt IS NOT NULL)", (*_FINISHED, cutoff)).rowcount
             if purged:  # same transaction: a blanking is never committed without its scrub owed
                 db.execute("UPDATE image_jobs_scrub SET owed = owed + 1 WHERE id = 1")
         self._scrub_if_owed()
@@ -306,6 +311,53 @@ class ImageJobStore:
             self.expire_queued()
             with self._db() as db:
                 row = db.execute("SELECT * FROM image_jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+        return dict(row) if row else None
+
+    def recent_for(self, owner: str, limit: int = 20) -> list[dict]:
+        """The owner's most recently requested jobs, newest first, in any state. Reads only,
+        except that a queued job past its deadline is expired first, exactly as ``get`` does.
+
+        For a client that lost its own record of a job (#2475: it died between the rig's answer
+        and its local save): the job still ran, and this is how the client finds it again.
+        Owner-bound like ``get``; bounded so the answer never grows with the table.
+        """
+        if type(limit) is not int or not 1 <= limit <= RECENT_MAX:
+            raise ImageJobError("invalid limit")
+        def read() -> list:
+            with self._db() as db:
+                return db.execute("SELECT * FROM image_jobs WHERE owner=? ORDER BY created DESC, id DESC LIMIT ?",
+                                  (owner, limit)).fetchall()
+        rows = read()
+        deadline = time.time() - QUEUED_MAX_AGE_S
+        if any(row["state"] == "queued" and row["created"] <= deadline for row in rows):
+            # As in get(): with media off and no executor running nothing else expires a stale
+            # queued job, and the list must not call "queued" what status calls "expired".
+            self.expire_queued()
+            rows = read()
+        return [dict(row) for row in rows]
+
+    def newest_picture_for(self, owner: str, profile_ids) -> dict | None:
+        """The owner's most recently REQUESTED job among ``profile_ids`` that is finished or still
+        on its way, or None. Read-only.
+
+        For "animate that picture" when nothing names which one (#2459). It is deliberately not
+        "the most recently completed": a picture asked for after it and still rendering is the
+        one the user most likely means, and the caller must be able to see that and say so
+        instead of animating an older one (review 6004386187). Jobs that never produced a
+        picture -- failed, cancelled, expired -- are skipped. Owner-bound like ``get``; ordered
+        by ``created``, the time the job was asked for.
+        """
+        ids = sorted(set(profile_ids))
+        if any(not isinstance(p, str) or not _PROFILE_ID.fullmatch(p) for p in ids):
+            raise ImageJobError("invalid profile ids")
+        if not ids:
+            return None
+        states = ("completed", *ACTIVE_STATES)
+        with self._db() as db:
+            row = db.execute(
+                f"SELECT * FROM image_jobs WHERE owner=? AND state IN ({','.join('?' * len(states))}) "
+                f"AND profile_id IN ({','.join('?' * len(ids))}) ORDER BY created DESC, id DESC LIMIT 1",
+                (owner, *states, *ids)).fetchone()
         return dict(row) if row else None
 
     def expire_queued(self, *, max_age_s: float = QUEUED_MAX_AGE_S, now: float | None = None) -> int:
@@ -516,6 +568,28 @@ class ImageJobStore:
                        "ON CONFLICT(job_id) DO UPDATE SET record=excluded.record, updated=excluded.updated",
                        (job_id, json.dumps(checked, sort_keys=True), time.time()))
             return True
+
+    def record_effective_prompt(self, job_id: str, instance: str, prompt: str) -> bool:
+        """Provenance for a translated prompt (#2418 review): the text the model actually rendered, kept
+        next to the owner's original with the same retention and blanked by the same purge. Only the
+        claiming executor may write it, only while the job is running. Never written when the prompt
+        was rendered as given."""
+        if not isinstance(prompt, str) or not prompt:
+            raise ImageJobError("effective prompt required")
+        with self._db() as db:
+            return db.execute(
+                "UPDATE image_jobs SET effective_prompt=?,updated=? WHERE id=? AND state='running' AND claimed_by=?",
+                (prompt, time.time(), job_id, self._instance(instance))).rowcount == 1
+
+    def clear_effective_prompt(self, job_id: str, instance: str) -> bool:
+        """This attempt renders the prompt as given: drop provenance left by an earlier attempt (a
+        translated attempt that GPU admission deferred keeps its effective_prompt through defer()), so
+        translated_prompt describes the attempt that actually rendered (#2418, Codex P2). Same writer
+        rule as record_effective_prompt."""
+        with self._db() as db:
+            return db.execute(
+                "UPDATE image_jobs SET effective_prompt=NULL,updated=? WHERE id=? AND state='running' AND claimed_by=? "
+                "AND effective_prompt IS NOT NULL", (time.time(), job_id, self._instance(instance))).rowcount == 1
 
     def begin_publish(self, job_id: str, instance: str) -> bool:
         """The commit point: running -> publishing only if no cancel was requested. Publish only after True."""

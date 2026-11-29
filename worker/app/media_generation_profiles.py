@@ -13,9 +13,12 @@ Safe defaults:
 - Unknown keys, backends, pipelines, tasks or MIME types are refused. There is
   no dynamic class loading beyond DIFFUSERS_PIPELINES.
 - The model revision must be a pinned 40-hex commit. Loading is offline only.
-- backend_options carries backend-specific settings with exact keys: {} for
-  diffusers; for comfyui the pinned workflow template (name + SHA-256), fps,
-  render deadline, output size cap and the loopback port.
+- backend_options carries backend-specific settings with exact keys. For
+  diffusers it is {} or the optional render defaults guidance_scale and
+  negative_prompt (operator-set, applied to every job of the profile; the
+  first rig run showed SDXL base needs both, #2275). For comfyui it is the
+  pinned workflow template (name + SHA-256), fps, render deadline, output
+  size cap and the loopback port.
 
 Nothing here imports torch or diffusers.
 """
@@ -59,7 +62,7 @@ _TOP_KEYS = frozenset({
 _COMFY_OPTION_KEYS = frozenset({
     "template_name", "template_sha256", "fps", "max_render_seconds", "max_output_bytes", "port",
 })
-_COMFY_OPTIONAL_KEYS = frozenset({"comfyui_version", "weights"})  # pins (G3, #2296 6634996133)
+_COMFY_OPTIONAL_KEYS = frozenset({"comfyui_version", "weights", "sound", "frame_step"})  # pins (G3, #2296 6634996133)
 _TEMPLATE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\.json")
 _COMFY_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
 _WEIGHT_SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}"
@@ -71,6 +74,18 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_VIDEO_BYTES = 2 * 1024 ** 3
 _LIMIT_KEYS = frozenset({"max_prompt_chars", "sizes", "max_steps", "max_frames"})
 _RESOURCE_KEYS = frozenset({"min_usable_gib", "reserve_gib", "devices", "cpu_offload"})
+# Diffusers render defaults (all optional). The bounds follow what the allowlisted pipelines
+# accept: classifier-free guidance below 1.0 is disabled, above 30 is noise; a negative prompt
+# is text like the prompt itself, so it shares the prompt's size cap and must be printable.
+_DIFFUSERS_OPTIONAL_KEYS = frozenset({"guidance_scale", "negative_prompt"})
+# negative_prompt is classifier-free guidance's negative branch. In the pinned diffusers 0.35.2 that
+# branch runs for StableDiffusionXLPipeline whenever guidance_scale > 1, but FluxPipeline and
+# QwenImagePipeline use embedded guidance and only honour negative_prompt when true_cfg_scale > 1,
+# which this adapter does not set (#2417 review, Codex P2). Accepting the key there would be an
+# ineffective setting; it is refused until true CFG is implemented and measured.
+_NEGATIVE_PROMPT_PIPELINES = frozenset({"StableDiffusionXLPipeline"})
+MIN_GUIDANCE_SCALE, MAX_GUIDANCE_SCALE = 1.0, 30.0
+MAX_NEGATIVE_PROMPT_CHARS = 1000
 
 
 @dataclass(frozen=True)
@@ -107,6 +122,19 @@ class ComfyOptions:
     port: int
     comfyui_version: str | None = None
     weights: tuple[WeightPin, ...] = ()
+    # The profile promises a clip WITH sound (Anders, 21 Nov 2026: "der skal lyd på"). The adapter
+    # then refuses an output without a sound track instead of publishing a silent clip as done.
+    sound: bool = False
+    # The model's frame grid: a clip has k*frame_step + 1 frames (LTX-2.3: 8, Wan: 4). Only used
+    # to turn a length in seconds into a frame count the graph renders as asked; 1 = any count.
+    frame_step: int = 1
+
+
+@dataclass(frozen=True)
+class DiffusersOptions:
+    """Operator render defaults for a diffusers profile. None means: leave the pipeline's default."""
+    guidance_scale: float | None = None
+    negative_prompt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -123,7 +151,7 @@ class ModelProfile:
     resources: Resources
     qualification: str
     license: str
-    backend_options: ComfyOptions | None = None
+    backend_options: ComfyOptions | DiffusersOptions | None = None
 
 
 def _fail(reason: str) -> GenerationError:
@@ -147,6 +175,37 @@ def _strict_number(value: object, low: float, high: float, name: str, *, low_ope
 def _string(value: object, pattern: re.Pattern[str], name: str) -> str:
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise _fail(f"{name} is malformed")
+    return value
+
+
+def frames_for_seconds(profile: "ModelProfile", seconds: float) -> tuple[int, bool]:
+    """``(frames, shortened)`` for a clip of about ``seconds`` on a video profile.
+
+    The frame count is the largest one on the profile's grid (k*frame_step + 1) that does not
+    exceed seconds * fps, at least one grid step, at most the profile's ``max_frames`` (itself
+    taken down to the grid). ``shortened`` says the profile's limit cut the wish by more than
+    half a second -- the caller tells the user instead of delivering a shorter clip silently.
+    """
+    options = profile.backend_options
+    fps = getattr(options, "fps", None)
+    limit = profile.limits.max_frames
+    if profile.modality != "video" or type(fps) is not int or fps < 1 or type(limit) is not int:
+        raise GenerationError("a length in seconds needs a video profile with a frame rate")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
+        raise GenerationError("seconds must be a positive number")
+    step = getattr(options, "frame_step", 1)
+
+    def on_grid(count: int) -> int:
+        return max(1, (max(count, 1) - 1) // step * step + 1)
+    longest = on_grid(limit)
+    wanted = max(on_grid(int(min(seconds, 86400) * fps)), min(step + 1, longest))
+    frames = min(wanted, longest)
+    return frames, seconds - frames / fps > 0.5 and frames == longest
+
+
+def _sound_flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise _fail("backend_options.sound must be true or false")
     return value
 
 
@@ -268,11 +327,32 @@ def parse_profile(obj: object) -> ModelProfile:
             comfyui_version=(_string(options["comfyui_version"], _COMFY_VERSION, "backend_options.comfyui_version")
                              if "comfyui_version" in options else None),
             weights=_weight_pins(options["weights"]) if "weights" in options else (),
+            sound=_sound_flag(options["sound"]) if "sound" in options else False,
+            frame_step=_strict_int(options["frame_step"], 1, 64, "backend_options.frame_step")
+            if "frame_step" in options else 1,
         )
         if qualification == "rig-qualified" and (backend_options.comfyui_version is None or not backend_options.weights):
             raise _fail("a rig-qualified comfyui profile must pin comfyui_version and weights")
-    elif raw_options != {}:
-        raise _fail("backend_options must be {} for the diffusers backend")
+    else:
+        options = _exact_keys(raw_options, frozenset(), "backend_options", optional=_DIFFUSERS_OPTIONAL_KEYS)
+        if "negative_prompt" in options and pipeline not in _NEGATIVE_PROMPT_PIPELINES:
+            raise _fail(f"backend_options.negative_prompt has no effect with {pipeline} "
+                        f"(needs true_cfg_scale, not implemented); only {sorted(_NEGATIVE_PROMPT_PIPELINES)} take it")
+        if options:  # {} stays None, so existing profiles and callers are unchanged
+            backend_options = DiffusersOptions(
+                guidance_scale=(_strict_number(options["guidance_scale"], MIN_GUIDANCE_SCALE, MAX_GUIDANCE_SCALE,
+                                               "backend_options.guidance_scale")
+                                if "guidance_scale" in options else None),
+                negative_prompt=(_negative_prompt(options["negative_prompt"])
+                                 if "negative_prompt" in options else None),
+            )
+            # The SDXL negative branch runs only when guidance_scale > 1 (do_classifier_free_guidance);
+            # at exactly 1.0 the negative prompt would be accepted and silently ignored (#2417, P3).
+            # Without an explicit guidance_scale the pipeline default (5.0) applies, so that is fine.
+            if (backend_options.negative_prompt is not None and backend_options.guidance_scale is not None
+                    and backend_options.guidance_scale <= 1.0):
+                raise _fail("backend_options.negative_prompt has no effect with guidance_scale "
+                            f"{backend_options.guidance_scale} (classifier-free guidance needs guidance_scale > 1)")
 
     return ModelProfile(
         profile_id=profile_id, modality=modality, tasks=frozenset(tasks), backend=backend,
@@ -280,6 +360,14 @@ def parse_profile(obj: object) -> ModelProfile:
         outputs=frozenset(outputs), resources=resources, qualification=qualification, license=license_,
         backend_options=backend_options,
     )
+
+
+def _negative_prompt(value: object) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_NEGATIVE_PROMPT_CHARS:
+        raise _fail(f"backend_options.negative_prompt must be 1..{MAX_NEGATIVE_PROMPT_CHARS} characters")
+    if not value.isprintable():
+        raise _fail("backend_options.negative_prompt must be printable text on one line")
+    return value
 
 
 def _weight_pins(raw: object) -> tuple[WeightPin, ...]:

@@ -14,6 +14,11 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, closed]
+  # Merge queue (ADR-SYS-003 D3/D4): the queue's merge commit is github.sha; the
+  # existing `pull_request.head.sha || github.sha` derivations already pick it.
+  # Inert until a ruleset with a merge_queue rule exists on main.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 concurrency:
@@ -61,7 +66,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # bodyrig/ is bundled into the frozen worker (build_identity fingerprints it)
         run: python scripts/ci_pr_scope.py --scope worker/ --scope bodyrig/ --scope scripts/ --scope deploy/ --scope VERSION --scope backend/ --scope tests/fixtures/piper/ --scope tests/support/check_wav.py
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.scope.outputs.relevant == 'true'
         with:
           go-version: "1.23"
@@ -158,6 +163,70 @@ jobs:
             if (-not $worker.HasExited) { & taskkill.exe /PID $worker.Id /T /F | Out-Null }
             if (Test-Path $stdout) { Get-Content $stdout }
             if (Test-Path $stderr) { Get-Content $stderr }
+          }
+
+      # Media in the chat (#2419) has only ever run on the rig from source, through the dev
+      # appliance. A release ships this frozen worker instead, and its media routes and tools are
+      # imported behind literal switches that no boot above turns on. Whether the package carries
+      # them at all was therefore unproven until a tag had been pushed and installed.
+      #
+      # Two boots of the same exe. Off, as an installed appliance is by default: no media route,
+      # no media tool. On, with no media configuration: the routes exist and refuse with 503 and a
+      # media_jobs_* code before any database is opened, and both tools are registered. That
+      # proves the modules are in the package and import in the frozen runtime. It does not prove
+      # a job: there is no executor, no GPU and no profile here.
+      - name: Frozen worker carries media in the chat, off by default
+        if: steps.scope.outputs.relevant == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path dist/modelrig-worker-windows-x64.exe).Path
+          $base = "http://127.0.0.1:8099"
+          $switches = "KALIV_MEDIA_JOBS_API", "KALIV_TOOLS_ENABLED", "KALIV_IMAGE_TOOL_ENABLED", "KALIV_VIDEO_TOOL_ENABLED", "KALIV_MEDIA_VIDEO"
+          $env:PYTHONPATH = ""
+          $env:MODELRIG_WORKER_HOST = "127.0.0.1"
+          $env:MODELRIG_WORKER_PORT = "8099"
+          $env:MODELRIG_OLLAMA_URL = "http://127.0.0.1:9"
+          foreach ($mode in "off", "on") {
+            foreach ($name in $switches) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+            if ($mode -eq "on") { foreach ($name in $switches) { Set-Item "Env:$name" "1" } }
+            $stdout = Join-Path $env:RUNNER_TEMP "worker-media-$mode-stdout.log"
+            $stderr = Join-Path $env:RUNNER_TEMP "worker-media-$mode-stderr.log"
+            $worker = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            try {
+              $health = $null
+              foreach ($i in 1..90) {
+                if ($worker.HasExited) { throw "frozen worker (media $mode) exited with code $($worker.ExitCode)" }
+                try { $health = Invoke-RestMethod "$base/healthz" -TimeoutSec 2; break }
+                catch { Start-Sleep -Seconds 1 }
+              }
+              if (-not $health -or $health.service -ne "modelrig-worker") { throw "frozen worker (media $mode) never answered /healthz" }
+              $profiles = Invoke-WebRequest "$base/internal/media/jobs/profiles" -SkipHttpErrorCheck -TimeoutSec 15
+              $assets = Invoke-WebRequest "$base/internal/media/assets" -SkipHttpErrorCheck -TimeoutSec 15
+              $tools = @((Invoke-RestMethod "$base/tools" -TimeoutSec 30).tools | Where-Object { $_.name -in "image_generate", "video_generate" })
+              $seen = "profiles=$($profiles.StatusCode) assets=$($assets.StatusCode) tools=$(($tools.name | Sort-Object) -join ',')"
+              if ($mode -eq "off") {
+                if ($profiles.StatusCode -ne 404 -or $assets.StatusCode -ne 404 -or $tools.Count -ne 0) {
+                  throw "media must be absent from a frozen worker with every switch off: $seen"
+                }
+              } else {
+                $detail = ($profiles.Content | ConvertFrom-Json).detail
+                if ($profiles.StatusCode -ne 503 -or $detail -notmatch '^media_jobs_[a-z_]+$') {
+                  throw "the frozen worker did not mount the media job routes (want 503 media_jobs_*): $seen $($profiles.Content)"
+                }
+                if ($assets.StatusCode -ne 503) { throw "the frozen worker did not mount the media asset routes (want 503): $seen" }
+                if ($tools.Count -ne 2 -or @($tools | Where-Object { $_.enabled -ne $true }).Count -ne 0) {
+                  throw "the frozen worker did not register image_generate and video_generate: $seen"
+                }
+              }
+              Write-Host "frozen worker, media switches ${mode}: $seen"
+            }
+            finally {
+              if (-not $worker.HasExited) { & taskkill.exe /PID $worker.Id /T /F | Out-Null }
+              $worker.WaitForExit(15000) | Out-Null
+              if (Test-Path $stdout) { Get-Content $stdout }
+              if (Test-Path $stderr) { Get-Content $stderr }
+            }
           }
 
       - name: Delayed frozen worker survives supervisor and updater readiness
@@ -303,7 +372,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # contracts/: the client unit tests read the shared capability fixtures
         run: python scripts/ci_pr_scope.py --scope android/ --scope contracts/
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.scope.outputs.relevant == 'true'
         with:
           distribution: temurin
@@ -315,6 +384,41 @@ jobs:
       - name: Install platform + build-tools
         if: steps.scope.outputs.relevant == 'true'
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # Robolectric downloads its android-all runtime jars (SDK 35 and 36) from Maven Central
+      # while the tests run, outside Gradle. On 22 Nov 2026 that fetch failed twice on main with
+      # the code unchanged (HTTP 429, then an IOException in MavenArtifactFetcher: 10 of 731
+      # tests "failed" in classMethod). Keeping the jars between runs removes the download from
+      # every run but the first after a Robolectric bump. The key names the Robolectric version
+      # line in build.gradle.kts, so a bump starts from an empty cache.
+      - name: Cache Robolectric's android-all jars
+        if: steps.scope.outputs.relevant == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-${{ hashFiles('android/app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-android-all-
+      # Everything else the build needs is resolved by Gradle itself, and nothing kept it between
+      # runs: each run fetched the whole dependency set from Maven Central and Google. On 23 Nov
+      # 2026 #2491 failed in testDebugUnitTest with "Could not GET" on
+      # org.robolectric:nativeruntime-dist-compat-1.0.19.jar while the cache above was a hit -
+      # that jar is a Gradle dependency, not one of Robolectric's own downloads. Keeping Gradle's
+      # module cache and the wrapper distribution removes those fetches from every run whose
+      # build files are unchanged. A changed build file starts from the newest older cache and
+      # downloads only what is missing, so this narrows the exposure; it does not remove it.
+      # The lock and gc files are per-process state and are left out.
+      - name: Cache Gradle's resolved dependencies
+        if: steps.scope.outputs.relevant == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/modules-2.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: gradle-android-deps-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-android-deps-
       - name: Compile Android Kotlin and run unit tests
         if: steps.scope.outputs.relevant == 'true'
         working-directory: android
@@ -345,11 +449,29 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # contracts/: the client unit tests read the shared capability fixtures
         run: python scripts/ci_pr_scope.py --scope desktop/ --scope contracts/
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.scope.outputs.relevant == 'true'
         with:
           distribution: temurin
           java-version: "21"
+      # Same exposure android-compile had before #2493: every run resolved the whole dependency
+      # set from Maven Central, Google and the JetBrains Compose repository, so one failed GET
+      # reds a job that has nothing to do with the change. Keep Gradle's module cache and the
+      # wrapper distribution between runs whose build files are unchanged. A changed build file
+      # starts from the newest older cache and downloads only what is missing: the exposure is
+      # narrowed, not removed. Its own key - the desktop and Android dependency sets differ.
+      - name: Cache Gradle's resolved dependencies
+        if: steps.scope.outputs.relevant == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/modules-2.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: gradle-desktop-deps-${{ hashFiles('desktop/**/*.gradle.kts', 'desktop/gradle.properties', 'desktop/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-desktop-deps-
       - name: Compile desktop Kotlin and run unit tests
         if: steps.scope.outputs.relevant == 'true'
         working-directory: desktop
@@ -380,7 +502,7 @@ jobs:
         # read the shared capability fixtures). Measured 162 s of Windows
         # time per PR sync, billed double, on PRs that never touch desktop/.
         run: python scripts/ci_pr_scope.py --scope desktop/ --scope contracts/
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.scope.outputs.relevant == 'true'
         with:
           distribution: temurin

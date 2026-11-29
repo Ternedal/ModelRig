@@ -20,7 +20,7 @@ for extra in (ROOT / "worker", ROOT / "tests"):
     sys.path.insert(0, str(extra))
 
 from app.gpu_lease import acquire_gpu_lease  # noqa: E402
-from app.media_executor import EXIT_CONFIG, EXIT_SINK_UNAVAILABLE  # noqa: E402
+from app.media_executor import EXIT_CONFIG, EXIT_SINK_UNAVAILABLE, ExecutorConfigError  # noqa: E402
 from app.media_executor_main import _on_one_device as real_on_one_device, build_from_env, main  # noqa: E402
 from app.media_generation_contract import ArtifactSinkUnavailable, RenderedArtifact  # noqa: E402
 from app.media_volume import STABLE_ID_FILESYSTEMS  # noqa: E402
@@ -257,6 +257,23 @@ class EntryPointTests(unittest.TestCase):
         # The profile allows cuda:0, but only cuda:1 has a UUID: refused before the volume is even looked at.
         self.assertEqual(main(["--device", "cuda:0"], {**self.env, "KALIV_GPU_DEVICE_UUIDS": f"cuda:1={GPU}"}),
                          EXIT_CONFIG, "no UUID for the executor's own device")
+
+    def test_prompt_translation_is_off_by_default_and_loopback_only_when_on(self):
+        from app.media_prompt_translation import PromptTranslator
+        with patch("app.media_gallery_catalog.os.path.ismount", return_value=True):
+            off = build_from_env("cuda:0", self.env, adapter_factory=lambda p: FakeAdapter(p, self.env["KALIV_GPU_LEASE_DIR"]))
+            self.assertIsNone(off.prompt_rewriter, "no model configured: prompts render as given")
+            on = build_from_env("cuda:0", {**self.env, "KALIV_MEDIA_TRANSLATE_MODEL": "qwen3:4b"},
+                                adapter_factory=lambda p: FakeAdapter(p, self.env["KALIV_GPU_LEASE_DIR"]))
+            self.assertIsInstance(on.prompt_rewriter.__self__, PromptTranslator)
+            self.assertEqual(on.prompt_rewriter.__self__.url, "http://127.0.0.1:11434")
+            for change in ({"KALIV_MEDIA_TRANSLATE_URL": "https://ollama.com"},
+                           {"KALIV_MEDIA_TRANSLATE_URL": "http://192.168.1.2:11434"},
+                           {"KALIV_MEDIA_TRANSLATE_TIMEOUT_S": "never"}):
+                with self.subTest(change=change):
+                    self.assertEqual(main(["--device", "cuda:0"],
+                                          {**self.env, "KALIV_MEDIA_TRANSLATE_MODEL": "qwen3:4b", **change}), EXIT_CONFIG,
+                                     "a translation endpoint off the rig is a configuration error, never a request")
 
     def test_no_enabled_profile_for_this_device_is_a_config_error(self):
         self.assertEqual(main(["--device", "cuda:1"], {**self.env, "KALIV_GPU_DEVICE_UUIDS": f"cuda:1={GPU}"}),
@@ -503,6 +520,28 @@ class EntryPointTests(unittest.TestCase):
         self.assertEqual(result.returncode, EXIT_SINK_UNAVAILABLE, result.stderr)
         self.assertIn("volume is not available", result.stderr)
         self.assertFalse(Path(env["KALIV_MEDIA_JOB_DB"]).exists(), "nothing written before the volume is proven")
+
+    def test_check_start_only_looks(self):
+        """`check_start` is what the rig preflight runs against a live appliance's configuration:
+        on a configuration the executor would start from it accepts, and it creates and changes
+        nothing -- no job database, no file, no timestamp."""
+        from app.media_executor_main import check_start
+
+        def tree():
+            roots = {os.path.dirname(self.env["KALIV_MEDIA_JOB_DB"]), self.env["KALIV_MEDIA_VOLUME_ROOT"],
+                     self.env["KALIV_GPU_LEASE_DIR"]}
+            return sorted((str(p), p.lstat().st_mtime_ns, p.lstat().st_size) for root in roots
+                          for p in [Path(root), *Path(root).rglob("*")])
+
+        before = tree()
+        with patch("app.media_gallery_catalog.os.path.ismount", return_value=True):
+            start = check_start("cuda:0", self.env)
+        self.assertEqual(sorted(start.mine), ["sdxl-a"])
+        self.assertFalse(Path(self.env["KALIV_MEDIA_JOB_DB"]).exists(), "the job database is the store's to create")
+        self.assertEqual(tree(), before)
+        with self.assertRaises(ExecutorConfigError) as refused:
+            check_start("cuda:0", {**self.env, "KALIV_MEDIA_PROFILES_ENABLED": ""})
+        self.assertIn("no enabled profile allows cuda:0", str(refused.exception))
 
     def test_end_to_end_a_job_is_published_job_keyed_to_the_gallery(self):
         from app.image_job_store import ImageJobStore

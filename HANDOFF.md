@@ -329,7 +329,13 @@ matchede nogen fil).
 - **Skeln verificeret / kvalificeret antagelse / gæt.** Sig hvad der ikke er
   testet. Standard-forbehold på UI: "verificeret ved build, ikke med øjne".
 - **"kør" / "kør videre"** = fuld autonom eksekvering uden check-ins, med
-  fuld commit-autoritet. **"test jeg"** = Anders tester på hardware.
+  fuld commit-autoritet **på grene og PR'er — ikke landing.** Landing på
+  `main` sker kun på Anders' eksplicitte ord: **"`Kør merge <fuld sha>`"**
+  på PR'ens aktuelle head. Sessionen slår altid headet op via API, før den
+  skriver en sha — aldrig fra hukommelsen (19/11: en sha skrevet fra
+  hukommelsen var forkert). Når/hvis repoet får en merge-kø (ADR-SYS-003,
+  kræver organisationsejerskab — se §9 19/11), bliver ordet "sæt i kø #N".
+  **"test jeg"** = Anders tester på hardware.
 - **Anders kører FLERE parallelle Claude-sessioner.** Derfor: `git pull
   --rebase` før alt arbejde, tjek version-sites for kollisioner, og forvent
   at en anden session kan have tilføjet det samme (skete med
@@ -371,17 +377,26 @@ halv release og lignede en hel. Flowet nu:
    `python3 tests/workflow_*.py` · `ruff check --select E9,F63,F7,F82`.
    **Kotlin kan IKKE kompileres her — CI er den eneste verifikation.**
 3. **Alt landes gennem CI — ikke ved push til main.** Arbejdet ligger paa
-   en gren, får sin PR, og landingen er et fast-forward af
-   `refs/heads/main` EFTER grønt run paa den NYESTE sha. Verdiktet er en
-   HAARD betingelse INDE i landingsscriptet: check-runs paa præcis den sha,
-   alle `completed`, nul `failure` — ellers exit FØR patch. Verdikter
-   håndhæves, aldrig kun rapporteres (#315 landede paa rød CI med en falsk
-   grøn kommentar). **CHECK-RUNS ≠ WORKFLOW-RUNS:** fire grønne workflows
-   kan staa ved siden af et rødt CodeQL-check-run. Gate paa BEGGE.
-   Bekræft ad TO veje (`ls-remote` + REST med retry) FØR PR'en lukkes, og
-   lad lukningen ligge INDE i den bekræftede gren af scriptet — en
-   ';'-kædet lukning fyrer på falsk bekræftelse. `scripts/stale_check.py`
-   før enhver merge. Først når main står paa din sha gælder resten:
+   en gren, får sin PR, kvalificeres på sit exact head (14 required checks,
+   strict: branchen skal indeholde `main`s tip), og lander på Anders'
+   "`Kør merge <fuld sha>`" som **merge-commit via API på præcis den sha**
+   (træet er identisk med det testede head; ADR-SYS-002 D4 bekræfter det).
+   Prisen på strict er, at enhver anden landing sender PR'en tilbage til
+   `behind` og ~3,5 t rekvalifikation (#2436: syv gange 19/11). Derfor
+   **landingsvinduer**: ingen lander noget, mens en PR er grøn og venter på
+   sit "Kør merge". Merge-kø (ADR-SYS-003) ville fjerne det, men GitHub
+   tilbyder kun merge queue i organisationsejede repos — se §9 19/11.
+   `freeze-guard` kører som signal på alle PR'er mod `main`; med
+   `KALIV_FREEZE=1` er det rødt på alt, der ikke er docs-only.
+   *Historik:* før 17/11 var landingen et fast-forward af `refs/heads/main`,
+   som branch protection siden nægtede (GH006). Scripts, der stadig
+   fast-forwarder, er forældede.
+   Verdikter håndhæves, aldrig kun rapporteres (#315 landede paa rød CI med
+   en falsk grøn kommentar). **CHECK-RUNS ≠ WORKFLOW-RUNS:** fire grønne
+   workflows kan staa ved siden af et rødt CodeQL-check-run. Gate paa BEGGE.
+   Bekræft ad TO veje (`ls-remote` + REST med retry) FØR noget bygger videre
+   på "det er landet". `scripts/stale_check.py` før enhver merge. Først når
+   main indeholder din sha (`git merge-base --is-ancestor`) gælder resten:
 
    `git add -A && git -c commit.gpgsign=false commit -q -F /tmp/m.txt` →
    `git fetch -q origin main && git rebase origin/main` → **STRAM PROTOKOL
@@ -833,7 +848,310 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 14/11)
+## 9. Kø — hvem har bolden (16/7, opdateret 26/11)
+
+### 23–26/11: puljen ryddet, Stage B fra ca. 200 til ca. 150 minutter — og hvad målingerne lærte os
+
+**[26/11 14:3x — main = `21e54a5e` (merge-commit af #2499), VERSION 2.0.21. Stage B
+var grøn på `64b163b8` (146 min); den kører på `21e54a5e`, mens dette skrives. Landet
+23–26/11, hver på Anders' `Kør merge <fuld sha>` efter SHA-bundet ACCEPT fra
+ChatGPT: #2486, #2483, #2484, #2485, #2445, #2454, #2455, #2456, #2444, #2447,
+#2450, #2493, #2446, #2452, #2451, #2453, #2494, #2495, #2497, #2498, #2323,
+#2500, #2499.]**
+
+**Hvad der er nyt på `main`:**
+- **Acceptforløb for medie-i-chat** (`docs/RIGDAG_MEDIE_I_CHAT.md` §7, #2486):
+  seks succes- og otte fejltilfælde med PASS / FAIL / IKKE KØRT pr. klient. Intet
+  i §7 er kørt fysisk. F2-blokken er kørt ordret med PowerShell mod workerens
+  rigtige job-router; resten er læst mod koden.
+- **V1-gate-tavlen** (`scripts/kaliv_v1_gate_board.py`, `docs/RIGDAG_V1.md` §0,
+  #2485): viser pr. gate, om evidensen mangler, er forældet eller binder. På
+  dagens pins: alle syv V1-gates MISSING. Det er forventet — kandidat-SHA og
+  freeze er ikke valgt.
+- **Desktop:** fejl i samtale- og forudindstillingslageret vises som fejl i stedet
+  for som et tomt lager (#2451, #2453); Tools-svar mærkes som riggens (#2452). De
+  syv lagerfejl skrives til `~/.modelrig/desktop.log` (#2499): tid, operationsnavn,
+  undtagelsens klasse, stakrammer og SQL-fejlkode — aldrig undtagelsens tekst.
+  Grænserne: størrelsesloftet (1 MB) gælder én skrivende proces og filer, loggen
+  selv har oprettet, og privatlivet hviler på, at operationsnavnet er en konstant.
+  Ikke set i en kørende klient.
+- **Kildebilleder til billede→video** kontrolleres strammere som PNG (#2323):
+  farvetype/bitdybde, palette, sammenhængende billeddata, chunk-navne, lofter.
+  Afprøvet mod 84 ægte PNG-filer uden falske afvisninger — men ikke mod riggens
+  egne galleri-billeder. Første billede→video-job på riggen er prøven.
+- **Afhængigheder:** fastapi 0.165.0, pydantic 2.14.4, setup-go v7.1.0,
+  codeql-action v4.39.4, desktop Gradle 9.9.2 (#2494, samlet). Dependabot
+  ignorerer nu `nvidia-*` og `browser-use`-majors (#2445) og flytter
+  `androidx.camera:*` som én gruppe (#2495) — bekræftet af #2496.
+
+**Stage B — målt, ikke skønnet** (tider pr. del fra job-loggene; tabeller på #2264):
+- Kæden er `stage-b-admission` (alle venter på den) → otte parallelle dele → dom.
+- **#2497 er den ene ændring med en målt strukturel gevinst:** admission kørte to
+  tunge kontrakter efter hinanden, selv om de intet deler. Side om side: 43 → 26
+  min på en hurtig runner, ca. 75 → 50 på en langsom — altså 17–34 min pr. kørsel.
+- **Observeret start → dom:** 202 / 198 / 205 min i tre kørsler før, 149 / 146 i
+  to kørsler efter. Forskellen (ca. 50 min) er større end #2497's bidrag; resten
+  er runner-hastighed i netop de kørsler og kan ikke tilskrives en ændring. To
+  målinger er for lidt til at kalde 150 min det nye niveau.
+- **Omfordelingen (#2454–#2456) jævnede delene ud, men forkortede ikke kæden.**
+  Tre af fire downstream-dele ligger på 63–87 min; den fjerde er hver gang
+  1,5–2× langsommere, og det er ikke den samme. Det er runneren, ikke tabellen.
+- **Runner-hastigheden svinger ca. 2×** mellem kørsler, og 30–45 % når mange
+  Stage B-kørsler ligger samtidig. Sammenlign aldrig en rolig kørsel med en
+  belastet; sammenlign kontrakt-tider (`PASS: <fil> (<s>)`) mod en kontrakt i
+  samme job. Min første konklusion om stakken var forkert af netop den grund.
+- #2498 hævede hængevagten på admission's dybe barn fra 3000 til 5400 s (82 %
+  brugt på en langsom runner uden fejl).
+- `android-compile` og `desktop-compile` gemmer nu Gradles afhængigheder (#2493,
+  #2495). Hit er set i `main`'s egne kørsler for begge (Android på `6c6ca44a`,
+  desktop på `21e54a5e`). At en ramt kørsel intet henter udefra, er målt på de to
+  PR'ers egen CI (0 `Download`-linjer), ikke på `main`. At cachen forhindrer en
+  reel fejlet hentning, er ikke set — det kræver, at Maven Central svigter igen.
+
+**Bolden:**
+- **Anders:** kandidat-SHA + freeze (`main` flytter sig ved hver landing);
+  rig-kørslen af §7 og V1-gates; #2496 (CameraX 1.4.2 → 1.7.0 — kameraet skal
+  prøves på telefonen før landing); #2281 (APK-certifikat-pin: kræver verificeret
+  signeringscertifikat og en hemmelighed); #2403/#2405 (VR, ingen ejer); de fire i
+  konflikt (#2320, #2303, #2299, #2261).
+- **Åbent, ikke påbegyndt:** klienten har ca. 120 andre steder, der fanger en fejl
+  og kasserer den; kun de syv lagerfejl logges. De to grænser for loggen ovenfor
+  skal også stå i klassens egen kommentar.
+
+**Det, landingerne 23–26/11 lærte os (i forlængelse af de syv punkter nedenfor):**
+8. **Push til en kladde, og vent, til kørslen findes, før den sættes klar.** Push
+   og `ready_for_review` inden for få sekunder gav på #2323 en `clean` PR med
+   grøn `stage-b-verdict`, hvor Stage B aldrig kørte: pushets `synchronize` blev
+   leveret to minutter senere med øjebliksbilledet `draft=true`, sprang
+   `stage-b-slices` over og annullerede den rigtige kørsel. Tjek, at
+   `stage-b-slices / stage-b-admission` faktisk er i gang på head.
+9. **`stage-b-verdict` er ikke et krævet check.** En kode-PR kan merges, mens
+   Stage B kører; `main` kører den altid bagefter. Vent på Stage B på PR-head,
+   når ændringen rører Stage B selv, eller når ChatGPT kræver det.
+10. **En flake i et krævet check kan genudløses uden ny SHA:** luk og genåbn
+    PR'en (`reopened` er en trigger). SHA, ACCEPT og go består. Brugt på #2450
+    (Chromium hang), #2451 (runneren kunne ikke nå github.com) og #2323.
+11. **Sammenfletning af `main` i mange PR'er på én gang fylder runnerne.** Hver
+    kode-PR, der er sat klar, starter en fuld Stage B. Opdater kun den PR, der
+    står for tur.
+12. **Flere små Dependabot-PR'er landes som én** (cherry-pick af deres commits,
+    #2494): én reviewrunde og én Stage B i stedet for fem. Dependabot lukker selv
+    sine PR'er, når `main` har versionerne.
+13. **Kør runbook-blokke, før de kaldes klar.** PowerShell 7 kan hentes fra
+    GitHub i sandboxen; workerens router kan startes lokalt. Det fandt to fejl i
+    min egen F2-blok (#2486), som en læsning ikke havde fanget.
+14. **En gammel PR, der fletter rent, kan stadig være i stykker.** #2323 flettede
+    uden konflikt efter 1194 commits, men dens tests fejlede, fordi `main` havde
+    ændret en fejltype. Kør PR'ens egne tests efter sammenfletningen.
+15. **Søg aldrig efter en kort talstreng i serialiseret output med tilfældige
+    id'er.** Min egen test fra #2481 krævede, at `"832"` ikke fandtes i et svar med
+    to hex-id'er og fire tidsstempler; den fejlede ca. 2,8 % af gangene og gjorde
+    det krævede `exact-head-core` rødt på PR'er, der ikke rørte koden (#2500).
+    Sammenlign felter: præcis de forventede nøgler, og værdier efter lighed.
+16. **En log, der lover privatliv, skriver ikke undtagelsens tekst.** Første
+    udgave af #2499 gjorde, og fik NO ACCEPT: en besked er fri tekst valgt af den,
+    der kastede. Klasse, kodelinje og strukturerede koder kommer fra koden selv.
+
+### 22/11: billede, video og lyd i chatten er på `main` — og hvad landingen lærte os
+
+**[22/11 19:1x — main = `5f07fd96` (merge-commit af #2482). Landet samme dag,
+hver på Anders' `Kør merge <fuld sha>` efter SHA-bundet ACCEPT fra ChatGPT:
+#2462 (billede og video i chatten, #2419), #2478, #2477, #2476, #2480, #2479,
+#2481, #2482.]**
+
+**Beslutninger (Anders):**
+- **Landingspausen fra 20/11 er løftet for medie-i-chat** (21/11 22:23): main
+  flyttede fra `ef0473d`, så V1 skal kvalificeres på en ny commit. Pausen gælder
+  fortsat BodyRig/VisionRig/VoiceRig, som ikke er rørt.
+- **Lyd på video er et krav** (21/11: "der skal lyd på, ellers er det jo
+  ligemeget"). Modellen er LTX-2.3 (billede og lyd i ét gennemløb, kernenoder i
+  ComfyUI 0.46.2, LTX-2 Community License). Wan-profilerne står ved siden af og
+  er stumme.
+
+**Hvad der virker — målt på riggen 22/11, udviklingskanal, IKKE evidens**
+(`docs/MEDIA_VIDEO_RIG_QUALIFICATION.md` §8.1–8.2; begge LTX-profiler er stadig
+`candidate`, intet er promoveret): tekst → klip med lyd og billede → klip med
+lyd gennem hele kæden (`/tools/chat` → `video_generate` → executor → ComfyUI →
+galleri → Android), 10 s fra tekst på ca. 200 s varm, 5 s fra billede på ca.
+235 s inkl. modelskift. Anders har set og hørt det på telefonen. Riggen mistede
+en RAM-blok samme dag (64 GB tilbage af 98); LTX kører med
+`KALIV_COMFY_HOST_MEMORY_GIB=40`. Rig-forløbet står som blokke i
+`docs/RIGDAG_MEDIE_I_CHAT.md` §6.
+
+**Bolden:**
+- **Anders:** `candidate-apk` fra `main` (landskabs-rettelsen i videoviseren er
+  ikke set på telefon); om Ollama skal bindes varigt til GPU 0 med kontekst 8192
+  (alle målinger hviler på det); #2475 (luk, eller byg klientdelen — hvert
+  færdigt job ligger allerede i galleriet, så intet arbejde er tabt); #2445.
+- **Næste rig-gang:** `--suite video-length` (bruger qwen3:14b `seconds`?) og
+  `scripts\media_env_set.py` på riggen (kun kørt på Windows i CI).
+
+**Sådan lander en PR på `main` nu — hvert punkt kostede mindst én ekstra review-runde 22/11:**
+1. **Ready-for-review starter de krævede checks forfra — og Stage B for første
+   gang.** `exact-head-core` kører også på drafts (`opened`/`synchronize`); et rødt
+   eller manglende `exact-head-core` på en draft er derfor en rigtig fejl og skal
+   undersøges med det samme. Men `ready_for_review` er selv en trigger: den
+   igangværende kørsel annulleres (ses som `cancelled`, ikke som en fejl), en ny
+   starter, og `stage-b-slices`, som springes over på drafts og på docs-only,
+   kører nu. Indtil den nye kørsel er grøn, afvises merge med "N of 14 required
+   status checks are in progress".
+2. **Codex reviewer først, når PR'en er sat klar** — altså EFTER ChatGPT's
+   ACCEPT på draften. To PR'er fik et reelt P2 dér (#2479: backup med
+   standardrettigheder; #2481: listen og status uenige om et udløbet job), og
+   uløste tråde blokerer merge ("All comments must be resolved"). Sæt PR'en klar
+   og vent på Codex, FØR der bedes om ACCEPT — ellers reviewes samme SHA to gange.
+3. **`legacy-merge-tree-equivalence` kræver grenen helt opdateret mod `main`**
+   ("behind" → "14 of 14 required status checks are expected"). Lander PR A, skal
+   PR B flettes med `main` og får ny SHA og dermed ny ACCEPT og nyt go. Land i
+   rækkefølge, og bed først om ACCEPT på B, når A er inde.
+4. **En ny testfil skal stå i `CURRENT_STATE.md`** (`python3
+   scripts/current_state.py`), ellers fejler `tests/workflow_current_state.py` i
+   `test / test`. Kør drift-testen lokalt, før der pushes en ny `tests/workflow_*.py`.
+5. **Sandboxen kører som root, og root ignorerer filrettigheder.** En fejl, der
+   kun rammer en almindelig bruger (0400-filen i #2479), er usynlig her; test den
+   i en barneproces med `subprocess.run(..., user=65534)`.
+6. **Windows-adfærd kan afprøves uden riggen:** en kontrakt i
+   `tests/support/windows_*_contract.py`, tilføjet i `_tests.yml`
+   (`test-windows-tool-isolation`) og i `tests/workflow_test_coverage.py`, kører
+   på rigtig Windows i CI på få minutter.
+7. **`android-compile` kan blive rød uden kodeændring**, når Robolectric ikke kan
+   hente sine `android-all`-jars fra Maven Central (to gange 22/11). #2482 gemmer
+   dem i en cache; indtil en kørsel har ramt cachen, er midlet en genkørsel, og
+   den kan kun Anders starte (Claude får 403 på rerun, dispatch og sletning af grene).
+
+
+### 19/11: merge-queue-sporet er på main; freeze har fået en kontakt
+
+**[19/11 22:07 — ADR-SYS-003 rev. 3 (`14562e7`), trin 1 (`33f43bf`), trin 2
+(`df04a2a`) og trin 4 (`ef0473d`, #2436) er landet. Trin 3 blev forsøgt
+samme aften og **afvist af GitHub: `422 Invalid rule 'merge_queue'`** —
+merge queue findes kun i organisationsejede repos, og `Ternedal/ModelRig`
+ejes af en brugerkonto. Intet blev ændret (0 rulesets, klassisk protection
+intakt). Alt fra trin 1/2/4 er korrekt og inert; gate 10's klassiske dom er
+uændret. Beslutning udestår (#2415): flyt repoet til en organisation efter
+V1, eller bliv på strict med landingsvinduer. Review-miss: tre reviews
+tjekkede `workflows`-reglens org-krav, ingen tjekkede `merge_queue`s.]**
+
+**Hvad det kostede at lande trin 4 i strict mode (målt 19/11):** #2436
+rekvalificerede **syv gange** for byte-identisk indhold (`git range-diff` mod
+den ACCEPTede head: 4/4 `=`), fordi en anden PR landede, hver gang de 14
+required checks var grønne — heraf to af Anders' egne docs-/release-landinger
+om aftenen. Strict mode gør det umuligt at lande to PR'er inden for samme
+CI-cyklus; det er ikke en fejl, det er det, trin 3 fjerner. Landingen skete
+på required checks + ChatGPT's SHA-bundne kode-ACCEPT (som #2421), uden at
+vente på Stage B-slices — Anders' beslutning 17:04, fordi slices er ~3,5 t og
+blev slået tilbage af hver main-flytning.
+
+**Freeze-kontakten (ADR-SYS-003 D7, trin 4 — landet i #2436 → `ef0473d`):**
+repository-variablen `KALIV_FREEZE` (Settings → Secrets and variables →
+Actions → Variables, eller `gh variable set KALIV_FREEZE --body 1 -R
+Ternedal/ModelRig`). **Ejer: Anders.** `1` = kampagne-freeze på; alt andet =
+af. Håndhæves af `.github/workflows/freeze-guard.yml`, required ved navn
+(`freeze-guard`) i kø-tilstand. Inde i den tjekkes **base** ud (aldrig
+kandidaten), kandidatens head hentes kun som objekt, og basens
+`scripts/freeze_guard.sh` dømmer med basens classifier. En kandidat, der
+skriver classifier eller guard om til `exit 0`, afvises alligevel (testet).
+**Restrisikoen er selve workflow-filen:** GitHubs "require workflows to pass"
+(der ville køre filen som den står på main) findes kun for organisations-
+rulesets, og Ternedal er en brugerkonto. Derfor: `.github/workflows/` er
+beskyttet præfiks (kode → menneskeligt SHA-scoped ACCEPT), gaten
+`tests/workflow_freeze_guard.py` pinner filens indhold (en ændring er rød,
+medmindre testen ændres åbent med), og **enhver PR der rører
+`freeze-guard.yml` er en freeze-politik-ændring og reviewes som sådan.**
+Virkning: enhver kandidat, der ikke er docs-only (ADR-SYS-002 D1), afvises i
+merge groups — og vises rødt på PR'er mod `main`, så forfatteren ser det før
+køen. Push til `main` og dispatch rammes ikke. Freeze betyder altså ikke
+længere "main står stille", men "kun dokumentation lander"; evidensen
+overlever det (ADR-SYS-002 D3). **Indtil trin 3 er kørt, er checket ikke
+required** (klassisk protection kender det ikke) — det er et signal, og
+aftalen på #2275 gælder. Første rigtige kørsel af `freeze-guard` på en PR
+mod `main` (19/11, #2436 selv, `KALIV_FREEZE` ikke sat): grøn med
+"nothing to enforce" — kontakten er af, indtil Anders sætter den.
+
+**Trin 3 — forsøgt 19/11 22:07 på riggen:** `verify` PASS (klassisk),
+dry-run PASS (offline gate 10, 16 kontekster, ingen bypass), `-Apply` →
+scriptets generiske fejl; samme payload sendt direkte med `gh api` gav
+`422 Validation Failed: Invalid rule 'merge_queue'`. Token var ejerens med
+`repo`-scope, så det er ikke rettigheder. GitHub-docs ("Managing a merge
+queue"): kun public repos **ejet af en organisation** (private kun på
+Enterprise Cloud). Lærestreg: `configure-…-ruleset.ps1` skjulte API-svaret
+(`| Out-Null`) og kostede en ekstra kørsel — den skal vise det. Vejen til
+en kø er en org-flytning (174 ikke-md-filer hardcoder `Ternedal/ModelRig`,
+heraf 2 i updater-stien; gate 10 og Stage B navngiver ejeren) — en halv dag
+plus én Stage B, efter V1.
+
+**Beslutninger samme aften (Anders, 19/11 22:15–22:33):** (1) *vent* —
+klassisk strict + landingsvinduer til V1-tag, org-flytning som beslutning
+efter V1; (2) fryset for 2.0.21 startes morgenen før rigdag 1, ikke før
+(hver dag mellem frys og rigdag er en dag uden landinger); (3) **"Kør
+#2419"** — billedgenerering *inde i chatten* bygges nu af
+vedligeholdssessionen **i brancher under fryset**, lander efter V1-tag.
+Afgørelser til #2419: `image_generate` er read-klasse uden
+bekræftelseskort, asynkront (jobbet i kø, boblen poller), bag egen
+kontakt `KALIV_IMAGE_TOOL_ENABLED` (ToolGate er deny-liste — registrering
+er beslutningen). Status 20/11 morgen: #2448 (worker: værktøj,
+`media_jobs` på turen, systemprompt-regel kun mens værktøjet er
+registreret) og #2449 (Android: boble, poll, fuldskærm m. pinch-zoom,
+persistens i ChatDb v4) er CI-grønne drafts. Riggen skal have
+`KALIV_IMAGE_TOOL_PROFILE=realvisxl-4-0`, fordi to billedprofiler er
+aktive. Rig-del af slice C (fem danske forespørgsler, send→billede målt)
+kan køres på dev-kanalen før landing — plan på #2419. **Rig-forberedelse
+19/11 aften:** `qwen3:14b` trukket (B2 afgjort), Logitech BRIO fundet
+(gate 3), 95 mergede branches slettet (`physical-proof/*` bevaret).
+
+### 18/11: ADR-SYS-002-kæden er landet — og sådan lander en stak på `main`
+
+**[18/11 06:5x — main = `2653a581` (merge-commit af #2411, forældre `bd063d5` +
+`c734571`). Kæden #2414→#2409→#2410→#2411→#2412 (Stage B kun på ikke-draft,
+rig-simulator, ADR-SYS-002 D1–D7 i kode) er på main. V1-pinnen er stadig
+`e73f80a4`; main er bevidst IKKE fingerprint-ækvivalent med pinnen — det er
+præcis det, ADR'en er lavet til.]**
+
+**Landingsmekanik — læs før næste stak (målt 17/11, kostede ~2 timer):**
+
+- **`main` kan ikke fast-forwardes.** Branch protection svarer `GH006` med tre
+  krav: ændringer kun via PR, alle review-tråde løst, 14 required checks.
+  Admin har ingen bypass. Listen i `scripts/repository_authority.py`
+  (`REQUIRED_STATUS_CHECKS`) matcher GitHub (14/14).
+- **To af de 14 findes kun på PR'er med base `main`:** `analyze (go)` og
+  `analyze (python)` — `codeql.yml` filtrerer på base-branch. En PR i en stak,
+  der peger på en anden branch, kan derfor aldrig blive `clean`, uanset hvor
+  grøn den er.
+- **Opskriften, der virkede:** (1) stak lineært med den PR nederst, hvis regel
+  skal gælde hele kæden; (2) kvalificér toppen på exact head; (3) retarget
+  **top-PR'en** til `main` (Edit → base) — det kan kun gøres i GitHub-UI'et,
+  sessionens token nægtes `PATCH pulls/{n}` base; (4) markér ready og
+  luk/genåbn PR'en, så CodeQL og exact-head kører på headet med base `main`
+  (`ready_for_review` og base-skift er ikke CodeQL-triggere); (5) løs
+  review-tråde (`ccr/comments/{id}/resolve`); (6) merge med
+  **merge-commit** via API — træet i merge-committen er identisk med det
+  testede head, og `release_fingerprint.py equivalent <head> main` svarer
+  `true` (D4). GitHub markerer de underliggende PR'er med base `main` som
+  merged; dem med anden base lukkes som "landet via".
+- **Tryk aldrig Merge på en stakket PR i UI'et:** det merger den ind i dens
+  base-*branch*, ikke i `main` (#2412 → #2411's branch 17/11; ufarligt, fordi
+  træet var identisk, men det flyttede toppen).
+- **Branches:** sessionens proxy tillader hverken `DELETE git/refs` eller
+  `git push --delete`; oprydning er Anders'.
+- Rest-kø: Anders' triage-paste på #2275; #2415 trin 3 (20/11);
+  rig-simulator slice 2 landede 18/11 (#2421).
+
+### 16/11: bumpet til 2.0.21 er klar, men lander først efter freezen
+
+**[16/11 — status. main = `884c294c` (`v2.0.20`, publiceret 14/11). Main står
+stille, mens Anders kører 2.0.20-kampagnen (Stage B og soak) på riggen, jf.
+hans beslutning 15/11. Klar til landing, når han løfter freezen: #2385,
+#2389, #2393 og #2400 (alle med ChatGPT's SHA-accept), derefter dette bump.]**
+
+- **Bumpet til 2.0.21** (`release/kaliv-v2.0.21-prep-20261116`, versionCode
+  301) følger opskriften fra 2.0.20 (§4 pkt. 11). Kandidaten er
+  `physical-proof/2.0.21`, når `v2.0.21` er publiceret. Stage B's kilde er
+  stadig den signerede 2.0.12.
+- **Bumpet lægges oven på de fire PR'er**, så RC-SHA'en bærer dem. Det synkes
+  med `main` efter den sidste af dem.
+- **Lige efter bump-mergen står `main` stille,** til Anders har kørt
+  `verify-repository-authority.ps1` (#2390, fund 5).
+- **Ingen tag, release eller signering** uden Anders' særskilte release-go.
 
 ### 13.–14/11: alt til 2.0.20 er landet; bumpet er åbnet
 
@@ -1476,6 +1794,16 @@ v2.0.10. Kandidat = `origin/physical-proof/2.0.11`, som SKAL være lig
 > 12/11-2026** (#2275 kommentar 6816274261): `main` er åben igen, og `v2.0.19`
 > bliver ikke Stage A-valideret, som den er. Koordinering sker i #2275. #731,
 > `v2.0.11` og rækkefølgen i punkt 3 nedenfor er 2.0.11-æraens.
+
+> **ADR-SYS-002 (vedtaget 16/11-2026, `docs/system/ADR-SYS-002_RELEASE_FINGERPRINT_EVIDENCE_BINDING.md`,
+> første anvendelse 2.0.21):** "intet lander på `main`" bliver til "intet
+> *uden for dokumentationsklassen* lander på `main`". Freeze og evidens binder
+> til et repo-bredt release-fingerprint (`scripts/release_fingerprint.py`),
+> ikke til den eksakte SHA; en docs-only landing (HANDOFF, ADR'er, `docs/**`)
+> flytter ikke fingerprintet og ugyldiggør ikke en freeze. Kampagne-runbooks
+> og generatorudgange er beskyttede dokumenter og tæller som kode. Tagget
+> sættes på den frosne kandidat, ikke på `main`s head (D5). Reglen nedenfor
+> gælder uændret for alt, der rører en beskyttet sti.
 
 Fra det øjeblik riggen har produceret et grønt `candidate_freeze_check.py`-
 receipt på en exact SHA (meldt som kommentar på #731 / #58), og indtil den SHA
