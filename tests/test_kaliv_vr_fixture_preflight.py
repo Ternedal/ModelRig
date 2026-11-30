@@ -192,7 +192,38 @@ class FixturePreflightTests(unittest.TestCase):
     def test_rejects_joint_index_outside_skin(self):
         binary = bytearray(rigged_bin())
         struct.pack_into("<4B", binary, 36, 200, 0, 0, 0)
-        self.rejects(mutated(lambda d: None, bytes(binary)), "outside the skin")
+        self.rejects(mutated(lambda d: None, bytes(binary)), "joint index outside the skin")
+
+    def test_rejects_unweighted_joint_index_outside_skin(self):
+        # Index 200 carries weight 0.0; it must still name a real skin joint.
+        binary = bytearray(rigged_bin())
+        struct.pack_into("<4B", binary, 36, 0, 200, 0, 0)
+        self.rejects(mutated(lambda d: None, bytes(binary)), "joint index outside the skin")
+
+    def test_rejects_misaligned_buffer_view(self):
+        # Shift the POSITION view by 2 bytes: the accessor's relative offset is 0, but the
+        # absolute start is not a multiple of the 4-byte float component.
+        def edit(d):
+            d["bufferViews"][0].update(byteOffset=2, byteLength=36)
+        self.rejects(mutated(edit), "POSITION: accessor data not aligned to its component size")
+
+    def test_rejects_stride_not_multiple_of_component(self):
+        # Two vertices: stride 18 fits the 48-byte weights view (18 + 16 <= 48), so only the
+        # stride-alignment rule can reject it.
+        def edit(d):
+            d["bufferViews"][2].update(byteStride=18)
+            for accessor in d["accessors"]:
+                accessor.update(count=2)
+        self.rejects(mutated(edit), "WEIGHTS_0: accessor data not aligned to its component size")
+
+    def test_rejects_vertex_attribute_not_four_byte_aligned(self):
+        # JOINTS_0 is ubyte: component-aligned at any offset, but vertex attributes need 4.
+        def edit(d):
+            d["bufferViews"][1].update(byteOffset=37, byteLength=11)
+            d["accessors"][1].update(count=2)
+            d["accessors"][0].update(count=2)
+            d["accessors"][2].update(count=2)
+        self.rejects(mutated(edit), "JOINTS_0: vertex attribute data must be 4-byte aligned")
 
     def test_rejects_unnormalized_integer_weights(self):
         def edit(d):
@@ -230,6 +261,12 @@ class FixturePreflightTests(unittest.TestCase):
         data = bytearray(good)
         struct.pack_into("<I", data, 20 + json_len, 1000)
         self.rejects(bytes(data), "chunk length/alignment")
+
+    def test_rejects_second_json_chunk(self):
+        extra = struct.pack("<I4s", 4, b"JSON") + b"{}  "
+        data = bytearray(rigged_vrm() + extra)
+        struct.pack_into("<I", data, 8, len(data))
+        self.rejects(bytes(data), "exactly one JSON chunk")
 
     def test_rejects_bin_chunk_out_of_place(self):
         extra = struct.pack("<I4s", 4, b"XTRA") + b"\0\0\0\0" + struct.pack("<I4s", 4, b"BIN\0") + b"\0\0\0\0"

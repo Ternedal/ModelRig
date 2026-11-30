@@ -65,6 +65,8 @@ def _glb_chunks(data: bytes) -> tuple[dict, bytes | None]:
         offset = end
     if not chunks or chunks[0][0] != b"JSON":
         raise ValueError("Missing/invalid GLB JSON chunk")
+    if b"JSON" in [t for t, _ in chunks[1:]]:
+        raise ValueError("GLB must contain exactly one JSON chunk")
     if b"BIN\x00" in [t for t, _ in chunks[2:]]:
         raise ValueError("GLB BIN chunk must be the single chunk after JSON")
     try:
@@ -126,6 +128,13 @@ def _read_accessor(doc: dict, views: list, binary: bytes, index: int, label: str
     if offset + stride * (count - 1) + element > view["byteLength"]:
         raise ValueError(f"{label}: accessor data exceeds its bufferView")
     base = view.get("byteOffset", 0) + offset
+    # glTF 2.0 3.6.2.4: the absolute start (bufferView offset + accessor offset) and the
+    # stride must be multiples of the component size; vertex attributes must also be
+    # 4-byte aligned. A relative check alone misses a misaligned bufferView.
+    if base % size or stride % size:
+        raise ValueError(f"{label}: accessor data not aligned to its component size")
+    if base % 4 or stride % 4:
+        raise ValueError(f"{label}: vertex attribute data must be 4-byte aligned")
     fmt = "<" + code * width
     return [struct.unpack_from(fmt, binary, base + i * stride) for i in range(count)]
 
@@ -228,8 +237,8 @@ def _check_skinning(doc: dict, bones: dict, views: list, binary: bytes | None) -
                     raise ValueError("WEIGHTS_0: weights must be finite and non-negative")
                 if abs(sum(values) - 1.0) > 0.01:
                     raise ValueError("WEIGHTS_0: weights per vertex must sum to 1")
-                if any(w > 0 and j >= len(joints) for j, w in zip(row_joints, values)):
-                    raise ValueError("JOINTS_0: weighted joint index outside the skin")
+                if any(j >= len(joints) for j in row_joints):
+                    raise ValueError("JOINTS_0: joint index outside the skin")
         skinned += 1
     if skinned == 0:
         raise ValueError("No mesh node uses a skin: cannot animate humanoid mesh")
