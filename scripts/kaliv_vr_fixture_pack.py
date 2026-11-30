@@ -4,10 +4,12 @@
 This intentionally skips source/model generation. The package goes through
 the regular ModelRig body store and API; no VR-client bypass is needed.
 
-The VRM must pass scripts/kaliv_vr_fixture_preflight.py first. The package
-carries NO identity_content stage: a fixture has no BodyRig identity bundle,
-so it must not claim one of mrbody.IDENTITY_CONTENT_AUTHORITIES. Its
-identity_content_id is therefore None.
+The VRM must pass scripts/kaliv_vr_fixture_preflight.py first. A fixture has
+no BodyRig identity bundle, so it never claims a person authority
+(mrbody.PERSON_IDENTITY_AUTHORITIES). It binds to its own VRM bytes under the
+declared fixture authority `kaliv_vr_fixture`
+(mrbody.FIXTURE_IDENTITY_AUTHORITIES), which the body store requires for
+installation (M2.9: the store only holds bodies with a declared authority).
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from io import BytesIO
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bodyrig.mrbody import (
-    MRBODY_BUILDER_VERSION, REQUIRED_PATHS, _canonical_json_bytes,
+    FIXTURE_IDENTITY_AUTHORITIES, MRBODY_BUILDER_VERSION, REQUIRED_PATHS, _canonical_json_bytes,
     _zip_info, validate_mrbody, validate_png_bytes, validate_vrm1_bytes,
 )
 from scripts.kaliv_vr_fixture_preflight import inspect_bytes
@@ -53,6 +55,8 @@ def package(vrm: bytes, thumbnail: bytes, name: str) -> bytes:
         "pipeline": [
             {"stage": "fixture_packaging", "adapter": "kaliv_vr_fixture",
              "revision": "v1"},
+            {"stage": "identity_content", "adapter": "kaliv_vr_fixture",
+             "revision": revision},
         ],
     }
     payload = {
@@ -72,11 +76,12 @@ def package(vrm: bytes, thumbnail: bytes, name: str) -> bytes:
         for path in REQUIRED_PATHS:
             archive.writestr(_zip_info(path), entries[path])
     data = output.getvalue()
-    inspection = validate_mrbody(data)
-    if inspection.body_id != body_id:
-        raise ValueError("fixture body id did not survive validation")
-    if inspection.identity_content_id is not None:
-        raise ValueError("fixture must not claim a canonical identity binding")
+    inspection = validate_mrbody(data, expected_identity_id=body_id)
+    if inspection.body_id != body_id or inspection.identity_content_id != body_id:
+        raise ValueError("fixture identity did not survive validation")
+    identity = [s for s in provenance["pipeline"] if s["stage"] == "identity_content"]
+    if [s["adapter"] for s in identity] != sorted(FIXTURE_IDENTITY_AUTHORITIES):
+        raise ValueError("fixture must bind only under the declared fixture authority")
     return data
 
 def main() -> int:

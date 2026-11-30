@@ -17,7 +17,10 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from bodyrig.mrbody import MRBodyError, validate_mrbody  # noqa: E402
+from bodyrig.mrbody import (  # noqa: E402
+    FIXTURE_IDENTITY_AUTHORITIES, IDENTITY_CONTENT_AUTHORITIES, MRBodyError,
+    PERSON_IDENTITY_AUTHORITIES, validate_mrbody,
+)
 from bodyrig.profile_store import MRBodyProfileStore  # noqa: E402
 
 passed = failed = 0
@@ -185,6 +188,16 @@ with tempfile.TemporaryDirectory(prefix="bodyrig-m29-") as temp:
 legacy = package(authority="modelrig.bodyrig.identity_bundle")
 legacy_inspection = validate_mrbody(legacy, expected_identity_id=BODY_ID)
 check(legacy_inspection.identity_content_id == BODY_ID, "existing ModelRig identity authority remains valid")
+
+fixture = package(authority="kaliv_vr_fixture")
+fixture_inspection = validate_mrbody(fixture, expected_identity_id=BODY_ID)
+check(fixture_inspection.identity_content_id == BODY_ID, "declared Kaliv VR fixture authority binds (non-person, #2405)")
+check(
+    "kaliv_vr_fixture" in FIXTURE_IDENTITY_AUTHORITIES
+    and not (FIXTURE_IDENTITY_AUTHORITIES & PERSON_IDENTITY_AUTHORITIES)
+    and IDENTITY_CONTENT_AUTHORITIES == PERSON_IDENTITY_AUTHORITIES | FIXTURE_IDENTITY_AUTHORITIES,
+    "fixture authority is declared separately from the person authorities",
+)
 
 unknown = package(authority="bodyrig.untrusted_identity")
 unknown_inspection = validate_mrbody(unknown)

@@ -48,9 +48,15 @@ ALLOWED_PATHS = frozenset((*REQUIRED_PATHS, *OPTIONAL_MOTION_PATHS))
 PAYLOAD_REQUIRED = frozenset(
     {"avatar.vrm", "bodyprint.json", "provenance.json", "thumbnail.png"}
 )
-IDENTITY_CONTENT_AUTHORITIES = frozenset(
+PERSON_IDENTITY_AUTHORITIES = frozenset(
     {"modelrig.bodyrig.identity_bundle", "bodyrig.portable_identity"}
 )
+# A declared NON-person authority: a Kaliv VR test fixture binds to its own VRM bytes.
+# It satisfies the store invariant (every installed body has a declared identity
+# authority) without claiming a person's BodyRig identity. Consumers that need a real
+# person check PERSON_IDENTITY_AUTHORITIES (Anders, 30/11, option B on #2405).
+FIXTURE_IDENTITY_AUTHORITIES = frozenset({"kaliv_vr_fixture"})
+IDENTITY_CONTENT_AUTHORITIES = PERSON_IDENTITY_AUTHORITIES | FIXTURE_IDENTITY_AUTHORITIES
 
 MAX_ENTRIES = 12
 MAX_TOTAL_UNCOMPRESSED = 256 * 1024 * 1024

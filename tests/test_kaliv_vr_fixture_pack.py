@@ -9,7 +9,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bodyrig.mrbody import IDENTITY_CONTENT_AUTHORITIES, validate_mrbody
+from bodyrig.mrbody import (
+    FIXTURE_IDENTITY_AUTHORITIES, MRBodyError, PERSON_IDENTITY_AUTHORITIES, validate_mrbody,
+)
+from bodyrig.profile_store import MRBodyProfileStore
 from scripts.kaliv_vr_fixture_pack import package
 from support.bodyrig_fixtures import png_fixture, vrm_fixture
 from support.kaliv_vr_fixtures import mutated, rigged_vrm
@@ -27,13 +30,37 @@ class FixturePackageTests(unittest.TestCase):
             provenance = json.loads(archive.read("provenance.json"))
         self.assertEqual(provenance["pipeline"][0]["stage"], "fixture_packaging")
 
-    def test_claims_no_canonical_identity_binding(self):
+    def test_binds_only_under_the_fixture_authority(self):
         data = package(rigged_vrm(), png_fixture(), "Test")
-        self.assertIsNone(validate_mrbody(data).identity_content_id)
+        inspection = validate_mrbody(data, expected_identity_id=validate_mrbody(data).body_id)
+        self.assertEqual(inspection.identity_content_id, inspection.body_id)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             pipeline = json.loads(archive.read("provenance.json"))["pipeline"]
-        self.assertFalse([s for s in pipeline if s["stage"] == "identity_content"])
-        self.assertFalse([s for s in pipeline if s["adapter"] in IDENTITY_CONTENT_AUTHORITIES])
+        identity = [s["adapter"] for s in pipeline if s["stage"] == "identity_content"]
+        self.assertEqual(identity, sorted(FIXTURE_IDENTITY_AUTHORITIES))
+        self.assertFalse([s for s in pipeline if s["adapter"] in PERSON_IDENTITY_AUTHORITIES])
+        self.assertFalse(FIXTURE_IDENTITY_AUTHORITIES & PERSON_IDENTITY_AUTHORITIES)
+
+    def test_installs_through_the_normal_body_store(self):
+        # Package-to-store integration (Codex P1 on #2405).
+        import tempfile
+        data = package(rigged_vrm(), png_fixture(), "Kaliv hologram test")
+        body_id = validate_mrbody(data).body_id
+        for expected in (None, body_id):
+            with self.subTest(expected_identity_id=expected), tempfile.TemporaryDirectory() as tmp:
+                store = MRBodyProfileStore(Path(tmp))
+                receipt = store.install(data, expected_identity_id=expected)
+                self.assertEqual(receipt.body_id, body_id)
+                self.assertEqual(store.load(body_id).archive_bytes, data)
+
+    def test_store_rejects_a_fixture_for_another_identity(self):
+        import tempfile
+        data = package(rigged_vrm("a"), png_fixture(), "Test")
+        other = validate_mrbody(package(rigged_vrm("b"), png_fixture(), "Test")).body_id
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(MRBodyError):
+                MRBodyProfileStore(Path(tmp)).install(data, expected_identity_id=other)
+            self.assertEqual(list(Path(tmp).glob("*.mrbody")), [])
 
     def test_deterministic_package(self):
         a = package(rigged_vrm("same"), png_fixture(), "Test")
