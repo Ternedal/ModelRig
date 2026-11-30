@@ -289,16 +289,17 @@ namespace Kaliv.VR
 
         /// <summary>
         /// Parse the rig's reply to POST /rag/source/enabled ({"source","enabled"}). True only
-        /// for a JSON boolean "enabled" (not a string, number or missing field) and, when the
-        /// reply names a source, only if it is the one asked about. The returned state is the
-        /// rig's, even if it is the opposite of what was requested.
+        /// when "source" is a string exactly equal to the requested source (missing, null, empty
+        /// or another name is no confirmation) and "enabled" is a JSON boolean. The returned
+        /// state is the rig's, even if it is the opposite of what was requested.
         /// </summary>
         public static bool TryParseEnabledAck(string text, string source, out bool enabled)
         {
             enabled = false;
             var o = KalivJson.TryParseObject(text);
             if (o == null || !o.TryGetValue("enabled", out var v) || !(v is bool b)) return false;
-            if (o.TryGetValue("source", out var named) && !(named is string n && n == source)) return false;
+            if (string.IsNullOrEmpty(source)
+                || !o.TryGetValue("source", out var named) || !(named is string n) || n != source) return false;
             enabled = b;
             return true;
         }

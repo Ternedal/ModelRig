@@ -40,5 +40,22 @@ namespace Kaliv.VR.Tests
         {
             Assert.IsFalse(ModelRigVrClient.TryParseEnabledAck("{\"source\":\"other\",\"enabled\":true}", "notes", out _));
         }
+
+        // The reply must NAME the source it confirms (ChatGPT follow-up 6122465903).
+        [TestCase("{\"enabled\":true}")]                     // source missing
+        [TestCase("{\"source\":null,\"enabled\":true}")]    // source null
+        [TestCase("{\"source\":\"\",\"enabled\":true}")]   // source empty
+        [TestCase("{\"source\":7,\"enabled\":true}")]       // source not a string
+        [TestCase("{\"source\":\"Notes\",\"enabled\":true}")] // case differs: not exact
+        public void SourceNotExactlyNamed_IsNoConfirmation(string reply)
+        {
+            Assert.IsFalse(ModelRigVrClient.TryParseEnabledAck(reply, "notes", out _));
+        }
+
+        [Test]
+        public void EmptyRequestedSource_IsNeverConfirmed()
+        {
+            Assert.IsFalse(ModelRigVrClient.TryParseEnabledAck("{\"source\":\"\",\"enabled\":true}", "", out _));
+        }
     }
 }

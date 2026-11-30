@@ -556,10 +556,13 @@ _RIG = code_of(ROOT / "vr/Assets/Scripts/KalivVrAppRig.cs")
 _set_src = _CLIENT.split("public IEnumerator SetRagSourceEnabled(", 1)[-1].split("public static bool TryParseEnabledAck(", 1)[0]
 _ack = _CLIENT.split("public static bool TryParseEnabledAck(", 1)[-1].split("public IEnumerator ToolsList(", 1)[0]
 check(
-    "TryParseEnabledAck(text, source, out bool state)" in _set_src
+    "if (TryParseEnabledAck(text, source, out bool state)) ok?.Invoke(state);" in _set_src
+    and "else fail?.Invoke(" in _set_src
     and 'KalivJson.Bool(KalivJson.TryParseObject(text), "enabled", enabled)' not in _set_src
-    and "!(v is bool b)) return false;" in _ack and "n == source)) return false;" in _ack,
-    "RAG source toggle: only the rig's boolean for that source confirms; no fallback to the requested value",
+    and "!(v is bool b)) return false;" in _ack
+    and '|| !o.TryGetValue("source", out var named) || !(named is string n) || n != source) return false;' in _ack
+    and "string.IsNullOrEmpty(source)" in _ack,
+    "RAG source toggle: only the rig's boolean for an exactly named source confirms; no fallback, no unnamed ack",
 )
 _toggle_src = _RIG.split("private void ToggleSource(", 1)[-1].split("private void DeleteSource(", 1)[0]
 check(
