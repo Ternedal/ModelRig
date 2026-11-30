@@ -549,6 +549,32 @@ check(
     "a capture stopped at the 60 s cap is sent, not overwritten, by the next tap",
 )
 
+# ChatGPT review 6119566298 on #2403: rig is authoritative; no redirect carries credentials.
+_CLIENT = code_of(ROOT / "vr/Assets/Scripts/ModelRigVrClient.cs")
+_STASH = code_of(ROOT / "vr/Assets/Scripts/KalivStashClient.cs")
+_RIG = code_of(ROOT / "vr/Assets/Scripts/KalivVrAppRig.cs")
+_set_src = _CLIENT.split("public IEnumerator SetRagSourceEnabled(", 1)[-1].split("public static bool TryParseEnabledAck(", 1)[0]
+_ack = _CLIENT.split("public static bool TryParseEnabledAck(", 1)[-1].split("public IEnumerator ToolsList(", 1)[0]
+check(
+    "TryParseEnabledAck(text, source, out bool state)" in _set_src
+    and 'KalivJson.Bool(KalivJson.TryParseObject(text), "enabled", enabled)' not in _set_src
+    and "!(v is bool b)) return false;" in _ack and "n == source)) return false;" in _ack,
+    "RAG source toggle: only the rig's boolean for that source confirms; no fallback to the requested value",
+)
+_toggle_src = _RIG.split("private void ToggleSource(", 1)[-1].split("private void DeleteSource(", 1)[0]
+check(
+    "_client.RagSources(" in _toggle_src,
+    "an unconfirmed toggle reloads the rig's authoritative source list",
+)
+import re as _re
+_sites = [m.end() for m in _re.finditer(r"using var req = new UnityWebRequest\(", _CLIENT)]
+check(
+    len(_sites) >= 5 and all("req.redirectLimit = 0;" in _CLIENT[i:i + 400].split("\n", 2)[1] for i in _sites),
+    f"every ModelRig request ({len(_sites)}) disables redirects, so token and body never reach another origin",
+)
+_progress = _STASH.split("public IEnumerator Progress(", 1)[-1].split("private IEnumerator Get(", 1)[0]
+check("req.redirectLimit = 0;" in _progress, "Stash progress POST never forwards its body through a redirect")
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

@@ -67,6 +67,7 @@ namespace Kaliv.VR
         public IEnumerator Progress(string sceneId, double position, double duration, bool finished)
         {
             using var req = new UnityWebRequest(Normalize(BaseUrl) + "/api/v1/progress", "POST");
+            req.redirectLimit = 0;   // a POST body is never forwarded to another origin
             req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(KalivStash.ProgressBody(sceneId, position, duration, finished)));
             req.downloadHandler = new DownloadHandlerBuffer();
             req.SetRequestHeader("Content-Type", "application/json");

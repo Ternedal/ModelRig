@@ -141,7 +141,16 @@ namespace Kaliv.VR
             _panel.SetRigStatus($"{(src.Enabled ? "Slukker" : "Tænder")} {src.Name} …", false);
             StartCoroutine(_client.SetRagSourceEnabled(BaseUrl, Token, src.Name, !src.Enabled,
                 enabled => { src.Enabled = enabled; if (Current(epoch)) RenderSources(sources); },
-                error => RigError(epoch, error)));
+                error =>
+                {
+                    // No confirmed state: show the error and reload what the rig actually has,
+                    // so the toggle never displays a value the rig did not report.
+                    RigError(epoch, error);
+                    if (!Current(epoch)) return;
+                    StartCoroutine(_client.RagSources(BaseUrl, Token,
+                        fresh => { if (Current(epoch)) { RenderSources(fresh); RigError(epoch, error); } },
+                        _ => RigError(epoch, error)));
+                }));
         }
 
         private void DeleteSource(KalivRagSource src)

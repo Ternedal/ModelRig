@@ -276,8 +276,31 @@ namespace Kaliv.VR
         {
             string body = KalivJson.Serialize(new Dictionary<string, object> { ["source"] = source, ["enabled"] = enabled });
             yield return JsonRequest("POST", Normalize(baseUrl) + "/api/v1/rag/source/enabled", body, token,
-                text => ok?.Invoke(KalivJson.Bool(KalivJson.TryParseObject(text), "enabled", enabled)),
+                text =>
+                {
+                    // Read-after-write: only the rig's own answer counts. A 2xx without a valid
+                    // boolean for THIS source is not a confirmation (ChatGPT P2 on #2403); the
+                    // caller then reloads the authoritative list instead of showing a guess.
+                    if (TryParseEnabledAck(text, source, out bool state)) ok?.Invoke(state);
+                    else fail?.Invoke("Riggen bekræftede ikke ændringen. Listen hentes igen.");
+                },
                 (status, msg) => fail?.Invoke(msg));
+        }
+
+        /// <summary>
+        /// Parse the rig's reply to POST /rag/source/enabled ({"source","enabled"}). True only
+        /// for a JSON boolean "enabled" (not a string, number or missing field) and, when the
+        /// reply names a source, only if it is the one asked about. The returned state is the
+        /// rig's, even if it is the opposite of what was requested.
+        /// </summary>
+        public static bool TryParseEnabledAck(string text, string source, out bool enabled)
+        {
+            enabled = false;
+            var o = KalivJson.TryParseObject(text);
+            if (o == null || !o.TryGetValue("enabled", out var v) || !(v is bool b)) return false;
+            if (o.TryGetValue("source", out var named) && !(named is string n && n == source)) return false;
+            enabled = b;
+            return true;
         }
 
         public IEnumerator ToolsList(string baseUrl, string token, Action<KalivToolRegistry> ok, Action<string> fail)
@@ -613,6 +636,7 @@ namespace Kaliv.VR
             if (string.IsNullOrWhiteSpace(utteranceId)) yield break;
             string url = Normalize(baseUrl) + "/api/v1/body/speech/" + Seg(utteranceId) + "/" + ev;
             using var req = new UnityWebRequest(url, "POST");
+            req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
             req.uploadHandler = new UploadHandlerRaw(new byte[0]);
             req.downloadHandler = new DownloadHandlerBuffer();
             if (!string.IsNullOrWhiteSpace(token)) req.SetRequestHeader("Authorization", "Bearer " + token.Trim());
@@ -652,6 +676,7 @@ namespace Kaliv.VR
             // module this project does not include, and adding it would mean changing the
             // pinned package set for one thumbnail.
             using var req = new UnityWebRequest(Normalize(baseUrl) + item.ThumbnailPath, "GET");
+            req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
             req.downloadHandler = new DownloadHandlerBuffer();
             if (!string.IsNullOrWhiteSpace(token)) req.SetRequestHeader("Authorization", "Bearer " + token.Trim());
             req.timeout = 30;
@@ -702,6 +727,7 @@ namespace Kaliv.VR
 
             string partial = path + ".part";
             using var req = new UnityWebRequest(Normalize(baseUrl) + item.MediaPath, "GET");
+            req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
             req.downloadHandler = new DownloadHandlerFile(partial) { removeFileOnAbort = true };
             if (!string.IsNullOrWhiteSpace(token)) req.SetRequestHeader("Authorization", "Bearer " + token.Trim());
             req.timeout = 0;
@@ -742,6 +768,7 @@ namespace Kaliv.VR
                                        Action<Action> registerCancel, bool bodyIsLarge = false)
         {
             using var req = new UnityWebRequest(url, "POST");
+            req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
             var handler = new NdjsonDownloadHandler(onLine);
             req.downloadHandler = handler;
             req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
@@ -852,6 +879,7 @@ namespace Kaliv.VR
                                                int timeoutSeconds = 120)
         {
             using var req = new UnityWebRequest(url, method);
+            req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
             req.downloadHandler = new DownloadHandlerBuffer();
             if (json != null)
             {
