@@ -48,9 +48,23 @@ ALLOWED_PATHS = frozenset((*REQUIRED_PATHS, *OPTIONAL_MOTION_PATHS))
 PAYLOAD_REQUIRED = frozenset(
     {"avatar.vrm", "bodyprint.json", "provenance.json", "thumbnail.png"}
 )
-IDENTITY_CONTENT_AUTHORITIES = frozenset(
+PERSON_IDENTITY_AUTHORITIES = frozenset(
     {"modelrig.bodyrig.identity_bundle", "bodyrig.portable_identity"}
 )
+# A declared NON-person authority: a Kaliv VR test fixture binds to its own VRM bytes.
+# It satisfies the store invariant (every installed body has a declared identity
+# authority) without claiming a person's BodyRig identity. Consumers that need a real
+# person check PERSON_IDENTITY_AUTHORITIES (Anders, 30/11, option B on #2405).
+FIXTURE_IDENTITY_AUTHORITIES = frozenset({"kaliv_vr_fixture"})
+IDENTITY_CONTENT_AUTHORITIES = PERSON_IDENTITY_AUTHORITIES | FIXTURE_IDENTITY_AUTHORITIES
+# A fixture's identity is DERIVED, never declared: the validator recomputes it from the
+# avatar bytes, so a crafted fixture cannot claim another body's id (ChatGPT P1, #2405).
+FIXTURE_IDENTITY_DOMAIN = b"kaliv-vr-fixture-v1\0"
+
+
+def fixture_identity_revision(vrm: bytes) -> str:
+    """The only identity_content revision a kaliv_vr_fixture package may carry."""
+    return hashlib.sha256(FIXTURE_IDENTITY_DOMAIN + vrm).hexdigest()[:24]
 
 MAX_ENTRIES = 12
 MAX_TOTAL_UNCOMPRESSED = 256 * 1024 * 1024
@@ -91,6 +105,10 @@ class MRBodyInspection:
     provenance: Mapping[str, Any]
     checksums: Mapping[str, str]
     payload_sizes: tuple[tuple[str, int], ...]
+    # Which authority bound identity_content_id (None when unbound). Consumers that need a
+    # real person must check it is in PERSON_IDENTITY_AUTHORITIES, not just that a binding
+    # exists: a kaliv_vr_fixture binding names a test avatar, not a person.
+    identity_authority: str | None = None
 
 
 def _canonical_json_bytes(value: Mapping[str, Any]) -> bytes:
@@ -480,6 +498,13 @@ def provenance_from_identity(identity: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _identity_from_provenance(provenance: Mapping[str, Any]) -> str | None:
+    """The bodyid bound by a recognised identity_content stage, else None."""
+    binding = _identity_binding(provenance)
+    return binding[0] if binding is not None else None
+
+
+def _identity_binding(provenance: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Return (bodyid, authority) for a recognised identity_content binding, else None."""
     identity_stages = [
         item
         for item in provenance.get("pipeline", [])
@@ -495,7 +520,7 @@ def _identity_from_provenance(provenance: Mapping[str, Any]) -> str | None:
     revision = stage.get("revision")
     if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{24}", revision) is None:
         raise MRBodyError("provenance identity_content revision is invalid")
-    return f"bodyid-{revision}"
+    return f"bodyid-{revision}", stage["adapter"]
 
 
 def _payload_digest(data: bytes) -> str:
@@ -709,7 +734,12 @@ def validate_mrbody(
     validate_vrm1_bytes(entries["avatar.vrm"])
     validate_png_bytes(entries["thumbnail.png"])
 
-    embedded_identity = _identity_from_provenance(provenance)
+    binding = _identity_binding(provenance)
+    embedded_identity, identity_authority = binding if binding is not None else (None, None)
+    if identity_authority in FIXTURE_IDENTITY_AUTHORITIES:
+        derived = "bodyid-" + fixture_identity_revision(entries["avatar.vrm"])
+        if embedded_identity != derived:
+            raise MRBodyError("fixture identity does not match its avatar bytes")
     if embedded_identity is not None and manifest["id"] != embedded_identity:
         raise MRBodyError("manifest.id disagrees with provenance identity_content binding")
     if expected_identity_id is not None:
@@ -724,6 +754,7 @@ def validate_mrbody(
         body_id=manifest["id"],
         name=manifest["name"],
         identity_content_id=embedded_identity,
+        identity_authority=identity_authority,
         manifest=manifest,
         bodyprint=bodyprint,
         provenance=provenance,

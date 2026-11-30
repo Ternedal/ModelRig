@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "body_id": inspection.body_id,
         "identity_content_id": inspection.identity_content_id,
+        "identity_authority": inspection.identity_authority,
         "name": inspection.name,
         "payload_sizes": dict(inspection.payload_sizes),
         "validated": True,
