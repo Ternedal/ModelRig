@@ -13,7 +13,7 @@ When the saved rig address stops answering, the VR client scanned the subnet. Fo
 - **Credential capture:** an impostor receives the reusable device token in clear text.
 - **Adoption:** an impostor that answers `/models` with 200 becomes the headset's rig. All prompts, voice and media then go there.
 
-**Interim state (landed with #2403's fix, commit `3a273565`):** fail-closed. Relocation still scans, but it only **reports** the address it found and asks the user to re-pair. It never sends the token. A source-contract guard in `tests/workflow_kaliv_vr_renderer.py` keeps it that way. This ADR decides whether, and how, automatic relocation may come back.
+**Interim state (implemented on the #2403 PR branch, commit `3a273565`; NOT on `main` while #2403 is unmerged):** fail-closed. Relocation still scans, but it only **reports** the address it found and asks the user to re-pair. It never sends the token. A source-contract guard in `tests/workflow_kaliv_vr_renderer.py` keeps it that way. This ADR decides whether, and how, automatic relocation may come back.
 
 ## 2. Facts the options rest on (verified against `main` `053d7c8e`)
 
@@ -24,7 +24,7 @@ When the saved rig address stops answering, the VR client scanned the subnet. Fo
 
 ## 3. Options
 
-### A. Stay fail-closed: re-pair on every move (interim, already in place)
+### A. Stay fail-closed: re-pair on every move (interim; implemented on the #2403 branch, not yet landed)
 - **+** No new protocol and no new secret. The client never shows its credential to anyone new.
 - **−** Friction after DHCP or address changes. It requires a pairing code at the rig.
 
@@ -68,12 +68,14 @@ Otherwise C only moves the identity problem to pairing:
 ## 4. Recommendation (rev. 2)
 
 **A now. C as the long-term goal. B is not implemented.**
-- A is already in place (#2403, `3a273565`), with a contract guard. The VR client never sends its token to an address it did not pair with. The cost is re-pairing after a move.
+- A is implemented on the #2403 PR branch (`3a273565`), with a contract guard. It is **not on `main`** until #2403 is merged; `main` has no VR client yet. The VR client never sends its token to an address it did not pair with. The cost is re-pairing after a move.
 - B costs a new unauthenticated endpoint and adds no protection against the attacker in question (§3 B), so it is not worth building.
 - C is the real fix. Before it can be decided, it must specify the five points above, so it is a separate, later decision. Neither C nor this ADR should delay the physical VR test, because A already holds the line.
 
-**Stop rule:** no B or C code lands before this ADR is decided.
+**Stop rules (binding after the decision in §5):**
+- **B is prohibited.** No token-proof or other challenge-response relocation is implemented in any client or in the backend.
+- **C is gated.** No C code (rig identity key, pinning, TLS transport, relocation built on them) lands before a **separate, approved follow-up decision by Anders** that specifies points 1–5 in §3 C. That C is the long-term goal is **not** that approval.
 
 ## 5. Decision (Anders, 29/11-2026 at 23:38 CET)
 1. **A is the binding interim.** No Kaliv client sends its device token to an address it did not pair with. A move means re-pairing. B is rejected and is not implemented.
-2. **C is the long-term goal.** It gets its own follow-up decision once points 1–5 in §3 C are specified. Until then, no C code (stop rule).
+2. **C is the long-term goal, not an approval to build it.** C gets its own follow-up decision (separate ADR or a later revision of this one) once points 1–5 in §3 C are specified. No C code until Anders has approved that decision (§4 stop rules).
