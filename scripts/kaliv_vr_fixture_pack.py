@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bodyrig.mrbody import (
     FIXTURE_IDENTITY_AUTHORITIES, MRBODY_BUILDER_VERSION, REQUIRED_PATHS, _canonical_json_bytes,
+    fixture_identity_revision,
     _zip_info, validate_mrbody, validate_png_bytes, validate_vrm1_bytes,
 )
 from scripts.kaliv_vr_fixture_preflight import inspect_bytes
@@ -34,7 +35,7 @@ def package(vrm: bytes, thumbnail: bytes, name: str) -> bytes:
     validate_png_bytes(thumbnail)
     # Stable fixture identity derived from source VRM bytes, not a claimed
     # completed BodyRig recovery/identity-capture run.
-    revision = hashlib.sha256(b"kaliv-vr-fixture-v1\0" + vrm).hexdigest()[:24]
+    revision = fixture_identity_revision(vrm)
     body_id = "bodyid-" + revision
     manifest = {
         "format": "modelrig-body", "format_version": 1,

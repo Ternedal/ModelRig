@@ -62,6 +62,83 @@ class FixturePackageTests(unittest.TestCase):
                 MRBodyProfileStore(Path(tmp)).install(data, expected_identity_id=other)
             self.assertEqual(list(Path(tmp).glob("*.mrbody")), [])
 
+    # ---- ChatGPT P1 on 47be0d81: the validator derives a fixture's identity itself ----
+
+    @staticmethod
+    def rebuild(data: bytes, *, provenance=None, manifest=None, vrm=None) -> bytes:
+        """Re-zip a package with replaced entries and CONSISTENT checksums (a real forgery)."""
+        import hashlib
+        from bodyrig.mrbody import REQUIRED_PATHS, _canonical_json_bytes, _zip_info
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        if provenance is not None:
+            entries["provenance.json"] = _canonical_json_bytes(provenance)
+        if manifest is not None:
+            entries["manifest.json"] = _canonical_json_bytes(manifest)
+        if vrm is not None:
+            entries["avatar.vrm"] = vrm
+        payload = ("avatar.vrm", "bodyprint.json", "provenance.json", "thumbnail.png")
+        entries["checksums.json"] = _canonical_json_bytes(
+            {k: hashlib.sha256(entries[k]).hexdigest() for k in sorted(payload)})
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", allowZip64=False) as archive:
+            for path in REQUIRED_PATHS:
+                archive.writestr(_zip_info(path), entries[path])
+        return out.getvalue()
+
+    def forged_claim(self, victim_id: str) -> bytes:
+        """A fixture whose manifest + identity stage DECLARE someone else's bodyid."""
+        data = package(rigged_vrm(), png_fixture(), "Forged")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            provenance = json.loads(archive.read("provenance.json"))
+            manifest = json.loads(archive.read("manifest.json"))
+        for stage in provenance["pipeline"]:
+            if stage["stage"] == "identity_content":
+                stage["revision"] = victim_id.removeprefix("bodyid-")
+        manifest["id"] = victim_id
+        return self.rebuild(data, provenance=provenance, manifest=manifest)
+
+    def test_rejects_fixture_declaring_a_persons_identity(self):
+        victim = "bodyid-1234567890abcdef12345678"
+        forged = self.forged_claim(victim)
+        with self.assertRaisesRegex(MRBodyError, "fixture identity does not match its avatar bytes"):
+            validate_mrbody(forged)
+        with self.assertRaisesRegex(MRBodyError, "fixture identity does not match its avatar bytes"):
+            validate_mrbody(forged, expected_identity_id=victim)
+
+    def test_rejects_fixture_with_swapped_avatar(self):
+        # Keep fixture A's manifest/provenance, swap in avatar B; checksums made consistent.
+        data = package(rigged_vrm("a"), png_fixture(), "A")
+        swapped = self.rebuild(data, vrm=rigged_vrm("b"))
+        with self.assertRaisesRegex(MRBodyError, "fixture identity does not match its avatar bytes"):
+            validate_mrbody(swapped)
+
+    def test_store_rejects_forged_and_swapped_fixtures(self):
+        import tempfile
+        victim = "bodyid-1234567890abcdef12345678"
+        bad = [self.forged_claim(victim),
+               self.rebuild(package(rigged_vrm("a"), png_fixture(), "A"), vrm=rigged_vrm("b"))]
+        for data in bad:
+            with self.subTest(), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(MRBodyError, "fixture identity does not match"):
+                    MRBodyProfileStore(Path(tmp)).install(data)
+                self.assertEqual(list(Path(tmp).glob("*.mrbody")), [])
+
+    def test_fixture_identity_is_domain_separated(self):
+        # Known answer, computed independently of bodyrig.mrbody: the fixture id can never
+        # equal a plain hash of the avatar bytes used by another derivation.
+        import hashlib
+        from bodyrig.mrbody import fixture_identity_revision
+        vrm = rigged_vrm()
+        self.assertEqual(fixture_identity_revision(vrm),
+                         hashlib.sha256(b"kaliv-vr-fixture-v1\0" + vrm).hexdigest()[:24])
+        self.assertNotEqual(fixture_identity_revision(vrm), hashlib.sha256(vrm).hexdigest()[:24])
+
+    def test_inspection_names_the_fixture_authority(self):
+        inspection = validate_mrbody(package(rigged_vrm(), png_fixture(), "Test"))
+        self.assertEqual(inspection.identity_authority, "kaliv_vr_fixture")
+        self.assertNotIn(inspection.identity_authority, PERSON_IDENTITY_AUTHORITIES)
+
     def test_deterministic_package(self):
         a = package(rigged_vrm("same"), png_fixture(), "Test")
         b = package(rigged_vrm("same"), png_fixture(), "Test")

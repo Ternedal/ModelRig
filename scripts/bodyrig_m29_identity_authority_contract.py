@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from bodyrig.mrbody import (  # noqa: E402
     FIXTURE_IDENTITY_AUTHORITIES, IDENTITY_CONTENT_AUTHORITIES, MRBodyError,
-    PERSON_IDENTITY_AUTHORITIES, validate_mrbody,
+    PERSON_IDENTITY_AUTHORITIES, fixture_identity_revision, validate_mrbody,
 )
 from bodyrig.profile_store import MRBodyProfileStore  # noqa: E402
 
@@ -36,6 +36,16 @@ def check(ok: bool, label: str) -> None:
     else:
         failed += 1
         print(f"  FAIL: {label}")
+
+
+def expect_mrbody_error(fn, message: str, label: str) -> None:
+    """Like expect_error, but the failure must be the named MRBodyError, not any exception."""
+    try:
+        fn()
+    except MRBodyError as exc:
+        check(message in str(exc), label)
+    else:
+        check(False, label)
 
 
 def expect_error(fn, label: str) -> None:
@@ -189,9 +199,31 @@ legacy = package(authority="modelrig.bodyrig.identity_bundle")
 legacy_inspection = validate_mrbody(legacy, expected_identity_id=BODY_ID)
 check(legacy_inspection.identity_content_id == BODY_ID, "existing ModelRig identity authority remains valid")
 
-fixture = package(authority="kaliv_vr_fixture")
-fixture_inspection = validate_mrbody(fixture, expected_identity_id=BODY_ID)
-check(fixture_inspection.identity_content_id == BODY_ID, "declared Kaliv VR fixture authority binds (non-person, #2405)")
+FIXTURE_REVISION = fixture_identity_revision(vrm())
+FIXTURE_ID = f"bodyid-{FIXTURE_REVISION}"
+fixture = package(authority="kaliv_vr_fixture", revision=FIXTURE_REVISION, manifest_id=FIXTURE_ID)
+fixture_inspection = validate_mrbody(fixture, expected_identity_id=FIXTURE_ID)
+check(
+    fixture_inspection.identity_content_id == FIXTURE_ID
+    and fixture_inspection.identity_authority == "kaliv_vr_fixture",
+    "Kaliv VR fixture binds only to the identity derived from its avatar bytes (non-person, #2405)",
+)
+check(
+    inspection.identity_authority == "bodyrig.portable_identity"
+    and inspection.identity_authority in PERSON_IDENTITY_AUTHORITIES,
+    "inspection names the person authority, so consumers can tell a person from a fixture",
+)
+expect_mrbody_error(
+    lambda: validate_mrbody(package(authority="kaliv_vr_fixture")),
+    "fixture identity does not match its avatar bytes",
+    "fixture cannot DECLARE an identity: a person bodyid under kaliv_vr_fixture is rejected",
+)
+with tempfile.TemporaryDirectory(prefix="bodyrig-m29-fixture-") as temp:
+    expect_mrbody_error(
+        lambda: MRBodyProfileStore(Path(temp) / "profiles").install(package(authority="kaliv_vr_fixture")),
+        "fixture identity does not match its avatar bytes",
+        "M2.6 install rejects a fixture claiming another body's identity",
+    )
 check(
     "kaliv_vr_fixture" in FIXTURE_IDENTITY_AUTHORITIES
     and not (FIXTURE_IDENTITY_AUTHORITIES & PERSON_IDENTITY_AUTHORITIES)
