@@ -21,7 +21,9 @@ namespace Kaliv.VR
         private const string KeyPrefsKey = "kaliv.vr.key";
 
         private KalivStashClient _stash;
-        private bool _stashSource;
+        // Source + request identities live in a pure, unit-tested class (KalivStash.cs).
+        private readonly KalivMediaGenerations _gen = new KalivMediaGenerations();
+        private bool _stashSource => _gen.StashActive;
         private KalivStashOrder _stashOrder = KalivStashOrder.Newest;
         private string _stashQuery;
         private KalivStashFacet _stashStudio, _stashTag;
@@ -57,7 +59,7 @@ namespace Kaliv.VR
         {
             _stash = gameObject.AddComponent<KalivStashClient>();
             _stash.BaseUrl = PlayerPrefs.GetString(StashUrlKey, "");
-            _stashSource = PlayerPrefs.GetInt(MediaSourceKey, 0) == 1;
+            _gen.Restore(PlayerPrefs.GetInt(MediaSourceKey, 0) == 1);
             LoadKey();
         }
 
@@ -67,7 +69,7 @@ namespace Kaliv.VR
 
         public void MediaShowStash()
         {
-            _stashSource = true;
+            _gen.ShowStash();   // late rig gallery replies and thumbnails must not reach Stash
             PlayerPrefs.SetInt(MediaSourceKey, 1);
             PlayerPrefs.Save();
             _panel.SetMediaSource(true);
@@ -81,7 +83,7 @@ namespace Kaliv.VR
         {
             _panel.SetMediaRows(new List<KalivVrPanel.MediaRowData>(), false, false);
             _panel.SetMediaStatus("Leder efter Stash-serveren på netværket …", false);
-            int epoch = ++_stashLoadEpoch;
+            int epoch = _gen.BeginStashList();
             StartCoroutine(_stash.Discover(4f, url =>
             {
                 if (!StashCurrent(epoch)) return;   // left Stash, or a newer action won
@@ -124,7 +126,9 @@ namespace Kaliv.VR
         {
             string scope = studios ? _stashTag?.Id : _stashStudio?.Id;
             _panel.SetMediaStatus(studios ? "Henter studier …" : "Henter kategorier …", false);
-            int epoch = _stashLoadEpoch;
+            // The facet picker replaces the list, so it ADVANCES the list generation: a list
+            // load still in flight, or an older facet request, can no longer overwrite it.
+            int epoch = _gen.BeginStashList();
             StartCoroutine(_stash.Facets(studios, scope, facets =>
             {
                 if (!StashCurrent(epoch)) return;
@@ -186,19 +190,18 @@ namespace Kaliv.VR
             if (_stashPage + step >= 1) StashLoad(_stashPage + step);
         }
 
-        private int _stashLoadEpoch;
 
         /// <summary>
         /// A Stash callback may only touch the browser while Stash is still the active source AND
         /// its generation is current. MediaShowRig bumps the generation, so a late Stash reply can
         /// neither overwrite the rig list nor start playback (ChatGPT P2 on #2403).
         /// </summary>
-        private bool StashCurrent(int epoch) => _stashSource && epoch == _stashLoadEpoch;
+        private bool StashCurrent(int epoch) => _gen.StashCurrent(epoch);
 
         /// <summary>Leaving Stash: invalidate every in-flight Stash request and free its thumbnails.</summary>
         private void LeaveStash()
         {
-            _stashLoadEpoch++;
+            _gen.ShowRig();
             _facetPicking = false;
             ReleaseStashThumbs();
         }
@@ -212,7 +215,7 @@ namespace Kaliv.VR
             _facetPicking = false;
             _stashSeed = UnityEngine.Random.Range(1, 99_999_999).ToString();
             _stashPage = 1;
-            int epoch = ++_stashLoadEpoch;
+            int epoch = _gen.BeginStashList();
             _panel.SetMediaStatus("Henter fra Stash …", false);
 
             StartCoroutine(_stash.Scenes(_stashOrder, _stashQuery, _stashStudio?.Id, _stashTag?.Id, 1, _stashSeed,
@@ -234,7 +237,7 @@ namespace Kaliv.VR
         private void StashLoadMore()
         {
             if (_facetPicking) return;
-            int epoch = _stashLoadEpoch;
+            int epoch = _gen.StashGen;
             int page = _stashPage + 1;
             StartCoroutine(_stash.Scenes(_stashOrder, _stashQuery, _stashStudio?.Id, _stashTag?.Id, page, _stashSeed,
                 result =>
@@ -324,13 +327,15 @@ namespace Kaliv.VR
         }
 
         /// <summary>ROULETTE: just start something, within the active filters.</summary>
+        // Roulette does not touch the list, so it gets its own ticket instead of advancing the
+        // list generation: only the NEWEST roulette may play, and only while Stash is current.
         public void StashRoulette()
         {
             _panel.SetMediaStatus("Roulette …", false);
-            int epoch = _stashLoadEpoch;
+            var (epoch, ticket) = _gen.BeginRoulette();
             StartCoroutine(_stash.Random(_stashQuery, _stashStudio?.Id, _stashTag?.Id,
-                scene => { if (StashCurrent(epoch)) StashPlay(scene); },
-                error => { if (StashCurrent(epoch)) _panel.SetMediaStatus(error, true); }));
+                scene => { if (_gen.RouletteCurrent(epoch, ticket)) StashPlay(scene); },
+                error => { if (_gen.RouletteCurrent(epoch, ticket)) _panel.SetMediaStatus(error, true); }));
         }
 
         // =====================================================================================

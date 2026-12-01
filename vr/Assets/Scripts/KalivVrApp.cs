@@ -723,7 +723,6 @@ namespace Kaliv.VR
         public void MediaShowRig()
         {
             LeaveStash();   // late Stash replies and thumbnails must not reach the rig list
-            _stashSource = false;
             PlayerPrefs.SetInt(MediaSourceKey, 0);
             _panel.SetMediaSource(false);
             _mediaItems.Clear();
@@ -758,11 +757,18 @@ namespace Kaliv.VR
             _renderEngine.SeekMedia(Mathf.Clamp01(fraction01));
         }
 
+        // The rig gallery's own generation, symmetric to the Stash one (ChatGPT review
+        // 6137615797 on #2403): MediaShowStash bumps it, so a late rig reply cannot overwrite
+        // the Stash list or status, and a newer rig page supersedes an older one.
+        private bool RigMediaCurrent(int epoch) => _gen.RigCurrent(epoch);
+
         private void LoadMediaPage(string cursor)
         {
+            int epoch = _gen.BeginRigPage();
             StartCoroutine(_client.MediaPage(BaseUrl, Token, cursor,
                 page =>
                 {
+                    if (!RigMediaCurrent(epoch)) return;   // left the rig, or a newer page won
                     _mediaItems.Clear();
                     _mediaItems.AddRange(page.Items);
                     _mediaCursor = page.NextCursor;
@@ -773,12 +779,20 @@ namespace Kaliv.VR
                         : $"{page.Items.Count} medier{skipped}. Vælg et for at afspille.", false);
                     foreach (var item in page.Items)
                         StartCoroutine(_client.MediaThumbnail(BaseUrl, Token, item,
-                            tex => _panel.SetMediaThumbnail(item.Id, tex), _ => { }));
+                            tex =>
+                            {
+                                if (RigMediaCurrent(epoch)) _panel.SetMediaThumbnail(item.Id, tex);
+                                else if (tex != null) Destroy(tex);   // stale: never shown, never kept
+                            }, _ => { }));
                 },
-                (status, error) => _panel.SetMediaStatus(status == 404
-                    ? "Riggen har ikke mediebiblioteket endnu. Kontrakten (kaliv-media-gallery/v1) er aftalt, " +
-                      "men backend serverer den ikke — Kaliv VR er klar, når riggen er."
-                    : Friendly(error), true)));
+                (status, error) =>
+                {
+                    if (!RigMediaCurrent(epoch)) return;
+                    _panel.SetMediaStatus(status == 404
+                        ? "Riggen har ikke mediebiblioteket endnu. Kontrakten (kaliv-media-gallery/v1) er aftalt, " +
+                          "men backend serverer den ikke — Kaliv VR er klar, når riggen er."
+                        : Friendly(error), true);
+                }));
         }
 
         public void PlayMedia(KalivMediaItem item)

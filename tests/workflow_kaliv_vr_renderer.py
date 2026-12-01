@@ -583,12 +583,13 @@ _STASH_APP = code_of(ROOT / "vr/Assets/Scripts/KalivVrAppStash.cs")
 _APP_MAIN = code_of(ROOT / "vr/Assets/Scripts/KalivVrApp.cs")
 _show_rig = _APP_MAIN.split("public void MediaShowRig()", 1)[-1].split("public void MediaNextPage()", 1)[0]
 check(
-    "private bool StashCurrent(int epoch) => _stashSource && epoch == _stashLoadEpoch;" in _STASH_APP
-    and _show_rig.find("LeaveStash();") != -1 and _show_rig.find("LeaveStash();") < _show_rig.find("_stashSource = false;"),
+    "private bool StashCurrent(int epoch) => _gen.StashCurrent(epoch);" in _STASH_APP
+    and "private bool _stashSource => _gen.StashActive;" in _STASH_APP
+    and "LeaveStash();" in _show_rig and "_stashSource = " not in _APP_MAIN,
     "switching to the rig invalidates every in-flight Stash request (source + generation guard)",
 )
 _leave = _STASH_APP.split("private void LeaveStash()", 1)[-1].split("private void StashLoad(", 1)[0]
-check("_stashLoadEpoch++;" in _leave and "ReleaseStashThumbs();" in _leave, "leaving Stash bumps the generation and frees its thumbnails")
+check("_gen.ShowRig();" in _leave and "ReleaseStashThumbs();" in _leave, "leaving Stash invalidates its requests (KalivMediaGenerations) and frees its thumbnails")
 _cb_guards = [
     ("StashLoad", _STASH_APP.split("private void StashLoad(", 1)[-1].split("private void StashLoadMore(", 1)[0], 2),
     ("StashLoadMore", _STASH_APP.split("private void StashLoadMore(", 1)[-1].split("private List<KalivVrPanel.MediaRowData> StashRows(", 1)[0], 2),
@@ -597,12 +598,28 @@ _cb_guards = [
     ("StashFind", _STASH_APP.split("public void StashFind()", 1)[-1].split("public void StashCycleOrder()", 1)[0], 1),
 ]
 check(
-    all(body.count("StashCurrent(epoch)") >= n for _, body, n in _cb_guards)
-    and "epoch != _stashLoadEpoch" not in _STASH_APP and _STASH_APP.count("epoch == _stashLoadEpoch") == 1,
+    all(body.count("StashCurrent(epoch)") + body.count("RouletteCurrent(epoch, ticket)") >= n for _, body, n in _cb_guards)
+    and "_stashLoadEpoch" not in _STASH_APP and "_rigMediaEpoch" not in _APP_MAIN,
     "every Stash callback (load, load-more, roulette, facets, discovery) checks source AND generation",
 )
 _roulette = _cb_guards[2][1]
-check("scene => { if (StashCurrent(epoch)) StashPlay(scene); }" in _roulette, "a late roulette reply cannot start playback after leaving Stash")
+check(
+    "var (epoch, ticket) = _gen.BeginRoulette();" in _roulette
+    and "scene => { if (_gen.RouletteCurrent(epoch, ticket)) StashPlay(scene); }" in _roulette,
+    "only the newest roulette may play, and never after leaving Stash",
+)
+_facet = _STASH_APP.split("public void StashPickFacet(", 1)[-1].split("private List<KalivStashFacet> _facetList;", 1)[0]
+check("int epoch = _gen.BeginStashList();" in _facet, "a facet request advances the list generation, superseding older list/facet replies")
+_media_page = _APP_MAIN.split("private void LoadMediaPage(string cursor)", 1)[-1].split("public void PlayMedia(", 1)[0]
+_show_stash = _STASH_APP.split("public void MediaShowStash()", 1)[-1].split("public void StashFind()", 1)[0]
+check(
+    "private bool RigMediaCurrent(int epoch) => _gen.RigCurrent(epoch);" in _APP_MAIN
+    and "int epoch = _gen.BeginRigPage();" in _media_page
+    and _media_page.count("RigMediaCurrent(epoch)") >= 3
+    and "else if (tex != null) Destroy(tex);" in _media_page
+    and "_gen.ShowStash();" in _show_stash and "_stashSource = " not in _STASH_APP,
+    "rig gallery replies are guarded symmetrically: switching to Stash invalidates them, stale thumbnails are destroyed",
+)
 _STASH_CLIENT = code_of(ROOT / "vr/Assets/Scripts/KalivStashClient.cs")
 _thumb = _STASH_CLIENT.split("public IEnumerator Thumbnail(", 1)[-1].split("public IEnumerator Progress(", 1)[0]
 check(

@@ -318,4 +318,42 @@ namespace Kaliv.VR
             Used -= node.Value.Value;
         }
     }
+
+    /// <summary>
+    /// Which media browser source is active, and the request identities that decide whether a
+    /// late reply may still touch the browser (ChatGPT reviews 6134728745 / 6137615797 on #2403).
+    /// Switching source invalidates the OTHER source's in-flight requests; a newer list/facet
+    /// request supersedes an older one; only the newest roulette may play.
+    /// </summary>
+    public sealed class KalivMediaGenerations
+    {
+        public bool StashActive { get; private set; }
+        public int StashGen { get; private set; }
+        public int RigGen { get; private set; }
+        public int RouletteTicket { get; private set; }
+
+        public void Restore(bool stashActive) => StashActive = stashActive;
+
+        /// <summary>To Stash: every rig reply in flight becomes stale.</summary>
+        public void ShowStash() { RigGen++; StashActive = true; }
+
+        /// <summary>
+        /// To the rig: every Stash reply (list, facets, roulette, thumbnails) becomes stale. A
+        /// roulette carries the list generation, so bumping StashGen invalidates it as well.
+        /// </summary>
+        public void ShowRig() { StashGen++; StashActive = false; }
+
+        /// <summary>A Stash list or facet request: supersedes older ones.</summary>
+        public int BeginStashList() => ++StashGen;
+
+        /// <summary>A rig gallery page request: supersedes older ones.</summary>
+        public int BeginRigPage() => ++RigGen;
+
+        /// <summary>A roulette request: carries the current list generation plus its own ticket.</summary>
+        public (int gen, int ticket) BeginRoulette() => (StashGen, ++RouletteTicket);
+
+        public bool StashCurrent(int gen) => StashActive && gen == StashGen;
+        public bool RigCurrent(int gen) => !StashActive && gen == RigGen;
+        public bool RouletteCurrent(int gen, int ticket) => StashCurrent(gen) && ticket == RouletteTicket;
+    }
 }
