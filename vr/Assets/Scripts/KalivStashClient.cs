@@ -59,6 +59,9 @@ namespace Kaliv.VR
             if (req.result != UnityWebRequest.Result.Success) yield break;
             byte[] bytes = req.downloadHandler.data;
             if (bytes == null || bytes.Length == 0 || bytes.Length > 6 * 1024 * 1024) yield break;
+            // The compressed size says nothing about the decoded bitmap: read the dimensions
+            // from the header and refuse anything unknown or too large BEFORE decoding.
+            if (!KalivStash.TryImageSize(bytes, out int w, out int h) || !KalivStash.ThumbnailSizeAllowed(w, h)) yield break;
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             if (!tex.LoadImage(bytes, true)) { Destroy(tex); yield break; }
             ok?.Invoke(tex);

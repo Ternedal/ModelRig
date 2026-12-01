@@ -210,5 +210,112 @@ namespace Kaliv.VR
             while (v.EndsWith("/")) v = v.Substring(0, v.Length - 1);
             return v;
         }
+
+        // ---- Thumbnails on a headset (ChatGPT P2 on #2403): bound DECODED memory, not bytes ----
+
+        /// <summary>Largest decoded thumbnail accepted: 1920x1080-class (about 8 MiB RGBA).</summary>
+        public const int ThumbMaxPixels = 1920 * 1080;
+        public const int ThumbMaxSide = 2048;
+        /// <summary>Total decoded RGBA kept for the Stash list; the oldest thumbnails are evicted past it.</summary>
+        public const long ThumbBudgetBytes = 96L * 1024 * 1024;
+        public const int ThumbMaxConcurrent = 4;
+
+        /// <summary>
+        /// Width and height from a PNG (IHDR) or baseline/progressive JPEG (SOFn) header, read
+        /// BEFORE decoding so a small file that would decode to a huge bitmap is never decoded.
+        /// False for anything else, which is then not decoded at all (fail-closed).
+        /// </summary>
+        public static bool TryImageSize(byte[] b, out int width, out int height)
+        {
+            width = height = 0;
+            if (b == null) return false;
+            if (b.Length >= 24 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47
+                && b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A
+                && b[12] == (byte)'I' && b[13] == (byte)'H' && b[14] == (byte)'D' && b[15] == (byte)'R')
+            {
+                long w = ((long)b[16] << 24) | ((long)b[17] << 16) | ((long)b[18] << 8) | b[19];
+                long h = ((long)b[20] << 24) | ((long)b[21] << 16) | ((long)b[22] << 8) | b[23];
+                if (w <= 0 || h <= 0 || w > int.MaxValue || h > int.MaxValue) return false;
+                width = (int)w; height = (int)h;
+                return true;
+            }
+            if (b.Length < 4 || b[0] != 0xFF || b[1] != 0xD8) return false;
+            int i = 2;
+            while (i + 3 < b.Length)
+            {
+                if (b[i] != 0xFF) return false;
+                byte marker = b[i + 1];
+                if (marker == 0xFF) { i++; continue; }               // fill byte
+                if (marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01) { i += 2; continue; }
+                if (marker == 0xD9 || marker == 0xDA) return false;    // no frame header before data
+                int len = (b[i + 2] << 8) | b[i + 3];
+                if (len < 2 || i + 2 + len > b.Length) return false;
+                bool sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+                if (sof)
+                {
+                    if (len < 7) return false;
+                    height = (b[i + 5] << 8) | b[i + 6];
+                    width = (b[i + 7] << 8) | b[i + 8];
+                    return width > 0 && height > 0;
+                }
+                i += 2 + len;
+            }
+            return false;
+        }
+
+        public static bool ThumbnailSizeAllowed(int width, int height) =>
+            width > 0 && height > 0 && width <= ThumbMaxSide && height <= ThumbMaxSide
+            && (long)width * height <= ThumbMaxPixels;
+
+        public static long DecodedBytes(int width, int height) => (long)width * height * 4;
+    }
+
+    /// <summary>
+    /// The decoded-memory budget for list thumbnails: insertion-ordered, the oldest are evicted
+    /// once the total passes the budget. Pure bookkeeping; the app destroys the evicted textures.
+    /// </summary>
+    public sealed class KalivThumbBudget
+    {
+        private readonly long _budget;
+        private readonly LinkedList<KeyValuePair<string, long>> _order = new LinkedList<KeyValuePair<string, long>>();
+        private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, long>>> _byKey =
+            new Dictionary<string, LinkedListNode<KeyValuePair<string, long>>>();
+
+        public KalivThumbBudget(long budgetBytes) { _budget = budgetBytes; }
+
+        public long Used { get; private set; }
+        public int Count => _byKey.Count;
+        public bool Contains(string key) => key != null && _byKey.ContainsKey(key);
+
+        /// <summary>
+        /// Record a thumbnail. Returns the keys to release, oldest first. A key already held is
+        /// replaced (its old entry is returned). A single entry larger than the budget is
+        /// returned at once, and never kept.
+        /// </summary>
+        public List<string> Add(string key, long bytes)
+        {
+            var evicted = new List<string>();
+            if (key == null) return evicted;
+            if (_byKey.TryGetValue(key, out var old)) { Remove(old); evicted.Add(key); }
+            if (bytes < 0 || bytes > _budget) { evicted.Add(key); return evicted; }
+            _byKey[key] = _order.AddLast(new KeyValuePair<string, long>(key, bytes));
+            Used += bytes;
+            while (Used > _budget && _order.First != null && _order.First.Value.Key != key)
+            {
+                var first = _order.First;
+                evicted.Add(first.Value.Key);
+                Remove(first);
+            }
+            return evicted;
+        }
+
+        public void Clear() { _order.Clear(); _byKey.Clear(); Used = 0; }
+
+        private void Remove(LinkedListNode<KeyValuePair<string, long>> node)
+        {
+            _order.Remove(node);
+            _byKey.Remove(node.Value.Key);
+            Used -= node.Value.Value;
+        }
     }
 }

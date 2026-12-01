@@ -722,6 +722,7 @@ namespace Kaliv.VR
 
         public void MediaShowRig()
         {
+            LeaveStash();   // late Stash replies and thumbnails must not reach the rig list
             _stashSource = false;
             PlayerPrefs.SetInt(MediaSourceKey, 0);
             _panel.SetMediaSource(false);

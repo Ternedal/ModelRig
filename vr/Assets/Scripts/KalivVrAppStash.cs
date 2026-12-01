@@ -30,7 +30,11 @@ namespace Kaliv.VR
         private int _stashCount;
         private KalivStashScene _stashPlaying;
         private float _stashProgressTimer;
-        private readonly List<Texture2D> _stashThumbs = new List<Texture2D>();
+        // Decoded thumbnails, bounded by KalivStash.ThumbBudgetBytes (ChatGPT P2 on #2403).
+        private readonly Dictionary<string, Texture2D> _stashThumbs = new Dictionary<string, Texture2D>();
+        private readonly KalivThumbBudget _stashThumbBudget = new KalivThumbBudget(KalivStash.ThumbBudgetBytes);
+        private readonly Queue<(string key, string url, int epoch)> _stashThumbQueue = new Queue<(string, string, int)>();
+        private int _stashThumbsInFlight;
 
         private BackgroundKeySettings _key = SkyPlayerKeyDefaults();
 
@@ -77,8 +81,10 @@ namespace Kaliv.VR
         {
             _panel.SetMediaRows(new List<KalivVrPanel.MediaRowData>(), false, false);
             _panel.SetMediaStatus("Leder efter Stash-serveren på netværket …", false);
+            int epoch = ++_stashLoadEpoch;
             StartCoroutine(_stash.Discover(4f, url =>
             {
+                if (!StashCurrent(epoch)) return;   // left Stash, or a newer action won
                 if (url == null)
                 {
                     _panel.SetMediaStatus(
@@ -118,12 +124,14 @@ namespace Kaliv.VR
         {
             string scope = studios ? _stashTag?.Id : _stashStudio?.Id;
             _panel.SetMediaStatus(studios ? "Henter studier …" : "Henter kategorier …", false);
+            int epoch = _stashLoadEpoch;
             StartCoroutine(_stash.Facets(studios, scope, facets =>
             {
+                if (!StashCurrent(epoch)) return;
                 _facetList = facets;
                 _facetStudios = studios;
                 ShowFacetPage(0);
-            }, error => _panel.SetMediaStatus(error, true)));
+            }, error => { if (StashCurrent(epoch)) _panel.SetMediaStatus(error, true); }));
         }
 
         private List<KalivStashFacet> _facetList;
@@ -181,6 +189,21 @@ namespace Kaliv.VR
         private int _stashLoadEpoch;
 
         /// <summary>
+        /// A Stash callback may only touch the browser while Stash is still the active source AND
+        /// its generation is current. MediaShowRig bumps the generation, so a late Stash reply can
+        /// neither overwrite the rig list nor start playback (ChatGPT P2 on #2403).
+        /// </summary>
+        private bool StashCurrent(int epoch) => _stashSource && epoch == _stashLoadEpoch;
+
+        /// <summary>Leaving Stash: invalidate every in-flight Stash request and free its thumbnails.</summary>
+        private void LeaveStash()
+        {
+            _stashLoadEpoch++;
+            _facetPicking = false;
+            ReleaseStashThumbs();
+        }
+
+        /// <summary>
         /// Start the list over (new filter, order or search): batch 1, a new shuffle. Further
         /// batches come from <see cref="StashLoadMore"/> as the list is scrolled — one endless list.
         /// </summary>
@@ -195,7 +218,7 @@ namespace Kaliv.VR
             StartCoroutine(_stash.Scenes(_stashOrder, _stashQuery, _stashStudio?.Id, _stashTag?.Id, 1, _stashSeed,
                 result =>
                 {
-                    if (epoch != _stashLoadEpoch) return;   // a newer filter won
+                    if (!StashCurrent(epoch)) return;   // a newer filter won, or Stash was left
                     ReleaseStashThumbs();
                     _stashCount = result.Count;
                     _panel.SetMediaList(StashRows(result.Scenes), KalivStash.PageSize < _stashCount);
@@ -204,7 +227,7 @@ namespace Kaliv.VR
                         : $"{_stashCount} scener  ·  scroll med pinden", false);
                     StashThumbs(result.Scenes, epoch);
                 },
-                error => { if (epoch == _stashLoadEpoch) _panel.SetMediaStatus(error, true); }));
+                error => { if (StashCurrent(epoch)) _panel.SetMediaStatus(error, true); }));
         }
 
         /// <summary>The next batch, same seed — so a shuffled list continues without repeats.</summary>
@@ -216,7 +239,7 @@ namespace Kaliv.VR
             StartCoroutine(_stash.Scenes(_stashOrder, _stashQuery, _stashStudio?.Id, _stashTag?.Id, page, _stashSeed,
                 result =>
                 {
-                    if (epoch != _stashLoadEpoch) return;
+                    if (!StashCurrent(epoch)) return;
                     _stashPage = page;
                     _stashCount = result.Count;
                     _panel.AppendMediaList(StashRows(result.Scenes), page * KalivStash.PageSize < _stashCount);
@@ -224,7 +247,7 @@ namespace Kaliv.VR
                 },
                 error =>
                 {
-                    if (epoch != _stashLoadEpoch) return;
+                    if (!StashCurrent(epoch)) return;
                     _panel.MediaListLoadFailed();
                     _panel.SetMediaStatus(error, true);
                 }));
@@ -246,33 +269,68 @@ namespace Kaliv.VR
             return rows;
         }
 
+        /// <summary>Queue the batch's thumbnails; at most KalivStash.ThumbMaxConcurrent download at once.</summary>
         private void StashThumbs(IEnumerable<KalivStashScene> scenes, int epoch)
         {
-            foreach (var s in scenes)
+            foreach (var s in scenes) _stashThumbQueue.Enqueue(("stash:" + s.Id, s.ThumbnailUrl, epoch));
+            PumpStashThumbs();
+        }
+
+        private void PumpStashThumbs()
+        {
+            while (_stashThumbsInFlight < KalivStash.ThumbMaxConcurrent && _stashThumbQueue.Count > 0)
             {
-                string key = "stash:" + s.Id;
-                StartCoroutine(_stash.Thumbnail(s.ThumbnailUrl, tex =>
-                {
-                    if (epoch != _stashLoadEpoch) { if (tex != null) Destroy(tex); return; }
-                    _stashThumbs.Add(tex);
-                    _panel.SetMediaThumbnail(key, tex);
-                }));
+                var (key, url, epoch) = _stashThumbQueue.Dequeue();
+                if (!StashCurrent(epoch)) continue;   // queued for a list that is gone
+                _stashThumbsInFlight++;
+                StartCoroutine(StashThumbOne(key, url, epoch));
             }
+        }
+
+        private System.Collections.IEnumerator StashThumbOne(string key, string url, int epoch)
+        {
+            Texture2D received = null;
+            yield return _stash.Thumbnail(url, tex => received = tex);
+            _stashThumbsInFlight--;
+            if (received != null)
+            {
+                if (!StashCurrent(epoch)) Destroy(received);
+                else KeepStashThumb(key, received);
+            }
+            PumpStashThumbs();
+        }
+
+        /// <summary>Hold a decoded thumbnail within the memory budget, evicting the oldest.</summary>
+        private void KeepStashThumb(string key, Texture2D tex)
+        {
+            foreach (var gone in _stashThumbBudget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height)))
+            {
+                if (gone == key && !_stashThumbBudget.Contains(key)) { Destroy(tex); continue; }   // larger than the whole budget
+                if (_stashThumbs.TryGetValue(gone, out var old)) { if (old != null) Destroy(old); _stashThumbs.Remove(gone); }
+                _panel.ClearMediaThumbnail(gone);
+            }
+            if (!_stashThumbBudget.Contains(key)) return;
+            _stashThumbs[key] = tex;
+            _panel.SetMediaThumbnail(key, tex);
         }
 
         /// <summary>Thumbnails of the previous list are freed when a new one starts: a headset's RAM is not a desktop's.</summary>
         private void ReleaseStashThumbs()
         {
-            foreach (var t in _stashThumbs) if (t != null) Destroy(t);
+            foreach (var t in _stashThumbs.Values) if (t != null) Destroy(t);
             _stashThumbs.Clear();
+            _stashThumbBudget.Clear();
+            _stashThumbQueue.Clear();
         }
 
         /// <summary>ROULETTE: just start something, within the active filters.</summary>
         public void StashRoulette()
         {
             _panel.SetMediaStatus("Roulette …", false);
+            int epoch = _stashLoadEpoch;
             StartCoroutine(_stash.Random(_stashQuery, _stashStudio?.Id, _stashTag?.Id,
-                StashPlay, error => _panel.SetMediaStatus(error, true)));
+                scene => { if (StashCurrent(epoch)) StashPlay(scene); },
+                error => { if (StashCurrent(epoch)) _panel.SetMediaStatus(error, true); }));
         }
 
         // =====================================================================================

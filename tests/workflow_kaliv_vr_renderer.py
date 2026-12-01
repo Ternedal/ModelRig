@@ -578,6 +578,52 @@ check(
 _progress = _STASH.split("public IEnumerator Progress(", 1)[-1].split("private IEnumerator Get(", 1)[0]
 check("req.redirectLimit = 0;" in _progress, "Stash progress POST never forwards its body through a redirect")
 
+# ChatGPT review 6134728745 on #2403: Stash async callbacks and thumbnail memory.
+_STASH_APP = code_of(ROOT / "vr/Assets/Scripts/KalivVrAppStash.cs")
+_APP_MAIN = code_of(ROOT / "vr/Assets/Scripts/KalivVrApp.cs")
+_show_rig = _APP_MAIN.split("public void MediaShowRig()", 1)[-1].split("public void MediaNextPage()", 1)[0]
+check(
+    "private bool StashCurrent(int epoch) => _stashSource && epoch == _stashLoadEpoch;" in _STASH_APP
+    and _show_rig.find("LeaveStash();") != -1 and _show_rig.find("LeaveStash();") < _show_rig.find("_stashSource = false;"),
+    "switching to the rig invalidates every in-flight Stash request (source + generation guard)",
+)
+_leave = _STASH_APP.split("private void LeaveStash()", 1)[-1].split("private void StashLoad(", 1)[0]
+check("_stashLoadEpoch++;" in _leave and "ReleaseStashThumbs();" in _leave, "leaving Stash bumps the generation and frees its thumbnails")
+_cb_guards = [
+    ("StashLoad", _STASH_APP.split("private void StashLoad(", 1)[-1].split("private void StashLoadMore(", 1)[0], 2),
+    ("StashLoadMore", _STASH_APP.split("private void StashLoadMore(", 1)[-1].split("private List<KalivVrPanel.MediaRowData> StashRows(", 1)[0], 2),
+    ("StashRoulette", _STASH_APP.split("public void StashRoulette()", 1)[-1].split("private void StashPlay(", 1)[0], 2),
+    ("StashPickFacet", _STASH_APP.split("public void StashPickFacet(", 1)[-1].split("private List<KalivStashFacet> _facetList;", 1)[0], 2),
+    ("StashFind", _STASH_APP.split("public void StashFind()", 1)[-1].split("public void StashCycleOrder()", 1)[0], 1),
+]
+check(
+    all(body.count("StashCurrent(epoch)") >= n for _, body, n in _cb_guards)
+    and "epoch != _stashLoadEpoch" not in _STASH_APP and _STASH_APP.count("epoch == _stashLoadEpoch") == 1,
+    "every Stash callback (load, load-more, roulette, facets, discovery) checks source AND generation",
+)
+_roulette = _cb_guards[2][1]
+check("scene => { if (StashCurrent(epoch)) StashPlay(scene); }" in _roulette, "a late roulette reply cannot start playback after leaving Stash")
+_STASH_CLIENT = code_of(ROOT / "vr/Assets/Scripts/KalivStashClient.cs")
+_thumb = _STASH_CLIENT.split("public IEnumerator Thumbnail(", 1)[-1].split("public IEnumerator Progress(", 1)[0]
+check(
+    "KalivStash.TryImageSize(bytes, out int w, out int h)" in _thumb and "KalivStash.ThumbnailSizeAllowed(w, h)" in _thumb
+    and _thumb.find("ThumbnailSizeAllowed") < _thumb.find("LoadImage"),
+    "thumbnail dimensions are checked from the header before decoding",
+)
+_pump = _STASH_APP.split("private void PumpStashThumbs()", 1)[-1].split("private void KeepStashThumb(", 1)[0]
+check(
+    "_stashThumbsInFlight < KalivStash.ThumbMaxConcurrent" in _pump and "if (!StashCurrent(epoch)) Destroy(received);" in _pump,
+    "thumbnail downloads are capped and a stale one is destroyed",
+)
+_keep = _STASH_APP.split("private void KeepStashThumb(", 1)[-1].split("private void ReleaseStashThumbs()", 1)[0]
+_release = _STASH_APP.split("private void ReleaseStashThumbs()", 1)[-1].split("public void StashRoulette()", 1)[0]
+check(
+    "_stashThumbBudget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height))" in _keep
+    and "Destroy(old)" in _keep and "_panel.ClearMediaThumbnail(gone);" in _keep
+    and "_stashThumbBudget.Clear();" in _release and "_stashThumbQueue.Clear();" in _release,
+    "retained thumbnails stay within the decoded budget; evicted ones are destroyed and dropped from the panel",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

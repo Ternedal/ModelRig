@@ -1407,6 +1407,18 @@ namespace Kaliv.VR
             }
         }
 
+        /// <summary>Forget an evicted thumbnail; its row falls back to the placeholder.</summary>
+        public void ClearMediaThumbnail(string key)
+        {
+            if (key == null || !_listThumbs.Remove(key)) return;
+            foreach (var row in _mediaRows)
+            {
+                if (row.Data == null || row.Data.Key != key) continue;
+                row.Thumb.texture = null;
+                row.Thumb.color = Border;
+            }
+        }
+
         public void SetMediaSource(bool stash)
         {
             if (_srcRigImage != null) _srcRigImage.color = stash ? Elevated : Accent;
