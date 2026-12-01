@@ -760,7 +760,7 @@ namespace Kaliv.VR
             AddIcon(AddButton(_mediaGroup.transform, "AFSLUT", new Vector2(150, 52), new Vector2(455, -300),
                 Danger, () => _app.QuitApp()), "close");
             AddIcon(AddButton(_mediaGroup.transform, "TILBAGE", new Vector2(200, 52), new Vector2(250, -300),
-                Elevated, () => ShowMediaBrowser(false)), "back");
+                Elevated, () => _app.MediaBrowserBack()), "back");
             _mediaGroup.SetActive(false);
         }
 

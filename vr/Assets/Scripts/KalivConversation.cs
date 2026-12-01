@@ -98,6 +98,15 @@ namespace Kaliv.VR
             return Trim(convo, MaxHistoryMessages, MaxHistoryChars);
         }
 
+        /// <summary>
+        /// Keep the last <paramref name="maxMessages"/> and drop from the front while the total is
+        /// over <paramref name="maxChars"/>. DELIBERATE PARITY EXCEPTION (ChatGPT P2.5 on #2403):
+        /// the newest message is never dropped or cut, even if it alone exceeds the limit. That is
+        /// exactly what Android (AppUi.kt trimHistory) and the worker (main_impl.py _trim_history,
+        /// TOOL_HISTORY_MAX_CHARS) do: cutting the user's own latest message would change what was
+        /// asked, so the limit bounds RESENT HISTORY, not a single message. The bound therefore
+        /// holds for every list of two or more messages; a lone message is returned whole.
+        /// </summary>
         public static List<(string role, string content)> Trim(
             List<(string role, string content)> convo, int maxMessages, int maxChars)
         {
@@ -214,19 +223,51 @@ namespace Kaliv.VR
             return true;
         }
 
+        /// <summary>The complete-write staging file next to the history file.</summary>
+        public static string TempPathFor(string path) => path + ".tmp";
+
+        /// <summary>
+        /// Write the whole history to <c>path.tmp</c> first, then swap it in. Where the platform
+        /// supports it, File.Replace swaps atomically. Otherwise delete+move leaves a short window
+        /// with no <c>path</c>, and Load recovers from the complete <c>.tmp</c>
+        /// (ChatGPT P2.4 on #2403), so a crash at any point loses at most the save in progress.
+        /// </summary>
         public void Save(string path)
         {
-            // Write-then-rename: a crash mid-write must not leave a half file that the next
-            // launch reads as "no history". Same atomic-write habit as the SkyPlayer companion.
-            string tmp = path + ".tmp";
+            string tmp = TempPathFor(path);
             File.WriteAllText(tmp, ToJson());
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
+            if (!File.Exists(path)) { File.Move(tmp, path); return; }
+            try { File.Replace(tmp, path, null); }
+            catch (PlatformNotSupportedException) { File.Delete(path); File.Move(tmp, path); }
         }
 
+        /// <summary>
+        /// Load the history. A <c>.tmp</c> that parses is a COMPLETE newer save interrupted before
+        /// its swap, so it wins and is promoted. A <c>.tmp</c> that does not parse was cut off
+        /// mid-write and is discarded. Otherwise the main file is used.
+        /// </summary>
         public bool Load(string path)
         {
-            try { return File.Exists(path) && LoadJson(File.ReadAllText(path)); }
+            string tmp = TempPathFor(path);
+            try
+            {
+                if (File.Exists(tmp))
+                {
+                    if (LoadJson(File.ReadAllText(tmp)))
+                    {
+                        try
+                        {
+                            if (File.Exists(path)) File.Delete(path);
+                            File.Move(tmp, path);
+                        }
+                        catch (IOException) { }                    // loaded anyway; next Save repairs it
+                        catch (UnauthorizedAccessException) { }
+                        return true;
+                    }
+                    try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+                return File.Exists(path) && LoadJson(File.ReadAllText(path));
+            }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
         }

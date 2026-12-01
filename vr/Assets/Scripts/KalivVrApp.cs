@@ -807,12 +807,14 @@ namespace Kaliv.VR
             }
 
             _cancelDownload?.Invoke();
+            int ticket = _gen.BeginPlayback();   // a newer selection or leaving supersedes this one
             StartCoroutine(_client.MediaDownload(BaseUrl, Token, item,
-                p => _panel.SetMediaStatus($"Henter video … {Mathf.RoundToInt(p * 100)} %", false),
+                p => { if (_gen.PlaybackCurrent(ticket)) _panel.SetMediaStatus($"Henter video … {Mathf.RoundToInt(p * 100)} %", false); },
                 path =>
                 {
+                    if (!_gen.PlaybackCurrent(ticket)) return;   // TILBAGE, LUK, source switch or a new pick
                     _cancelDownload = null;
-                    _panel.ShowMediaBrowser(false);
+                    _panel.ShowMediaBrowser(false);   // programmatic hide: playback replaces the browser
                     _mediaFormatIndex = Array.IndexOf(SkyPlayerFormats, hint);
                     _renderEngine.OpenMedia("file://" + path, hint);
                     _renderEngine.SetMediaScreenAsGazeTarget(true);
@@ -821,7 +823,7 @@ namespace Kaliv.VR
                     ApplyKey();
                     UpdateTransport();
                 },
-                error => { _cancelDownload = null; _panel.SetMediaStatus(error, true); },
+                error => { if (!_gen.PlaybackCurrent(ticket)) return; _cancelDownload = null; _panel.SetMediaStatus(error, true); },
                 cancel => _cancelDownload = cancel));
         }
 
@@ -852,10 +854,25 @@ namespace Kaliv.VR
             _panel.SetMediaStatus("Vælg en ny video — eller LUK for at gå tilbage.", false);
         }
 
+        /// <summary>
+        /// TILBAGE in the media browser (user navigation): a download still in flight must not
+        /// open playback afterwards (ChatGPT P2.3). Distinct from the programmatic hide that a
+        /// SUCCESSFUL playback does, which goes straight to the panel.
+        /// </summary>
+        public void MediaBrowserBack()
+        {
+            _gen.CancelPlayback();
+            _cancelDownload?.Invoke();
+            _cancelDownload = null;
+            _panel.ShowMediaBrowser(false);
+        }
+
         public void CloseMedia()
         {
             _resumeTarget = 0;
+            _gen.CancelPlayback();
             _cancelDownload?.Invoke();
+            _cancelDownload = null;
             StashReportProgress(finished: false);   // remember where a Stash scene was left
             _stashPlaying = null;
             RememberZoom();
@@ -911,10 +928,12 @@ namespace Kaliv.VR
         private void ShowImage(KalivMediaItem item)
         {
             _cancelDownload?.Invoke();
+            int ticket = _gen.BeginPlayback();
             StartCoroutine(_client.MediaDownload(BaseUrl, Token, item,
-                p => _panel.SetMediaStatus($"Henter billede … {Mathf.RoundToInt(p * 100)} %", false),
+                p => { if (_gen.PlaybackCurrent(ticket)) _panel.SetMediaStatus($"Henter billede … {Mathf.RoundToInt(p * 100)} %", false); },
                 path =>
                 {
+                    if (!_gen.PlaybackCurrent(ticket)) return;
                     _cancelDownload = null;
                     byte[] bytes;
                     try { bytes = File.ReadAllBytes(path); }
@@ -946,7 +965,7 @@ namespace Kaliv.VR
                     _panel.ShowTransport(true);
                     _panel.SetTransportInfo($"BILLEDE\n{item.Width}×{item.Height}", false);
                 },
-                error => { _cancelDownload = null; _panel.SetMediaStatus(error, true); },
+                error => { if (!_gen.PlaybackCurrent(ticket)) return; _cancelDownload = null; _panel.SetMediaStatus(error, true); },
                 cancel => _cancelDownload = cancel));
         }
 
@@ -1124,6 +1143,7 @@ namespace Kaliv.VR
             _cancelPull?.Invoke();
             _cancelPull = null;
             CloseMedia();
+            ModelRigVrClient.PurgeMediaCache();   // a forgotten pairing leaves no cached media behind
             _pendingConfirmation = null;
             _panel.HideConfirmation();
 

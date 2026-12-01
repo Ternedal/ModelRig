@@ -641,6 +641,44 @@ check(
     "retained thumbnails stay within the decoded budget; evicted ones are destroyed and dropped from the panel",
 )
 
+# ChatGPT reviews 6140716450 / 6140724629 / 6140731783 on #2403: playback identity, history
+# persistence, rig media cache namespace and download validation.
+_PANEL_SRC = code_of(ROOT / "vr/Assets/Scripts/KalivVrPanel.cs")
+_play = _APP_MAIN.split("public void PlayMedia(KalivMediaItem item)", 1)[-1].split("private static readonly string[] SkyPlayerFormats", 1)[0]
+_image = _APP_MAIN.split("private void ShowImage(KalivMediaItem item)", 1)[-1].split("private void OnMediaEnded()", 1)[0]
+check(
+    all("int ticket = _gen.BeginPlayback();" in body
+        and body.count("_gen.PlaybackCurrent(ticket)") >= 3
+        and "if (!_gen.PlaybackCurrent(ticket)) return;" in body for body in (_play, _image)),
+    "video and image downloads carry a playback ticket; progress, success and error are guarded",
+)
+_back = _APP_MAIN.split("public void MediaBrowserBack()", 1)[-1].split("public void CloseMedia()", 1)[0]
+_close = _APP_MAIN.split("public void CloseMedia()", 1)[-1].split("private const string ZoomKey", 1)[0]
+check(
+    "_gen.CancelPlayback();" in _back and "_cancelDownload?.Invoke();" in _back
+    and "_gen.CancelPlayback();" in _close
+    and '() => _app.MediaBrowserBack()), "back");' in _PANEL_SRC
+    and '() => ShowMediaBrowser(false)), "back");' not in _PANEL_SRC,
+    "TILBAGE and LUK cancel a playback download; a late completion cannot open media",
+)
+_dl = _CLIENT.split("public IEnumerator MediaDownload(", 1)[-1].split("private static string PromoteDownload(", 1)[0]
+check(
+    "KalivMediaCache.Scope(baseUrl, token)" in _dl and "KalivMediaCache.FileName(item.Id, item.MimeType)" in _dl
+    and "KalivMediaCache.LengthMatches(new FileInfo(path).Length, item.SizeBytes)" in _dl
+    and "item.Id + ext" not in _dl,
+    "the rig media cache is namespaced per rig and authorization context, with safe file names",
+)
+_promote = _CLIENT.split("private static string PromoteDownload(", 1)[-1].split("private static void DeleteQuietly(", 1)[0]
+check(
+    "string error = PromoteDownload(partial, path, item.SizeBytes);" in _dl
+    and "KalivMediaCache.LengthMatches(actual, declaredBytes)" in _promote
+    and "catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)" in _promote
+    and "DeleteQuietly(partial);" in _promote and _dl.count("DeleteQuietly(partial);") >= 2,
+    "a download is promoted only at the declared length; disk errors report through fail and clean up",
+)
+_forget = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split('BaseUrl = "";', 1)[0]
+check("ModelRigVrClient.PurgeMediaCache();" in _forget, "forgetting the rig purges every cached rig medium")
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

@@ -335,13 +335,13 @@ namespace Kaliv.VR
         public void Restore(bool stashActive) => StashActive = stashActive;
 
         /// <summary>To Stash: every rig reply in flight becomes stale.</summary>
-        public void ShowStash() { RigGen++; StashActive = true; }
+        public void ShowStash() { RigGen++; PlaybackTicket++; StashActive = true; }
 
         /// <summary>
         /// To the rig: every Stash reply (list, facets, roulette, thumbnails) becomes stale. A
         /// roulette carries the list generation, so bumping StashGen invalidates it as well.
         /// </summary>
-        public void ShowRig() { StashGen++; StashActive = false; }
+        public void ShowRig() { StashGen++; PlaybackTicket++; StashActive = false; }
 
         /// <summary>A Stash list or facet request: supersedes older ones.</summary>
         public int BeginStashList() => ++StashGen;
@@ -351,6 +351,16 @@ namespace Kaliv.VR
 
         /// <summary>A roulette request: carries the current list generation plus its own ticket.</summary>
         public (int gen, int ticket) BeginRoulette() => (StashGen, ++RouletteTicket);
+
+        /// <summary>
+        /// The playback request: a rig download that, on success, would open a video or image.
+        /// Any user navigation away, a new selection, a source switch or closing media
+        /// supersedes it, so a late completion never opens playback (ChatGPT P2.3 on #2403).
+        /// </summary>
+        public int PlaybackTicket { get; private set; }
+        public int BeginPlayback() => ++PlaybackTicket;
+        public void CancelPlayback() => PlaybackTicket++;
+        public bool PlaybackCurrent(int ticket) => ticket == PlaybackTicket;
 
         public bool StashCurrent(int gen) => StashActive && gen == StashGen;
         public bool RigCurrent(int gen) => !StashActive && gen == RigGen;

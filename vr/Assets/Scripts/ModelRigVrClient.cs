@@ -708,21 +708,24 @@ namespace Kaliv.VR
                                          Action<float> onProgress, Action<string> ok, Action<string> fail,
                                          Action<Action> registerCancel = null)
         {
-            string dir = Path.Combine(Application.temporaryCachePath, "kaliv-media");
-            Directory.CreateDirectory(dir);
-            string ext = item.MimeType switch
+            // Cache per rig AND authorization context (ChatGPT P2.6): the same media id on another
+            // rig, or after a re-pair, never reuses these files. The raw token is not in the path.
+            string dir, path;
+            try
             {
-                "video/mp4" => ".mp4",
-                "image/png" => ".png",
-                "image/jpeg" => ".jpg",
-                "image/webp" => ".webp",
-                _ => "",
-            };
-            string path = Path.Combine(dir, item.Id + ext);
-
-            if (File.Exists(path) && new FileInfo(path).Length == item.SizeBytes)
+                dir = Path.Combine(Application.temporaryCachePath, KalivMediaCache.RootName,
+                                   KalivMediaCache.Scope(baseUrl, token));
+                Directory.CreateDirectory(dir);
+                path = Path.Combine(dir, KalivMediaCache.FileName(item.Id, item.MimeType));
+                if (File.Exists(path) && KalivMediaCache.LengthMatches(new FileInfo(path).Length, item.SizeBytes))
+                {
+                    ok?.Invoke(path);
+                    yield break;
+                }
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                ok?.Invoke(path);
+                fail?.Invoke("Mediecachen kan ikke bruges: " + e.Message);
                 yield break;
             }
 
@@ -743,15 +746,58 @@ namespace Kaliv.VR
                 yield return null;
             }
 
-            if (aborted) { fail?.Invoke("Hentningen blev stoppet."); yield break; }
+            if (aborted) { DeleteQuietly(partial); fail?.Invoke("Hentningen blev stoppet."); yield break; }
             if (req.result != UnityWebRequest.Result.Success)
             {
+                DeleteQuietly(partial);
                 fail?.Invoke($"Hentning fejlede ({req.responseCode}): {req.error}");
                 yield break;
             }
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(partial, path);
+            // Promote only a complete file (ChatGPT P2.7): the length must equal the declared
+            // size, and every filesystem step reports through fail instead of escaping the
+            // coroutine. A partial download is always removed.
+            string error = PromoteDownload(partial, path, item.SizeBytes);
+            if (error != null) { fail?.Invoke(error); yield break; }
             ok?.Invoke(path);
+        }
+
+        /// <summary>Move a finished download into place if its length is right; null on success.</summary>
+        private static string PromoteDownload(string partial, string path, long declaredBytes)
+        {
+            try
+            {
+                long actual = File.Exists(partial) ? new FileInfo(partial).Length : -1;
+                if (!KalivMediaCache.LengthMatches(actual, declaredBytes))
+                {
+                    DeleteQuietly(partial);
+                    return $"Hentningen var ufuldstændig ({actual} af {declaredBytes} bytes).";
+                }
+                if (File.Exists(path)) File.Delete(path);   // only reached when the cached copy was invalid
+                File.Move(partial, path);
+                return null;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                DeleteQuietly(partial);
+                return "Mediet kunne ikke gemmes på headsettet: " + e.Message;
+            }
+        }
+
+        private static void DeleteQuietly(string file)
+        {
+            try { if (File.Exists(file)) File.Delete(file); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+        }
+
+        /// <summary>
+        /// Forget every cached rig medium (all rigs, all authorization contexts). Called when the
+        /// rig is forgotten, so a revoked or replaced pairing leaves nothing playable behind.
+        /// </summary>
+        public static void PurgeMediaCache()
+        {
+            string root = Path.Combine(Application.temporaryCachePath, KalivMediaCache.RootName);
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
         }
 
         // ---- transport ----------------------------------------------------------------------

@@ -105,6 +105,50 @@ namespace Kaliv.VR.Tests
             Assert.IsFalse(g.RouletteCurrent(rg, rt));
         }
 
+        // ---- P2.3: a rig download must not open playback after the user has moved on ----
+
+        [Test]
+        public void Playback_BackOrClose_CancelsTheDownloadInFlight()
+        {
+            var g = new KalivMediaGenerations();
+            int t = g.BeginPlayback();
+            Assert.IsTrue(g.PlaybackCurrent(t));
+            g.CancelPlayback();   // TILBAGE, LUK/CloseMedia, ForgetRig
+            Assert.IsFalse(g.PlaybackCurrent(t), "a late completion must not open playback");
+        }
+
+        [Test]
+        public void Playback_ANewSelectionSupersedesTheOld()
+        {
+            var g = new KalivMediaGenerations();
+            int first = g.BeginPlayback();
+            int second = g.BeginPlayback();
+            Assert.IsFalse(g.PlaybackCurrent(first));
+            Assert.IsTrue(g.PlaybackCurrent(second));
+        }
+
+        [Test]
+        public void Playback_SourceSwitchInEitherDirectionCancelsIt()
+        {
+            var g = new KalivMediaGenerations();
+            int t1 = g.BeginPlayback();
+            g.ShowStash();
+            Assert.IsFalse(g.PlaybackCurrent(t1), "rig download, then switch to Stash");
+            int t2 = g.BeginPlayback();
+            g.ShowRig();
+            Assert.IsFalse(g.PlaybackCurrent(t2), "switch to the rig");
+        }
+
+        [Test]
+        public void Playback_UnrelatedListActivityDoesNotCancelIt()
+        {
+            var g = new KalivMediaGenerations();
+            g.ShowRig();
+            int t = g.BeginPlayback();
+            g.BeginRigPage();   // paging the gallery while a video downloads
+            Assert.IsTrue(g.PlaybackCurrent(t));
+        }
+
         [Test]
         public void Restore_SetsTheSourceWithoutInventingRequests()
         {
