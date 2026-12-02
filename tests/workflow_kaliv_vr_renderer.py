@@ -714,7 +714,8 @@ check(
     and _pair.index("_pairing.Advance();") < _pair.index("Token = response.token.Trim();")
     and "if (self) { if (_pairing.IsCurrent(pairing))" in _revoke
     and _delsrc.index("if (!_pairing.IsCurrent(pairing)) return;") < _delsrc.index("SetRagSource(null)")
-    and _models.count("if (!_pairing.IsCurrent(pairing)) return;") == 2,
+    and _models.count("if (!_pairing.IsCurrent(pairing)) return;") == 2
+    and "() => !_pairing.IsCurrent(pairing)));" in _APP_MAIN.split("private void Relocate()", 1)[-1].split("private IEnumerator TryCandidates(", 1)[0],
     "a late answer from an earlier pairing never forgets, re-models or re-sources the current one",
 )
 _nd = _CLIENT.split("private sealed class NdjsonDownloadHandler", 1)[-1].split("private static IEnumerator JsonRequest(", 1)[0]

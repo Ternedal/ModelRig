@@ -295,8 +295,15 @@ namespace Kaliv.VR
 
             var candidates = new List<KalivFoundRig>();
             int extraPort = Uri.TryCreate(oldUrl, UriKind.Absolute, out var u) ? u.Port : 0;
+            int pairing = _pairing.Current;
             StartCoroutine(KalivRigDiscovery.Scan(extraPort, null, rig => candidates.Add(rig),
-                _ => StartCoroutine(TryCandidates(candidates, oldUrl))));
+                _ =>
+                {
+                    // Forgotten or re-paired meanwhile: the old address search is moot.
+                    if (!_pairing.IsCurrent(pairing)) { _relocating = false; return; }
+                    StartCoroutine(TryCandidates(candidates, oldUrl));
+                },
+                () => !_pairing.IsCurrent(pairing)));
         }
 
         private IEnumerator TryCandidates(List<KalivFoundRig> candidates, string oldUrl)
