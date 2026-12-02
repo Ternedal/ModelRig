@@ -276,6 +276,11 @@ class AuditLog:
     ) -> None:
         # Never log the full result: it could be a whole file. Summaries only.
         summary = (result_summary or "")[:500]
+        # P0 #2265: a row written during a gate call names its actor even when
+        # the writer does not pass one -- e.g. the desktop tools' own audit rows,
+        # written inside their wrappers of propose/_execute.
+        if actor is None:
+            actor = _ACTOR.get()
         with self._lock:
             self._conn.execute(
                 "INSERT INTO audit (ts, conversation_id, tool, args_json, risk,"

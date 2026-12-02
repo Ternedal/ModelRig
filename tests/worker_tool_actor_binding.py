@@ -218,6 +218,33 @@ check(wrapped.confirm(res["confirmation_id"], "approve", "device:W").get("status
       "the right actor executes through the wrapped _execute")
 check(any(r["outcome"] == "executed" and r["actor"] == "device:W" for r in wrapped.audit.recent(10)),
       "the audit still names the actor through the wrappers")
+# A wrapper's OWN audit row (written inside the gate call without an actor
+# argument) names the actor too: the audit takes it from the gate.
+inner = {}
+orig_exec = T.ToolGate._execute
+
+
+def recording_execute(self, tool, args, conv, cid, origin="local"):
+    self.audit.record(tool=tool.name, args={}, risk=tool.risk, outcome="wrapper-note",
+                      conversation_id=conv, confirmation_id=cid, origin=origin)
+    return orig_exec(self, tool, args, conv, cid, origin)
+
+
+T.ToolGate._execute = recording_execute
+try:
+    res = wrapped.propose_as("device:W", "note_append", {"text": "egen række"}, "conv-w2")
+    wrapped.confirm(res["confirmation_id"], "approve", "device:W")
+    check(any(r["outcome"] == "wrapper-note" and r["actor"] == "device:W" for r in wrapped.audit.recent(10)),
+          "a wrapper's own audit row names the actor without passing it")
+finally:
+    T.ToolGate._execute = orig_exec
+wrapped.set_enabled(False, "note_append")
+check(raises(lambda: wrapped.propose_as("device:W", "note_append", {"text": "slukket"}, "conv-w3"), "disabled"),
+      "a refused proposal is refused")
+check(any(r["outcome"] == "blocked" and r["actor"] == "device:W" and r["conversation_id"] == "conv-w3"
+          for r in wrapped.audit.recent(10)), "and its audit row names the actor that proposed it")
+wrapped.set_enabled(True, "note_append")
+check(T.AuditLog.record is not None and T._ACTOR.get() is None, "no actor leaks out of a gate call")
 os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
 
 # ---------------------------------------------------------------------------
