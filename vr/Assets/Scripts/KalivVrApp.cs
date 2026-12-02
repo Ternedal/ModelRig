@@ -1015,6 +1015,24 @@ namespace Kaliv.VR
 
         private float _transportTick;
 
+        /// <summary>
+        /// Headset taken off, system sleep or the app sent to the background. An open mic
+        /// capture is cancelled, never kept: whatever the microphone picks up while nobody is
+        /// wearing the headset must not be sent to the rig on the next tap. Kaliv stops
+        /// speaking, and a playing Stash scene's resume point is saved now, not up to 15 s late.
+        /// </summary>
+        private void OnApplicationPause(bool paused)
+        {
+            if (!paused) return;
+            if (_voice != null && _voice.HasCapture)
+            {
+                _voice.CancelRecording();
+                _panel?.SetStatus("Optagelsen blev kasseret, da headsettet gik i pause.", false);
+            }
+            _voice?.StopSpeaking();
+            StashReportProgress(finished: false);
+        }
+
         private void Update()
         {
             // The talk button shows level and elapsed time while recording.

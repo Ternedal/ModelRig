@@ -740,6 +740,14 @@ check(
     "the image viewer refuses oversized files and dimensions (from the header, not rig metadata) before decoding",
 )
 
+_pause = _APP_MAIN.split("private void OnApplicationPause(bool paused)", 1)[-1].split("private void Update()", 1)[0]
+check(
+    "if (!paused) return;" in _pause and "_voice.CancelRecording();" in _pause
+    and _pause.index("_voice.HasCapture") < _pause.index("_voice.CancelRecording();")
+    and "StashReportProgress(finished: false);" in _pause,
+    "pausing the app (headset off) discards an open mic capture and saves the Stash resume point",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)
