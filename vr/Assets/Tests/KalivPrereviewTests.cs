@@ -128,4 +128,42 @@ namespace Kaliv.VR.Tests
             Assert.IsTrue(g.IsCurrent(g.Current));
         }
     }
+
+    /// <summary>Hostile JSON from the rig is "not an object" (null), never an exception or a stack overflow.</summary>
+    public sealed class KalivJsonHostileTests
+    {
+        private static string Nest(int depth) =>
+            "{\"a\":" + new string('[', depth) + new string(']', depth) + "}";
+
+        [TestCase("{\"n\":1e999}")]
+        [TestCase("{\"n\":-1e999}")]
+        [TestCase("{\"n\":99999999999999999999999999999}")]
+        [TestCase("{\"n\":-}")]
+        [TestCase("{\"n\":1.}")]
+        [TestCase("{\"n\":01}")]
+        [TestCase("{\"s\":\"\\uZZZZ\"}")]
+        [TestCase("{\"s\":\"\\u12\"}")]
+        [TestCase("{\"s\":\"\\ud800\"}")]
+        [TestCase("{\"s\":\"\\q\"}")]
+        [TestCase("{\"s\":\"open")]
+        [TestCase("{\"a\":[1,2,}")]
+        [TestCase("{\"a\":1,}")]
+        [TestCase("{\"a\" 1}")]
+        [TestCase("{\"a\":tru}")]
+        [TestCase("{} trailing")]
+        [TestCase("\u0000")]
+        public void Malformed_IsNeverAnException(string json)
+        {
+            Assert.DoesNotThrow(() => KalivJson.TryParseObject(json));
+        }
+
+        [Test]
+        public void DeepNesting_IsRefusedWithoutStackOverflow()
+        {
+            Assert.IsNotNull(KalivJson.TryParseObject(Nest(40)));
+            Assert.IsNull(KalivJson.TryParseObject(Nest(65)));
+            Assert.IsNull(KalivJson.TryParseObject(Nest(200000)), "a stack overflow would kill the test host, not fail it");
+            Assert.IsNull(KalivJson.TryParseObject(new string('{', 200000)));
+        }
+    }
 }
