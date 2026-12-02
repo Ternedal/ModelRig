@@ -31,6 +31,8 @@ paths or before running a third-party MCP server.
 """
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import json
 import os
 import re
@@ -243,6 +245,10 @@ class AuditLog:
         if "origin" not in cols:
             self._conn.execute(
                 "ALTER TABLE audit ADD COLUMN origin TEXT NOT NULL DEFAULT 'local'")
+        # Migration (P0 #2265): WHO proposed or answered. Old rows predate actor
+        # binding and truthfully have none.
+        if "actor" not in cols:
+            self._conn.execute("ALTER TABLE audit ADD COLUMN actor TEXT")
         self._conn.commit()
 
     def has_execution(self, conversation_id: str) -> bool:
@@ -266,19 +272,19 @@ class AuditLog:
         conversation_id: Optional[str] = None,
         confirmation_id: Optional[str] = None,
         result_summary: str = "", duration_ms: int = 0,
-        origin: str = "local",
+        origin: str = "local", actor: Optional[str] = None,
     ) -> None:
         # Never log the full result: it could be a whole file. Summaries only.
         summary = (result_summary or "")[:500]
         with self._lock:
             self._conn.execute(
                 "INSERT INTO audit (ts, conversation_id, tool, args_json, risk,"
-                " outcome, confirmation_id, result_summary, duration_ms, origin)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " outcome, confirmation_id, result_summary, duration_ms, origin, actor)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
                     conversation_id, tool, json.dumps(args, ensure_ascii=False),
-                    risk, outcome, confirmation_id, summary, duration_ms, origin,
+                    risk, outcome, confirmation_id, summary, duration_ms, origin, actor,
                 ),
             )
             self._conn.commit()
@@ -292,7 +298,7 @@ class AuditLog:
                 # approval's fingerprint, which is the only way to answer "who
                 # allowed this at 03:00" without opening the database by hand.
                 "SELECT ts, conversation_id, tool, args_json, risk, outcome,"
-                " confirmation_id, origin, result_summary, duration_ms"
+                " confirmation_id, origin, actor, result_summary, duration_ms"
                 " FROM audit ORDER BY id DESC LIMIT ?",
                 (max(1, min(limit, 500)),),
             )
@@ -977,6 +983,36 @@ class Pending:
     messages: list = field(default_factory=list)
     model: Optional[str] = None
     origin: str = "local"
+    # P0 #2265: who received the proposal, and the tool's policy at that moment.
+    # In bound mode only this actor may answer it; any policy change voids it.
+    actor: Optional[str] = None
+    policy: str = ""
+
+
+#: P0 #2265: the verified actor of the current call, carried INSIDE the gate.
+#: propose/_execute keep their signatures: other modules wrap them with fixed
+#: arities (desktop_screenshot_tool, desktop_action_preview_tool), so a new
+#: parameter would break every tool turn where those wrappers are installed.
+_ACTOR: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("kaliv_tool_actor", default=None)
+
+
+def policy_fingerprint(tool: "Tool") -> str:
+    """The parts of a tool that decide what an approval authorizes.
+
+    Not the description (prose for the model). A change of risk, parameters,
+    sensitivity, isolation, network reach, impact or cancellation between the
+    card and the answer means the human approved a different thing.
+    """
+    doc = {
+        "name": tool.name, "risk": tool.risk, "params": tool.params,
+        "sensitivity": tool.sensitivity, "isolate": tool.isolate,
+        "env_allow": list(tool.env_allow), "network": tool.network,
+        "network_destinations": list(tool.network_destinations),
+        "impact": tool.impact, "cancellation": tool.cancellation,
+        "idempotent": tool.idempotent,
+    }
+    blob = json.dumps(doc, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 class ToolGate:
@@ -1203,7 +1239,8 @@ class ToolGate:
             self._pending[cid] = Pending(cid, name, args, conversation_id,
                                          time.time() + CONFIRM_TTL_SECONDS,
                                          messages=list(messages or []), model=model,
-                                         origin=origin)
+                                         origin=origin, actor=_ACTOR.get(),
+                                         policy=policy_fingerprint(tool))
         return {
             "status": "confirmation_required",
             "confirmation_id": cid,
@@ -1252,14 +1289,56 @@ class ToolGate:
                               confirmation_id=p.confirmation_id, origin=p.origin,
                               result_summary="expired without an answer")
 
-    def confirm(self, confirmation_id: str, decision: str) -> dict:
+    def propose_as(self, actor: Optional[str], *args: Any, **kwargs: Any) -> dict:
+        """``propose`` on behalf of a verified actor (None = in-process caller).
+
+        The actor is bound to a resulting confirmation; in bound mode only that
+        actor may answer it. Goes through ``self.propose``, so any installed
+        wrapper still runs.
+        """
+        token = _ACTOR.set(actor)
+        try:
+            return self.propose(*args, **kwargs)
+        finally:
+            _ACTOR.reset(token)
+
+    def confirm(self, confirmation_id: str, decision: str,
+                actor: Optional[str] = None) -> dict:
+        from . import tool_actor as _ta
         with self._lock:
-            p = self._pending.pop(confirmation_id, None)
+            p = self._pending.get(confirmation_id)
+            if p is not None and _ta.bound() and actor != p.actor:
+                # P0 #2265: only the actor that received the proposal may answer
+                # it. Network routes always carry a verified actor in bound mode
+                # (the middleware requires a grant), so a device can never answer
+                # an internal proposal (actor None) or another device's. In-process
+                # callers (Agent 3) propose and confirm with no actor, as before.
+                # The pending entry is NOT consumed: another device must not be
+                # able to cancel someone else's confirmation by trying.
+                wrong = p
+            else:
+                wrong = None
+                p = self._pending.pop(confirmation_id, None)
+        if wrong is not None:
+            self.audit.record(tool=wrong.tool, args=wrong.args,
+                              risk=REGISTRY[wrong.tool].risk if wrong.tool in REGISTRY else "unknown",
+                              outcome="blocked", conversation_id=wrong.conversation_id,
+                              confirmation_id=confirmation_id, origin=wrong.origin,
+                              actor=actor, result_summary="confirmation belongs to another actor")
+            raise ToolDenied("confirmation belongs to another actor")
         if p is None:
             # Reused or never existed. Both are refusals; the caller
             # distinguishes 409 from 404 by asking us nothing more.
             raise ToolDenied("unknown or already-used confirmation")
-        tool = REGISTRY[p.tool]
+        tool = REGISTRY.get(p.tool)
+        # P0 #2265: the approval covers the tool's policy as it was on the card.
+        # A changed (or removed) tool means the human approved something else.
+        if tool is None or policy_fingerprint(tool) != p.policy:
+            self.audit.record(tool=p.tool, args=p.args, risk=tool.risk if tool else "unknown",
+                              outcome="blocked", conversation_id=p.conversation_id,
+                              confirmation_id=confirmation_id, origin=p.origin, actor=actor,
+                              result_summary="tool policy changed since the proposal")
+            raise ToolDenied("tool policy changed since the proposal")
         # The kill switch beats a pending approval. If the layer (or the tool)
         # was switched off while the card sat on screen, approving it must NOT
         # run: the human who hit the brake is the same human holding the card,
@@ -1267,20 +1346,24 @@ class ToolGate:
         if not self.is_enabled(p.tool):
             self.audit.record(tool=p.tool, args=p.args, risk=tool.risk,
                               outcome="blocked", conversation_id=p.conversation_id,
-                              confirmation_id=confirmation_id, origin=p.origin,
+                              confirmation_id=confirmation_id, origin=p.origin, actor=actor,
                               result_summary="tool disabled after proposal")
             raise ToolDenied(f"tool disabled: {p.tool}")
         if time.time() > p.expires_at:
             self.audit.record(tool=p.tool, args=p.args, risk=tool.risk,
                               outcome="expired", conversation_id=p.conversation_id,
-                              confirmation_id=confirmation_id, origin=p.origin)
+                              confirmation_id=confirmation_id, origin=p.origin, actor=actor)
             raise ToolDenied("confirmation expired")
         if decision != "approve":
             self.audit.record(tool=p.tool, args=p.args, risk=tool.risk,
                               outcome="denied", conversation_id=p.conversation_id,
-                              confirmation_id=confirmation_id, origin=p.origin)
+                              confirmation_id=confirmation_id, origin=p.origin, actor=actor)
             return {"status": "denied", "tool": p.tool}
-        out = self._execute(tool, p.args, p.conversation_id, confirmation_id, p.origin)
+        token = _ACTOR.set(actor)   # _execute's audit names who approved
+        try:
+            out = self._execute(tool, p.args, p.conversation_id, confirmation_id, p.origin)
+        finally:
+            _ACTOR.reset(token)
         # The pending conversation travels back with the result. The caller may
         # ask the model to phrase an answer -- with tools=[] (see ollama_client
         # .chat_tools), so a tool result can never request another tool.
@@ -1289,25 +1372,26 @@ class ToolGate:
 
     def _execute(self, tool: Tool, args: dict, conv: Optional[str],
                  cid: Optional[str], origin: str = "local") -> dict:
+        actor = _ACTOR.get()
         t0 = time.time()
         try:
             result = EXECUTOR.execute(tool, args)
         except ToolDenied as e:
             self.audit.record(tool=tool.name, args=args, risk=tool.risk,
                               outcome="blocked", conversation_id=conv,
-                              confirmation_id=cid, origin=origin, result_summary=str(e))
+                              confirmation_id=cid, origin=origin, actor=actor, result_summary=str(e))
             raise
         except Exception as e:
             self.audit.record(tool=tool.name, args=args, risk=tool.risk,
                               outcome="error", conversation_id=conv,
-                              confirmation_id=cid, origin=origin, result_summary=str(e),
+                              confirmation_id=cid, origin=origin, actor=actor, result_summary=str(e),
                               duration_ms=int((time.time() - t0) * 1000))
             raise ToolError(str(e)) from e
         ms = int((time.time() - t0) * 1000)
         self.audit.record(tool=tool.name, args=args, risk=tool.risk,
                           outcome="executed", conversation_id=conv,
                           confirmation_id=cid, result_summary=result,
-                          duration_ms=ms, origin=origin)
+                          duration_ms=ms, origin=origin, actor=actor)
         return {"tool": tool.name, "result": wrap_as_data(result), "duration_ms": ms}
 
 

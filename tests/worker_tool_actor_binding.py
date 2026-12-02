@@ -1,0 +1,291 @@
+"""Actor-bound tool confirmations (P0 #2265, slice 1).
+
+Acceptance from the master roadmap's P0 row: authorization, replay, revocation
+(expiry) and audit, plus policy-version binding and the direct-call bypass.
+
+  * Grant verification: a valid grant yields its device; every bound field
+    (signature, path, method, query, body, request id, action, time) is
+    enforced; a nonce is consumed once, also across a restart (durable ledger).
+  * Gate: in bound mode only the device that received a proposal may answer
+    it, a wrong device does NOT consume it, internal (in-process) proposals
+    stay internal, the tool's policy at proposal time is bound, and the audit
+    names the actor. Legacy mode is unchanged.
+  * HTTP boundary: in bound mode the direct /tools/propose and /tools/confirm
+    are closed, /tools/confirm/chat without a grant is refused, and with a
+    grant the verified device reaches the gate.
+  * Cross-language vector: the signature over a fixed payload equals the one
+    backend/internal/httpapi/tool_actor_grants_test.go pins.
+
+Run: PYTHONPATH=worker python3 tests/worker_tool_actor_binding.py
+"""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import hashlib
+import hmac
+import json
+import os
+import sys
+import tempfile
+
+_tmp = tempfile.mkdtemp(prefix="kaliv-tool-actor-")
+os.environ["KALIV_TOOLS_DIR"] = os.path.join(_tmp, "notes")
+os.environ["KALIV_AUDIT_DB"] = os.path.join(_tmp, "audit.db")
+os.environ["KALIV_TOOLS_STATE"] = os.path.join(_tmp, "tools-state.json")
+os.environ["KALIV_TOOL_ACTOR_GRANT_DB"] = os.path.join(_tmp, "grants.db")
+os.environ["KALIV_TOOLS_ENABLED"] = "1"
+os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+
+from app import tool_actor as TA  # noqa: E402
+from app import tools as T  # noqa: E402
+
+SECRET = b"k" * 40
+passed = failed = 0
+
+
+def check(cond, name):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  PASS: {name}")
+    else:
+        failed += 1
+        print(f"  FAIL: {name}")
+
+
+def raises(fn, needle=""):
+    try:
+        fn()
+    except (TA.ToolActorError, T.ToolDenied) as e:
+        return needle in str(e)
+    return False
+
+
+def b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def mint(*, device="dev-A", action="confirm", request_id="rid-1", method="POST",
+         path="/tools/confirm/chat", query="", body=b"{}", iat=1000.0, exp=1030.0,
+         nonce=None, key=SECRET, schema=TA.GRANT_SCHEMA, extra=None, drop=None):
+    """Mint a grant exactly like issueToolActorGrant (Go)."""
+    claims = {
+        "schema": schema, "nonce": nonce or b64(os.urandom(32)), "device_id": device,
+        "action": action, "request_id": request_id, "method": method, "path": path,
+        "query": query, "body_sha256": hashlib.sha256(body).hexdigest(),
+        "issued_at": int(iat), "expires_at": int(exp),
+    }
+    if extra:
+        claims.update(extra)
+    if drop:
+        claims.pop(drop)
+    payload = b64(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(key, TA.GRANT_SCHEMA.encode() + b"\x00" + payload.encode(), hashlib.sha256).digest()
+    return payload + "." + b64(sig)
+
+
+def verifier(now=1010.0, ledger=None):
+    return TA.Verifier(SECRET, ledger or TA.ReplayLedger(os.path.join(_tmp, f"l{os.urandom(4).hex()}.db")),
+                       clock=lambda: now)
+
+
+def verify(v, token, *, path="/tools/confirm/chat", method="POST", query="", body=b"{}", rid="rid-1"):
+    return v.verify(token=token, method=method, path=path, query=query,
+                    body_sha256=hashlib.sha256(body).hexdigest(), request_id=rid)
+
+
+# ---------------------------------------------------------------------------
+print("\n-- cross-language vector (pinned in tool_actor_grants_test.go)")
+VECTOR_PAYLOAD = "eyJzY2hlbWEiOiJrYWxpdi10b29sLWFjdG9yLWdyYW50L3YxIn0"
+VECTOR_SIG = b64(hmac.new(b"0123456789abcdef0123456789abcdef",
+                          TA.GRANT_SCHEMA.encode() + b"\x00" + VECTOR_PAYLOAD.encode(),
+                          hashlib.sha256).digest())
+check(VECTOR_SIG == "mSYCCFTLN-0x3FYKq3t6cQb0p9KzCUudV0tBW6XeJhc",
+      "HMAC domain and encoding match the Go issuer's vector")
+
+print("\n-- grant verification")
+v = verifier()
+actor = verify(v, mint())
+check(actor.principal == "device:dev-A" and actor.action == "confirm", "a valid grant yields its device and action")
+check(raises(lambda: verify(verifier(), mint(key=b"x" * 40)), "signature"), "a grant signed with another key is refused")
+tok = mint()
+p, s = tok.split(".")
+check(raises(lambda: verify(verifier(), p + "." + s[:-2] + ("AA" if not s.endswith("AA") else "BB"))),
+      "a tampered signature is refused")
+check(raises(lambda: verify(verifier(), mint(), path="/tools/chat"), "path mismatch"), "path is bound")
+check(raises(lambda: verify(verifier(), mint(), method="PUT"), "method mismatch"), "method is bound")
+check(raises(lambda: verify(verifier(), mint(), query="x=1"), "query mismatch"), "query is bound")
+check(raises(lambda: verify(verifier(), mint(), body=b'{"confirmation_id":"other"}'), "body mismatch"),
+      "body is bound: a grant for one confirmation can not answer another")
+check(raises(lambda: verify(verifier(), mint(), rid="rid-2"), "request mismatch"), "request id is bound")
+check(raises(lambda: verify(verifier(), mint(action="propose")), "action mismatch"),
+      "a propose grant can not confirm")
+check(raises(lambda: verify(verifier(), mint(path="/tools/chat", action="confirm"), path="/tools/chat"),
+             "action mismatch"), "a confirm grant can not run a chat turn")
+check(raises(lambda: verify(verifier(now=1031.0), mint()), "expired"), "an expired grant is refused (revocation by time)")
+check(raises(lambda: verify(verifier(now=900.0), mint()), "future"), "a future-dated grant is refused")
+check(raises(lambda: verify(verifier(), mint(exp=1500.0)), "lifetime"), "an overlong lifetime is refused")
+check(raises(lambda: verify(verifier(), mint(schema="other/v1")), "schema is invalid"),
+      "a grant naming another schema is refused")
+check(raises(lambda: verify(verifier(), mint(drop="nonce")), "shape"), "a grant missing a claim is refused")
+check(raises(lambda: verify(verifier(), mint(extra={"admin": True})), "shape"), "a grant with an extra claim is refused")
+check(raises(lambda: verify(verifier(), ""), "required"), "no grant is refused")
+
+print("\n-- replay")
+ledger_path = os.path.join(_tmp, "replay.db")
+v1 = verifier(ledger=TA.ReplayLedger(ledger_path))
+nonce = b64(os.urandom(32))
+verify(v1, mint(nonce=nonce))
+check(raises(lambda: verify(v1, mint(nonce=nonce)), "already been used"), "the same nonce is refused the second time")
+v2 = verifier(ledger=TA.ReplayLedger(ledger_path))   # a worker restart
+check(raises(lambda: verify(v2, mint(nonce=nonce)), "already been used"),
+      "the ledger is durable: a restart does not reopen the replay window")
+
+# ---------------------------------------------------------------------------
+print("\n-- gate: bound mode")
+os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
+gate = T.ToolGate(audit=T.AuditLog(os.path.join(_tmp, "gate-audit.db")), state_file=None)
+gate.enabled = True
+res = gate.propose_as("device:A", "note_append", {"text": "hej"}, "conv-1")
+cid = res.get("confirmation_id")
+check(res.get("status") == "confirmation_required" and cid, "a write from device A waits for confirmation")
+check(raises(lambda: gate.confirm(cid, "approve", "device:B"), "another actor"), "device B can not approve A's proposal")
+check(cid in gate._pending, "B's attempt did not consume A's proposal")
+check(raises(lambda: gate.confirm(cid, "deny", "device:B"), "another actor"), "device B can not deny it either")
+check(raises(lambda: gate.confirm(cid, "approve", None), "another actor"), "an actor-less call can not answer a device's proposal")
+out = gate.confirm(cid, "approve", "device:A")
+check(out.get("status") == "executed", "device A approves its own proposal")
+check(raises(lambda: gate.confirm(cid, "approve", "device:A"), "already-used"), "a used confirmation is refused (replay)")
+
+internal = gate.propose("note_append", {"text": "intern"}, "conv-2")
+check(raises(lambda: gate.confirm(internal["confirmation_id"], "approve", "device:A"), "another actor"),
+      "a device can not answer an internal (in-process) proposal")
+check(gate.confirm(internal["confirmation_id"], "approve").get("status") == "executed",
+      "in-process callers (Agent 3) still propose and confirm with no actor")
+
+rows = gate.audit.recent(20)
+check(any(r["outcome"] == "executed" and r["actor"] == "device:A" for r in rows), "the audit names the approving actor")
+check(any(r["outcome"] == "blocked" and r["actor"] == "device:B"
+          and "another actor" in (r["result_summary"] or "") for r in rows),
+      "the refused attempt is audited with the device that tried")
+
+print("\n-- gate: policy binding")
+res = gate.propose_as("device:A", "note_append", {"text": "politik"}, "conv-3")
+original = T.REGISTRY["note_append"]
+try:
+    T.REGISTRY["note_append"] = dataclasses.replace(original, params={**original.params, "extra": {"type": "string"}})
+    check(raises(lambda: gate.confirm(res["confirmation_id"], "approve", "device:A"), "policy changed"),
+          "a changed parameter schema voids the approval")
+finally:
+    T.REGISTRY["note_append"] = original
+res = gate.propose_as("device:A", "note_append", {"text": "politik2"}, "conv-4")
+try:
+    T.REGISTRY["note_append"] = dataclasses.replace(original, description=original.description + " (ny tekst)")
+    check(gate.confirm(res["confirmation_id"], "approve", "device:A").get("status") == "executed",
+          "a changed description alone (prose for the model) does not")
+finally:
+    T.REGISTRY["note_append"] = original
+check(T.policy_fingerprint(original) != T.policy_fingerprint(dataclasses.replace(original, risk="read")),
+      "risk is part of the policy fingerprint")
+
+print("\n-- gate: legacy mode is unchanged")
+os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+res = gate.propose_as("device:A", "note_append", {"text": "legacy"}, "conv-5")
+check(gate.confirm(res["confirmation_id"], "approve", "device:B").get("status") == "executed",
+      "legacy: any authenticated caller may answer, as before")
+os.environ["KALIV_TOOL_ACTOR_MODE"] = "bund"   # typo
+check(TA.bound(), "a malformed mode counts as bound: fail closed")
+os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+
+print("\n-- gate: other modules' wrappers of propose/_execute stay compatible")
+# desktop_screenshot_tool and desktop_action_preview_tool wrap ToolGate.propose and
+# ToolGate._execute with FIXED signatures. Binding the actor through a new
+# parameter broke every tool turn once they were installed; it travels inside the
+# gate instead. Install both wrappers and prove an actor-bound turn still works.
+from app import desktop_action_preview_tool as _dap  # noqa: E402
+from app import desktop_screenshot_tool as _dst  # noqa: E402
+_dst._install_gate_extension(T)
+_dap._install_gate_extensions(T)
+os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
+wrapped = T.ToolGate(audit=T.AuditLog(os.path.join(_tmp, "wrapped-audit.db")), state_file=None)
+wrapped.enabled = True
+res = wrapped.propose_as("device:W", "note_append", {"text": "indpakket"}, "conv-w")
+check(res.get("status") == "confirmation_required", "propose_as works with the desktop wrappers installed")
+check(raises(lambda: wrapped.confirm(res["confirmation_id"], "approve", "device:X"), "another actor"),
+      "the binding holds through the wrappers")
+check(wrapped.confirm(res["confirmation_id"], "approve", "device:W").get("status") == "executed",
+      "the right actor executes through the wrapped _execute")
+check(any(r["outcome"] == "executed" and r["actor"] == "device:W" for r in wrapped.audit.recent(10)),
+      "the audit still names the actor through the wrappers")
+os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+
+# ---------------------------------------------------------------------------
+print("\n-- HTTP boundary (bound mode)")
+try:
+    from fastapi.testclient import TestClient
+except Exception as e:  # pragma: no cover - environment without httpx
+    print(f"  SKIP: TestClient unavailable ({e})")
+    TestClient = None
+if TestClient is not None:
+    from app import main_impl as M
+    os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
+    os.environ["KALIV_TOOL_ACTOR_SECRET"] = SECRET.decode()
+    TA.reset_for_tests()
+    seen = {}
+
+    def fake_confirm(cid, decision, actor=None):
+        seen["actor"] = actor
+        return {"status": "denied", "tool": "note_append"}
+
+    real_confirm, real_enabled = T.GATE.confirm, T.GATE.enabled
+    T.GATE.confirm = fake_confirm
+    T.GATE.enabled = True
+    client = TestClient(M.app, client=("127.0.0.1", 5555))
+    try:
+        r = client.post("/tools/confirm", json={"confirmation_id": "x", "decision": "approve"})
+        check(r.status_code == 403 and "closed" in r.text, "direct /tools/confirm is closed in bound mode")
+        r = client.post("/tools/propose", json={"tool": "note_append", "args": {"text": "x"}})
+        check(r.status_code == 403, "direct /tools/propose is closed in bound mode")
+        body = json.dumps({"confirmation_id": "c1", "decision": "deny"}).encode()
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h"})
+        check(r.status_code == 403 and "required" in r.text, "confirm/chat without a grant is refused")
+        import time as _time
+        now = _time.time()
+        tok = mint(device="dev-H", request_id="rid-h", body=body, iat=now, exp=now + 30)
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                 TA.GRANT_HEADER: tok})
+        check(r.status_code == 200 and seen.get("actor") == "device:dev-H",
+              "with a valid grant the verified device reaches the gate")
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                 TA.GRANT_HEADER: tok})
+        check(r.status_code == 403 and "already been used" in r.text, "the same grant can not be replayed over HTTP")
+        other = json.dumps({"confirmation_id": "c2", "decision": "approve"}).encode()
+        tok2 = mint(device="dev-H", request_id="rid-h", body=body, iat=now, exp=now + 30)
+        r = client.post("/tools/confirm/chat", content=other,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                 TA.GRANT_HEADER: tok2})
+        check(r.status_code == 403 and "body mismatch" in r.text,
+              "a grant for one body can not carry another confirmation")
+        os.environ.pop("KALIV_TOOL_ACTOR_SECRET")
+        TA.reset_for_tests()
+        tok3 = mint(device="dev-H", request_id="rid-h", body=body, iat=now, exp=now + 30)
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                 TA.GRANT_HEADER: tok3})
+        check(r.status_code == 503, "bound mode without a secret fails closed (503)")
+        os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+        seen.clear()
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json"})
+        check(r.status_code == 200 and seen.get("actor") is None, "legacy mode: the route is unchanged")
+    finally:
+        T.GATE.confirm, T.GATE.enabled = real_confirm, real_enabled
+        os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+        TA.reset_for_tests()
+
+print(f"\n===== TOOL ACTOR BINDING: {passed} passed, {failed} failed =====")
+sys.exit(1 if failed else 0)
