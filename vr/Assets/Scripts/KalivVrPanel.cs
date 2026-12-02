@@ -1145,7 +1145,7 @@ namespace Kaliv.VR
             var sb = new StringBuilder();
             bool user = m.Role == "user";
             // When the rig has a Person Profile selected, say who answered — as Android does.
-            string who = user ? "DIG" : string.IsNullOrEmpty(m.Person) ? "KALIV" : "KALIV · " + m.Person.ToUpperInvariant();
+            string who = user ? "DIG" : string.IsNullOrEmpty(m.Person) ? "KALIV" : "KALIV · " + Escape(m.Person.ToUpperInvariant());
             sb.Append("<b><color=").Append(AccentHex).Append('>').Append(who);
             if (m.Spoken) sb.Append(" · tale");
             sb.Append("</color></b>\n");

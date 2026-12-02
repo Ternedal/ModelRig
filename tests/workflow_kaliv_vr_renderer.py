@@ -748,6 +748,9 @@ check(
     "pausing the app (headset off) discards an open mic capture and saves the Stash resume point",
 )
 
+check('"KALIV · " + Escape(m.Person.ToUpperInvariant())' in _PANEL_SRC,
+      "the rig's person name is escaped like every other rig string in the transcript")
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)
