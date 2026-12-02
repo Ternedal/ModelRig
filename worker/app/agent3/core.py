@@ -355,6 +355,24 @@ class PolicyEngine:
         return PolicyDecision("execute", "Read-only step allowed")
 
 
+def _decode_events(rows: Iterable[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    result = []
+    for ts, kind, payload in rows:
+        try:
+            value = json.loads(payload)
+        except json.JSONDecodeError:
+            value = payload
+        result.append({"ts": ts, "kind": kind, "payload": value})
+    return result
+
+
+@dataclass(frozen=True)
+class RunSnapshot:
+    run: AgentRun
+    revision: int
+    events: list[dict[str, Any]]
+
+
 class AgentRunStore:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -369,6 +387,26 @@ class AgentRunStore:
             "id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, ts REAL NOT NULL, "
             "kind TEXT NOT NULL, payload TEXT NOT NULL)"
         )
+        # Continuum task revision (Kaliv #2). Every committed write to a run row
+        # -- by this store, by a compare-and-swap, or by another connection such
+        # as the campaign adapter -- advances the run's revision in the SAME
+        # transaction, because the triggers live in the schema rather than in
+        # each writer. A rolled-back write or a lost compare-and-swap changes no
+        # row and therefore no revision. Two devices that show the same task id
+        # and revision are showing the same committed state; a run written
+        # before this table existed reads as revision 0 until its next write.
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_run_revisions ("
+            "run_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK (revision >= 1))"
+        )
+        for event in ("INSERT", "UPDATE"):
+            self._conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS agent_runs_revision_{event.lower()} "
+                f"AFTER {event} ON agent_runs BEGIN "
+                "INSERT INTO agent_run_revisions(run_id, revision) VALUES (NEW.id, 1) "
+                "ON CONFLICT(run_id) DO UPDATE SET revision = revision + 1; "
+                "END"
+            )
         self._conn.commit()
 
     def save(self, run: AgentRun) -> None:
@@ -518,18 +556,51 @@ class AgentRunStore:
 
     def events(self, run_id: str, limit: int = 200) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT ts,kind,payload FROM agent_events WHERE run_id=? ORDER BY id ASC LIMIT ?",
-                (run_id, max(1, min(limit, 1000))),
-            ).fetchall()
-        result = []
-        for ts, kind, payload in rows:
+            rows = self._event_rows(run_id, limit)
+        return _decode_events(rows)
+
+    def _event_rows(self, run_id: str, limit: int) -> list[tuple[Any, ...]]:
+        return self._conn.execute(
+            "SELECT ts,kind,payload FROM agent_events WHERE run_id=? ORDER BY id ASC LIMIT ?",
+            (run_id, max(1, min(limit, 1000))),
+        ).fetchall()
+
+    def revision(self, run_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT revision FROM agent_run_revisions WHERE run_id=?", (run_id,)
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def snapshot(self, run_id: str, limit: int = 200) -> "RunSnapshot | None":
+        """Run, revision and events from ONE read transaction.
+
+        Loading the run and its events with separate statements lets a write
+        land in between, so a client could show a state together with a history
+        that does not explain it. A single read transaction sees one committed
+        database state for all three.
+        """
+        with self._lock:
+            if self._conn.in_transaction:
+                raise RuntimeError("agent run store has an open transaction")
+            self._conn.execute("BEGIN")
             try:
-                value = json.loads(payload)
-            except json.JSONDecodeError:
-                value = payload
-            result.append({"ts": ts, "kind": kind, "payload": value})
-        return result
+                row = self._conn.execute(
+                    "SELECT payload FROM agent_runs WHERE id=?", (run_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                revision = self._conn.execute(
+                    "SELECT revision FROM agent_run_revisions WHERE run_id=?", (run_id,)
+                ).fetchone()
+                rows = self._event_rows(run_id, limit)
+            finally:
+                self._conn.rollback()
+        return RunSnapshot(
+            run=AgentRun.from_json(row[0]),
+            revision=int(revision[0]) if revision else 0,
+            events=_decode_events(rows),
+        )
 
 
 class ConfirmationError(RuntimeError):
