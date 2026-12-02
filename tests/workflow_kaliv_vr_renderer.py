@@ -706,8 +706,8 @@ check(
 _forget = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split('BaseUrl = "";', 1)[0]
 check("ModelRigVrClient.PurgeMediaCache();" in _forget, "forgetting the rig purges every cached rig medium")
 
-_RIG_SRC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVrAppRig.cs").read_text(encoding="utf-8")
-_VOICE_SRC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVoice.cs").read_text(encoding="utf-8")
+_RIG_SRC = code_of(ROOT / "vr/Assets/Scripts/KalivVrAppRig.cs")
+_VOICE_SRC = code_of(ROOT / "vr/Assets/Scripts/KalivVoice.cs")
 _forget2 = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split("private static string Friendly(", 1)[0]
 _pair = _APP_MAIN.split("public void Pair(string baseUrl, string code)", 1)[-1].split("RefreshCapabilities()", 1)[0]
 _revoke = _RIG_SRC.split("private void RevokeDevice(", 1)[-1].split("// PLANER", 1)[0]
@@ -765,7 +765,7 @@ _addtext = _PANEL_SRC.split("private static Text AddText(", 1)[-1].split("return
 check("text.supportRichText = false;" in _addtext and _PANEL_SRC.count("supportRichText = true;") == 2,
       "labels are plain text; only the escaped transcript and confirmation card use rich text")
 
-_STASHC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivStashClient.cs").read_text(encoding="utf-8")
+_STASHC = code_of(ROOT / "vr/Assets/Scripts/KalivStashClient.cs")
 check(
     "private static void Probe(KalivDiscoveryRun run, float timeoutSeconds)" in _STASHC
     and "var run = _runs.Begin();" in _STASHC and "_runs.End(run);" in _STASHC
@@ -784,7 +784,7 @@ check(
     "rig gallery thumbnails are capped while received and size-checked from the header before decoding",
 )
 
-_STASHAPP = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVrAppStash.cs").read_text(encoding="utf-8")
+_STASHAPP = code_of(ROOT / "vr/Assets/Scripts/KalivVrAppStash.cs")
 _rpage = _APP_MAIN.split("private void LoadMediaPage(string cursor)", 1)[-1].split("public void PlayMedia(", 1)[0]
 check(
     _rpage.index("ReleaseRigThumbs();") < _rpage.index("_panel.SetMediaItems(")
@@ -797,7 +797,7 @@ check(
     "rig gallery thumbnails are owned, budgeted and destroyed on a new page, a source switch or forget",
 )
 
-_DISC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivRigDiscovery.cs").read_text(encoding="utf-8")
+_DISC = code_of(ROOT / "vr/Assets/Scripts/KalivRigDiscovery.cs")
 _jr = _CLIENT.split("private static IEnumerator JsonRequest(", 1)[-1].split("The reason inside an error body", 1)[0]
 _forget3 = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split("private static string Friendly(", 1)[0]
 _pair2 = _APP_MAIN.split("public void Pair(string baseUrl, string code)", 1)[-1].split("RefreshCapabilities()", 1)[0]
