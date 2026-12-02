@@ -236,25 +236,29 @@ namespace Kaliv.VR
         /// never an acceptance.
         /// </summary>
         public IEnumerator ToolsConfirm(string baseUrl, string token, string confirmationId, bool approve,
-                                        Action<KalivToolTurn> ok, Action<string> fail)
+                                        Action<KalivToolTurn> ok, Action<KalivConfirmOutcome, string> fail)
         {
             string body = KalivJson.Serialize(new Dictionary<string, object>
             {
                 ["confirmation_id"] = confirmationId,
                 ["decision"] = approve ? "approve" : "deny",
             });
-            // An approved write can run the model again afterwards; give it room.
+            // An approved write can run the model again afterwards; give it room. No automatic
+            // retry anywhere: the outcome of a lost answer is unknown (ChatGPT P2.8).
             yield return JsonRequest("POST", Normalize(baseUrl) + "/api/v1/tools/confirm", body, token,
                 text =>
                 {
                     var o = KalivJson.TryParseObject(text);
-                    if (o == null) { fail?.Invoke("Riggen svarede ikke med en gyldig bekræftelse."); return; }
+                    if (o == null)
+                    {
+                        long s = KalivConfirmResult.UnreadableReply;
+                        fail?.Invoke(KalivConfirmResult.Classify(s), KalivConfirmResult.Message(s, approve, null));
+                        return;
+                    }
                     ok?.Invoke(KalivToolTurn.Parse(o));
                 },
-                (status, msg) => fail?.Invoke(
-                    status == 410 ? "Forslaget er udløbet — intet blev udført. Bed Kaliv igen." :
-                    status == 409 ? "Forslaget er allerede brugt — intet blev udført igen." :
-                    msg),
+                (status, msg) => fail?.Invoke(KalivConfirmResult.Classify(status),
+                                              KalivConfirmResult.Message(status, approve, msg)),
                 timeoutSeconds: 300);
         }
 
@@ -716,8 +720,9 @@ namespace Kaliv.VR
                 dir = Path.Combine(Application.temporaryCachePath, KalivMediaCache.RootName,
                                    KalivMediaCache.Scope(baseUrl, token));
                 Directory.CreateDirectory(dir);
+                KalivMediaCache.SweepStalePartials(dir, StalePartialAge, DateTime.UtcNow);
                 path = Path.Combine(dir, KalivMediaCache.FileName(item.Id, item.MimeType));
-                if (File.Exists(path) && KalivMediaCache.LengthMatches(new FileInfo(path).Length, item.SizeBytes))
+                if (KalivMediaCache.IsValid(path, item.SizeBytes))
                 {
                     ok?.Invoke(path);
                     yield break;
@@ -729,10 +734,17 @@ namespace Kaliv.VR
                 yield break;
             }
 
-            string partial = path + ".part";
+            // One partial per REQUEST (ChatGPT P2.7, review 6144653805): overlapping downloads of
+            // the same item never share or delete each other's partial file.
+            string partial = KalivMediaCache.PartialPathFor(path);
             using var req = new UnityWebRequest(Normalize(baseUrl) + item.MediaPath, "GET");
             req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
-            req.downloadHandler = new DownloadHandlerFile(partial) { removeFileOnAbort = true };
+            // Creating the file handler opens the partial on disk: a full or read-only disk must
+            // report through fail, not throw out of the coroutine.
+            string setupError = KalivMediaCache.GuardSetup(
+                () => req.downloadHandler = new DownloadHandlerFile(partial) { removeFileOnAbort = true },
+                partial);
+            if (setupError != null) { fail?.Invoke(setupError); yield break; }
             if (!string.IsNullOrWhiteSpace(token)) req.SetRequestHeader("Authorization", "Bearer " + token.Trim());
             req.timeout = 0;
             bool aborted = false;
@@ -746,48 +758,22 @@ namespace Kaliv.VR
                 yield return null;
             }
 
-            if (aborted) { DeleteQuietly(partial); fail?.Invoke("Hentningen blev stoppet."); yield break; }
+            if (aborted) { KalivMediaCache.DeleteQuietly(partial); fail?.Invoke("Hentningen blev stoppet."); yield break; }
             if (req.result != UnityWebRequest.Result.Success)
             {
-                DeleteQuietly(partial);
+                KalivMediaCache.DeleteQuietly(partial);
                 fail?.Invoke($"Hentning fejlede ({req.responseCode}): {req.error}");
                 yield break;
             }
-            // Promote only a complete file (ChatGPT P2.7): the length must equal the declared
-            // size, and every filesystem step reports through fail instead of escaping the
-            // coroutine. A partial download is always removed.
-            string error = PromoteDownload(partial, path, item.SizeBytes);
+            // Promote only a complete file; a valid copy a concurrent request already promoted is
+            // kept, never deleted (ChatGPT P2.7). Every filesystem step reports through fail.
+            string error = KalivMediaCache.Promote(partial, path, item.SizeBytes);
             if (error != null) { fail?.Invoke(error); yield break; }
             ok?.Invoke(path);
         }
 
-        /// <summary>Move a finished download into place if its length is right; null on success.</summary>
-        private static string PromoteDownload(string partial, string path, long declaredBytes)
-        {
-            try
-            {
-                long actual = File.Exists(partial) ? new FileInfo(partial).Length : -1;
-                if (!KalivMediaCache.LengthMatches(actual, declaredBytes))
-                {
-                    DeleteQuietly(partial);
-                    return $"Hentningen var ufuldstændig ({actual} af {declaredBytes} bytes).";
-                }
-                if (File.Exists(path)) File.Delete(path);   // only reached when the cached copy was invalid
-                File.Move(partial, path);
-                return null;
-            }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-            {
-                DeleteQuietly(partial);
-                return "Mediet kunne ikke gemmes på headsettet: " + e.Message;
-            }
-        }
-
-        private static void DeleteQuietly(string file)
-        {
-            try { if (File.Exists(file)) File.Delete(file); }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
-        }
+        /// <summary>A partial older than this is left over from a crash, never a live download.</summary>
+        private static readonly TimeSpan StalePartialAge = TimeSpan.FromHours(6);
 
         /// <summary>
         /// Forget every cached rig medium (all rigs, all authorization contexts). Called when the

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -55,6 +56,116 @@ namespace Kaliv.VR
         /// </summary>
         public static bool LengthMatches(long actualBytes, long declaredBytes) =>
             declaredBytes > 0 && actualBytes == declaredBytes;
+
+        public const string PartialSuffix = ".part";
+
+        /// <summary>
+        /// A partial-download path unique to ONE request (ChatGPT P2.7 on #2403). Two overlapping
+        /// downloads of the same item never share a partial, so neither one's cleanup or
+        /// promotion can delete or truncate the other's file.
+        /// </summary>
+        public static string PartialPathFor(string path) =>
+            path + "." + Guid.NewGuid().ToString("N") + PartialSuffix;
+
+        /// <summary>
+        /// Run the setup of a download (creating the file handler opens the partial) and turn a
+        /// filesystem failure into an error message instead of an exception escaping the
+        /// coroutine. The partial is removed on failure. Null on success.
+        /// </summary>
+        public static string GuardSetup(Action setup, string partial)
+        {
+            try
+            {
+                setup();
+                return null;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                                      e is ArgumentException || e is NotSupportedException ||
+                                      e is InvalidOperationException)
+            {
+                DeleteQuietly(partial);
+                return "Mediet kunne ikke hentes til headsettet: " + e.Message;
+            }
+        }
+
+        /// <summary>
+        /// Move THIS request's finished partial into the cache. Null on success.
+        ///
+        /// * The partial must have exactly the declared size, otherwise it is removed and the
+        ///   cache is left untouched.
+        /// * If a concurrent request already promoted a valid copy, that copy wins and is never
+        ///   deleted or replaced; this request's partial is simply dropped.
+        /// * Only an INVALID existing file is replaced, atomically where the platform allows.
+        /// * Every filesystem error is reported, and this request's partial is removed. Another
+        ///   request's partial is never touched (each has its own name).
+        /// </summary>
+        public static string Promote(string partial, string path, long declaredBytes)
+        {
+            try
+            {
+                long actual = File.Exists(partial) ? new FileInfo(partial).Length : -1;
+                if (!LengthMatches(actual, declaredBytes))
+                {
+                    DeleteQuietly(partial);
+                    return $"Hentningen var ufuldstændig ({actual} af {declaredBytes} bytes).";
+                }
+                if (IsValid(path, declaredBytes)) { DeleteQuietly(partial); return null; }
+                if (!File.Exists(path)) File.Move(partial, path);   // throws if another request got there first
+                else ReplaceInvalid(partial, path);
+                return null;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                DeleteQuietly(partial);
+                if (IsValid(path, declaredBytes)) return null;   // lost a race to a valid concurrent copy
+                return "Mediet kunne ikke gemmes på headsettet: " + e.Message;
+            }
+        }
+
+        private static void ReplaceInvalid(string partial, string path)
+        {
+            try { File.Replace(partial, path, null); }
+            catch (PlatformNotSupportedException) { File.Delete(path); File.Move(partial, path); }
+        }
+
+        /// <summary>True when <paramref name="path"/> is a complete copy of the declared size.</summary>
+        public static bool IsValid(string path, long declaredBytes)
+        {
+            try { return File.Exists(path) && LengthMatches(new FileInfo(path).Length, declaredBytes); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
+        }
+
+        /// <summary>
+        /// Remove partial downloads older than <paramref name="maxAge"/> (left behind by a crash
+        /// or a killed app). A partial younger than that may belong to a live request and is
+        /// kept. Returns the number removed; errors are ignored.
+        /// </summary>
+        public static int SweepStalePartials(string dir, TimeSpan maxAge, DateTime nowUtc)
+        {
+            int removed = 0;
+            try
+            {
+                if (!Directory.Exists(dir)) return 0;
+                foreach (string f in Directory.GetFiles(dir, "*" + PartialSuffix))
+                {
+                    try
+                    {
+                        if (nowUtc - File.GetLastWriteTimeUtc(f) <= maxAge) continue;
+                        File.Delete(f);
+                        removed++;
+                    }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+                }
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+            return removed;
+        }
+
+        public static void DeleteQuietly(string file)
+        {
+            try { if (File.Exists(file)) File.Delete(file); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+        }
 
         private static byte[] Sha256(byte[] data)
         {

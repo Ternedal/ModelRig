@@ -661,20 +661,39 @@ check(
     and '() => ShowMediaBrowser(false)), "back");' not in _PANEL_SRC,
     "TILBAGE and LUK cancel a playback download; a late completion cannot open media",
 )
-_dl = _CLIENT.split("public IEnumerator MediaDownload(", 1)[-1].split("private static string PromoteDownload(", 1)[0]
+_dl = _CLIENT.split("public IEnumerator MediaDownload(", 1)[-1].split("private static readonly TimeSpan StalePartialAge", 1)[0]
 check(
     "KalivMediaCache.Scope(baseUrl, token)" in _dl and "KalivMediaCache.FileName(item.Id, item.MimeType)" in _dl
-    and "KalivMediaCache.LengthMatches(new FileInfo(path).Length, item.SizeBytes)" in _dl
+    and "KalivMediaCache.IsValid(path, item.SizeBytes)" in _dl
     and "item.Id + ext" not in _dl,
     "the rig media cache is namespaced per rig and authorization context, with safe file names",
 )
-_promote = _CLIENT.split("private static string PromoteDownload(", 1)[-1].split("private static void DeleteQuietly(", 1)[0]
 check(
-    "string error = PromoteDownload(partial, path, item.SizeBytes);" in _dl
-    and "KalivMediaCache.LengthMatches(actual, declaredBytes)" in _promote
-    and "catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)" in _promote
-    and "DeleteQuietly(partial);" in _promote and _dl.count("DeleteQuietly(partial);") >= 2,
-    "a download is promoted only at the declared length; disk errors report through fail and clean up",
+    "string partial = KalivMediaCache.PartialPathFor(path);" in _dl
+    and 'path + ".part"' not in _dl
+    and "KalivMediaCache.SweepStalePartials(dir, StalePartialAge, DateTime.UtcNow);" in _dl
+    and "string error = KalivMediaCache.Promote(partial, path, item.SizeBytes);" in _dl
+    and _dl.count("KalivMediaCache.DeleteQuietly(partial);") >= 2,
+    "each download has its own partial; promotion keeps a valid concurrent copy; failures clean up only their own partial",
+)
+_setup = _dl.split("KalivMediaCache.GuardSetup(", 1)[-1].split("if (setupError != null)", 1)[0]
+check(
+    "new DownloadHandlerFile(partial)" in _setup
+    and _dl.count("new DownloadHandlerFile(") == 1
+    and "if (setupError != null) { fail?.Invoke(setupError); yield break; }" in _dl,
+    "creating the download file handler is guarded: a disk failure reports through fail",
+)
+_confirm = _CLIENT.split("public IEnumerator ToolsConfirm(", 1)[-1].split("// ---- rig settings", 1)[0]
+_answer = _APP_MAIN.split("public void AnswerConfirmation(bool approve)", 1)[-1].split("// Voice", 1)[0]
+check(
+    "Action<KalivConfirmOutcome, string> fail" in _confirm
+    and "KalivConfirmResult.Classify(status)" in _confirm
+    and "KalivConfirmResult.Message(status, approve, msg)" in _confirm
+    and "KalivConfirmResult.UnreadableReply" in _confirm
+    and "intet blev udført" not in _confirm
+    and "(outcome, error) =>" in _answer
+    and _answer.count("_client.ToolsConfirm(") == 1,
+    "a lost tool-confirm answer is reported as an unknown outcome and never retried automatically",
 )
 _forget = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split('BaseUrl = "";', 1)[0]
 check("ModelRigVrClient.PurgeMediaCache();" in _forget, "forgetting the rig purges every cached rig medium")

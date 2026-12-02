@@ -191,4 +191,64 @@ namespace Kaliv.VR
         public const string Truncated =
             "værktøjsturen blev afbrudt undervejs — forbindelsen lukkede før riggen var færdig; prøv igen";
     }
+
+    /// <summary>What a failed tools/confirm request tells the user about the action.</summary>
+    public enum KalivConfirmOutcome
+    {
+        /// <summary>The rig refused before running anything (expired, used, disabled, bad request, auth).</summary>
+        NotRun,
+        /// <summary>
+        /// The request may have reached the rig and the action may have run: transport loss,
+        /// timeout, a 5xx, a gateway error or an unreadable 2xx.
+        /// </summary>
+        Unknown,
+    }
+
+    /// <summary>
+    /// Classify a tools/confirm failure (ChatGPT P2.8 on #2403, review 6144653805).
+    ///
+    /// The worker pops a confirmation on first use, so a second request can never run the same
+    /// write twice. That does NOT tell the client what the first request did: the connection can
+    /// drop after the rig executed the write, or the write can fail halfway (503), or the model
+    /// turn after it can fail (5xx). In every such case the honest answer is "unknown", and the
+    /// client must not present it as "nothing happened" nor retry by itself.
+    ///
+    /// Only answers the rig gives BEFORE executing are definitive: 409 (used, or the tool was
+    /// switched off), 410 (expired), and the request/auth refusals (400, 401, 403, 404, 405,
+    /// 413, 415, 422, 429). Everything else, including status 0 (no HTTP answer), is Unknown.
+    /// </summary>
+    public static class KalivConfirmResult
+    {
+        public static KalivConfirmOutcome Classify(long httpStatus)
+        {
+            switch (httpStatus)
+            {
+                case 400: case 401: case 403: case 404: case 405:
+                case 409: case 410: case 413: case 415: case 422: case 429:
+                    return KalivConfirmOutcome.NotRun;
+                default:
+                    return KalivConfirmOutcome.Unknown;
+            }
+        }
+
+        /// <summary>The line shown to the user. Never offers or performs a retry.</summary>
+        public static string Message(long httpStatus, bool approve, string detail)
+        {
+            if (httpStatus == 410) return "Forslaget er udløbet — intet blev udført. Bed Kaliv igen.";
+            if (httpStatus == 409) return "Forslaget blev ikke udført (allerede brugt, eller værktøjet er slået fra).";
+            if (Classify(httpStatus) == KalivConfirmOutcome.NotRun)
+                return "Riggen afviste bekræftelsen — intet blev udført. " + (detail ?? "");
+            return approve
+                ? "Ukendt udfald: svaret fra riggen gik tabt, efter din godkendelse blev sendt. " +
+                  "Handlingen kan være udført. Tjek resultatet, før du beder om den igen."
+                : "Ukendt om afvisningen nåede riggen. Intet udføres uden din godkendelse, " +
+                  "og forslaget udløber af sig selv.";
+        }
+
+        /// <summary>
+        /// The same verdict for a 2xx body the client cannot read: the rig answered, so the
+        /// action may well have run.
+        /// </summary>
+        public const long UnreadableReply = -1;
+    }
 }

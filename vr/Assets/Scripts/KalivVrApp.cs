@@ -592,10 +592,12 @@ namespace Kaliv.VR
                     }
                     FinishTurn(TurnEnd.Completed, null);
                 },
-                error =>
+                (outcome, error) =>
                 {
-                    // 409/410 and network errors all mean the same thing to the user: nothing
-                    // ran on their say-so. Close the card and say so.
+                    // Close the card either way and never retry by ourselves. 409/410 and the
+                    // request refusals mean nothing ran; a lost answer, a timeout or a 5xx means
+                    // the action MAY have run, and the message says so (ChatGPT P2.8). The card
+                    // is not re-offered: approving again could only meet a used confirmation.
                     _pendingConfirmation = null;
                     _panel.HideConfirmation();
                     _busy = true;
