@@ -43,7 +43,13 @@ namespace Kaliv.VR
         /// A capture exists that has not been sent or cancelled — including one the microphone
         /// stopped on its own at <see cref="MaxRecordSeconds"/>. StopRecording handles both.
         /// </summary>
-        public bool HasCapture => _recording != null;
+        /// <summary>A capture is open or waiting for SEND (see KalivCaptureSession).</summary>
+        public bool HasCapture => _capture.Held;
+
+        /// <summary>What the next mic tap does: start a new recording, or send the held capture.</summary>
+        public KalivVoiceTap NextTap => _capture.NextTap;
+
+        private readonly KalivCaptureSession _capture = new KalivCaptureSession();
         public bool IsSpeaking => _speaking || _pending.Count > 0;
         /// <summary>0..1 peak of the last ~100 ms, for the "Kaliv hears you" indicator.</summary>
         public float Level => _level;
@@ -109,6 +115,7 @@ namespace Kaliv.VR
             if (_recording == null) return "Mikrofonen kunne ikke startes.";
             _recordRate = _recording.frequency;
             RecordedSeconds = 0f;
+            _capture.Started();
             return null;
         }
 
@@ -116,6 +123,7 @@ namespace Kaliv.VR
         public byte[] StopRecording(out string reason)
         {
             reason = null;
+            _capture.Finished();   // whatever happens below, this capture is no longer held
             if (_recording == null) { reason = "Der blev ikke optaget noget."; return null; }
 
             int length = Microphone.GetPosition(_device);
@@ -138,8 +146,26 @@ namespace Kaliv.VR
 
         public void CancelRecording()
         {
+            _capture.Finished();
+            ReleaseMicrophone();
+        }
+
+        /// <summary>
+        /// The app paused (ChatGPT C6). Stops the microphone and discards the capture, whether
+        /// it is still recording or already stopped at the 60 s cap. Never sends anything.
+        /// True when a capture was discarded.
+        /// </summary>
+        public bool DiscardForPause()
+        {
+            bool discarded = _capture.Pause();
+            ReleaseMicrophone();
+            return discarded;
+        }
+
+        private void ReleaseMicrophone()
+        {
             if (_recording == null) return;
-            Microphone.End(_device);
+            if (Microphone.IsRecording(_device)) Microphone.End(_device);
             Destroy(_recording);
             _recording = null;
             _level = 0f;

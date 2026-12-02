@@ -271,4 +271,19 @@ namespace Kaliv.VR
         /// </summary>
         public const long UnreadableReply = -1;
     }
+
+    /// <summary>
+    /// Rich-text safety for the two views that use Unity markup (transcript, confirmation card).
+    /// Unity's Text has no escape for markup: a zero-width space after every '<' keeps rig text
+    /// (an answer, a tool, a person name) from being read as a tag, while it reads the same.
+    /// </summary>
+    public static class KalivRichText
+    {
+        public static string Escape(string s) =>
+            string.IsNullOrEmpty(s) ? "" : s.Replace("<", "<\u200B");
+
+        /// <summary>The speaker line of a transcript message; the rig's person name is escaped.</summary>
+        public static string Speaker(bool user, string person) =>
+            user ? "DIG" : string.IsNullOrEmpty(person) ? "KALIV" : "KALIV · " + Escape(person.ToUpperInvariant());
+    }
 }

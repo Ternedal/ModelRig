@@ -629,7 +629,7 @@ namespace Kaliv.VR
         {
             // HasCapture, not IsRecording: at the 60 s cap the mic stops by itself, but the clip
             // is still waiting to be sent. The next tap must send it, not start over (Codex P2).
-            if (_voice.HasCapture)
+            if (_voice.NextTap == KalivVoiceTap.SendCapture)
             {
                 byte[] wav = _voice.StopRecording(out string reason);
                 if (wav == null) { _panel.SetStatus(reason, true); return; }
@@ -1024,11 +1024,8 @@ namespace Kaliv.VR
         private void OnApplicationPause(bool paused)
         {
             if (!paused) return;
-            if (_voice != null && _voice.HasCapture)
-            {
-                _voice.CancelRecording();
+            if (_voice != null && _voice.DiscardForPause())
                 _panel?.SetStatus("Optagelsen blev kasseret, da headsettet gik i pause.", false);
-            }
             _voice?.StopSpeaking();
             StashReportProgress(finished: false);
         }

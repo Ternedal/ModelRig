@@ -175,4 +175,40 @@ namespace Kaliv.VR
             return p;
         }
     }
+
+    /// <summary>What the next tap on the mic button does.</summary>
+    public enum KalivVoiceTap { StartRecording, SendCapture }
+
+    /// <summary>
+    /// The mic capture's lifecycle, kept apart from Unity's Microphone so the rules are tested
+    /// directly (ChatGPT C6 on #2403).
+    ///
+    /// A capture is "held" from the moment recording starts until it is sent or discarded —
+    /// including after the microphone stopped by itself at the 60 s cap, when it waits for the
+    /// next tap to SEND it. A pause (headset taken off, sleep, background) discards a held
+    /// capture whatever its state, so nothing recorded before or during the pause is ever sent,
+    /// and the next tap after resuming starts a NEW recording.
+    /// </summary>
+    public sealed class KalivCaptureSession
+    {
+        public bool Held { get; private set; }
+
+        public KalivVoiceTap NextTap => Held ? KalivVoiceTap.SendCapture : KalivVoiceTap.StartRecording;
+
+        public void Started() => Held = true;
+
+        /// <summary>The capture left the headset (or was refused locally): nothing is held.</summary>
+        public void Finished() => Held = false;
+
+        /// <summary>
+        /// The app paused. Returns true when a held capture was discarded (active or stopped
+        /// at the cap) — the caller then stops the microphone and tells the user.
+        /// </summary>
+        public bool Pause()
+        {
+            bool had = Held;
+            Held = false;
+            return had;
+        }
+    }
 }

@@ -1145,7 +1145,7 @@ namespace Kaliv.VR
             var sb = new StringBuilder();
             bool user = m.Role == "user";
             // When the rig has a Person Profile selected, say who answered — as Android does.
-            string who = user ? "DIG" : string.IsNullOrEmpty(m.Person) ? "KALIV" : "KALIV · " + Escape(m.Person.ToUpperInvariant());
+            string who = KalivRichText.Speaker(user, m.Person);
             sb.Append("<b><color=").Append(AccentHex).Append('>').Append(who);
             if (m.Spoken) sb.Append(" · tale");
             sb.Append("</color></b>\n");
@@ -1170,8 +1170,7 @@ namespace Kaliv.VR
         /// Unity's Text has no escape for rich text. A zero-width space after '<' stops the
         /// model's own output (say, "<b>" in a code answer) from being read as markup.
         /// </summary>
-        private static string Escape(string s) =>
-            string.IsNullOrEmpty(s) ? "" : s.Replace("<", "<​");
+        private static string Escape(string s) => KalivRichText.Escape(s);
 
         // ---- confirmation -----------------------------------------------------------------
 

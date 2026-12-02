@@ -545,7 +545,7 @@ check(
 )
 _toggle = APP.split("public void ToggleVoice()", 1)[-1].split("private void SendVoice(", 1)[0]
 check(
-    "if (_voice.HasCapture)" in _toggle,
+    "if (_voice.NextTap == KalivVoiceTap.SendCapture)" in _toggle,
     "a capture stopped at the 60 s cap is sent, not overwritten, by the next tap",
 )
 
@@ -741,14 +741,20 @@ check(
 )
 
 _pause = _APP_MAIN.split("private void OnApplicationPause(bool paused)", 1)[-1].split("private void Update()", 1)[0]
+_vsrc = _VOICE_SRC
 check(
-    "if (!paused) return;" in _pause and "_voice.CancelRecording();" in _pause
-    and _pause.index("_voice.HasCapture") < _pause.index("_voice.CancelRecording();")
-    and "StashReportProgress(finished: false);" in _pause,
+    "if (!paused) return;" in _pause and "_voice.DiscardForPause()" in _pause
+    and "StashReportProgress(finished: false);" in _pause
+    and "public bool HasCapture => _capture.Held;" in _vsrc
+    and "bool discarded = _capture.Pause();" in _vsrc.split("public bool DiscardForPause()", 1)[-1].split("private void ReleaseMicrophone()", 1)[0]
+    and "_capture.Started();" in _vsrc.split("public string StartRecording()", 1)[-1].split("public byte[] StopRecording(", 1)[0]
+    and "_capture.Finished();" in _vsrc.split("public byte[] StopRecording(", 1)[-1].split("if (_recording == null)", 1)[0]
+    and "if (_voice.NextTap == KalivVoiceTap.SendCapture)" in _APP_MAIN,
     "pausing the app (headset off) discards an open mic capture and saves the Stash resume point",
 )
 
-check('"KALIV · " + Escape(m.Person.ToUpperInvariant())' in _PANEL_SRC,
+check('string who = KalivRichText.Speaker(user, m.Person);' in _PANEL_SRC
+      and "private static string Escape(string s) => KalivRichText.Escape(s);" in _PANEL_SRC,
       "the rig's person name is escaped like every other rig string in the transcript")
 
 _addtext = _PANEL_SRC.split("private static Text AddText(", 1)[-1].split("return text;", 1)[0]

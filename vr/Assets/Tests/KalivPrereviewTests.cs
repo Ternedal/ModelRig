@@ -293,4 +293,91 @@ namespace Kaliv.VR.Tests
                                                   out byte[] bytes, out _, out _), bytes);
         }
     }
+
+    /// <summary>ChatGPT C6: a pause discards a held capture; the next tap starts a new recording.</summary>
+    public sealed class KalivCaptureSessionTests
+    {
+        [Test]
+        public void PauseDuringAnActiveRecording_DiscardsIt_AndTheNextTapStartsANewOne()
+        {
+            var c = new KalivCaptureSession();
+            Assert.AreEqual(KalivVoiceTap.StartRecording, c.NextTap);
+            c.Started();
+            Assert.AreEqual(KalivVoiceTap.SendCapture, c.NextTap, "while recording, a tap sends");
+            Assert.IsTrue(c.Pause(), "the capture was discarded");
+            Assert.IsFalse(c.Held);
+            Assert.AreEqual(KalivVoiceTap.StartRecording, c.NextTap, "after resume: a NEW recording, nothing sent");
+        }
+
+        [Test]
+        public void PauseAfterThe60SecondCap_AlsoDiscards()
+        {
+            var c = new KalivCaptureSession();
+            c.Started();
+            // The microphone stopped by itself at the cap: the capture is still HELD and the
+            // next tap would send it — unless the app paused in between.
+            Assert.AreEqual(KalivVoiceTap.SendCapture, c.NextTap);
+            Assert.IsTrue(c.Pause());
+            Assert.AreEqual(KalivVoiceTap.StartRecording, c.NextTap);
+        }
+
+        [Test]
+        public void PauseWithNothingHeld_ReportsNothing()
+        {
+            var c = new KalivCaptureSession();
+            Assert.IsFalse(c.Pause());
+            c.Started();
+            c.Finished();
+            Assert.IsFalse(c.Pause(), "a sent capture is not 'discarded' again");
+            Assert.AreEqual(KalivVoiceTap.StartRecording, c.NextTap);
+        }
+
+        [Test]
+        public void ANewRecordingAfterResume_IsHeldNormally()
+        {
+            var c = new KalivCaptureSession();
+            c.Started();
+            c.Pause();
+            c.Started();
+            Assert.AreEqual(KalivVoiceTap.SendCapture, c.NextTap);
+        }
+    }
+
+    /// <summary>ChatGPT C7a/C7b: markup in rig strings is never read as a tag.</summary>
+    public sealed class KalivRichTextTests
+    {
+        private static bool HasUnityTag(string s) =>
+            System.Text.RegularExpressions.Regex.IsMatch(s, "</?(b|i|size|color|material|quad)\\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        [TestCase("<size=100>stor</size>")]
+        [TestCase("<color=red>rød</color>")]
+        [TestCase("</b></color>")]
+        [TestCase("<b><i>x")]
+        [TestCase("<quad material=1 size=500>")]
+        public void PersonNamesWithMarkup_AreInert(string person)
+        {
+            string line = KalivRichText.Speaker(false, person);
+            StringAssert.StartsWith("KALIV · ", line);
+            Assert.IsFalse(HasUnityTag(line), line);
+        }
+
+        [TestCase("<size=100>")]
+        [TestCase("<color=red>")]
+        [TestCase("</b>")]
+        public void AnyRigString_IsInert_AndKeepsItsText(string text)
+        {
+            string e = KalivRichText.Escape(text);
+            Assert.IsFalse(HasUnityTag(e), e);
+            Assert.AreEqual(text, e.Replace("\u200B", ""), "only an invisible zero-width space is added");
+        }
+
+        [Test]
+        public void SpeakerWithoutPerson_AndUser_AreUnchanged()
+        {
+            Assert.AreEqual("DIG", KalivRichText.Speaker(true, "<b>x"));
+            Assert.AreEqual("KALIV", KalivRichText.Speaker(false, null));
+            Assert.AreEqual("KALIV · ANNA", KalivRichText.Speaker(false, "Anna"));
+            Assert.AreEqual("", KalivRichText.Escape(null));
+        }
+    }
 }
