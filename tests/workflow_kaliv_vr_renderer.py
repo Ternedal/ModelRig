@@ -751,6 +751,10 @@ check(
 check('"KALIV · " + Escape(m.Person.ToUpperInvariant())' in _PANEL_SRC,
       "the rig's person name is escaped like every other rig string in the transcript")
 
+_addtext = _PANEL_SRC.split("private static Text AddText(", 1)[-1].split("return text;", 1)[0]
+check("text.supportRichText = false;" in _addtext and _PANEL_SRC.count("supportRichText = true;") == 2,
+      "labels are plain text; only the escaped transcript and confirmation card use rich text")
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

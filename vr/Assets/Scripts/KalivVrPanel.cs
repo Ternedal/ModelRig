@@ -1672,6 +1672,10 @@ namespace Kaliv.VR
             text.fontStyle = style;
             text.color = color;
             text.alignment = anchor;
+            // Plain text by default: labels show rig and Stash strings (model, scene, studio,
+            // source names) that must not be read as markup. Only the transcript and the
+            // confirmation card opt back in, and they escape every rig string.
+            text.supportRichText = false;
             text.text = value;
             text.raycastTarget = false;
             var rt = text.rectTransform;
