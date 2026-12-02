@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -64,8 +65,44 @@ namespace Kaliv.VR
         /// downloads of the same item never share a partial, so neither one's cleanup or
         /// promotion can delete or truncate the other's file.
         /// </summary>
-        public static string PartialPathFor(string path) =>
-            path + "." + Guid.NewGuid().ToString("N") + PartialSuffix;
+        public static string PartialPathFor(string path)
+        {
+            string partial = path + "." + Guid.NewGuid().ToString("N") + PartialSuffix;
+            lock (Active) Active.Add(Path.GetFullPath(partial));
+            return partial;
+        }
+
+        /// <summary>
+        /// The request owning <paramref name="partial"/> is over (success, failure or abort).
+        /// From now on the sweep may remove a file left behind under that name.
+        /// </summary>
+        public static void Release(string partial)
+        {
+            lock (Active) Active.Remove(Path.GetFullPath(partial));
+        }
+
+        /// <summary>Partials of requests still running in this process. Never swept.</summary>
+        private static readonly HashSet<string> Active = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>One lock per destination file: validate-then-install is atomic per item.</summary>
+        private static readonly Dictionary<string, object> DestinationLocks =
+            new Dictionary<string, object>(StringComparer.Ordinal);
+
+        private static object LockFor(string path)
+        {
+            string key = Path.GetFullPath(path);
+            lock (DestinationLocks)
+            {
+                if (!DestinationLocks.TryGetValue(key, out object l)) DestinationLocks[key] = l = new object();
+                return l;
+            }
+        }
+
+        /// <summary>
+        /// Test seam: runs inside the destination lock, after validation and before the install.
+        /// Null in the app. Lets a test interleave another promotion at exactly that point.
+        /// </summary>
+        public static Action<string> BeforeInstallForTests;
 
         /// <summary>
         /// Run the setup of a download (creating the file handler opens the partial) and turn a
@@ -109,15 +146,21 @@ namespace Kaliv.VR
                     DeleteQuietly(partial);
                     return $"Hentningen var ufuldstændig ({actual} af {declaredBytes} bytes).";
                 }
-                if (IsValid(path, declaredBytes)) { DeleteQuietly(partial); return null; }
-                if (!File.Exists(path)) File.Move(partial, path);   // throws if another request got there first
-                else ReplaceInvalid(partial, path);
-                return null;
+                // Serialized per destination (ChatGPT 6145692819): no other promotion of this
+                // item can install a valid copy between the check and the install below, so a
+                // valid copy is never overwritten or deleted.
+                lock (LockFor(path))
+                {
+                    if (IsValid(path, declaredBytes)) { DeleteQuietly(partial); return null; }
+                    BeforeInstallForTests?.Invoke(path);
+                    if (!File.Exists(path)) File.Move(partial, path);
+                    else ReplaceInvalid(partial, path);
+                    return null;
+                }
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
                 DeleteQuietly(partial);
-                if (IsValid(path, declaredBytes)) return null;   // lost a race to a valid concurrent copy
                 return "Mediet kunne ikke gemmes på headsettet: " + e.Message;
             }
         }
@@ -136,11 +179,12 @@ namespace Kaliv.VR
         }
 
         /// <summary>
-        /// Remove partial downloads older than <paramref name="maxAge"/> (left behind by a crash
-        /// or a killed app). A partial younger than that may belong to a live request and is
-        /// kept. Returns the number removed; errors are ignored.
+        /// Remove partial downloads no running request owns (left behind by a crash, a killed
+        /// app or a failed delete). Age proves nothing — a download has no timeout and can run
+        /// for hours — so a partial is kept exactly while its request is registered as active
+        /// (ChatGPT 6145692819). Returns the number removed; errors are ignored.
         /// </summary>
-        public static int SweepStalePartials(string dir, TimeSpan maxAge, DateTime nowUtc)
+        public static int SweepStalePartials(string dir)
         {
             int removed = 0;
             try
@@ -150,7 +194,9 @@ namespace Kaliv.VR
                 {
                     try
                     {
-                        if (nowUtc - File.GetLastWriteTimeUtc(f) <= maxAge) continue;
+                        bool active;
+                        lock (Active) active = Active.Contains(Path.GetFullPath(f));
+                        if (active) continue;
                         File.Delete(f);
                         removed++;
                     }

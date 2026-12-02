@@ -205,17 +205,20 @@ namespace Kaliv.VR
     }
 
     /// <summary>
-    /// Classify a tools/confirm failure (ChatGPT P2.8 on #2403, review 6144653805).
+    /// Classify a tools/confirm failure (ChatGPT P2.8 on #2403, reviews 6144653805, 6145692819).
     ///
     /// The worker pops a confirmation on first use, so a second request can never run the same
     /// write twice. That does NOT tell the client what the first request did: the connection can
-    /// drop after the rig executed the write, or the write can fail halfway (503), or the model
+    /// drop after the rig executed the write, the write can fail halfway (503), or the model
     /// turn after it can fail (5xx). In every such case the honest answer is "unknown", and the
     /// client must not present it as "nothing happened" nor retry by itself.
     ///
-    /// Only answers the rig gives BEFORE executing are definitive: 409 (used, or the tool was
-    /// switched off), 410 (expired), and the request/auth refusals (400, 401, 403, 404, 405,
-    /// 413, 415, 422, 429). Everything else, including status 0 (no HTTP answer), is Unknown.
+    /// 409 is unknown too. The worker answers 409 both for a used confirmation and for a tool
+    /// switched off before it ran, with no typed reason; "used" can mean an earlier request
+    /// carrying the same id already ran the action. Only 410 (expired: checked before
+    /// execution, and an id that had run would answer 409, not 410) and request/auth refusals
+    /// the rig gives before reaching the gate (400, 401, 403, 404, 405, 413, 415, 422, 429) are
+    /// definitive. Everything else, including status 0 (no HTTP answer), is Unknown.
     /// </summary>
     public static class KalivConfirmResult
     {
@@ -224,7 +227,7 @@ namespace Kaliv.VR
             switch (httpStatus)
             {
                 case 400: case 401: case 403: case 404: case 405:
-                case 409: case 410: case 413: case 415: case 422: case 429:
+                case 410: case 413: case 415: case 422: case 429:
                     return KalivConfirmOutcome.NotRun;
                 default:
                     return KalivConfirmOutcome.Unknown;
@@ -235,14 +238,31 @@ namespace Kaliv.VR
         public static string Message(long httpStatus, bool approve, string detail)
         {
             if (httpStatus == 410) return "Forslaget er udløbet — intet blev udført. Bed Kaliv igen.";
-            if (httpStatus == 409) return "Forslaget blev ikke udført (allerede brugt, eller værktøjet er slået fra).";
             if (Classify(httpStatus) == KalivConfirmOutcome.NotRun)
                 return "Riggen afviste bekræftelsen — intet blev udført. " + (detail ?? "");
+            if (httpStatus == 409)
+                return "Ukendt udfald: riggen kender ikke bekræftelsen længere (allerede brugt eller blokeret). " +
+                       "Handlingen kan være udført. Tjek resultatet, før du beder om den igen.";
             return approve
-                ? "Ukendt udfald: svaret fra riggen gik tabt, efter din godkendelse blev sendt. " +
+                ? "Ukendt udfald: svaret fra riggen gik tabt eller kunne ikke læses, efter din godkendelse blev sendt. " +
                   "Handlingen kan være udført. Tjek resultatet, før du beder om den igen."
                 : "Ukendt om afvisningen nåede riggen. Intet udføres uden din godkendelse, " +
                   "og forslaget udløber af sig selv.";
+        }
+
+        /// <summary>
+        /// Whether a 2xx reply is a real answer to THIS decision, in the shape the worker sends
+        /// (tools_confirm_chat). Approve: "executed" or a chained "confirmation_required" with a
+        /// new id, both naming the executed write. Deny: "denied". Anything else — {} included,
+        /// or an answer that contradicts the decision — is not a confirmation and is treated as
+        /// an unknown outcome.
+        /// </summary>
+        public static bool IsValidReply(KalivToolTurn turn, bool approve)
+        {
+            if (turn == null) return false;
+            if (!approve) return turn.Status == KalivToolTurn.StatusDenied;
+            if (string.IsNullOrEmpty(turn.ExecutedWrite)) return false;
+            return turn.Status == KalivToolTurn.StatusExecuted || turn.NeedsConfirmation;
         }
 
         /// <summary>

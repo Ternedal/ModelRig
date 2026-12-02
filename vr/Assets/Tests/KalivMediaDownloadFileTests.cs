@@ -24,6 +24,7 @@ namespace Kaliv.VR.Tests
         [TearDown]
         public void TearDown()
         {
+            KalivMediaCache.BeforeInstallForTests = null;
             try { Directory.Delete(_dir, true); } catch (IOException) { }
         }
 
@@ -154,23 +155,81 @@ namespace Kaliv.VR.Tests
         }
 
         [Test]
-        public void StaleSweep_RemovesOnlyOldPartials()
+        public void Sweep_KeepsEveryActivePartialHoweverOld_AndRemovesOrphans()
         {
             DateTime now = DateTime.UtcNow;
-            string old = Write(KalivMediaCache.PartialPathFor(_path), 5, 1);
-            string fresh = Write(KalivMediaCache.PartialPathFor(_path), 5, 2);
-            string legacy = Write(_path + ".part", 5, 3);
+            string live = Write(KalivMediaCache.PartialPathFor(_path), 5, 1);       // still downloading
+            string finished = Write(KalivMediaCache.PartialPathFor(_path), 5, 2);   // request over, file left behind
+            KalivMediaCache.Release(finished);
+            string legacy = Write(_path + ".part", 5, 3);                            // from an older app run
             Write(_path, 100, 4);
-            File.SetLastWriteTimeUtc(old, now.AddHours(-7));
-            File.SetLastWriteTimeUtc(legacy, now.AddDays(-2));
+            File.SetLastWriteTimeUtc(live, now.AddDays(-3));   // a long download with no timeout
             File.SetLastWriteTimeUtc(_path, now.AddDays(-30));
 
-            Assert.AreEqual(2, KalivMediaCache.SweepStalePartials(_dir, TimeSpan.FromHours(6), now));
-            Assert.IsFalse(File.Exists(old));
+            Assert.AreEqual(2, KalivMediaCache.SweepStalePartials(_dir));
+            Assert.IsTrue(File.Exists(live), "an active download is never swept, whatever its age");
+            Assert.IsFalse(File.Exists(finished));
             Assert.IsFalse(File.Exists(legacy));
-            Assert.IsTrue(File.Exists(fresh), "a live download's partial is kept");
             Assert.IsTrue(File.Exists(_path), "a cached medium is never swept");
-            Assert.AreEqual(0, KalivMediaCache.SweepStalePartials(Path.Combine(_dir, "none"), TimeSpan.Zero, now));
+
+            KalivMediaCache.Release(live);
+            Assert.AreEqual(1, KalivMediaCache.SweepStalePartials(_dir), "swept once its request is over");
+            Assert.AreEqual(0, KalivMediaCache.SweepStalePartials(Path.Combine(_dir, "none")));
+        }
+
+        /// <summary>
+        /// The exact interleaving from review 6145692819, made deterministic: the destination
+        /// starts INVALID; request A has validated it and is about to install when request B
+        /// tries to promote. B must not get in between; afterwards the first installed valid
+        /// copy (A's bytes) is kept and B's partial is dropped.
+        /// </summary>
+        [Test]
+        public void InterleavedPromotion_OntoAnInvalidDestination_KeepsTheWinnersBytes()
+        {
+            Write(_path, 30, 9);   // invalid: wrong size
+            string a = Write(KalivMediaCache.PartialPathFor(_path), 100, 0xAA);
+            string b = Write(KalivMediaCache.PartialPathFor(_path), 100, 0xBB);
+            string errorB = "not run";
+            bool bFinishedInsideAWindow = false;
+            System.Threading.Thread tb = null;
+
+            KalivMediaCache.BeforeInstallForTests = p =>
+            {
+                KalivMediaCache.BeforeInstallForTests = null;   // only A's install is intercepted
+                tb = new System.Threading.Thread(() => errorB = KalivMediaCache.Promote(b, _path, 100));
+                tb.Start();
+                // B runs while A sits between its check and its install. Without the per-
+                // destination lock B installs its valid copy here and A then overwrites it.
+                bFinishedInsideAWindow = tb.Join(500);
+            };
+
+            Assert.IsNull(KalivMediaCache.Promote(a, _path, 100));
+            Assert.IsTrue(tb.Join(5000));
+            Assert.IsFalse(bFinishedInsideAWindow, "B must wait for A's validate-and-install to finish");
+            Assert.IsNull(errorB, "B succeeds by reusing A's valid copy");
+            byte[] bytes = File.ReadAllBytes(_path);
+            Assert.AreEqual(100, bytes.Length);
+            Assert.AreEqual(0xAA, bytes[0], "the winner's bytes are retained");
+            Assert.AreEqual(0xAA, bytes[99]);
+            Assert.IsFalse(File.Exists(a));
+            Assert.IsFalse(File.Exists(b));
+        }
+
+        [Test]
+        public void AValidDestination_IsNeverInstalledOver()
+        {
+            // The seam sits between validation and install, inside the lock, and runs only
+            // when an install actually happens.
+            Write(_path, 30, 9);
+            string a = Write(KalivMediaCache.PartialPathFor(_path), 100, 0xAA);
+            int calls = 0;
+            KalivMediaCache.BeforeInstallForTests = p => calls++;
+            Assert.IsNull(KalivMediaCache.Promote(a, _path, 100));
+            Assert.AreEqual(1, calls, "the seam runs once, between validation and install");
+            string again = Write(KalivMediaCache.PartialPathFor(_path), 100, 0xCC);
+            Assert.IsNull(KalivMediaCache.Promote(again, _path, 100));
+            Assert.AreEqual(1, calls, "a valid destination is never installed over");
+            Assert.AreEqual(0xAA, File.ReadAllBytes(_path)[0]);
         }
     }
 }

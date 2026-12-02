@@ -661,7 +661,7 @@ check(
     and '() => ShowMediaBrowser(false)), "back");' not in _PANEL_SRC,
     "TILBAGE and LUK cancel a playback download; a late completion cannot open media",
 )
-_dl = _CLIENT.split("public IEnumerator MediaDownload(", 1)[-1].split("private static readonly TimeSpan StalePartialAge", 1)[0]
+_dl = _CLIENT.split("public IEnumerator MediaDownload(", 1)[-1].split("public static void PurgeMediaCache()", 1)[0]
 check(
     "KalivMediaCache.Scope(baseUrl, token)" in _dl and "KalivMediaCache.FileName(item.Id, item.MimeType)" in _dl
     and "KalivMediaCache.IsValid(path, item.SizeBytes)" in _dl
@@ -671,7 +671,9 @@ check(
 check(
     "string partial = KalivMediaCache.PartialPathFor(path);" in _dl
     and 'path + ".part"' not in _dl
-    and "KalivMediaCache.SweepStalePartials(dir, StalePartialAge, DateTime.UtcNow);" in _dl
+    and "KalivMediaCache.SweepStalePartials(dir);" in _dl
+    and "finally\n            {\n                KalivMediaCache.Release(partial);" in _dl
+    and _dl.index("KalivMediaCache.PartialPathFor(path)") < _dl.index("try\n            {\n                using var req")
     and "string error = KalivMediaCache.Promote(partial, path, item.SizeBytes);" in _dl
     and _dl.count("KalivMediaCache.DeleteQuietly(partial);") >= 2,
     "each download has its own partial; promotion keeps a valid concurrent copy; failures clean up only their own partial",
@@ -690,6 +692,8 @@ check(
     and "KalivConfirmResult.Classify(status)" in _confirm
     and "KalivConfirmResult.Message(status, approve, msg)" in _confirm
     and "KalivConfirmResult.UnreadableReply" in _confirm
+    and "if (!KalivConfirmResult.IsValidReply(turn, approve))" in _confirm
+    and "ok?.Invoke(turn);" in _confirm and "ok?.Invoke(KalivToolTurn.Parse(o));" not in _confirm
     and "intet blev udført" not in _confirm
     and "(outcome, error) =>" in _answer
     and _answer.count("_client.ToolsConfirm(") == 1,
