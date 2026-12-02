@@ -732,9 +732,12 @@ check(
 
 _img = _APP_MAIN.split("private void ShowImage(KalivMediaItem item)", 1)[-1].split("private void OnMediaEnded()", 1)[0]
 check(
-    "KalivStash.ViewerSizeAllowed(iw, ih)" in _img
-    and _img.index("KalivStash.TryImageSize(bytes, out int iw, out int ih)") < _img.index("tex.LoadImage(bytes, true)"),
-    "the image viewer checks decoded size from the header before decoding",
+    "KalivStash.TryReadViewerImage(path, item.MimeType, out byte[] bytes," in _img
+    and "if (refused != null) { _panel.SetMediaStatus(refused, true); return; }" in _img
+    and _img.index("if (refused != null)") < _img.index("tex.LoadImage(bytes, true)")
+    and "File.ReadAllBytes" not in _img and _img.count("LoadImage(") == 1
+    and _img.index("if (item.SizeBytes > KalivStash.ViewerMaxFileBytes)") < _img.index("_client.MediaDownload("),
+    "the image viewer refuses oversized files and dimensions (from the header, not rig metadata) before decoding",
 )
 
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")

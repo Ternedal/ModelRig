@@ -196,4 +196,101 @@ namespace Kaliv.VR.Tests
             Assert.IsFalse(KalivStash.ViewerSizeAllowed(w, h));
         }
     }
+
+    /// <summary>
+    /// The viewer's read gate (ChatGPT C5): a refused image yields NO bytes, so it can never reach
+    /// LoadImage. Real files in a fresh temp folder.
+    /// </summary>
+    public sealed class KalivViewerReadGateTests
+    {
+        private string _dir;
+
+        [SetUp] public void SetUp() { _dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kaliv-img-" + Guid.NewGuid().ToString("N")); System.IO.Directory.CreateDirectory(_dir); }
+        [TearDown] public void TearDown() { try { System.IO.Directory.Delete(_dir, true); } catch (System.IO.IOException) { } }
+
+        private static byte[] PngHeader(uint w, uint h)
+        {
+            var b = new byte[64];
+            new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R' }.CopyTo(b, 0);
+            b[16] = (byte)(w >> 24); b[17] = (byte)(w >> 16); b[18] = (byte)(w >> 8); b[19] = (byte)w;
+            b[20] = (byte)(h >> 24); b[21] = (byte)(h >> 16); b[22] = (byte)(h >> 8); b[23] = (byte)h;
+            return b;
+        }
+
+        private string File(string name, byte[] data)
+        {
+            string p = System.IO.Path.Combine(_dir, name);
+            System.IO.File.WriteAllBytes(p, data);
+            return p;
+        }
+
+        private static void Refused(string error, byte[] bytes)
+        {
+            Assert.IsNotNull(error);
+            Assert.IsNull(bytes, "a refused image never yields bytes for LoadImage");
+        }
+
+        [Test]
+        public void AValidImage_PassesWithItsHeaderDimensions()
+        {
+            Assert.IsNull(KalivStash.TryReadViewerImage(File("ok.png", PngHeader(1920, 1080)), "image/png",
+                                                        out byte[] bytes, out int w, out int h));
+            Assert.IsNotNull(bytes);
+            Assert.AreEqual(1920, w);
+            Assert.AreEqual(1080, h);
+        }
+
+        [Test]
+        public void AnOversizedFile_IsRefusedWithoutReadingIt()
+        {
+            string p = System.IO.Path.Combine(_dir, "huge.png");
+            using (var fs = new System.IO.FileStream(p, System.IO.FileMode.Create))
+            {
+                fs.Write(PngHeader(100, 100), 0, 64);
+                fs.SetLength(KalivStash.ViewerMaxFileBytes + 1);   // sparse: nothing big is written
+            }
+            Refused(KalivStash.TryReadViewerImage(p, "image/png", out byte[] bytes, out _, out _), bytes);
+            StringAssert.Contains("for stor", KalivStash.TryReadViewerImage(p, "image/png", out _, out _, out _));
+        }
+
+        [TestCase(16384u, 100u)]
+        [TestCase(100u, 16384u)]
+        [TestCase(8192u, 8192u)]
+        [TestCase(6000u, 6000u)]
+        [TestCase(0u, 100u)]
+        [TestCase(0x80000000u, 1u)]
+        public void ExtremeDimensionsOrPixelBudget_AreRefused(uint w, uint h)
+        {
+            Refused(KalivStash.TryReadViewerImage(File("big.png", PngHeader(w, h)), "image/png",
+                                                  out byte[] bytes, out _, out _), bytes);
+        }
+
+        [Test]
+        public void ADefectiveHeader_IsRefused()
+        {
+            Refused(KalivStash.TryReadViewerImage(File("junk.png", new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }), "image/png",
+                                                  out byte[] bytes, out _, out _), bytes);
+            Refused(KalivStash.TryReadViewerImage(File("empty.png", new byte[0]), "image/png",
+                                                  out bytes, out _, out _), bytes);
+            StringAssert.Contains("WebP", KalivStash.TryReadViewerImage(File("x.webp", new byte[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F' }),
+                                                                       "image/webp", out _, out _, out _));
+        }
+
+        [Test]
+        public void MisleadingRigMetadata_IsIgnored_TheHeaderDecides()
+        {
+            // The rig's gallery says 100x100; the file is really 16384x16384.
+            var item = new KalivMediaItem { Width = 100, Height = 100, MimeType = "image/png" };
+            Assert.IsTrue(KalivStash.ViewerSizeAllowed(item.Width.Value, item.Height.Value), "the metadata alone would pass");
+            Refused(KalivStash.TryReadViewerImage(File("liar.png", PngHeader(16384, 16384)), item.MimeType,
+                                                  out byte[] bytes, out _, out _), bytes);
+        }
+
+        [Test]
+        public void AMissingFile_IsAnErrorNotAnException()
+        {
+            Refused(KalivStash.TryReadViewerImage(System.IO.Path.Combine(_dir, "gone.png"), "image/png",
+                                                  out byte[] bytes, out _, out _), bytes);
+        }
+    }
 }

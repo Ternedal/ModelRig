@@ -944,6 +944,12 @@ namespace Kaliv.VR
         /// </summary>
         private void ShowImage(KalivMediaItem item)
         {
+            // Too large to ever be shown: do not download it either.
+            if (item.SizeBytes > KalivStash.ViewerMaxFileBytes)
+            {
+                _panel.SetMediaStatus($"Billedfilen er for stor til headsettet ({item.SizeBytes / (1024 * 1024)} MiB).", true);
+                return;
+            }
             _cancelDownload?.Invoke();
             int ticket = _gen.BeginPlayback();
             StartCoroutine(_client.MediaDownload(BaseUrl, Token, item,
@@ -952,24 +958,11 @@ namespace Kaliv.VR
                 {
                     if (!_gen.PlaybackCurrent(ticket)) return;
                     _cancelDownload = null;
-                    byte[] bytes;
-                    try { bytes = File.ReadAllBytes(path); }
-                    catch (Exception e) { _panel.SetMediaStatus("Billedet kunne ikke læses: " + e.Message, true); return; }
-
-                    // Bound DECODED memory before decoding, as for Stash thumbnails: the header
-                    // says how big the bitmap will be, the file size does not.
-                    if (!KalivStash.TryImageSize(bytes, out int iw, out int ih))
-                    {
-                        _panel.SetMediaStatus(item.MimeType == "image/webp"
-                            ? "WebP-billeder kan Unity ikke afkode på headsettet — kun PNG og JPEG."
-                            : "Billedet kunne ikke afkodes.", true);
-                        return;
-                    }
-                    if (!KalivStash.ViewerSizeAllowed(iw, ih))
-                    {
-                        _panel.SetMediaStatus($"Billedet er for stort til headsettet ({iw}×{ih}).", true);
-                        return;
-                    }
+                    // Size on disk, then the header's real dimensions, then the limits — all
+                    // before anything is decoded; the rig's own width/height are not trusted.
+                    string refused = KalivStash.TryReadViewerImage(path, item.MimeType, out byte[] bytes,
+                                                                  out int iw, out int ih);
+                    if (refused != null) { _panel.SetMediaStatus(refused, true); return; }
 
                     var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
                     if (!tex.LoadImage(bytes, true))
@@ -995,7 +988,7 @@ namespace Kaliv.VR
                     _mediaOpen = true;
                     _panel.ShowMediaBrowser(false);
                     _panel.ShowTransport(true);
-                    _panel.SetTransportInfo($"BILLEDE\n{item.Width}×{item.Height}", false);
+                    _panel.SetTransportInfo($"BILLEDE\n{iw}×{ih}", false);
                 },
                 error => { if (!_gen.PlaybackCurrent(ticket)) return; _cancelDownload = null; _panel.SetMediaStatus(error, true); },
                 cancel => _cancelDownload = cancel));

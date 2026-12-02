@@ -227,6 +227,45 @@ namespace Kaliv.VR
         public const int ViewerMaxSide = 8192;
         public const long ViewerMaxPixels = 8192L * 4096;
 
+        /// <summary>Largest image FILE the viewer reads into memory at all.</summary>
+        public const long ViewerMaxFileBytes = 64L * 1024 * 1024;
+
+        /// <summary>
+        /// The only way the full-image viewer gets bytes to decode (ChatGPT C5 on #2403). Checks,
+        /// in order and before anything is decoded:
+        /// 1. the file size on disk (the file is never read past <see cref="ViewerMaxFileBytes"/>),
+        /// 2. the real width/height from the PNG/JPEG header — the rig's metadata is NOT trusted,
+        /// 3. the side and pixel limits (<see cref="ViewerSizeAllowed"/>).
+        /// Returns null and the bytes when decoding may proceed, otherwise a user-facing error
+        /// and no bytes. Filesystem errors are errors, never exceptions.
+        /// </summary>
+        public static string TryReadViewerImage(string path, string mimeType, out byte[] bytes,
+                                                out int width, out int height)
+        {
+            bytes = null;
+            width = height = 0;
+            try
+            {
+                long size = new System.IO.FileInfo(path).Length;
+                if (size > ViewerMaxFileBytes)
+                    return $"Billedfilen er for stor til headsettet ({size / (1024 * 1024)} MiB).";
+                byte[] data = System.IO.File.ReadAllBytes(path);
+                if (!TryImageSize(data, out int w, out int h))
+                    return mimeType == "image/webp"
+                        ? "WebP-billeder kan Unity ikke afkode på headsettet — kun PNG og JPEG."
+                        : "Billedet kunne ikke afkodes.";
+                if (!ViewerSizeAllowed(w, h)) return $"Billedet er for stort til headsettet ({w}×{h}).";
+                bytes = data;
+                width = w;
+                height = h;
+                return null;
+            }
+            catch (Exception e) when (e is System.IO.IOException || e is UnauthorizedAccessException)
+            {
+                return "Billedet kunne ikke læses: " + e.Message;
+            }
+        }
+
         /// <summary>True when a full image of this size may be decoded on the headset.</summary>
         public static bool ViewerSizeAllowed(int width, int height) =>
             width > 0 && height > 0 && width <= ViewerMaxSide && height <= ViewerMaxSide
