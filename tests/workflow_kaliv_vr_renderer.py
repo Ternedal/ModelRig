@@ -815,6 +815,18 @@ check(
     "every rig, Stash and discovery reply is capped while received; an oversized one never reaches success",
 )
 
+_show_conf = _PANEL_SRC.split("public void ShowConfirmation(KalivToolTurn turn)", 1)[-1].split("public void HideConfirmation()", 1)[0]
+_answer2 = _APP_MAIN.split("public void AnswerConfirmation(bool approve)", 1)[-1].split("_client.ToolsConfirm(", 1)[0]
+check(
+    "new KalivConfirmPages(" in _show_conf
+    and "_confirmFits = _confirmBody.preferredHeight <= ConfirmBodyHeight;" in _show_conf
+    and "_approveButton.interactable = !_confirmBusy && canApprove;" in _show_conf
+    and "bool canApprove = _confirmPages != null && _confirmPages.CanApprove && _confirmFits;" in _show_conf
+    and "if (approve && !_panel.ConfirmationApprovable) return;" in _answer2
+    and "turn.Summary ??" in _show_conf and "_confirmBody.text = sb.ToString();" in _show_conf,
+    "the confirmation card pages a long summary; GODKEND unlocks only after the last page, and only if it fits",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

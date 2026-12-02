@@ -73,6 +73,12 @@ namespace Kaliv.VR
 
         // Confirmation card
         private GameObject _confirmGroup;
+        private Text _confirmPageLabel;
+        private Button _confirmPrev, _confirmNext;
+        private KalivConfirmPages _confirmPages;
+        private string _confirmHeader;
+        private bool _confirmBusy, _confirmFits;
+        private const float ConfirmBodyHeight = 190f;
         private Text _confirmTitle;
         private Text _confirmBody;
         private Text _confirmExpiry;
@@ -653,7 +659,14 @@ namespace Kaliv.VR
             _confirmBody.horizontalOverflow = HorizontalWrapMode.Wrap;
             _confirmBody.supportRichText = true;
             _confirmExpiry = AddText(_confirmGroup.transform, "", 14, Muted, TextAnchor.MiddleLeft,
-                new Vector2(740, 30), new Vector2(0, -78));
+                new Vector2(330, 30), new Vector2(-205, -78));
+            // Pages: a long summary is never cut off; GODKEND unlocks on the last page.
+            _confirmPageLabel = AddText(_confirmGroup.transform, "", 14, Muted, TextAnchor.MiddleCenter,
+                new Vector2(150, 30), new Vector2(45, -78));
+            _confirmPrev = AddButton(_confirmGroup.transform, "FORRIGE", new Vector2(100, 34), new Vector2(180, -78),
+                Elevated, () => ConfirmPage(-1));
+            _confirmNext = AddButton(_confirmGroup.transform, "NÆSTE", new Vector2(100, 34), new Vector2(295, -78),
+                Elevated, () => ConfirmPage(+1));
             _approveButton = AddButton(_confirmGroup.transform, "GODKEND", new Vector2(250, 60), new Vector2(-150, -130),
                 Accent, () => _app.AnswerConfirmation(true));
             _denyButton = AddButton(_confirmGroup.transform, "AFVIS", new Vector2(250, 60), new Vector2(150, -130),
@@ -1185,20 +1198,66 @@ namespace Kaliv.VR
                 sb.Append(Escape(turn.Impact ?? turn.Risk));
                 sb.Append("</color>");
             }
-            sb.Append("\n\n").Append(Escape(turn.Summary ?? "Riggen sendte ingen beskrivelse af handlingen."));
-            _confirmBody.text = sb.ToString();
+            _confirmHeader = sb.ToString();
+            _confirmPages = new KalivConfirmPages(turn.Summary ?? "Riggen sendte ingen beskrivelse af handlingen.");
             _confirmDeadline = turn.ExpiresInSeconds > 0 ? Time.realtimeSinceStartup + turn.ExpiresInSeconds : 0f;
             _confirmExpiry.text = _confirmDeadline > 0 ? "" : "Intet sker, hvis du ikke svarer.";
-            SetConfirmationBusy(false);
+            _confirmBusy = false;
             _confirmOpen = true;
             RefreshGroups();
+            RenderConfirmPage();
             _confirmGroup.transform.SetAsLastSibling();
+        }
+
+        private void ConfirmPage(int step)
+        {
+            if (_confirmPages == null) return;
+            if (step > 0) _confirmPages.Next(); else _confirmPages.Prev();
+            RenderConfirmPage();
+        }
+
+        /// <summary>
+        /// Show the current page. GODKEND is enabled only when every page has been shown AND
+        /// the shown page really fits the box when rendered: if a page would still overflow,
+        /// approval stays off and AFVIS is the only way out (fail closed).
+        /// </summary>
+        private void RenderConfirmPage()
+        {
+            if (_confirmPages == null) return;
+            var sb = new StringBuilder(_confirmHeader ?? "");
+            sb.Append("\n\n");
+            for (int i = 0; i < _confirmPages.Lines.Count; i++)
+            {
+                if (i > 0) sb.Append('\n');
+                sb.Append(Escape(_confirmPages.Lines[i]));
+            }
+            _confirmBody.text = sb.ToString();
+            _confirmFits = _confirmBody.preferredHeight <= ConfirmBodyHeight;
+
+            bool paged = _confirmPages.Count > 1;
+            _confirmPrev.gameObject.SetActive(paged);
+            _confirmNext.gameObject.SetActive(paged);
+            _confirmPrev.interactable = _confirmPages.Current > 0;
+            _confirmNext.interactable = _confirmPages.Current < _confirmPages.Count - 1;
+            _confirmPageLabel.text = !_confirmFits ? "kan ikke vises helt — afvis"
+                : !paged ? ""
+                : _confirmPages.CanApprove ? $"side {_confirmPages.Current + 1}/{_confirmPages.Count}"
+                : $"side {_confirmPages.Current + 1}/{_confirmPages.Count} · læs til ende";
+            _confirmPageLabel.color = _confirmFits ? Muted : Danger;
+            UpdateConfirmButtons();
+        }
+
+        private void UpdateConfirmButtons()
+        {
+            bool canApprove = _confirmPages != null && _confirmPages.CanApprove && _confirmFits;
+            if (_approveButton != null) _approveButton.interactable = !_confirmBusy && canApprove;
+            if (_denyButton != null) _denyButton.interactable = !_confirmBusy;
         }
 
         public void SetConfirmationBusy(bool busy)
         {
-            if (_approveButton != null) _approveButton.interactable = !busy;
-            if (_denyButton != null) _denyButton.interactable = !busy;
+            _confirmBusy = busy;
+            UpdateConfirmButtons();
         }
 
         public void HideConfirmation()
@@ -1209,6 +1268,9 @@ namespace Kaliv.VR
         }
 
         public bool ConfirmationOpen => _confirmOpen;
+
+        /// <summary>Every page shown and the shown page fits: only then may an approval be sent.</summary>
+        public bool ConfirmationApprovable => _confirmPages != null && _confirmPages.CanApprove && _confirmFits;
 
         // ---- media ------------------------------------------------------------------------
 

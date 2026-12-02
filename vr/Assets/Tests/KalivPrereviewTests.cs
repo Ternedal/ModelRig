@@ -711,4 +711,96 @@ namespace Kaliv.VR.Tests
             Assert.AreEqual(KalivConfirmOutcome.Unknown, KalivConfirmResult.Classify(200));
         }
     }
+
+    /// <summary>ChatGPT P2 (6146830432): a long summary can not be approved unread.</summary>
+    public sealed class KalivConfirmPagesTests
+    {
+        private static string LongSummary(out string last)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < 40; i++) sb.Append("Kopierer fil nummer ").Append(i).Append(" til arkivmappen. ");
+            last = "SLETTER DEREFTER HELE KILDEMAPPEN PERMANENT";
+            sb.Append('\n').Append(last);
+            return sb.ToString();
+        }
+
+        [Test]
+        public void ALongSummary_ConsequenceOnTheLastLine_IsOnTheLastPage_AndApprovalWaitsForIt()
+        {
+            var p = new KalivConfirmPages(LongSummary(out string last));
+            Assert.Greater(p.Count, 1);
+            Assert.IsFalse(p.CanApprove, "page 1 of several: approval locked");
+            while (p.Current < p.Count - 1)
+            {
+                Assert.IsFalse(p.CanApprove);
+                CollectionAssert.DoesNotContain(p.Lines, last);
+                p.Next();
+            }
+            Assert.IsTrue(p.CanApprove, "the last page was shown");
+            StringAssert.Contains(last, string.Join("\n", p.Lines));
+            p.Prev();
+            Assert.IsTrue(p.CanApprove, "going back after reading everything keeps approval");
+        }
+
+        [Test]
+        public void NothingIsCutOff_EveryWordIsOnAPage_AndEveryPageFits()
+        {
+            string text = LongSummary(out _) + " " + new string('X', 150);
+            var p = new KalivConfirmPages(text);
+            var all = new StringBuilder();
+            for (int page = 0; page < p.Count; page++)
+            {
+                Assert.LessOrEqual(p.Lines.Count, KalivConfirmPages.PageLines);
+                foreach (var line in p.Lines)
+                {
+                    Assert.LessOrEqual(line.Length, KalivConfirmPages.LineChars);
+                    all.Append(line).Append(' ');
+                }
+                p.Next();
+            }
+            string joined = all.ToString().Replace(" ", "");
+            Assert.AreEqual(text.Replace(" ", "").Replace("\n", ""), joined, "every character survives paging");
+        }
+
+        [Test]
+        public void AShortSummary_IsOnePage_AndApprovableAtOnce()
+        {
+            var p = new KalivConfirmPages("Tilføjer en note til dagens liste.");
+            Assert.AreEqual(1, p.Count);
+            Assert.IsTrue(p.CanApprove);
+            Assert.IsFalse(p.Next());
+            Assert.IsFalse(p.Prev());
+        }
+
+        [Test]
+        public void ExactlyOnePageOfLines_IsOnePage()
+        {
+            var lines = new List<string>();
+            for (int i = 0; i < KalivConfirmPages.PageLines; i++) lines.Add("linje " + i);
+            var p = new KalivConfirmPages(string.Join("\n", lines));
+            Assert.AreEqual(1, p.Count);
+            Assert.IsTrue(p.CanApprove);
+            p = new KalivConfirmPages(string.Join("\n", lines) + "\nen til");
+            Assert.AreEqual(2, p.Count);
+            Assert.IsFalse(p.CanApprove);
+        }
+
+        [Test]
+        public void TrailingNewlines_DoNotAddAnEmptyPageToPageThrough()
+        {
+            var lines = new List<string>();
+            for (int i = 0; i < KalivConfirmPages.PageLines; i++) lines.Add("linje " + i);
+            var p = new KalivConfirmPages(string.Join("\n", lines) + "\n\n\n");
+            Assert.AreEqual(1, p.Count);
+            Assert.IsTrue(p.CanApprove);
+        }
+
+        [Test]
+        public void EmptySummary_IsOneApprovablePage()
+        {
+            var p = new KalivConfirmPages("");
+            Assert.AreEqual(1, p.Count);
+            Assert.IsTrue(p.CanApprove);
+        }
+    }
 }

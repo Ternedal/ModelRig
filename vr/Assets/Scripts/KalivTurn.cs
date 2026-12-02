@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Kaliv.VR
@@ -285,5 +286,85 @@ namespace Kaliv.VR
         /// <summary>The speaker line of a transcript message; the rig's person name is escaped.</summary>
         public static string Speaker(bool user, string person) =>
             user ? "DIG" : string.IsNullOrEmpty(person) ? "KALIV" : "KALIV · " + Escape(person.ToUpperInvariant());
+    }
+
+    /// <summary>
+    /// The confirmation card's text, split into pages that each fit the card (ChatGPT P2 on
+    /// #2403, review 6146830432). A summary is never cut off: every word is on some page, and
+    /// approval stays locked until the LAST page has been shown — a consequence written on the
+    /// last line can not be approved unread. Wrapping is deliberately conservative (fewer
+    /// characters per line than the box holds); the panel additionally refuses approval if a
+    /// page still does not fit when rendered.
+    /// </summary>
+    public sealed class KalivConfirmPages
+    {
+        /// <summary>Characters per line: the 740 px box holds ~80 at 18 pt; 60 leaves margin.</summary>
+        public const int LineChars = 60;
+        /// <summary>Summary lines per page under the tool/impact header: the box holds ~9.</summary>
+        public const int PageLines = 6;
+
+        private readonly List<List<string>> _pages = new List<List<string>>();
+        private int _seenUpTo;
+
+        public int Count => _pages.Count;
+        public int Current { get; private set; }
+
+        /// <summary>True once every page has been shown at least once.</summary>
+        public bool CanApprove => _seenUpTo >= _pages.Count - 1;
+
+        public IReadOnlyList<string> Lines => _pages[Current];
+
+        public KalivConfirmPages(string summary, int lineChars = LineChars, int pageLines = PageLines)
+        {
+            var lines = Wrap(summary ?? "", Math.Max(8, lineChars));
+            int per = Math.Max(1, pageLines);
+            for (int i = 0; i < lines.Count; i += per)
+                _pages.Add(lines.GetRange(i, Math.Min(per, lines.Count - i)));
+            if (_pages.Count == 0) _pages.Add(new List<string> { "" });
+            Current = 0;
+            _seenUpTo = 0;
+        }
+
+        public bool Next()
+        {
+            if (Current >= _pages.Count - 1) return false;
+            Current++;
+            if (Current > _seenUpTo) _seenUpTo = Current;
+            return true;
+        }
+
+        public bool Prev()
+        {
+            if (Current <= 0) return false;
+            Current--;
+            return true;
+        }
+
+        /// <summary>Word wrap; explicit newlines kept; a word longer than a line is split.</summary>
+        public static List<string> Wrap(string text, int width)
+        {
+            var result = new List<string>();
+            foreach (var para in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            {
+                var line = new System.Text.StringBuilder();
+                foreach (var raw in para.Split(' '))
+                {
+                    string word = raw;
+                    while (word.Length > width)
+                    {
+                        if (line.Length > 0) { result.Add(line.ToString()); line.Length = 0; }
+                        result.Add(word.Substring(0, width));
+                        word = word.Substring(width);
+                    }
+                    if (word.Length == 0) continue;
+                    if (line.Length > 0 && line.Length + 1 + word.Length > width) { result.Add(line.ToString()); line.Length = 0; }
+                    if (line.Length > 0) line.Append(' ');
+                    line.Append(word);
+                }
+                result.Add(line.ToString());
+            }
+            while (result.Count > 1 && result[result.Count - 1].Length == 0) result.RemoveAt(result.Count - 1);
+            return result;
+        }
     }
 }
