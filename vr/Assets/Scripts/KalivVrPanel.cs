@@ -75,9 +75,9 @@ namespace Kaliv.VR
         private GameObject _confirmGroup;
         private Text _confirmPageLabel;
         private Button _confirmPrev, _confirmNext;
-        private KalivConfirmPages _confirmPages;
+        private readonly KalivConfirmGate _confirmGate = new KalivConfirmGate();
+        private KalivConfirmPages _confirmPages => _confirmGate.Pages;
         private string _confirmHeader;
-        private bool _confirmBusy, _confirmFits;
         private const float ConfirmBodyHeight = 190f;
         private Text _confirmTitle;
         private Text _confirmBody;
@@ -1125,7 +1125,7 @@ namespace Kaliv.VR
                 _confirmExpiry.text = left > 0
                     ? $"Udløber om {Mathf.CeilToInt(left)} s — intet sker, hvis du ikke svarer."
                     : "Forslaget er udløbet — intet blev udført.";
-                if (left <= 0) { _approveButton.interactable = false; }
+                if (left <= 0) UpdateConfirmButtons();   // the gate says expired: GODKEND off
             }
 
             if (!_transcriptDirty || _transcript == null) return;
@@ -1199,10 +1199,10 @@ namespace Kaliv.VR
                 sb.Append("</color>");
             }
             _confirmHeader = sb.ToString();
-            _confirmPages = new KalivConfirmPages(turn.Summary ?? "Riggen sendte ingen beskrivelse af handlingen.");
             _confirmDeadline = turn.ExpiresInSeconds > 0 ? Time.realtimeSinceStartup + turn.ExpiresInSeconds : 0f;
+            _confirmGate.Show(new KalivConfirmPages(turn.Summary ?? "Riggen sendte ingen beskrivelse af handlingen."),
+                              _confirmDeadline);
             _confirmExpiry.text = _confirmDeadline > 0 ? "" : "Intet sker, hvis du ikke svarer.";
-            _confirmBusy = false;
             _confirmOpen = true;
             RefreshGroups();
             RenderConfirmPage();
@@ -1232,37 +1232,40 @@ namespace Kaliv.VR
                 sb.Append(Escape(_confirmPages.Lines[i]));
             }
             _confirmBody.text = sb.ToString();
-            _confirmFits = _confirmBody.preferredHeight <= ConfirmBodyHeight;
+            // Recorded per page; one overflow anywhere blocks this confirmation for good.
+            bool fits = _confirmBody.preferredHeight <= ConfirmBodyHeight;
+            _confirmPages.RecordRender(fits);
 
             bool paged = _confirmPages.Count > 1;
             _confirmPrev.gameObject.SetActive(paged);
             _confirmNext.gameObject.SetActive(paged);
             _confirmPrev.interactable = _confirmPages.Current > 0;
             _confirmNext.interactable = _confirmPages.Current < _confirmPages.Count - 1;
-            _confirmPageLabel.text = !_confirmFits ? "kan ikke vises helt — afvis"
+            _confirmPageLabel.text = _confirmPages.Overflowed ? "kan ikke vises helt — afvis"
                 : !paged ? ""
-                : _confirmPages.CanApprove ? $"side {_confirmPages.Current + 1}/{_confirmPages.Count}"
+                : _confirmPages.AllSeen ? $"side {_confirmPages.Current + 1}/{_confirmPages.Count}"
                 : $"side {_confirmPages.Current + 1}/{_confirmPages.Count} · læs til ende";
-            _confirmPageLabel.color = _confirmFits ? Muted : Danger;
+            _confirmPageLabel.color = _confirmPages.Overflowed ? Danger : Muted;
             UpdateConfirmButtons();
         }
 
+        /// <summary>Both buttons follow KalivConfirmGate — the single approval rule.</summary>
         private void UpdateConfirmButtons()
         {
-            bool canApprove = _confirmPages != null && _confirmPages.CanApprove && _confirmFits;
-            if (_approveButton != null) _approveButton.interactable = !_confirmBusy && canApprove;
-            if (_denyButton != null) _denyButton.interactable = !_confirmBusy;
+            if (_approveButton != null) _approveButton.interactable = _confirmGate.CanApprove(Time.realtimeSinceStartup);
+            if (_denyButton != null) _denyButton.interactable = _confirmGate.CanDeny;
         }
 
         public void SetConfirmationBusy(bool busy)
         {
-            _confirmBusy = busy;
+            _confirmGate.Busy = busy;
             UpdateConfirmButtons();
         }
 
         public void HideConfirmation()
         {
             _confirmDeadline = 0f;
+            _confirmGate.Close();
             _confirmOpen = false;
             RefreshGroups();
         }
@@ -1270,7 +1273,10 @@ namespace Kaliv.VR
         public bool ConfirmationOpen => _confirmOpen;
 
         /// <summary>Every page shown and the shown page fits: only then may an approval be sent.</summary>
-        public bool ConfirmationApprovable => _confirmPages != null && _confirmPages.CanApprove && _confirmFits;
+        public bool ConfirmationApprovable => _confirmGate.CanApprove(Time.realtimeSinceStartup);
+
+        /// <summary>An open card that is not already answering may be refused.</summary>
+        public bool ConfirmationDeniable => _confirmGate.CanDeny;
 
         // ---- media ------------------------------------------------------------------------
 

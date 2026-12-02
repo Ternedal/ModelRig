@@ -310,7 +310,26 @@ namespace Kaliv.VR
         public int Current { get; private set; }
 
         /// <summary>True once every page has been shown at least once.</summary>
-        public bool CanApprove => _seenUpTo >= _pages.Count - 1;
+        public bool AllSeen => _seenUpTo >= _pages.Count - 1;
+
+        /// <summary>
+        /// Every page has been shown AND every one of them fitted when rendered. An overflow
+        /// recorded for ANY page blocks approval for this confirmation for good — a later page
+        /// that fits does not undo it (ChatGPT P2.1, review 6147107543).
+        /// </summary>
+        public bool CanApprove => AllSeen && !Overflowed && _fitted.Count == _pages.Count;
+
+        /// <summary>A page did not fit when rendered. Permanent for this confirmation.</summary>
+        public bool Overflowed { get; private set; }
+
+        private readonly HashSet<int> _fitted = new HashSet<int>();
+
+        /// <summary>Record how the CURRENT page rendered.</summary>
+        public void RecordRender(bool fits)
+        {
+            if (fits) _fitted.Add(Current);
+            else Overflowed = true;
+        }
 
         public IReadOnlyList<string> Lines => _pages[Current];
 
@@ -366,5 +385,38 @@ namespace Kaliv.VR
             while (result.Count > 1 && result[result.Count - 1].Length == 0) result.RemoveAt(result.Count - 1);
             return result;
         }
+    }
+
+    /// <summary>
+    /// The ONE rule for whether GODKEND may be pressed and an approval sent (ChatGPT P2.2,
+    /// review 6147107543): a card is open, not busy, not expired, and its pages were all shown
+    /// and all fitted. The button state, page navigation, busy changes, the expiry tick and the
+    /// app's own guard all ask this — none can re-enable an expired or unread approval.
+    /// </summary>
+    public sealed class KalivConfirmGate
+    {
+        public KalivConfirmPages Pages { get; private set; }
+        public bool Busy { get; set; }
+
+        /// <summary>Absolute deadline in the caller's clock; 0 = no expiry.</summary>
+        public double Deadline { get; private set; }
+
+        public bool Open => Pages != null;
+
+        public void Show(KalivConfirmPages pages, double deadline)
+        {
+            Pages = pages;
+            Deadline = deadline;
+            Busy = false;
+        }
+
+        public void Close() { Pages = null; Deadline = 0; Busy = false; }
+
+        public bool Expired(double now) => Deadline > 0 && now >= Deadline;
+
+        public bool CanApprove(double now) => Open && !Busy && !Expired(now) && Pages.CanApprove;
+
+        /// <summary>AFVIS: any open card that is not busy may be refused, expired or not.</summary>
+        public bool CanDeny => Open && !Busy;
     }
 }

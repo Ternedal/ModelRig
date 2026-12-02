@@ -586,9 +586,10 @@ namespace Kaliv.VR
         {
             var turn = _pendingConfirmation;
             if (turn == null) return;
-            // Never approve what the user could not read in full (ChatGPT P2, 6146830432); the
-            // button is already disabled, this holds even if another path calls in.
-            if (approve && !_panel.ConfirmationApprovable) return;
+            // The single approval rule (KalivConfirmGate): open, not busy, not expired, every
+            // page shown and fitted. The button already follows it; this holds for any caller
+            // (ChatGPT P2, reviews 6146830432 and 6147107543).
+            if (approve ? !_panel.ConfirmationApprovable : !_panel.ConfirmationDeniable) return;
             _panel.SetConfirmationBusy(true);
             _panel.SetStatus(approve ? "Udfører …" : "Afviser …", false);
 

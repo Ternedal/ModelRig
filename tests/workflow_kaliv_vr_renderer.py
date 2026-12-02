@@ -819,12 +819,17 @@ _show_conf = _PANEL_SRC.split("public void ShowConfirmation(KalivToolTurn turn)"
 _answer2 = _APP_MAIN.split("public void AnswerConfirmation(bool approve)", 1)[-1].split("_client.ToolsConfirm(", 1)[0]
 check(
     "new KalivConfirmPages(" in _show_conf
-    and "_confirmFits = _confirmBody.preferredHeight <= ConfirmBodyHeight;" in _show_conf
-    and "_approveButton.interactable = !_confirmBusy && canApprove;" in _show_conf
-    and "bool canApprove = _confirmPages != null && _confirmPages.CanApprove && _confirmFits;" in _show_conf
-    and "if (approve && !_panel.ConfirmationApprovable) return;" in _answer2
+    and "_confirmPages.RecordRender(fits);" in _show_conf
+    and "_approveButton.interactable = _confirmGate.CanApprove(Time.realtimeSinceStartup);" in _show_conf
+    and "_denyButton.interactable = _confirmGate.CanDeny;" in _show_conf
+    and "_confirmGate.Busy = busy;" in _show_conf
+    and "public bool ConfirmationApprovable => _confirmGate.CanApprove(Time.realtimeSinceStartup);" in _PANEL_SRC
+    and "if (left <= 0) UpdateConfirmButtons();" in _PANEL_SRC
+    and "_approveButton.interactable = false" not in _PANEL_SRC
+    and "_confirmFits" not in _PANEL_SRC and "_confirmBusy" not in _PANEL_SRC
+    and "if (approve ? !_panel.ConfirmationApprovable : !_panel.ConfirmationDeniable) return;" in _answer2
     and "turn.Summary ??" in _show_conf and "_confirmBody.text = sb.ToString();" in _show_conf,
-    "the confirmation card pages a long summary; GODKEND unlocks only after the last page, and only if it fits",
+    "one approval gate (open, not busy, not expired, every page shown and fitted) drives the button and the app",
 )
 
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")

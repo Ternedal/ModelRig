@@ -729,12 +729,14 @@ namespace Kaliv.VR.Tests
         {
             var p = new KalivConfirmPages(LongSummary(out string last));
             Assert.Greater(p.Count, 1);
+            p.RecordRender(true);
             Assert.IsFalse(p.CanApprove, "page 1 of several: approval locked");
             while (p.Current < p.Count - 1)
             {
                 Assert.IsFalse(p.CanApprove);
                 CollectionAssert.DoesNotContain(p.Lines, last);
                 p.Next();
+                p.RecordRender(true);
             }
             Assert.IsTrue(p.CanApprove, "the last page was shown");
             StringAssert.Contains(last, string.Join("\n", p.Lines));
@@ -767,6 +769,8 @@ namespace Kaliv.VR.Tests
         {
             var p = new KalivConfirmPages("Tilføjer en note til dagens liste.");
             Assert.AreEqual(1, p.Count);
+            Assert.IsFalse(p.CanApprove, "not before it has been rendered");
+            p.RecordRender(true);
             Assert.IsTrue(p.CanApprove);
             Assert.IsFalse(p.Next());
             Assert.IsFalse(p.Prev());
@@ -779,9 +783,11 @@ namespace Kaliv.VR.Tests
             for (int i = 0; i < KalivConfirmPages.PageLines; i++) lines.Add("linje " + i);
             var p = new KalivConfirmPages(string.Join("\n", lines));
             Assert.AreEqual(1, p.Count);
+            p.RecordRender(true);
             Assert.IsTrue(p.CanApprove);
             p = new KalivConfirmPages(string.Join("\n", lines) + "\nen til");
             Assert.AreEqual(2, p.Count);
+            p.RecordRender(true);
             Assert.IsFalse(p.CanApprove);
         }
 
@@ -792,6 +798,7 @@ namespace Kaliv.VR.Tests
             for (int i = 0; i < KalivConfirmPages.PageLines; i++) lines.Add("linje " + i);
             var p = new KalivConfirmPages(string.Join("\n", lines) + "\n\n\n");
             Assert.AreEqual(1, p.Count);
+            p.RecordRender(true);
             Assert.IsTrue(p.CanApprove);
         }
 
@@ -800,7 +807,99 @@ namespace Kaliv.VR.Tests
         {
             var p = new KalivConfirmPages("");
             Assert.AreEqual(1, p.Count);
+            p.RecordRender(true);
             Assert.IsTrue(p.CanApprove);
+        }
+    }
+
+    /// <summary>ChatGPT review 6147107543: overflow is permanent; one gate includes the deadline.</summary>
+    public sealed class KalivConfirmGateTests
+    {
+        private static KalivConfirmPages ThreePages()
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < 3 * KalivConfirmPages.PageLines; i++) sb.Append("linje ").Append(i).Append('\n');
+            var p = new KalivConfirmPages(sb.ToString());
+            Assert.AreEqual(3, p.Count);
+            return p;
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void AnOverflowOnAnEarlierPage_IsNeverUndoneByALaterPageThatFits(int overflowPage)
+        {
+            var p = ThreePages();
+            for (int page = 0; page < p.Count; page++)
+            {
+                p.RecordRender(page != overflowPage);
+                if (page < p.Count - 1) p.Next();
+            }
+            Assert.IsTrue(p.AllSeen);
+            Assert.IsTrue(p.Overflowed);
+            Assert.IsFalse(p.CanApprove, "the last page fitting does not unblock it");
+            p.Prev(); p.RecordRender(true); p.Next(); p.RecordRender(true);
+            Assert.IsFalse(p.CanApprove, "re-rendering does not clear an overflow either");
+        }
+
+        [Test]
+        public void AllPagesShownAndFitting_IsApprovable()
+        {
+            var p = ThreePages();
+            p.RecordRender(true); p.Next(); p.RecordRender(true); p.Next(); p.RecordRender(true);
+            Assert.IsTrue(p.CanApprove);
+        }
+
+        private static KalivConfirmGate ReadyGate(double deadline)
+        {
+            var p = new KalivConfirmPages("kort");
+            p.RecordRender(true);
+            var g = new KalivConfirmGate();
+            g.Show(p, deadline);
+            return g;
+        }
+
+        [Test]
+        public void AnExpiredConfirmation_CannotBeReEnabled_ByNavigationBusyOrADirectCall()
+        {
+            var g = ReadyGate(deadline: 100);
+            Assert.IsTrue(g.CanApprove(99));
+            Assert.IsFalse(g.CanApprove(100), "expired at the deadline");
+            g.Pages.Next(); g.Pages.Prev(); g.Pages.RecordRender(true);       // navigation
+            Assert.IsFalse(g.CanApprove(101));
+            g.Busy = true; g.Busy = false;                                    // busy toggled
+            Assert.IsFalse(g.CanApprove(101));
+            Assert.IsTrue(g.CanDeny, "AFVIS still works on an expired card");
+        }
+
+        [Test]
+        public void NoDeadline_NeverExpires()
+        {
+            var g = ReadyGate(deadline: 0);
+            Assert.IsTrue(g.CanApprove(1e12));
+        }
+
+        [Test]
+        public void BusyOrClosed_BlocksBothAnswers()
+        {
+            var g = ReadyGate(0);
+            g.Busy = true;
+            Assert.IsFalse(g.CanApprove(0));
+            Assert.IsFalse(g.CanDeny);
+            g.Close();
+            Assert.IsFalse(g.CanApprove(0));
+            Assert.IsFalse(g.CanDeny);
+        }
+
+        [Test]
+        public void ANewConfirmation_StartsFreshButNeverInheritsApproval()
+        {
+            var g = ReadyGate(0);
+            g.Busy = true;
+            g.Show(new KalivConfirmPages("ny"), 0);
+            Assert.IsFalse(g.Busy);
+            Assert.IsFalse(g.CanApprove(0), "the new card has not been rendered yet");
+            g.Pages.RecordRender(true);
+            Assert.IsTrue(g.CanApprove(0));
         }
     }
 }
