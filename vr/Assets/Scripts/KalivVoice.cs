@@ -187,7 +187,15 @@ namespace Kaliv.VR
                     clip.SetData(pcm.Samples, 0);
                 }
             }
-            catch (FormatException e) { error = e.Message; }
+            // FormatException is the decoder's verdict; ArgumentException covers base64 and an
+            // AudioClip the engine refuses. Either way this sentence is dropped and the queue
+            // keeps moving — an escaping exception would leave the slot empty and stall
+            // every later sentence.
+            catch (Exception e) when (e is FormatException || e is ArgumentException)
+            {
+                if (clip != null) { Destroy(clip); clip = null; }
+                error = e.Message;
+            }
 
             _pending[index] = (clip, utteranceId);
             return error == null;

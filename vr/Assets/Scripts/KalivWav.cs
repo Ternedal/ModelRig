@@ -91,6 +91,8 @@ namespace Kaliv.VR
         /// Unknown chunks (LIST, fact …) are skipped by their declared size. Throws
         /// FormatException on anything else — playing garbage as audio is worse than silence.
         /// </summary>
+        private const int MaxChannels = 8, MinRate = 1000, MaxRate = 192000;
+
         public static KalivPcm Decode(byte[] wav)
         {
             if (wav == null || wav.Length < 12) throw new FormatException("not a WAV file (too short)");
@@ -98,14 +100,16 @@ namespace Kaliv.VR
                 throw new FormatException("not a RIFF/WAVE file");
 
             int format = 0, channels = 0, rate = 0, bits = 0;
-            int pos = 12;
+            long pos = 12;
             int dataStart = -1, dataLen = 0;
+            // Positions in long: a chunk size near int.MaxValue must not wrap around into a
+            // negative offset (an exception other than FormatException would stall every
+            // sentence after this one, and a wrapped data length would allocate gigabytes).
             while (pos + 8 <= wav.Length)
             {
-                string id = Encoding.ASCII.GetString(wav, pos, 4);
-                int size = BitConverter.ToInt32(wav, pos + 4);
-                int body = pos + 8;
-                if (size < 0) throw new FormatException("negative chunk size");
+                string id = Encoding.ASCII.GetString(wav, (int)pos, 4);
+                long size = BitConverter.ToUInt32(wav, (int)pos + 4);
+                int body = (int)pos + 8;
 
                 if (id == "fmt ")
                 {
@@ -122,13 +126,15 @@ namespace Kaliv.VR
                 {
                     dataStart = body;
                     // Streaming writers sometimes leave the size at 0 or 0xFFFFFFFF; take what is there.
-                    dataLen = size == 0 || body + size > wav.Length ? wav.Length - body : size;
+                    dataLen = size == 0 || body + size > wav.Length ? wav.Length - body : (int)size;
                     break;
                 }
                 pos = body + size + (size & 1);   // chunks are word-aligned
             }
 
             if (channels <= 0 || rate <= 0) throw new FormatException("WAV has no usable fmt chunk");
+            if (channels > MaxChannels || rate < MinRate || rate > MaxRate)
+                throw new FormatException($"WAV outside playable range ({channels} ch, {rate} Hz)");
             if (dataStart < 0) throw new FormatException("WAV has no data chunk");
 
             int bytesPer = bits / 8;

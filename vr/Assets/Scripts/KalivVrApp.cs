@@ -60,6 +60,9 @@ namespace Kaliv.VR
 
         public bool Paired => !string.IsNullOrWhiteSpace(BaseUrl) && !string.IsNullOrWhiteSpace(Token);
 
+        /// <summary>Answers from an earlier pairing are dropped (see KalivPairingGeneration).</summary>
+        private readonly KalivPairingGeneration _pairing = new KalivPairingGeneration();
+
         private string ConversationPath => Path.Combine(Application.persistentDataPath, ConversationFile);
 
         // =====================================================================================
@@ -212,6 +215,7 @@ namespace Kaliv.VR
             StartCoroutine(_client.ClaimPairing(baseUrl, code,
                 response =>
                 {
+                    _pairing.Advance();   // anything still in flight belongs to the old pairing
                     BaseUrl = baseUrl.Trim().TrimEnd('/');
                     Token = response.token.Trim();
                     DeviceId = string.IsNullOrWhiteSpace(response.device_id) ? null : response.device_id.Trim();
@@ -237,7 +241,8 @@ namespace Kaliv.VR
         private void RefreshCapabilities()
         {
             if (!Paired) return;
-            StartCoroutine(_client.Capabilities(BaseUrl, Token, caps => _caps = caps));
+            int pairing = _pairing.Current;
+            StartCoroutine(_client.Capabilities(BaseUrl, Token, caps => { if (_pairing.IsCurrent(pairing)) _caps = caps; }));
         }
 
         public void RefreshModels()
@@ -245,9 +250,11 @@ namespace Kaliv.VR
             if (!Paired) return;
             RefreshCapabilities();
             _panel.SetStatus("Henter modeller …", false);
+            int pairing = _pairing.Current;
             StartCoroutine(_client.ListModels(BaseUrl, Token,
                 models =>
                 {
+                    if (!_pairing.IsCurrent(pairing)) return;   // another pairing now: not its models
                     if (models.Count > 0 && (string.IsNullOrWhiteSpace(Model) || !models.Contains(Model)))
                     {
                         Model = models[0];
@@ -261,6 +268,7 @@ namespace Kaliv.VR
                 },
                 error =>
                 {
+                    if (!_pairing.IsCurrent(pairing)) return;
                     // "(0)" is UnityWebRequest's "no HTTP answer at all": the address is dead,
                     // not the pairing. The usual reason is that the router gave the rig a new IP.
                     if (error != null && error.Contains("(0)")) { Relocate(); return; }
@@ -1148,6 +1156,8 @@ namespace Kaliv.VR
             ModelRigVrClient.PurgeMediaCache();   // a forgotten pairing leaves no cached media behind
             _pendingConfirmation = null;
             _panel.HideConfirmation();
+            _pairing.Advance();   // late answers from this pairing must not touch the next one
+            ++_rigEpoch;
 
             BaseUrl = "";
             Token = "";

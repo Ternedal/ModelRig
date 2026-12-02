@@ -407,4 +407,21 @@ namespace Kaliv.VR
             return System.Math.Max(0, bytes / 1024) + " KB";
         }
     }
+
+    /// <summary>
+    /// Which pairing a rig answer belongs to. Bumped whenever the pairing changes (forgotten,
+    /// or a new pairing claimed). A callback captured under an earlier pairing must not act on
+    /// the current one: a late "revoked myself" must not forget a NEW pairing, a late model
+    /// list must not pick a model for another rig, a late source delete must not clear the new
+    /// rig's source.
+    /// </summary>
+    public sealed class KalivPairingGeneration
+    {
+        public int Current { get; private set; }
+
+        /// <summary>The pairing changed: everything in flight is from the past.</summary>
+        public int Advance() => ++Current;
+
+        public bool IsCurrent(int generation) => generation == Current;
+    }
 }

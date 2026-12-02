@@ -84,19 +84,37 @@ namespace Kaliv.VR
         /// <summary>Partials of requests still running in this process. Never swept.</summary>
         private static readonly HashSet<string> Active = new HashSet<string>(StringComparer.Ordinal);
 
-        /// <summary>One lock per destination file: validate-then-install is atomic per item.</summary>
-        private static readonly Dictionary<string, object> DestinationLocks =
-            new Dictionary<string, object>(StringComparer.Ordinal);
+        /// <summary>
+        /// One lock per destination file while a promotion of it runs: validate-then-install is
+        /// atomic per item. Reference-counted and removed when the last user leaves, so the
+        /// table never outgrows the promotions in flight (ChatGPT 6145754644, non-blocking).
+        /// </summary>
+        private static readonly Dictionary<string, (object gate, int users)> DestinationLocks =
+            new Dictionary<string, (object, int)>(StringComparer.Ordinal);
 
-        private static object LockFor(string path)
+        private static object AcquireLock(string key)
         {
-            string key = Path.GetFullPath(path);
             lock (DestinationLocks)
             {
-                if (!DestinationLocks.TryGetValue(key, out object l)) DestinationLocks[key] = l = new object();
-                return l;
+                DestinationLocks.TryGetValue(key, out var e);
+                if (e.gate == null) e.gate = new object();
+                DestinationLocks[key] = (e.gate, e.users + 1);
+                return e.gate;
             }
         }
+
+        private static void ReleaseLock(string key)
+        {
+            lock (DestinationLocks)
+            {
+                if (!DestinationLocks.TryGetValue(key, out var e)) return;
+                if (e.users <= 1) DestinationLocks.Remove(key);
+                else DestinationLocks[key] = (e.gate, e.users - 1);
+            }
+        }
+
+        /// <summary>Destinations with a promotion in flight. For tests: zero when idle.</summary>
+        public static int LocksInUse { get { lock (DestinationLocks) return DestinationLocks.Count; } }
 
         /// <summary>
         /// Test seam: runs inside the destination lock, after validation and before the install.
@@ -149,13 +167,22 @@ namespace Kaliv.VR
                 // Serialized per destination (ChatGPT 6145692819): no other promotion of this
                 // item can install a valid copy between the check and the install below, so a
                 // valid copy is never overwritten or deleted.
-                lock (LockFor(path))
+                string key = Path.GetFullPath(path);
+                object gate = AcquireLock(key);
+                try
                 {
-                    if (IsValid(path, declaredBytes)) { DeleteQuietly(partial); return null; }
-                    BeforeInstallForTests?.Invoke(path);
-                    if (!File.Exists(path)) File.Move(partial, path);
-                    else ReplaceInvalid(partial, path);
-                    return null;
+                    lock (gate)
+                    {
+                        if (IsValid(path, declaredBytes)) { DeleteQuietly(partial); return null; }
+                        BeforeInstallForTests?.Invoke(path);
+                        if (!File.Exists(path)) File.Move(partial, path);
+                        else ReplaceInvalid(partial, path);
+                        return null;
+                    }
+                }
+                finally
+                {
+                    ReleaseLock(key);
                 }
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)

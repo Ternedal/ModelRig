@@ -842,6 +842,15 @@ namespace Kaliv.VR
                 yield break;
             }
 
+            // Receiving was stopped because a line outgrew MaxLineChars: an error, never a
+            // silently truncated answer.
+            if (handler.LineTooLong)
+            {
+                onHttpFail?.Invoke(req.responseCode,
+                    $"POST {ShortPath(url)} fejlede ({req.responseCode}): svaret indeholdt en for lang linje");
+                yield break;
+            }
+
             if (req.result != UnityWebRequest.Result.Success)
             {
                 // The error body was parsed as stream lines and probably ignored; the handler
@@ -865,20 +874,22 @@ namespace Kaliv.VR
         private sealed class NdjsonDownloadHandler : DownloadHandlerScript
         {
             private const int RawHeadLimit = 2048;
-            private readonly Action<string> _onLine;
-            private readonly StringBuilder _pending = new StringBuilder();
+            private readonly KalivNdjsonLines _lines;
             private readonly StringBuilder _rawHead = new StringBuilder();
             private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
             private char[] _chars = new char[4096];
 
             public bool Aborted { get; private set; }
 
+            /// <summary>True when a line exceeded KalivNdjsonLines.MaxLineChars and receiving was stopped.</summary>
+            public bool LineTooLong => _lines.Overflowed;
+
             /// <summary>The first 2 KB of the body, for error reporting when it was not NDJSON.</summary>
             public string RawHead => _rawHead.ToString();
 
             public NdjsonDownloadHandler(Action<string> onLine) : base(new byte[16 * 1024])
             {
-                _onLine = onLine;
+                _lines = new KalivNdjsonLines(onLine);
             }
 
             public void MarkAborted() => Aborted = true;
@@ -890,30 +901,14 @@ namespace Kaliv.VR
                 int needed = _decoder.GetCharCount(data, 0, dataLength, false);
                 if (needed > _chars.Length) _chars = new char[needed];
                 int produced = _decoder.GetChars(data, 0, dataLength, _chars, 0, false);
-                _pending.Append(_chars, 0, produced);
                 if (_rawHead.Length < RawHeadLimit)
                     _rawHead.Append(_chars, 0, Math.Min(produced, RawHeadLimit - _rawHead.Length));
-
-                int lineStart = 0;
-                for (int i = 0; i < _pending.Length; i++)
-                {
-                    if (_pending[i] != '\n') continue;
-                    string line = _pending.ToString(lineStart, i - lineStart);
-                    lineStart = i + 1;
-                    _onLine?.Invoke(line);
-                }
-                if (lineStart > 0) _pending.Remove(0, lineStart);
-                return true;
+                // false stops receiving: the request ends as an error, never silently truncated.
+                return _lines.Append(_chars, produced);
             }
 
             /// <summary>A last line without a trailing newline is still a line.</summary>
-            public void FlushTail()
-            {
-                if (_pending.Length == 0) return;
-                string line = _pending.ToString();
-                _pending.Length = 0;
-                _onLine?.Invoke(line);
-            }
+            public void FlushTail() => _lines.FlushTail();
         }
 
         private static IEnumerator JsonRequest(string method, string url, string json, string bearer,

@@ -102,6 +102,7 @@ namespace Kaliv.VR.Tests
                 go.Set();
                 foreach (var t in threads) t.Join();
                 for (int i = 0; i < n; i++) Assert.IsNull(errors[i], $"round {round} request {i}: {errors[i]}");
+                Assert.AreEqual(0, KalivMediaCache.LocksInUse, "no lock outlives its promotions");
                 Assert.IsTrue(KalivMediaCache.IsValid(_path, 4096));
                 Assert.AreEqual(0, Directory.GetFiles(_dir, "*" + KalivMediaCache.PartialSuffix).Length);
             }
@@ -213,6 +214,7 @@ namespace Kaliv.VR.Tests
             Assert.AreEqual(0xAA, bytes[99]);
             Assert.IsFalse(File.Exists(a));
             Assert.IsFalse(File.Exists(b));
+            Assert.AreEqual(0, KalivMediaCache.LocksInUse);
         }
 
         [Test]

@@ -702,6 +702,33 @@ check(
 _forget = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split('BaseUrl = "";', 1)[0]
 check("ModelRigVrClient.PurgeMediaCache();" in _forget, "forgetting the rig purges every cached rig medium")
 
+_RIG_SRC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVrAppRig.cs").read_text(encoding="utf-8")
+_VOICE_SRC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVoice.cs").read_text(encoding="utf-8")
+_forget2 = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split("private static string Friendly(", 1)[0]
+_pair = _APP_MAIN.split("public void Pair(string baseUrl, string code)", 1)[-1].split("RefreshCapabilities()", 1)[0]
+_revoke = _RIG_SRC.split("private void RevokeDevice(", 1)[-1].split("// PLANER", 1)[0]
+_delsrc = _RIG_SRC.split("private void DeleteSource(", 1)[-1].split("private void AddNote()", 1)[0]
+_models = _APP_MAIN.split("public void RefreshModels()", 1)[-1].split("private bool _relocating;", 1)[0]
+check(
+    "_pairing.Advance();" in _forget2 and "++_rigEpoch;" in _forget2
+    and _pair.index("_pairing.Advance();") < _pair.index("Token = response.token.Trim();")
+    and "if (self) { if (_pairing.IsCurrent(pairing))" in _revoke
+    and _delsrc.index("if (!_pairing.IsCurrent(pairing)) return;") < _delsrc.index("SetRagSource(null)")
+    and _models.count("if (!_pairing.IsCurrent(pairing)) return;") == 2,
+    "a late answer from an earlier pairing never forgets, re-models or re-sources the current one",
+)
+_nd = _CLIENT.split("private sealed class NdjsonDownloadHandler", 1)[-1].split("private static IEnumerator JsonRequest(", 1)[0]
+_post = _CLIENT.split("private IEnumerator NdjsonPost(", 1)[-1].split("private sealed class NdjsonDownloadHandler", 1)[0]
+check(
+    "return _lines.Append(_chars, produced);" in _nd and "_pending" not in _nd
+    and _post.index("if (handler.LineTooLong)") < _post.index("handler.FlushTail();"),
+    "NDJSON lines are bounded; an overlong line ends the turn as an error, never truncated",
+)
+check(
+    "catch (Exception e) when (e is FormatException || e is ArgumentException)" in _VOICE_SRC,
+    "a broken TTS chunk is dropped without stalling the sentences after it",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

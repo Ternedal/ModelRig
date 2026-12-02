@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace Kaliv.VR
 {
@@ -195,5 +197,70 @@ namespace Kaliv.VR
         }
 
         private static string Blank(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
+    }
+
+    /// <summary>
+    /// Splits decoded stream text into NDJSON lines. Pure, so the bounds are unit-tested; the
+    /// Unity download handler only decodes bytes and feeds it.
+    ///
+    /// * Only newly appended characters are scanned, so a long line arriving in many chunks is
+    ///   not rescanned from its start each time.
+    /// * A line longer than <see cref="MaxLineChars"/> stops the stream (Append returns false):
+    ///   a body without newlines must not grow the buffer until the headset runs out of memory.
+    ///   The rig's longest line is a TTS chunk, a base64 WAV sentence of a few hundred KB.
+    /// </summary>
+    public sealed class KalivNdjsonLines
+    {
+        public const int MaxLineChars = 8 * 1024 * 1024;
+
+        private readonly Action<string> _onLine;
+        private readonly int _maxLineChars;
+        private readonly StringBuilder _pending = new StringBuilder();
+        private int _scanFrom;
+
+        public bool Overflowed { get; private set; }
+
+        public KalivNdjsonLines(Action<string> onLine, int maxLineChars = MaxLineChars)
+        {
+            _onLine = onLine;
+            _maxLineChars = maxLineChars;
+        }
+
+        /// <summary>Feed decoded characters. False once a line is too long; nothing more is accepted.</summary>
+        public bool Append(char[] chars, int count)
+        {
+            if (Overflowed) return false;
+            _pending.Append(chars, 0, count);
+            int lineStart = 0;
+            for (int i = _scanFrom; i < _pending.Length; i++)
+            {
+                if (_pending[i] != '\n') continue;
+                if (i - lineStart > _maxLineChars) return Overflow();
+                _onLine?.Invoke(_pending.ToString(lineStart, i - lineStart));
+                lineStart = i + 1;
+            }
+            if (lineStart > 0) _pending.Remove(0, lineStart);
+            _scanFrom = _pending.Length;
+            if (_pending.Length > _maxLineChars) return Overflow();
+            return true;
+        }
+
+        /// <summary>A last line without a trailing newline is still a line (not after an overflow).</summary>
+        public void FlushTail()
+        {
+            if (_pending.Length == 0) return;   // an overflow already emptied the buffer
+            string line = _pending.ToString();
+            _pending.Length = 0;
+            _scanFrom = 0;
+            _onLine?.Invoke(line);
+        }
+
+        private bool Overflow()
+        {
+            Overflowed = true;
+            _pending.Length = 0;
+            _scanFrom = 0;
+            return false;
+        }
     }
 }

@@ -155,11 +155,12 @@ namespace Kaliv.VR
 
         private void DeleteSource(KalivRagSource src)
         {
-            int epoch = _rigEpoch;
+            int epoch = _rigEpoch, pairing = _pairing.Current;
             _panel.SetRigStatus($"Sletter {src.Name} …", false);
             StartCoroutine(_client.DeleteRagSource(BaseUrl, Token, src.Name,
                 removed =>
                 {
+                    if (!_pairing.IsCurrent(pairing)) return;   // the source belonged to a forgotten pairing
                     if (RagSource == src.Name) SetRagSource(null);
                     if (!Current(epoch)) return;
                     ReloadTab();
@@ -526,13 +527,14 @@ namespace Kaliv.VR
 
         private void RevokeDevice(KalivDevice device, bool self)
         {
-            int epoch = _rigEpoch;
+            int epoch = _rigEpoch, pairing = _pairing.Current;
             _panel.SetRigStatus($"Fjerner {device.Name} …", false);
             StartCoroutine(_client.RevokeDevice(BaseUrl, Token, device.Id,
                 () =>
                 {
                     // Revoking ourselves: the token is dead now, so behave as if the rig was forgotten.
-                    if (self) { _panel.ShowRig(false); ForgetRig(); return; }
+                    // Only if it is still THAT pairing: a late answer must never forget a new one.
+                    if (self) { if (_pairing.IsCurrent(pairing)) { _panel.ShowRig(false); ForgetRig(); } return; }
                     if (!Current(epoch)) return;
                     ReloadTab();
                     _panel.SetRigStatus($"{device.Name} har ikke længere adgang.", false);
