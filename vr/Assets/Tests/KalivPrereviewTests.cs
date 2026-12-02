@@ -404,4 +404,195 @@ namespace Kaliv.VR.Tests
             Assert.IsFalse(KalivStash.ThumbnailSizeAllowed(1536, 1536), "Stash list thumbs keep their tighter limit");
         }
     }
+
+    /// <summary>C8/C10b: the byte limit holds WHILE receiving, with or without Content-Length.</summary>
+    public sealed class KalivByteCapTests
+    {
+        [Test]
+        public void AStreamPastTheLimit_IsCutOff_AndYieldsNoBytes()
+        {
+            var cap = new KalivByteCap(100);
+            var chunk = new byte[40];
+            Assert.IsTrue(cap.Append(chunk, 40));
+            Assert.IsTrue(cap.Append(chunk, 40));
+            Assert.IsFalse(cap.Append(chunk, 40), "the third chunk would pass 100: stop receiving");
+            Assert.IsTrue(cap.Exceeded);
+            Assert.IsNull(cap.Bytes, "nothing over the limit is ever handed on for decoding");
+            Assert.IsFalse(cap.Append(chunk, 1), "nothing more is accepted");
+        }
+
+        [Test]
+        public void AnEndlessBodyWithoutContentLength_NeverBuffersPastTheLimit()
+        {
+            var cap = new KalivByteCap(4 * 1024 * 1024);
+            var chunk = new byte[16 * 1024];
+            int accepted = 0;
+            for (int i = 0; i < 100000 && cap.Append(chunk, chunk.Length); i++) accepted++;
+            Assert.IsTrue(cap.Exceeded);
+            Assert.AreEqual(256, accepted, "exactly 4 MiB of 16 KiB chunks, then cut off");
+        }
+
+        [Test]
+        public void ABodyAtTheLimit_IsKept()
+        {
+            var cap = new KalivByteCap(10);
+            Assert.IsTrue(cap.Append(new byte[10], 10));
+            Assert.AreEqual(10, cap.Bytes.Length);
+            Assert.IsTrue(cap.Append(null, 0));
+        }
+    }
+
+    /// <summary>C8: a full 50-item gallery page never has more than N downloads in flight.</summary>
+    public sealed class KalivFetchQueueTests
+    {
+        [Test]
+        public void AFullGalleryPage_RunsAtMostFourAtOnce_AndFinishesAll()
+        {
+            var q = new KalivFetchQueue<int>(4);
+            for (int i = 0; i < 50; i++) q.Enqueue(i, epoch: 1);
+            var started = new List<int>(q.Next(e => e == 1));
+            Assert.AreEqual(4, started.Count);
+            int peak = q.InFlight;
+            while (q.InFlight > 0)
+            {
+                q.Done();
+                started.AddRange(q.Next(e => e == 1));
+                peak = Math.Max(peak, q.InFlight);
+            }
+            Assert.AreEqual(4, peak);
+            CollectionAssert.AreEqual(System.Linq.Enumerable.Range(0, 50), started, "every item, in order");
+        }
+
+        [Test]
+        public void JobsForAPageThatIsGone_AreSkipped()
+        {
+            var q = new KalivFetchQueue<int>(4);
+            for (int i = 0; i < 10; i++) q.Enqueue(i, epoch: 1);
+            for (int i = 10; i < 12; i++) q.Enqueue(i, epoch: 2);
+            var started = q.Next(e => e == 2);   // page 1 was replaced
+            CollectionAssert.AreEqual(new[] { 10, 11 }, started);
+            Assert.AreEqual(0, q.Queued);
+        }
+    }
+
+    /// <summary>C9: page changes and late callbacks leave a bounded number of live textures.</summary>
+    public sealed class KalivOwnedThumbsTests
+    {
+        private sealed class Tex { public bool Destroyed; }
+
+        [Test]
+        public void RepeatedPageChanges_DestroyEveryPreviousPagesTextures()
+        {
+            var live = new HashSet<Tex>();
+            int doubleDestroy = 0;
+            var owner = new KalivOwnedThumbs<Tex>(96L * 1024 * 1024, t => { if (t.Destroyed) doubleDestroy++; t.Destroyed = true; live.Remove(t); });
+            for (int page = 0; page < 30; page++)
+            {
+                owner.Release();   // a new page
+                for (int i = 0; i < 50; i++)
+                {
+                    var t = new Tex();
+                    live.Add(t);
+                    owner.Keep($"p{page}-{i}", t, 512L * 512 * 4, new List<string>());
+                }
+            }
+            Assert.AreEqual(50, live.Count, "only the current page's textures are alive");
+            Assert.AreEqual(50, owner.Count);
+            Assert.AreEqual(0, doubleDestroy);
+        }
+
+        [Test]
+        public void TheBudgetBoundsLiveTextures_EvenWithoutAPageChange()
+        {
+            var live = new HashSet<Tex>();
+            var owner = new KalivOwnedThumbs<Tex>(10L * 1024 * 1024, t => { t.Destroyed = true; live.Remove(t); });
+            for (int i = 0; i < 200; i++)
+            {
+                var t = new Tex();
+                live.Add(t);
+                owner.Keep("k" + i, t, 1024L * 1024, new List<string>());
+            }
+            Assert.AreEqual(10, live.Count);
+            Assert.LessOrEqual(owner.Used, 10L * 1024 * 1024);
+        }
+
+        [Test]
+        public void AReplacedKey_DestroysTheOldTexture_NotTheNewOne()
+        {
+            var a = new Tex(); var b = new Tex();
+            var owner = new KalivOwnedThumbs<Tex>(1000, t => t.Destroyed = true);
+            owner.Keep("x", a, 10, new List<string>());
+            owner.Keep("x", b, 10, new List<string>());
+            Assert.IsTrue(a.Destroyed);
+            Assert.IsFalse(b.Destroyed);
+            Assert.AreEqual(1, owner.Count);
+        }
+
+        [Test]
+        public void ATextureLargerThanTheBudget_IsDestroyedAtOnce()
+        {
+            var big = new Tex();
+            var owner = new KalivOwnedThumbs<Tex>(100, t => t.Destroyed = true);
+            Assert.IsFalse(owner.Keep("big", big, 101, new List<string>()));
+            Assert.IsTrue(big.Destroyed);
+            Assert.AreEqual(0, owner.Count);
+        }
+
+        [Test]
+        public void ReleaseTwice_DestroysOnce()
+        {
+            int destroyed = 0;
+            var owner = new KalivOwnedThumbs<Tex>(1000, t => destroyed++);
+            owner.Keep("a", new Tex(), 10, new List<string>());
+            owner.Release();
+            owner.Release();
+            Assert.AreEqual(1, destroyed);
+        }
+    }
+
+    /// <summary>C10a: overlapping FIND STASH calls; the oldest ending last cannot touch the newest.</summary>
+    public sealed class KalivDiscoveryRunsTests
+    {
+        [Test]
+        public void TheOldestEndingLast_DoesNotAffectTheNewest()
+        {
+            var runs = new KalivDiscoveryRuns();
+            var first = runs.Begin();
+            var second = runs.Begin();
+            Assert.IsFalse(first.Running, "a newer call stops the older");
+            Assert.IsTrue(second.Running);
+
+            second.Report("http://10.0.0.5:8099");
+            runs.End(second);
+            first.Report("http://10.0.0.9:8099");   // the old thread hears something late
+            runs.End(first);                          // ...and ends last
+
+            Assert.AreEqual("http://10.0.0.5:8099", second.Found);
+            Assert.IsNull(first.Found, "a stopped run never reports");
+            Assert.IsNull(runs.Current);
+        }
+
+        [Test]
+        public void TheOldestEndingFirst_DoesNotStopTheNewest()
+        {
+            var runs = new KalivDiscoveryRuns();
+            var first = runs.Begin();
+            var second = runs.Begin();
+            runs.End(first);
+            Assert.IsTrue(second.Running, "the old run's end must not stop the newer one");
+            Assert.AreSame(second, runs.Current);
+            second.Report("http://10.0.0.5:8099");
+            Assert.AreEqual("http://10.0.0.5:8099", second.Found);
+        }
+
+        [Test]
+        public void FirstAnswerWins()
+        {
+            var run = new KalivDiscoveryRuns().Begin();
+            run.Report(null);
+            run.Report("http://a:1");
+            run.Report("http://b:1");
+            Assert.AreEqual("http://a:1", run.Found);
+        }
+    }
 }

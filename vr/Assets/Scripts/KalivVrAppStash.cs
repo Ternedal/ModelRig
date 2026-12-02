@@ -33,10 +33,11 @@ namespace Kaliv.VR
         private KalivStashScene _stashPlaying;
         private float _stashProgressTimer;
         // Decoded thumbnails, bounded by KalivStash.ThumbBudgetBytes (ChatGPT P2 on #2403).
-        private readonly Dictionary<string, Texture2D> _stashThumbs = new Dictionary<string, Texture2D>();
-        private readonly KalivThumbBudget _stashThumbBudget = new KalivThumbBudget(KalivStash.ThumbBudgetBytes);
-        private readonly Queue<(string key, string url, int epoch)> _stashThumbQueue = new Queue<(string, string, int)>();
-        private int _stashThumbsInFlight;
+        // Owned in one place under the budget; every evicted, replaced or released texture is
+        // destroyed exactly once (KalivOwnedThumbs, Claude C9).
+        private KalivOwnedThumbs<Texture2D> _stashThumbs;
+        private readonly KalivFetchQueue<(string key, string url)> _stashThumbQueue =
+            new KalivFetchQueue<(string, string)>(KalivStash.ThumbMaxConcurrent);
 
         private BackgroundKeySettings _key = SkyPlayerKeyDefaults();
 
@@ -57,6 +58,8 @@ namespace Kaliv.VR
 
         private void InitializeStash()
         {
+            _stashThumbs = new KalivOwnedThumbs<Texture2D>(KalivStash.ThumbBudgetBytes, t => { if (t != null) Destroy(t); });
+            _rigThumbs = new KalivOwnedThumbs<Texture2D>(KalivStash.ThumbBudgetBytes, t => { if (t != null) Destroy(t); });
             _stash = gameObject.AddComponent<KalivStashClient>();
             _stash.BaseUrl = PlayerPrefs.GetString(StashUrlKey, "");
             _gen.Restore(PlayerPrefs.GetInt(MediaSourceKey, 0) == 1);
@@ -276,78 +279,88 @@ namespace Kaliv.VR
         /// <summary>Queue the batch's thumbnails; at most KalivStash.ThumbMaxConcurrent download at once.</summary>
         private void StashThumbs(IEnumerable<KalivStashScene> scenes, int epoch)
         {
-            foreach (var s in scenes) _stashThumbQueue.Enqueue(("stash:" + s.Id, s.ThumbnailUrl, epoch));
-            PumpStashThumbs();
+            foreach (var s in scenes) _stashThumbQueue.Enqueue(("stash:" + s.Id, s.ThumbnailUrl), epoch);
+            PumpStashThumbs(epoch);
         }
 
-        private void PumpStashThumbs()
+        private void PumpStashThumbs(int epoch)
         {
-            while (_stashThumbsInFlight < KalivStash.ThumbMaxConcurrent && _stashThumbQueue.Count > 0)
-            {
-                var (key, url, epoch) = _stashThumbQueue.Dequeue();
-                if (!StashCurrent(epoch)) continue;   // queued for a list that is gone
-                _stashThumbsInFlight++;
+            foreach (var (key, url) in _stashThumbQueue.Next(StashCurrent))   // stale jobs are skipped
                 StartCoroutine(StashThumbOne(key, url, epoch));
-            }
         }
 
         private System.Collections.IEnumerator StashThumbOne(string key, string url, int epoch)
         {
             Texture2D received = null;
             yield return _stash.Thumbnail(url, tex => received = tex);
-            _stashThumbsInFlight--;
+            _stashThumbQueue.Done();
             if (received != null)
             {
                 if (!StashCurrent(epoch)) Destroy(received);
-                else KeepStashThumb(key, received);
+                else KeepThumb(_stashThumbs, key, received);
             }
-            PumpStashThumbs();
+            PumpStashThumbs(_gen.StashGen);
         }
-
-        /// <summary>Hold a decoded thumbnail within the memory budget, evicting the oldest.</summary>
-        private void KeepStashThumb(string key, Texture2D tex) => KeepThumb(_stashThumbs, _stashThumbBudget, key, tex);
 
         /// <summary>
-        /// Shared by Stash and rig thumbnails: the app OWNS every decoded thumbnail it shows, in
-        /// a dictionary under a decoded-memory budget, and destroys what it evicts or replaces.
-        /// The panel only borrows them.
+        /// Shared by Stash and rig thumbnails: the owner keeps the texture under the decoded
+        /// budget and destroys what it evicts or replaces; the panel only borrows it.
         /// </summary>
-        private void KeepThumb(Dictionary<string, Texture2D> owned, KalivThumbBudget budget, string key, Texture2D tex)
+        private void KeepThumb(KalivOwnedThumbs<Texture2D> owner, string key, Texture2D tex)
         {
-            foreach (var gone in budget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height)))
-            {
-                if (gone == key && !budget.Contains(key)) { Destroy(tex); continue; }   // larger than the whole budget
-                if (owned.TryGetValue(gone, out var old)) { if (old != null && old != tex) Destroy(old); owned.Remove(gone); }
-                _panel.ClearMediaThumbnail(gone);
-            }
-            if (!budget.Contains(key)) return;
-            owned[key] = tex;
-            _panel.SetMediaThumbnail(key, tex);
-        }
-
-        private static void ReleaseThumbs(Dictionary<string, Texture2D> owned, KalivThumbBudget budget)
-        {
-            foreach (var t in owned.Values) if (t != null) Destroy(t);
-            owned.Clear();
-            budget.Clear();
+            var gone = new List<string>();
+            bool kept = owner.Keep(key, tex, KalivStash.DecodedBytes(tex.width, tex.height), gone);
+            foreach (var k in gone) _panel.ClearMediaThumbnail(k);
+            if (kept) _panel.SetMediaThumbnail(key, tex);
         }
 
         /// <summary>Thumbnails of the previous list are freed when a new one starts: a headset's RAM is not a desktop's.</summary>
         private void ReleaseStashThumbs()
         {
-            ReleaseThumbs(_stashThumbs, _stashThumbBudget);
+            _stashThumbs.Release();
             _stashThumbQueue.Clear();
         }
 
-        // ---- rig gallery thumbnails: owned and budgeted like Stash's (Claude C9) ----
+        // ---- rig gallery thumbnails: owned, budgeted and throttled like Stash's (Claude C8/C9) ----
 
-        private readonly Dictionary<string, Texture2D> _rigThumbs = new Dictionary<string, Texture2D>();
-        private readonly KalivThumbBudget _rigThumbBudget = new KalivThumbBudget(KalivStash.ThumbBudgetBytes);
-
-        private void KeepRigThumb(string key, Texture2D tex) => KeepThumb(_rigThumbs, _rigThumbBudget, key, tex);
+        private KalivOwnedThumbs<Texture2D> _rigThumbs;
+        private readonly KalivFetchQueue<KalivMediaItem> _rigThumbQueue =
+            new KalivFetchQueue<KalivMediaItem>(KalivStash.ThumbMaxConcurrent);
 
         /// <summary>A new rig page, a switch to Stash or a forgotten rig frees every rig thumbnail.</summary>
-        private void ReleaseRigThumbs() => ReleaseThumbs(_rigThumbs, _rigThumbBudget);
+        private void ReleaseRigThumbs()
+        {
+            _rigThumbs.Release();
+            _rigThumbQueue.Clear();
+        }
+
+        /// <summary>Queue a rig page's thumbnails; at most ThumbMaxConcurrent download at once.</summary>
+        private void RigThumbs(IEnumerable<KalivMediaItem> items, int epoch)
+        {
+            foreach (var item in items)
+                if (item?.ThumbnailPath != null) _rigThumbQueue.Enqueue(item, epoch);
+            PumpRigThumbs(epoch);
+        }
+
+        private void PumpRigThumbs(int epoch)
+        {
+            foreach (var item in _rigThumbQueue.Next(RigMediaCurrent))
+            {
+                var it = item;
+                StartCoroutine(_client.MediaThumbnail(BaseUrl, Token, it,
+                    tex =>
+                    {
+                        _rigThumbQueue.Done();
+                        if (tex != null)
+                        {
+                            if (RigMediaCurrent(epoch)) KeepThumb(_rigThumbs, it.Id, tex);
+                            else Destroy(tex);   // stale: never shown, never kept
+                        }
+                        PumpRigThumbs(_gen.RigGen);
+                    },
+                    _ => { _rigThumbQueue.Done(); PumpRigThumbs(_gen.RigGen); }));
+            }
+        }
 
         /// <summary>ROULETTE: just start something, within the active filters.</summary>
         // Roulette does not touch the list, so it gets its own ticket instead of advancing the

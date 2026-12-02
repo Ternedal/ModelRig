@@ -796,14 +796,7 @@ namespace Kaliv.VR
                     _panel.SetMediaStatus(page.Items.Count == 0
                         ? "Riggen har ingen medier endnu." + skipped
                         : $"{page.Items.Count} medier{skipped}. Vælg et for at afspille.", false);
-                    foreach (var item in page.Items)
-                        StartCoroutine(_client.MediaThumbnail(BaseUrl, Token, item,
-                            tex =>
-                            {
-                                if (tex == null) return;
-                                if (RigMediaCurrent(epoch)) KeepRigThumb(item.Id, tex);
-                                else Destroy(tex);   // stale: never shown, never kept
-                            }, _ => { }));
+                    RigThumbs(page.Items, epoch);   // throttled, owned and budgeted (Claude C8/C9)
                 },
                 (status, error) =>
                 {

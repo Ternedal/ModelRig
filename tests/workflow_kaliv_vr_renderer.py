@@ -615,8 +615,9 @@ _show_stash = _STASH_APP.split("public void MediaShowStash()", 1)[-1].split("pub
 check(
     "private bool RigMediaCurrent(int epoch) => _gen.RigCurrent(epoch);" in _APP_MAIN
     and "int epoch = _gen.BeginRigPage();" in _media_page
-    and _media_page.count("RigMediaCurrent(epoch)") >= 3
-    and "else Destroy(tex);" in _media_page
+    and _media_page.count("RigMediaCurrent(epoch)") >= 2
+    and "RigThumbs(page.Items, epoch);" in _media_page
+    and "else Destroy(tex);" in _STASH_APP.split("private void PumpRigThumbs(int epoch)", 1)[-1]
     and "_gen.ShowStash();" in _show_stash and "_stashSource = " not in _STASH_APP,
     "rig gallery replies are guarded symmetrically: switching to Stash invalidates them, stale thumbnails are destroyed",
 )
@@ -627,20 +628,20 @@ check(
     and _thumb.find("ThumbnailSizeAllowed") < _thumb.find("LoadImage"),
     "thumbnail dimensions are checked from the header before decoding",
 )
-_pump = _STASH_APP.split("private void PumpStashThumbs()", 1)[-1].split("private void KeepStashThumb(", 1)[0]
+_pump = _STASH_APP.split("private void PumpStashThumbs(int epoch)", 1)[-1].split("private void KeepThumb(", 1)[0]
 check(
-    "_stashThumbsInFlight < KalivStash.ThumbMaxConcurrent" in _pump and "if (!StashCurrent(epoch)) Destroy(received);" in _pump,
+    "new KalivFetchQueue<(string, string)>(KalivStash.ThumbMaxConcurrent)" in _STASH_APP
+    and "_stashThumbQueue.Next(StashCurrent)" in _pump and "_stashThumbQueue.Done();" in _pump
+    and "if (!StashCurrent(epoch)) Destroy(received);" in _pump,
     "thumbnail downloads are capped and a stale one is destroyed",
 )
-_keep = _STASH_APP.split("private void KeepThumb(", 1)[-1].split("private static void ReleaseThumbs(", 1)[0]
-_releaseall = _STASH_APP.split("private static void ReleaseThumbs(", 1)[-1].split("private void ReleaseStashThumbs()", 1)[0]
-_release = _STASH_APP.split("private void ReleaseStashThumbs()", 1)[-1].split("public void StashRoulette()", 1)[0]
+_keep = _STASH_APP.split("private void KeepThumb(", 1)[-1].split("private void ReleaseStashThumbs()", 1)[0]
+_release = _STASH_APP.split("private void ReleaseStashThumbs()", 1)[-1].split("private KalivOwnedThumbs<Texture2D> _rigThumbs;", 1)[0]
 check(
-    "budget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height))" in _keep
-    and "Destroy(old)" in _keep and "_panel.ClearMediaThumbnail(gone);" in _keep
-    and "private void KeepStashThumb(string key, Texture2D tex) => KeepThumb(_stashThumbs, _stashThumbBudget, key, tex);" in _STASH_APP
-    and "Destroy(t)" in _releaseall and "budget.Clear();" in _releaseall
-    and "ReleaseThumbs(_stashThumbs, _stashThumbBudget);" in _release and "_stashThumbQueue.Clear();" in _release,
+    "owner.Keep(key, tex, KalivStash.DecodedBytes(tex.width, tex.height), gone)" in _keep
+    and "_panel.ClearMediaThumbnail(k);" in _keep and "if (kept) _panel.SetMediaThumbnail(key, tex);" in _keep
+    and "new KalivOwnedThumbs<Texture2D>(KalivStash.ThumbBudgetBytes, t => { if (t != null) Destroy(t); })" in _STASH_APP
+    and "_stashThumbs.Release();" in _release and "_stashThumbQueue.Clear();" in _release,
     "retained thumbnails stay within the decoded budget; evicted ones are destroyed and dropped from the panel",
 )
 
@@ -766,10 +767,11 @@ check("text.supportRichText = false;" in _addtext and _PANEL_SRC.count("supportR
 
 _STASHC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivStashClient.cs").read_text(encoding="utf-8")
 check(
-    "private static void Probe(ProbeState state, float timeoutSeconds)" in _STASHC
+    "private static void Probe(KalivDiscoveryRun run, float timeoutSeconds)" in _STASHC
+    and "var run = _runs.Begin();" in _STASHC and "_runs.End(run);" in _STASHC
     and "_probing" not in _STASHC and "private volatile string _found" not in _STASHC
-    and "var state = new ProbeState();" in _STASHC
-    and "req.downloadHandler = capped;" in _STASHC and "req.downloadHandler.data" not in _STASHC,
+    and "req.downloadHandler = capped;" in _STASHC and "req.downloadHandler.data" not in _STASHC
+    and "=> _cap.Append(data, dataLength);" in _STASHC,
     "each FIND STASH has its own discovery state; Stash thumbnails are capped while received",
 )
 
@@ -786,7 +788,9 @@ _STASHAPP = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVrAppStash.cs").read_tex
 _rpage = _APP_MAIN.split("private void LoadMediaPage(string cursor)", 1)[-1].split("public void PlayMedia(", 1)[0]
 check(
     _rpage.index("ReleaseRigThumbs();") < _rpage.index("_panel.SetMediaItems(")
-    and "KeepRigThumb(item.Id, tex)" in _rpage and "_panel.SetMediaThumbnail(" not in _rpage
+    and "RigThumbs(page.Items, epoch);" in _rpage and "_panel.SetMediaThumbnail(" not in _rpage
+    and "KeepThumb(_rigThumbs, it.Id, tex)" in _STASHAPP and "_rigThumbQueue.Next(RigMediaCurrent)" in _STASHAPP
+    and _STASHAPP.count("_rigThumbQueue.Done();") == 2
     and "ReleaseRigThumbs();" in _APP_MAIN.split("public void MediaShowRig()", 1)[-1].split("LoadMediaPage(null);", 1)[0]
     and "ReleaseRigThumbs();" in _APP_MAIN.split("public void ForgetRig()", 1)[-1].split("BaseUrl = \"\";", 1)[0]
     and "ReleaseRigThumbs();" in _STASHAPP.split("public void MediaShowStash()", 1)[-1].split("UpdateStashControls();", 1)[0],

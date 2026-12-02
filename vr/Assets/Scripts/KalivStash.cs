@@ -429,4 +429,167 @@ namespace Kaliv.VR
         public bool RigCurrent(int gen) => !StashActive && gen == RigGen;
         public bool RouletteCurrent(int gen, int ticket) => StashCurrent(gen) && ticket == RouletteTicket;
     }
+
+    /// <summary>
+    /// A byte buffer that refuses to grow past a limit WHILE data arrives (Claude C8/C10b).
+    /// Content-Length is not trusted or needed: an oversized or endless body is cut off at the
+    /// limit and its bytes are dropped, so nothing over the limit is ever decoded.
+    /// </summary>
+    public sealed class KalivByteCap
+    {
+        private readonly int _limit;
+        private readonly System.IO.MemoryStream _buffer = new System.IO.MemoryStream();
+
+        public KalivByteCap(int limit) { _limit = limit; }
+
+        public bool Exceeded { get; private set; }
+
+        /// <summary>The bytes, or null once the limit was exceeded.</summary>
+        public byte[] Bytes => Exceeded ? null : _buffer.ToArray();
+
+        /// <summary>False when this chunk would pass the limit: stop receiving.</summary>
+        public bool Append(byte[] data, int count)
+        {
+            if (Exceeded) return false;
+            if (data == null || count <= 0) return true;
+            if (_buffer.Length + count > _limit)
+            {
+                Exceeded = true;
+                _buffer.SetLength(0);
+                return false;
+            }
+            _buffer.Write(data, 0, count);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// At most N jobs at once, the rest queued in order; a job queued for a generation that is no
+    /// longer current is skipped when its turn comes (Claude C8: a 50-item rig page used to start
+    /// 50 thumbnail downloads at once).
+    /// </summary>
+    public sealed class KalivFetchQueue<T>
+    {
+        private readonly int _max;
+        private readonly Queue<(T job, int epoch)> _queue = new Queue<(T, int)>();
+
+        public KalivFetchQueue(int maxConcurrent) { _max = Math.Max(1, maxConcurrent); }
+
+        public int InFlight { get; private set; }
+        public int Queued => _queue.Count;
+
+        public void Enqueue(T job, int epoch) => _queue.Enqueue((job, epoch));
+
+        /// <summary>Jobs to start now, within the limit, skipping stale ones.</summary>
+        public List<T> Next(Func<int, bool> current)
+        {
+            var start = new List<T>();
+            while (InFlight < _max && _queue.Count > 0)
+            {
+                var (job, epoch) = _queue.Dequeue();
+                if (!current(epoch)) continue;
+                InFlight++;
+                start.Add(job);
+            }
+            return start;
+        }
+
+        public void Done() { if (InFlight > 0) InFlight--; }
+
+        public void Clear() => _queue.Clear();
+    }
+
+    /// <summary>
+    /// Decoded thumbnails OWNED in one place under a decoded-memory budget (Claude C9). Whatever
+    /// is evicted, replaced or released is handed to <c>destroy</c> exactly once; the panel only
+    /// borrows. <typeparamref name="T"/> is Texture2D in the app, a plain object in tests.
+    /// </summary>
+    public sealed class KalivOwnedThumbs<T> where T : class
+    {
+        private readonly KalivThumbBudget _budget;
+        private readonly Dictionary<string, T> _owned = new Dictionary<string, T>();
+        private readonly Action<T> _destroy;
+
+        public KalivOwnedThumbs(long budgetBytes, Action<T> destroy)
+        {
+            _budget = new KalivThumbBudget(budgetBytes);
+            _destroy = destroy;
+        }
+
+        public int Count => _owned.Count;
+        public long Used => _budget.Used;
+
+        /// <summary>
+        /// Keep <paramref name="item"/>. Returns the keys whose thumbnails are gone (the panel
+        /// clears them). False when the item itself was not kept (larger than the budget) — it
+        /// has then already been destroyed.
+        /// </summary>
+        public bool Keep(string key, T item, long bytes, List<string> gone)
+        {
+            foreach (var k in _budget.Add(key, bytes))
+            {
+                if (k == key && !_budget.Contains(key)) { _destroy(item); continue; }
+                if (_owned.TryGetValue(k, out var old))
+                {
+                    if (old != null && !ReferenceEquals(old, item)) _destroy(old);
+                    _owned.Remove(k);
+                }
+                gone?.Add(k);
+            }
+            if (!_budget.Contains(key)) return false;
+            _owned[key] = item;
+            return true;
+        }
+
+        /// <summary>Destroy everything owned.</summary>
+        public void Release()
+        {
+            foreach (var t in _owned.Values) if (t != null) _destroy(t);
+            _owned.Clear();
+            _budget.Clear();
+        }
+    }
+
+    /// <summary>
+    /// One FIND STASH run (Claude C10a). Each call gets its own run; starting a new one stops the
+    /// previous, and an older run finishing late can neither stop nor overwrite the newer one.
+    /// </summary>
+    public sealed class KalivDiscoveryRun
+    {
+        private volatile string _found;
+        private volatile bool _running = true;
+
+        public string Found => _found;
+        public bool Running => _running;
+
+        /// <summary>First answer wins; later answers and answers after Stop are ignored.</summary>
+        public void Report(string url)
+        {
+            if (_running && _found == null && url != null) _found = url;
+        }
+
+        public void Stop() => _running = false;
+    }
+
+    /// <summary>Hands out discovery runs; only the newest is current.</summary>
+    public sealed class KalivDiscoveryRuns
+    {
+        public KalivDiscoveryRun Current { get; private set; }
+
+        public KalivDiscoveryRun Begin()
+        {
+            Current?.Stop();
+            Current = new KalivDiscoveryRun();
+            return Current;
+        }
+
+        /// <summary>A run ended. Only clears <see cref="Current"/> if it is still that run.</summary>
+        public void End(KalivDiscoveryRun run)
+        {
+            run.Stop();
+            if (ReferenceEquals(Current, run)) Current = null;
+        }
+
+        public void StopAll() => Current?.Stop();
+    }
 }

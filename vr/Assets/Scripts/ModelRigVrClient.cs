@@ -679,7 +679,8 @@ namespace Kaliv.VR
         public IEnumerator MediaThumbnail(string baseUrl, string token, KalivMediaItem item,
                                           Action<Texture2D> ok, Action<string> fail)
         {
-            if (item?.ThumbnailPath == null) yield break;
+            // Exactly one of ok/fail always runs: the caller's download slot depends on it.
+            if (item?.ThumbnailPath == null) { fail?.Invoke("ingen thumbnail"); yield break; }
             // Bytes + ImageConversion rather than UnityWebRequestTexture: that one lives in a
             // module this project does not include, and adding it would mean changing the
             // pinned package set for one thumbnail.
