@@ -761,6 +761,15 @@ _addtext = _PANEL_SRC.split("private static Text AddText(", 1)[-1].split("return
 check("text.supportRichText = false;" in _addtext and _PANEL_SRC.count("supportRichText = true;") == 2,
       "labels are plain text; only the escaped transcript and confirmation card use rich text")
 
+_STASHC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivStashClient.cs").read_text(encoding="utf-8")
+check(
+    "private static void Probe(ProbeState state, float timeoutSeconds)" in _STASHC
+    and "_probing" not in _STASHC and "private volatile string _found" not in _STASHC
+    and "var state = new ProbeState();" in _STASHC
+    and "req.downloadHandler = capped;" in _STASHC and "req.downloadHandler.data" not in _STASHC,
+    "each FIND STASH has its own discovery state; Stash thumbnails are capped while received",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

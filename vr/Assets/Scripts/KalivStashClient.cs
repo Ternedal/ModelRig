@@ -55,16 +55,42 @@ namespace Kaliv.VR
             if (string.IsNullOrEmpty(url)) yield break;
             using var req = UnityWebRequest.Get(url);
             req.timeout = TimeoutSeconds;
+            // Capped while receiving: a huge or endless body is cut off at the limit instead of
+            // being buffered whole and only then rejected.
+            var capped = new CappedDownloadHandler(ThumbMaxBytes);
+            req.downloadHandler = capped;
             yield return req.SendWebRequest();
-            if (req.result != UnityWebRequest.Result.Success) yield break;
-            byte[] bytes = req.downloadHandler.data;
-            if (bytes == null || bytes.Length == 0 || bytes.Length > 6 * 1024 * 1024) yield break;
+            if (capped.Exceeded || req.result != UnityWebRequest.Result.Success) yield break;
+            byte[] bytes = capped.Bytes;
+            if (bytes == null || bytes.Length == 0) yield break;
             // The compressed size says nothing about the decoded bitmap: read the dimensions
             // from the header and refuse anything unknown or too large BEFORE decoding.
             if (!KalivStash.TryImageSize(bytes, out int w, out int h) || !KalivStash.ThumbnailSizeAllowed(w, h)) yield break;
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             if (!tex.LoadImage(bytes, true)) { Destroy(tex); yield break; }
             ok?.Invoke(tex);
+        }
+
+        private const int ThumbMaxBytes = 6 * 1024 * 1024;
+
+        /// <summary>Buffers at most <c>limit</c> bytes; past that, receiving stops (Exceeded).</summary>
+        private sealed class CappedDownloadHandler : DownloadHandlerScript
+        {
+            private readonly int _limit;
+            private readonly System.IO.MemoryStream _buffer = new System.IO.MemoryStream();
+
+            public CappedDownloadHandler(int limit) : base(new byte[16 * 1024]) { _limit = limit; }
+
+            public bool Exceeded { get; private set; }
+            public byte[] Bytes => Exceeded ? null : _buffer.ToArray();
+
+            protected override bool ReceiveData(byte[] data, int dataLength)
+            {
+                if (data == null || dataLength <= 0) return true;
+                if (_buffer.Length + dataLength > _limit) { Exceeded = true; _buffer.SetLength(0); return false; }
+                _buffer.Write(data, 0, dataLength);
+                return true;
+            }
         }
 
         public IEnumerator Progress(string sceneId, double position, double duration, bool finished)
@@ -103,31 +129,41 @@ namespace Kaliv.VR
 
         // ---- FIND STASH: UDP 8098, SkyPlayer's own protocol --------------------------------
 
-        private volatile string _found;
-        private volatile bool _probing;
+        /// <summary>One discovery's state. Each FIND STASH gets its own, so a second press can
+        /// never end or overwrite the first one's search (they used to share two fields).</summary>
+        private sealed class ProbeState
+        {
+            public volatile string Found;
+            public volatile bool Running = true;
+        }
+
+        private ProbeState _current;
 
         /// <summary>
         /// Broadcast SKYPLAYER_DISCOVER and take the first companion that answers. The same probe
         /// SkyPlayer's FIND SERVER sends, so one companion serves both apps unchanged. Global
         /// broadcast plus each interface's subnet broadcast: some routers pass only one of them.
+        /// A newer discovery supersedes an older one; the older then reports nothing found.
         /// </summary>
         public IEnumerator Discover(float timeoutSeconds, Action<string> done)
         {
-            _found = null;
-            _probing = true;
-            var thread = new Thread(() => Probe(timeoutSeconds)) { IsBackground = true, Name = "kaliv-stash-discovery" };
+            if (_current != null) _current.Running = false;
+            var state = new ProbeState();
+            _current = state;
+            var thread = new Thread(() => Probe(state, timeoutSeconds)) { IsBackground = true, Name = "kaliv-stash-discovery" };
             thread.Start();
             float t = 0f;
-            while (_probing && _found == null && t < timeoutSeconds + 0.5f)
+            while (state.Running && state.Found == null && t < timeoutSeconds + 0.5f)
             {
                 t += Time.unscaledDeltaTime;
                 yield return null;
             }
-            _probing = false;
-            done?.Invoke(_found);
+            state.Running = false;
+            if (ReferenceEquals(_current, state)) _current = null;
+            done?.Invoke(state.Found);
         }
 
-        private void Probe(float timeoutSeconds)
+        private static void Probe(ProbeState state, float timeoutSeconds)
         {
             UdpClient udp = null;
             try
@@ -137,19 +173,19 @@ namespace Kaliv.VR
                 byte[] msg = Encoding.UTF8.GetBytes(KalivStash.DiscoveryProbe);
                 var targets = BroadcastTargets();
                 var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
-                while (_probing && _found == null && DateTime.UtcNow < deadline)
+                while (state.Running && state.Found == null && DateTime.UtcNow < deadline)
                 {
                     foreach (var ep in targets)
                         try { udp.Send(msg, msg.Length, ep); } catch (Exception) { }
                     var until = DateTime.UtcNow.AddMilliseconds(700);
-                    while (_probing && _found == null && DateTime.UtcNow < until)
+                    while (state.Running && state.Found == null && DateTime.UtcNow < until)
                     {
                         try
                         {
                             var from = new IPEndPoint(IPAddress.Any, 0);
                             byte[] data = udp.Receive(ref from);
                             string url = KalivStash.ParseDiscoveryReply(Encoding.UTF8.GetString(data), from.Address.ToString());
-                            if (url != null) _found = url;
+                            if (url != null) state.Found = url;
                         }
                         catch (SocketException) { /* receive timeout: keep listening */ }
                     }
@@ -159,7 +195,7 @@ namespace Kaliv.VR
             finally
             {
                 try { udp?.Close(); } catch (Exception) { }
-                _probing = false;
+                state.Running = false;
             }
         }
 
@@ -178,6 +214,6 @@ namespace Kaliv.VR
             return list;
         }
 
-        private void OnDestroy() => _probing = false;
+        private void OnDestroy() { if (_current != null) _current.Running = false; }
     }
 }
