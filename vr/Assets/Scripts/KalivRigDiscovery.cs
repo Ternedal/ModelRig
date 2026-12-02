@@ -35,6 +35,7 @@ namespace Kaliv.VR
         public const string ServiceName = "modelrig-server";
         private const int Parallel = 48;
         private const int TimeoutSeconds = 1;   // UnityWebRequest timeouts are whole seconds
+        private const int HealthMaxBytes = 4 * 1024;   // {"status","service","version"} is tiny
 
         /// <summary>
         /// The addresses to probe for one interface: every host in its subnet, but never more
@@ -130,6 +131,8 @@ namespace Kaliv.VR
                 {
                     string baseUrl = targets[next++];
                     var req = UnityWebRequest.Get(baseUrl + "/healthz");
+                    // Any device on the LAN can answer: its reply is capped while received.
+                    req.downloadHandler = new KalivCappedDownloadHandler(HealthMaxBytes);
                     req.timeout = TimeoutSeconds;
                     req.redirectLimit = 0;
                     req.SendWebRequest();
@@ -139,8 +142,9 @@ namespace Kaliv.VR
                 {
                     var (req, baseUrl) = running[i];
                     if (!req.isDone) continue;
-                    if (req.result == UnityWebRequest.Result.Success &&
-                        IsModelRig(req.downloadHandler?.text, out string version))
+                    var body = (req.downloadHandler as KalivCappedDownloadHandler)?.Bytes;
+                    if (req.result == UnityWebRequest.Result.Success && body != null &&
+                        IsModelRig(System.Text.Encoding.UTF8.GetString(body), out string version))
                     {
                         found++;
                         onFound?.Invoke(new KalivFoundRig { Url = baseUrl, Version = version });

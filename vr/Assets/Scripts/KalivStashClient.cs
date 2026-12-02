@@ -78,7 +78,7 @@ namespace Kaliv.VR
             using var req = new UnityWebRequest(Normalize(BaseUrl) + "/api/v1/progress", "POST");
             req.redirectLimit = 0;   // a POST body is never forwarded to another origin
             req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(KalivStash.ProgressBody(sceneId, position, duration, finished)));
-            req.downloadHandler = new DownloadHandlerBuffer();
+            req.downloadHandler = new KalivCappedDownloadHandler(16 * 1024);   // the body is not read
             req.SetRequestHeader("Content-Type", "application/json");
             req.timeout = TimeoutSeconds;
             yield return req.SendWebRequest();   // best effort: losing one resume point is harmless
@@ -89,7 +89,11 @@ namespace Kaliv.VR
             if (string.IsNullOrWhiteSpace(BaseUrl)) { fail?.Invoke("Ingen Stash-server valgt. Tryk FIND STASH."); yield break; }
             using var req = UnityWebRequest.Get(url);
             req.timeout = TimeoutSeconds;
+            // Capped while receiving (ChatGPT P2.2): a list page is small; a huge reply is an error.
+            var capped = new KalivCappedDownloadHandler(KalivJsonReply.DefaultMaxBytes);
+            req.downloadHandler = capped;
             yield return req.SendWebRequest();
+            if (capped.Exceeded) { fail?.Invoke("Stash-serverens svar var for stort."); yield break; }
             if (req.result != UnityWebRequest.Result.Success)
             {
                 fail?.Invoke(req.responseCode == 0
@@ -97,7 +101,7 @@ namespace Kaliv.VR
                     : $"Stash-serveren svarede {req.responseCode} ({req.responseCode})");
                 yield break;
             }
-            ok?.Invoke(req.downloadHandler.text);
+            ok?.Invoke(Encoding.UTF8.GetString(capped.Bytes ?? new byte[0]));
         }
 
         private static string Normalize(string v)

@@ -216,6 +216,8 @@ namespace Kaliv.VR
                 response =>
                 {
                     _pairing.Advance();   // anything still in flight belongs to the old pairing
+                    _gen.PairingChanged();
+                    ReleaseRigThumbs();
                     BaseUrl = baseUrl.Trim().TrimEnd('/');
                     Token = response.token.Trim();
                     DeviceId = string.IsNullOrWhiteSpace(response.device_id) ? null : response.device_id.Trim();
@@ -1185,6 +1187,10 @@ namespace Kaliv.VR
             _panel.HideConfirmation();
             _pairing.Advance();   // late answers from this pairing must not touch the next one
             ++_rigEpoch;
+            _gen.PairingChanged();   // and neither may its gallery pages, thumbnails or downloads
+            _mediaItems.Clear();
+            _mediaCursor = null;
+            if (!_gen.StashActive) _panel.SetMediaItems(_mediaItems, false);
 
             BaseUrl = "";
             Token = "";

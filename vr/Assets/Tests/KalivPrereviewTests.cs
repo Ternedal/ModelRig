@@ -595,4 +595,120 @@ namespace Kaliv.VR.Tests
             Assert.AreEqual("http://a:1", run.Found);
         }
     }
+
+    /// <summary>ChatGPT P2.1 (6146748335): the rig gallery does not survive a pairing change.</summary>
+    public sealed class KalivGalleryPairingTests
+    {
+        [Test]
+        public void ALateGalleryPage_AcrossForgetAndANewPairing_IsStale()
+        {
+            var g = new KalivMediaGenerations();
+            g.Restore(stashActive: false);
+            int page = g.BeginRigPage();       // requested under pairing A
+            g.PairingChanged();                // ForgetRig
+            g.PairingChanged();                // pairing B claimed
+            Assert.IsFalse(g.RigCurrent(page), "rig A's page must not show under rig B");
+        }
+
+        [Test]
+        public void QueuedThumbnailsOfTheOldPage_AreNeverStartedWithTheNewToken()
+        {
+            var g = new KalivMediaGenerations();
+            g.Restore(false);
+            int page = g.BeginRigPage();
+            var q = new KalivFetchQueue<string>(4);
+            for (int i = 0; i < 10; i++) q.Enqueue("old-" + i, page);
+            var first = q.Next(g.RigCurrent);
+            Assert.AreEqual(4, first.Count, "started under the old pairing, with its token");
+            g.PairingChanged();
+            for (int i = 0; i < 4; i++) q.Done();
+            CollectionAssert.IsEmpty(q.Next(g.RigCurrent), "nothing of the old page starts after the change");
+        }
+
+        [Test]
+        public void APlaybackDownloadAcrossAPairingChange_IsStale()
+        {
+            var g = new KalivMediaGenerations();
+            int ticket = g.BeginPlayback();
+            g.PairingChanged();
+            Assert.IsFalse(g.PlaybackCurrent(ticket));
+        }
+
+        [Test]
+        public void StashIsNotPaired_AndIsUnaffected()
+        {
+            var g = new KalivMediaGenerations();
+            g.Restore(stashActive: true);
+            int list = g.BeginStashList();
+            g.PairingChanged();
+            Assert.IsTrue(g.StashCurrent(list));
+        }
+
+        [Test]
+        public void ANewPageAfterThePairingChange_IsCurrent()
+        {
+            var g = new KalivMediaGenerations();
+            g.Restore(false);
+            g.PairingChanged();
+            Assert.IsTrue(g.RigCurrent(g.BeginRigPage()));
+        }
+    }
+
+    /// <summary>ChatGPT P2.2 (6146748335): oversized JSON replies never reach success.</summary>
+    public sealed class KalivJsonReplyTests
+    {
+        private static KalivByteCap Feed(int limit, int total)
+        {
+            var cap = new KalivByteCap(limit);
+            var chunk = new byte[1024];
+            for (int sent = 0; sent < total && cap.Append(chunk, Math.Min(chunk.Length, total - sent)); sent += chunk.Length) { }
+            return cap;
+        }
+
+        [Test]
+        public void AnOversizedSuccessWithoutContentLength_IsAFailure()
+        {
+            var cap = Feed(KalivJsonReply.DefaultMaxBytes, KalivJsonReply.DefaultMaxBytes + 4096);
+            Assert.IsTrue(cap.Exceeded);
+            // Unity reports the aborted receive as a transport error, but even "success" must fail.
+            Assert.IsFalse(KalivJsonReply.Decide(true, cap.Exceeded, cap.Bytes, null, out string text, out string error));
+            Assert.IsNull(text);
+            Assert.AreEqual(KalivJsonReply.TooLarge, error);
+            Assert.IsFalse(KalivJsonReply.Decide(false, cap.Exceeded, cap.Bytes, "Request aborted", out _, out error));
+            Assert.AreEqual(KalivJsonReply.TooLarge, error);
+        }
+
+        [Test]
+        public void AnOversizedErrorBody_IsAFailureWithoutItsBody()
+        {
+            var cap = Feed(1000, 5000);
+            Assert.IsFalse(KalivJsonReply.Decide(false, cap.Exceeded, cap.Bytes, "HTTP/1.1 500", out string text, out string error));
+            Assert.IsNull(text, "an oversized error body is not parsed for a reason");
+            Assert.AreEqual(KalivJsonReply.TooLarge, error);
+        }
+
+        [Test]
+        public void ANormalReply_PassesThrough()
+        {
+            var body = Encoding.UTF8.GetBytes("{\"ok\":true}");
+            Assert.IsTrue(KalivJsonReply.Decide(true, false, body, null, out string text, out _));
+            Assert.AreEqual("{\"ok\":true}", text);
+        }
+
+        [Test]
+        public void ANormalErrorReply_KeepsItsBodyForTheReason()
+        {
+            var body = Encoding.UTF8.GetBytes("{\"detail\":\"nope\"}");
+            Assert.IsFalse(KalivJsonReply.Decide(false, false, body, "HTTP/1.1 409", out string text, out string error));
+            Assert.AreEqual("{\"detail\":\"nope\"}", text);
+            Assert.AreEqual("HTTP/1.1 409", error);
+        }
+
+        [Test]
+        public void ACutOffConfirmation_StaysAnUnknownOutcome()
+        {
+            // The rig answered 200 but the body was cut off: the action may have run.
+            Assert.AreEqual(KalivConfirmOutcome.Unknown, KalivConfirmResult.Classify(200));
+        }
+    }
 }

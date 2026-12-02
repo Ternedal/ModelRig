@@ -406,6 +406,14 @@ namespace Kaliv.VR
         /// </summary>
         public void ShowRig() { StashGen++; PlaybackTicket++; StashActive = false; }
 
+        /// <summary>
+        /// The pairing changed (forgotten, or a new one claimed). Every rig gallery reply, rig
+        /// thumbnail and rig playback download in flight belonged to the OLD rig and token: none
+        /// may update the browser or start a request with the new pairing (ChatGPT P2.1 on
+        /// #2403, review 6146748335). Stash is not paired with the rig and is left alone.
+        /// </summary>
+        public void PairingChanged() { RigGen++; PlaybackTicket++; }
+
         /// <summary>A Stash list or facet request: supersedes older ones.</summary>
         public int BeginStashList() => ++StashGen;
 

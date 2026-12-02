@@ -263,4 +263,32 @@ namespace Kaliv.VR
             return false;
         }
     }
+
+    /// <summary>
+    /// What a plain JSON request reports, decided from the transport result and a byte-capped
+    /// body (ChatGPT P2.2 on #2403, review 6146748335). Pure, so the rule is tested directly:
+    /// a body over the cap is ALWAYS a failure — success is never called with it, whatever the
+    /// HTTP status — and the HTTP status is passed on so callers can still classify it (a 2xx
+    /// cut off on tools/confirm stays an unknown outcome).
+    /// </summary>
+    public static class KalivJsonReply
+    {
+        /// <summary>Default receive limit for a rig JSON reply.</summary>
+        public const int DefaultMaxBytes = 2 * 1024 * 1024;
+
+        public const string TooLarge = "svaret var for stort";
+
+        /// <summary>True: call ok with <paramref name="text"/>. False: call fail with <paramref name="error"/>.</summary>
+        public static bool Decide(bool transportSucceeded, bool exceeded, byte[] body, string transportError,
+                                  out string text, out string error)
+        {
+            text = null;
+            error = null;
+            if (exceeded) { error = TooLarge; return false; }
+            string decoded = body == null ? "" : Encoding.UTF8.GetString(body);
+            if (!transportSucceeded) { error = string.IsNullOrWhiteSpace(transportError) ? "ukendt fejl" : transportError; text = decoded; return false; }
+            text = decoded;
+            return true;
+        }
+    }
 }

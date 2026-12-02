@@ -797,6 +797,24 @@ check(
     "rig gallery thumbnails are owned, budgeted and destroyed on a new page, a source switch or forget",
 )
 
+_DISC = (ROOT / "vr" / "Assets" / "Scripts" / "KalivRigDiscovery.cs").read_text(encoding="utf-8")
+_jr = _CLIENT.split("private static IEnumerator JsonRequest(", 1)[-1].split("The reason inside an error body", 1)[0]
+_forget3 = _APP_MAIN.split("public void ForgetRig()", 1)[-1].split("private static string Friendly(", 1)[0]
+_pair2 = _APP_MAIN.split("public void Pair(string baseUrl, string code)", 1)[-1].split("RefreshCapabilities()", 1)[0]
+check(
+    "_gen.PairingChanged();" in _forget3 and "_gen.PairingChanged();" in _pair2 and "ReleaseRigThumbs();" in _pair2,
+    "forget and a new pairing invalidate the rig gallery, its thumbnails and playback downloads",
+)
+check(
+    "req.downloadHandler = capped;" in _jr
+    and "KalivJsonReply.Decide(success, capped.Exceeded, capped.Bytes, req.error, out string text, out string error)" in _jr
+    and "DownloadHandlerBuffer" not in _CLIENT and "DownloadHandlerBuffer" not in _STASHC
+    and "req.downloadHandler = new KalivCappedDownloadHandler(HealthMaxBytes);" in _DISC
+    and "req.downloadHandler = capped;" in _STASHC.split("private IEnumerator Get(", 1)[-1].split("private static string Normalize(", 1)[0]
+    and "downloadHandler?.text" not in _DISC and "downloadHandler.text" not in _STASHC,
+    "every rig, Stash and discovery reply is capped while received; an oversized one never reaches success",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

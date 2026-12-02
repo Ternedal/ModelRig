@@ -646,7 +646,7 @@ namespace Kaliv.VR
             using var req = new UnityWebRequest(url, "POST");
             req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
             req.uploadHandler = new UploadHandlerRaw(new byte[0]);
-            req.downloadHandler = new DownloadHandlerBuffer();
+            req.downloadHandler = new KalivCappedDownloadHandler(16 * 1024);   // the body is not read
             if (!string.IsNullOrWhiteSpace(token)) req.SetRequestHeader("Authorization", "Bearer " + token.Trim());
             req.timeout = 3;
             yield return req.SendWebRequest();
@@ -920,11 +920,14 @@ namespace Kaliv.VR
 
         private static IEnumerator JsonRequest(string method, string url, string json, string bearer,
                                                Action<string> ok, Action<int, string> fail,
-                                               int timeoutSeconds = 120)
+                                               int timeoutSeconds = 120, int maxBytes = KalivJsonReply.DefaultMaxBytes)
         {
             using var req = new UnityWebRequest(url, method);
             req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
-            req.downloadHandler = new DownloadHandlerBuffer();
+            // Capped while receiving, success and error bodies alike (ChatGPT P2.2): a huge or
+            // endless reply is cut off and reported as an error, never handed to ok.
+            var capped = new KalivCappedDownloadHandler(maxBytes);
+            req.downloadHandler = capped;
             if (json != null)
             {
                 req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));
@@ -936,15 +939,15 @@ namespace Kaliv.VR
             req.timeout = timeoutSeconds;
             yield return req.SendWebRequest();
 
-            if (req.result != UnityWebRequest.Result.Success)
+            bool success = req.result == UnityWebRequest.Result.Success;
+            if (KalivJsonReply.Decide(success, capped.Exceeded, capped.Bytes, req.error, out string text, out string error))
             {
-                string reason = ErrorReason(req.downloadHandler?.text);
-                string detail = string.IsNullOrWhiteSpace(reason) ? req.error : reason;
-                fail?.Invoke((int)req.responseCode, $"{method} {ShortPath(url)} fejlede ({req.responseCode}): {detail}");
+                ok?.Invoke(text);
                 yield break;
             }
-
-            ok?.Invoke(req.downloadHandler?.text ?? "");
+            string reason = capped.Exceeded ? null : ErrorReason(text);
+            string detail = string.IsNullOrWhiteSpace(reason) ? error : reason;
+            fail?.Invoke((int)req.responseCode, $"{method} {ShortPath(url)} fejlede ({req.responseCode}): {detail}");
         }
 
         /// <summary>
