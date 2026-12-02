@@ -956,6 +956,21 @@ namespace Kaliv.VR
                     try { bytes = File.ReadAllBytes(path); }
                     catch (Exception e) { _panel.SetMediaStatus("Billedet kunne ikke læses: " + e.Message, true); return; }
 
+                    // Bound DECODED memory before decoding, as for Stash thumbnails: the header
+                    // says how big the bitmap will be, the file size does not.
+                    if (!KalivStash.TryImageSize(bytes, out int iw, out int ih))
+                    {
+                        _panel.SetMediaStatus(item.MimeType == "image/webp"
+                            ? "WebP-billeder kan Unity ikke afkode på headsettet — kun PNG og JPEG."
+                            : "Billedet kunne ikke afkodes.", true);
+                        return;
+                    }
+                    if (!KalivStash.ViewerSizeAllowed(iw, ih))
+                    {
+                        _panel.SetMediaStatus($"Billedet er for stort til headsettet ({iw}×{ih}).", true);
+                        return;
+                    }
+
                     var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
                     if (!tex.LoadImage(bytes, true))
                     {

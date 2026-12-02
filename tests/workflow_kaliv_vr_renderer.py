@@ -730,6 +730,13 @@ check(
     "a broken TTS chunk is dropped without stalling the sentences after it",
 )
 
+_img = _APP_MAIN.split("private void ShowImage(KalivMediaItem item)", 1)[-1].split("private void OnMediaEnded()", 1)[0]
+check(
+    "KalivStash.ViewerSizeAllowed(iw, ih)" in _img
+    and _img.index("KalivStash.TryImageSize(bytes, out int iw, out int ih)") < _img.index("tex.LoadImage(bytes, true)"),
+    "the image viewer checks decoded size from the header before decoding",
+)
+
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

@@ -166,4 +166,34 @@ namespace Kaliv.VR.Tests
             Assert.IsNull(KalivJson.TryParseObject(new string('{', 200000)));
         }
     }
+
+    /// <summary>The full-image viewer bounds decoded memory like the thumbnails do.</summary>
+    public sealed class KalivViewerSizeTests
+    {
+        [TestCase(1920, 1080, true)]
+        [TestCase(4096, 4096, true)]
+        [TestCase(8192, 4096, true)]
+        [TestCase(4096, 8192, true)]
+        [TestCase(8193, 100, false)]
+        [TestCase(100, 8193, false)]
+        [TestCase(8192, 8192, false)]
+        [TestCase(6000, 6000, false)]
+        [TestCase(0, 100, false)]
+        [TestCase(-1, 100, false)]
+        public void ViewerSize(int w, int h, bool allowed)
+        {
+            Assert.AreEqual(allowed, KalivStash.ViewerSizeAllowed(w, h));
+        }
+
+        [Test]
+        public void AHugePngHeader_IsReadWithoutDecoding_AndRefused()
+        {
+            var png = new byte[33];
+            new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R',
+                         0, 0, 0x40, 0, 0, 0, 0x40, 0 }.CopyTo(png, 0);   // 16384 x 16384
+            Assert.IsTrue(KalivStash.TryImageSize(png, out int w, out int h));
+            Assert.AreEqual(16384, w);
+            Assert.IsFalse(KalivStash.ViewerSizeAllowed(w, h));
+        }
+    }
 }

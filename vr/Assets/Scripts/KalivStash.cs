@@ -221,6 +221,18 @@ namespace Kaliv.VR
         public const int ThumbMaxConcurrent = 4;
 
         /// <summary>
+        /// Largest full image the viewer decodes: the GPU's 8192 side limit, and 32 Mpx (128 MiB
+        /// RGBA, e.g. an 8192x4096 stereo pair). Bigger would exhaust a Quest's shared memory.
+        /// </summary>
+        public const int ViewerMaxSide = 8192;
+        public const long ViewerMaxPixels = 8192L * 4096;
+
+        /// <summary>True when a full image of this size may be decoded on the headset.</summary>
+        public static bool ViewerSizeAllowed(int width, int height) =>
+            width > 0 && height > 0 && width <= ViewerMaxSide && height <= ViewerMaxSide
+            && (long)width * height <= ViewerMaxPixels;
+
+        /// <summary>
         /// Width and height from a PNG (IHDR) or baseline/progressive JPEG (SOFn) header, read
         /// BEFORE decoding so a small file that would decode to a huge bitmap is never decoded.
         /// False for anything else, which is then not decoded at all (fail-closed).
