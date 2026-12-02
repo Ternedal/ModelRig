@@ -740,6 +740,7 @@ namespace Kaliv.VR
         public void MediaShowRig()
         {
             LeaveStash();   // late Stash replies and thumbnails must not reach the rig list
+            ReleaseRigThumbs();
             PlayerPrefs.SetInt(MediaSourceKey, 0);
             _panel.SetMediaSource(false);
             _mediaItems.Clear();
@@ -786,6 +787,7 @@ namespace Kaliv.VR
                 page =>
                 {
                     if (!RigMediaCurrent(epoch)) return;   // left the rig, or a newer page won
+                    ReleaseRigThumbs();   // the previous page's thumbnails are destroyed, not leaked
                     _mediaItems.Clear();
                     _mediaItems.AddRange(page.Items);
                     _mediaCursor = page.NextCursor;
@@ -798,8 +800,9 @@ namespace Kaliv.VR
                         StartCoroutine(_client.MediaThumbnail(BaseUrl, Token, item,
                             tex =>
                             {
-                                if (RigMediaCurrent(epoch)) _panel.SetMediaThumbnail(item.Id, tex);
-                                else if (tex != null) Destroy(tex);   // stale: never shown, never kept
+                                if (tex == null) return;
+                                if (RigMediaCurrent(epoch)) KeepRigThumb(item.Id, tex);
+                                else Destroy(tex);   // stale: never shown, never kept
                             }, _ => { }));
                 },
                 (status, error) =>
@@ -1184,6 +1187,7 @@ namespace Kaliv.VR
             _cancelPull = null;
             CloseMedia();
             ModelRigVrClient.PurgeMediaCache();   // a forgotten pairing leaves no cached media behind
+            ReleaseRigThumbs();
             _pendingConfirmation = null;
             _panel.HideConfirmation();
             _pairing.Advance();   // late answers from this pairing must not touch the next one

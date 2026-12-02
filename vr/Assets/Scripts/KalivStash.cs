@@ -221,6 +221,18 @@ namespace Kaliv.VR
         public const int ThumbMaxConcurrent = 4;
 
         /// <summary>
+        /// Largest rig gallery thumbnail decoded: the gallery contract sets no thumbnail size,
+        /// so a generated image (e.g. 1536x1536 or 2048x1152) can be its own thumbnail. 2048 a
+        /// side, 4 Mpx (16 MiB RGBA); the shared budget bounds the total.
+        /// </summary>
+        public const int RigThumbMaxSide = 2048;
+        public const long RigThumbMaxPixels = 2048L * 2048;
+
+        public static bool RigThumbnailSizeAllowed(int width, int height) =>
+            width > 0 && height > 0 && width <= RigThumbMaxSide && height <= RigThumbMaxSide
+            && (long)width * height <= RigThumbMaxPixels;
+
+        /// <summary>
         /// Largest full image the viewer decodes: the GPU's 8192 side limit, and 32 Mpx (128 MiB
         /// RGBA, e.g. an 8192x4096 stereo pair). Bigger would exhaust a Quest's shared memory.
         /// </summary>

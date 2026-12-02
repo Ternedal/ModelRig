@@ -57,7 +57,7 @@ namespace Kaliv.VR
             req.timeout = TimeoutSeconds;
             // Capped while receiving: a huge or endless body is cut off at the limit instead of
             // being buffered whole and only then rejected.
-            var capped = new CappedDownloadHandler(ThumbMaxBytes);
+            var capped = new KalivCappedDownloadHandler(ThumbMaxBytes);
             req.downloadHandler = capped;
             yield return req.SendWebRequest();
             if (capped.Exceeded || req.result != UnityWebRequest.Result.Success) yield break;
@@ -72,26 +72,6 @@ namespace Kaliv.VR
         }
 
         private const int ThumbMaxBytes = 6 * 1024 * 1024;
-
-        /// <summary>Buffers at most <c>limit</c> bytes; past that, receiving stops (Exceeded).</summary>
-        private sealed class CappedDownloadHandler : DownloadHandlerScript
-        {
-            private readonly int _limit;
-            private readonly System.IO.MemoryStream _buffer = new System.IO.MemoryStream();
-
-            public CappedDownloadHandler(int limit) : base(new byte[16 * 1024]) { _limit = limit; }
-
-            public bool Exceeded { get; private set; }
-            public byte[] Bytes => Exceeded ? null : _buffer.ToArray();
-
-            protected override bool ReceiveData(byte[] data, int dataLength)
-            {
-                if (data == null || dataLength <= 0) return true;
-                if (_buffer.Length + dataLength > _limit) { Exceeded = true; _buffer.SetLength(0); return false; }
-                _buffer.Write(data, 0, dataLength);
-                return true;
-            }
-        }
 
         public IEnumerator Progress(string sceneId, double position, double duration, bool finished)
         {
@@ -215,5 +195,25 @@ namespace Kaliv.VR
         }
 
         private void OnDestroy() { if (_current != null) _current.Running = false; }
+    }
+
+    /// <summary>Buffers at most <c>limit</c> bytes; past that, receiving stops (Exceeded).</summary>
+    public sealed class KalivCappedDownloadHandler : DownloadHandlerScript
+    {
+        private readonly int _limit;
+        private readonly System.IO.MemoryStream _buffer = new System.IO.MemoryStream();
+
+        public KalivCappedDownloadHandler(int limit) : base(new byte[16 * 1024]) { _limit = limit; }
+
+        public bool Exceeded { get; private set; }
+        public byte[] Bytes => Exceeded ? null : _buffer.ToArray();
+
+        protected override bool ReceiveData(byte[] data, int dataLength)
+        {
+            if (data == null || dataLength <= 0) return true;
+            if (_buffer.Length + dataLength > _limit) { Exceeded = true; _buffer.SetLength(0); return false; }
+            _buffer.Write(data, 0, dataLength);
+            return true;
+        }
     }
 }

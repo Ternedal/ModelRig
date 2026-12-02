@@ -380,4 +380,28 @@ namespace Kaliv.VR.Tests
             Assert.AreEqual("", KalivRichText.Escape(null));
         }
     }
+
+    /// <summary>Claude C8: rig thumbnails have their own (gallery-contract) size limit.</summary>
+    public sealed class KalivRigThumbSizeTests
+    {
+        [TestCase(512, 512, true)]
+        [TestCase(1536, 1536, true)]
+        [TestCase(2048, 1152, true)]
+        [TestCase(2048, 2048, true)]
+        [TestCase(2049, 100, false)]
+        [TestCase(100, 2049, false)]
+        [TestCase(16384, 16384, false)]
+        [TestCase(0, 10, false)]
+        public void RigThumbnailSize(int w, int h, bool allowed)
+        {
+            Assert.AreEqual(allowed, KalivStash.RigThumbnailSizeAllowed(w, h));
+        }
+
+        [Test]
+        public void ARealisticGeneratedImage_IsAllowedAsRigThumbnail_ButNotAsAStashListThumb()
+        {
+            Assert.IsTrue(KalivStash.RigThumbnailSizeAllowed(1536, 1536));
+            Assert.IsFalse(KalivStash.ThumbnailSizeAllowed(1536, 1536), "Stash list thumbs keep their tighter limit");
+        }
+    }
 }

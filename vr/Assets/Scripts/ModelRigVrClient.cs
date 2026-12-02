@@ -685,14 +685,20 @@ namespace Kaliv.VR
             // pinned package set for one thumbnail.
             using var req = new UnityWebRequest(Normalize(baseUrl) + item.ThumbnailPath, "GET");
             req.redirectLimit = 0;   // never follow a redirect with the bearer token or body (ChatGPT, #2403)
-            req.downloadHandler = new DownloadHandlerBuffer();
+            // Bounded like Android's thumbnail reader, and WHILE receiving: a "thumbnail" is not
+            // allowed to be huge, and a huge body is cut off instead of buffered whole.
+            var capped = new KalivCappedDownloadHandler(4 * 1024 * 1024);
+            req.downloadHandler = capped;
             if (!string.IsNullOrWhiteSpace(token)) req.SetRequestHeader("Authorization", "Bearer " + token.Trim());
             req.timeout = 30;
             yield return req.SendWebRequest();
+            if (capped.Exceeded) { fail?.Invoke("ugyldig thumbnail"); yield break; }
             if (req.result != UnityWebRequest.Result.Success) { fail?.Invoke(req.error); yield break; }
-            byte[] bytes = req.downloadHandler.data;
-            // Bounded like Android's thumbnail reader: a "thumbnail" is not allowed to be huge.
-            if (bytes == null || bytes.Length == 0 || bytes.Length > 4 * 1024 * 1024)
+            byte[] bytes = capped.Bytes;
+            // Decoded size from the header BEFORE decoding: a small file must not decode to a
+            // gigabyte bitmap (Claude C8).
+            if (bytes == null || bytes.Length == 0
+                || !KalivStash.TryImageSize(bytes, out int tw, out int th) || !KalivStash.RigThumbnailSizeAllowed(tw, th))
             {
                 fail?.Invoke("ugyldig thumbnail");
                 yield break;

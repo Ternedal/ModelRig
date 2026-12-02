@@ -70,6 +70,7 @@ namespace Kaliv.VR
         public void MediaShowStash()
         {
             _gen.ShowStash();   // late rig gallery replies and thumbnails must not reach Stash
+            ReleaseRigThumbs();
             PlayerPrefs.SetInt(MediaSourceKey, 1);
             PlayerPrefs.Save();
             _panel.SetMediaSource(true);
@@ -304,27 +305,49 @@ namespace Kaliv.VR
         }
 
         /// <summary>Hold a decoded thumbnail within the memory budget, evicting the oldest.</summary>
-        private void KeepStashThumb(string key, Texture2D tex)
+        private void KeepStashThumb(string key, Texture2D tex) => KeepThumb(_stashThumbs, _stashThumbBudget, key, tex);
+
+        /// <summary>
+        /// Shared by Stash and rig thumbnails: the app OWNS every decoded thumbnail it shows, in
+        /// a dictionary under a decoded-memory budget, and destroys what it evicts or replaces.
+        /// The panel only borrows them.
+        /// </summary>
+        private void KeepThumb(Dictionary<string, Texture2D> owned, KalivThumbBudget budget, string key, Texture2D tex)
         {
-            foreach (var gone in _stashThumbBudget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height)))
+            foreach (var gone in budget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height)))
             {
-                if (gone == key && !_stashThumbBudget.Contains(key)) { Destroy(tex); continue; }   // larger than the whole budget
-                if (_stashThumbs.TryGetValue(gone, out var old)) { if (old != null) Destroy(old); _stashThumbs.Remove(gone); }
+                if (gone == key && !budget.Contains(key)) { Destroy(tex); continue; }   // larger than the whole budget
+                if (owned.TryGetValue(gone, out var old)) { if (old != null && old != tex) Destroy(old); owned.Remove(gone); }
                 _panel.ClearMediaThumbnail(gone);
             }
-            if (!_stashThumbBudget.Contains(key)) return;
-            _stashThumbs[key] = tex;
+            if (!budget.Contains(key)) return;
+            owned[key] = tex;
             _panel.SetMediaThumbnail(key, tex);
+        }
+
+        private static void ReleaseThumbs(Dictionary<string, Texture2D> owned, KalivThumbBudget budget)
+        {
+            foreach (var t in owned.Values) if (t != null) Destroy(t);
+            owned.Clear();
+            budget.Clear();
         }
 
         /// <summary>Thumbnails of the previous list are freed when a new one starts: a headset's RAM is not a desktop's.</summary>
         private void ReleaseStashThumbs()
         {
-            foreach (var t in _stashThumbs.Values) if (t != null) Destroy(t);
-            _stashThumbs.Clear();
-            _stashThumbBudget.Clear();
+            ReleaseThumbs(_stashThumbs, _stashThumbBudget);
             _stashThumbQueue.Clear();
         }
+
+        // ---- rig gallery thumbnails: owned and budgeted like Stash's (Claude C9) ----
+
+        private readonly Dictionary<string, Texture2D> _rigThumbs = new Dictionary<string, Texture2D>();
+        private readonly KalivThumbBudget _rigThumbBudget = new KalivThumbBudget(KalivStash.ThumbBudgetBytes);
+
+        private void KeepRigThumb(string key, Texture2D tex) => KeepThumb(_rigThumbs, _rigThumbBudget, key, tex);
+
+        /// <summary>A new rig page, a switch to Stash or a forgotten rig frees every rig thumbnail.</summary>
+        private void ReleaseRigThumbs() => ReleaseThumbs(_rigThumbs, _rigThumbBudget);
 
         /// <summary>ROULETTE: just start something, within the active filters.</summary>
         // Roulette does not touch the list, so it gets its own ticket instead of advancing the

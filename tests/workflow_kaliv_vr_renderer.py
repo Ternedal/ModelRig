@@ -616,7 +616,7 @@ check(
     "private bool RigMediaCurrent(int epoch) => _gen.RigCurrent(epoch);" in _APP_MAIN
     and "int epoch = _gen.BeginRigPage();" in _media_page
     and _media_page.count("RigMediaCurrent(epoch)") >= 3
-    and "else if (tex != null) Destroy(tex);" in _media_page
+    and "else Destroy(tex);" in _media_page
     and "_gen.ShowStash();" in _show_stash and "_stashSource = " not in _STASH_APP,
     "rig gallery replies are guarded symmetrically: switching to Stash invalidates them, stale thumbnails are destroyed",
 )
@@ -632,12 +632,15 @@ check(
     "_stashThumbsInFlight < KalivStash.ThumbMaxConcurrent" in _pump and "if (!StashCurrent(epoch)) Destroy(received);" in _pump,
     "thumbnail downloads are capped and a stale one is destroyed",
 )
-_keep = _STASH_APP.split("private void KeepStashThumb(", 1)[-1].split("private void ReleaseStashThumbs()", 1)[0]
+_keep = _STASH_APP.split("private void KeepThumb(", 1)[-1].split("private static void ReleaseThumbs(", 1)[0]
+_releaseall = _STASH_APP.split("private static void ReleaseThumbs(", 1)[-1].split("private void ReleaseStashThumbs()", 1)[0]
 _release = _STASH_APP.split("private void ReleaseStashThumbs()", 1)[-1].split("public void StashRoulette()", 1)[0]
 check(
-    "_stashThumbBudget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height))" in _keep
+    "budget.Add(key, KalivStash.DecodedBytes(tex.width, tex.height))" in _keep
     and "Destroy(old)" in _keep and "_panel.ClearMediaThumbnail(gone);" in _keep
-    and "_stashThumbBudget.Clear();" in _release and "_stashThumbQueue.Clear();" in _release,
+    and "private void KeepStashThumb(string key, Texture2D tex) => KeepThumb(_stashThumbs, _stashThumbBudget, key, tex);" in _STASH_APP
+    and "Destroy(t)" in _releaseall and "budget.Clear();" in _releaseall
+    and "ReleaseThumbs(_stashThumbs, _stashThumbBudget);" in _release and "_stashThumbQueue.Clear();" in _release,
     "retained thumbnails stay within the decoded budget; evicted ones are destroyed and dropped from the panel",
 )
 
@@ -768,6 +771,26 @@ check(
     and "var state = new ProbeState();" in _STASHC
     and "req.downloadHandler = capped;" in _STASHC and "req.downloadHandler.data" not in _STASHC,
     "each FIND STASH has its own discovery state; Stash thumbnails are capped while received",
+)
+
+_rthumb = _CLIENT.split("item?.ThumbnailPath == null", 1)[-1].split("public IEnumerator MediaDownload(", 1)[0]
+check(
+    "req.downloadHandler = capped;" in _rthumb and "if (capped.Exceeded)" in _rthumb
+    and "KalivStash.RigThumbnailSizeAllowed(tw, th)" in _rthumb
+    and _rthumb.index("KalivStash.TryImageSize(bytes, out int tw, out int th)") < _rthumb.index("tex.LoadImage(bytes, true)")
+    and "DownloadHandlerBuffer" not in _rthumb,
+    "rig gallery thumbnails are capped while received and size-checked from the header before decoding",
+)
+
+_STASHAPP = (ROOT / "vr" / "Assets" / "Scripts" / "KalivVrAppStash.cs").read_text(encoding="utf-8")
+_rpage = _APP_MAIN.split("private void LoadMediaPage(string cursor)", 1)[-1].split("public void PlayMedia(", 1)[0]
+check(
+    _rpage.index("ReleaseRigThumbs();") < _rpage.index("_panel.SetMediaItems(")
+    and "KeepRigThumb(item.Id, tex)" in _rpage and "_panel.SetMediaThumbnail(" not in _rpage
+    and "ReleaseRigThumbs();" in _APP_MAIN.split("public void MediaShowRig()", 1)[-1].split("LoadMediaPage(null);", 1)[0]
+    and "ReleaseRigThumbs();" in _APP_MAIN.split("public void ForgetRig()", 1)[-1].split("BaseUrl = \"\";", 1)[0]
+    and "ReleaseRigThumbs();" in _STASHAPP.split("public void MediaShowStash()", 1)[-1].split("UpdateStashControls();", 1)[0],
+    "rig gallery thumbnails are owned, budgeted and destroyed on a new page, a source switch or forget",
 )
 
 print(f"\nkaliv vr renderer contract: {passed} passed, {failed} failed")
