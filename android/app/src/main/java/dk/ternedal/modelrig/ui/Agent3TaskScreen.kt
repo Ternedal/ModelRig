@@ -35,10 +35,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dk.ternedal.modelrig.data.Agent3TaskRevisionFloorStore
 import dk.ternedal.modelrig.data.Agent3TaskRunReferenceStore
 import dk.ternedal.modelrig.data.Agent3TaskStartRecoveryStore
 import dk.ternedal.modelrig.data.TokenStore
 import dk.ternedal.modelrig.logic.Agent3TaskUiPolicy
+import dk.ternedal.modelrig.logic.TaskRevisionFloorCodec
 import dk.ternedal.modelrig.logic.TaskRevisionGuard
 import dk.ternedal.modelrig.net.Agent3ReadonlyTaskClient
 import dk.ternedal.modelrig.net.Agent3TaskHttpException
@@ -76,7 +78,13 @@ fun Agent3TaskScreen(
     var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
     var previewExpired by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskClient.Started?>(null) }
-    val revisionGuard = remember { TaskRevisionGuard() }
+    val revisionFloorStore = remember { Agent3TaskRevisionFloorStore(context) }
+    val revisionGuard = remember {
+        TaskRevisionGuard().also { guard ->
+            TaskRevisionFloorCodec.decode(revisionFloorStore.read())
+                ?.let { (runId, revision) -> guard.seed(runId, revision) }
+        }
+    }
     var retainedRunId by remember { mutableStateOf(runReferenceStore.read()) }
     var retainedStartPlanId by remember { mutableStateOf(startRecoveryStore.read()) }
     var startRecoveryPending by remember {
@@ -107,6 +115,10 @@ fun Agent3TaskScreen(
 
     fun publishSnapshot(value: Agent3ReadonlyTaskClient.Started) {
         if (!revisionGuard.admit(value.run.id, value.continuity?.revision)) return
+        value.continuity?.revision?.let { revision ->
+            // Persist the published task's floor per rig so a restart keeps it.
+            TaskRevisionFloorCodec.encode(value.run.id, revision)?.let(revisionFloorStore::write)
+        }
         snapshot = value
         val activeTool = value.termination.activeTool
         val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(

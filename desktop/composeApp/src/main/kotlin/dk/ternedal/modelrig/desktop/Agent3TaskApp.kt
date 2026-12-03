@@ -71,7 +71,12 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
         var previewExpired by remember { mutableStateOf(false) }
         var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskSnapshot?>(null) }
-        val revisionGuard = remember { TaskRevisionGuard() }
+        val revisionGuard = remember {
+            TaskRevisionGuard().also { guard ->
+                TaskRevisionFloorCodec.decode(db.getSetting(TASK_REVISION_FLOOR_SETTING))
+                    ?.let { (runId, revision) -> guard.seed(runId, revision) }
+            }
+        }
         var retainedRunId by remember {
             mutableStateOf(db.getSetting(ACTIVE_TASK_RUN_ID_SETTING)?.trim()?.takeIf { it.isNotEmpty() })
         }
@@ -114,6 +119,11 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
 
         fun publishSnapshot(value: Agent3ReadonlyTaskSnapshot) {
             if (!revisionGuard.admit(value.run.id, value.revision)) return
+            value.revision?.let { revision ->
+                // Persist the published task's floor per rig so a restart keeps it.
+                TaskRevisionFloorCodec.encode(value.run.id, revision)
+                    ?.let { db.putSetting(TASK_REVISION_FLOOR_SETTING, it) }
+            }
             snapshot = value
             val activeTool = value.termination.activeTool
             val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(
@@ -1102,6 +1112,7 @@ private fun desktopRunColor(state: String): Color = when (state) {
 private fun String.shortDesktopHash(): String = if (length <= 14) this else take(12) + "…"
 
 private const val ACTIVE_TASK_RUN_ID_SETTING = "agent3TaskActiveRunId"
+private const val TASK_REVISION_FLOOR_SETTING = "agent3TaskRevisionFloor"
 private const val ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING = "agent3TaskPendingStartPlanId"
 
 private enum class DesktopTaskBusy {
