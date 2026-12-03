@@ -71,6 +71,7 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
         var previewExpired by remember { mutableStateOf(false) }
         var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskSnapshot?>(null) }
+        val revisionGuard = remember { TaskRevisionGuard() }
         var retainedRunId by remember {
             mutableStateOf(db.getSetting(ACTIVE_TASK_RUN_ID_SETTING)?.trim()?.takeIf { it.isNotEmpty() })
         }
@@ -112,6 +113,7 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         }
 
         fun publishSnapshot(value: Agent3ReadonlyTaskSnapshot) {
+            if (!revisionGuard.admit(value.run.id, value.revision)) return
             snapshot = value
             val activeTool = value.termination.activeTool
             val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(
@@ -821,7 +823,11 @@ private fun DesktopRunCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Task-run", color = KalivTheme.colors.TextHigh, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(value.run.id, color = KalivTheme.colors.TextMuted, fontSize = 10.sp)
+                Text(
+                    value.run.id + (value.revision?.let { " · rev $it" } ?: ""),
+                    color = KalivTheme.colors.TextMuted,
+                    fontSize = 10.sp,
+                )
             }
             Text(
                 presentTaskRunState(value.run.state),

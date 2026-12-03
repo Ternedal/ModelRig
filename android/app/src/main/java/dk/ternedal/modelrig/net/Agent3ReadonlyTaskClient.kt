@@ -129,6 +129,13 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val token: String) {
         val productionActivation: Boolean,
     )
 
+    // Kaliv #2 task continuity (kaliv-task-continuity/v1): the same task id and
+    // revision on Android and Windows means the same committed task state.
+    data class Continuity(
+        val taskId: String,
+        val revision: Long,
+    )
+
     data class Started(
         val run: Run,
         val events: List<Event>,
@@ -136,6 +143,8 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val token: String) {
         val capabilityReceipt: CapabilityReceipt?,
         val termination: TerminationReceipt,
         val terminal: Boolean,
+        // Null when the rig predates the continuity contract.
+        val continuity: Continuity? = null,
     )
 
     fun preview(message: String, conversationId: String? = null): Preview {
@@ -220,7 +229,45 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val token: String) {
             capabilityReceipt = parseCapabilityReceipt(root.optJSONObject("capability_receipt")),
             termination = termination,
             terminal = terminal,
+            continuity = parseContinuity(root, run, terminal),
         )
+    }
+
+    // Display data, never authority: a malformed or self-contradicting set is
+    // rejected rather than shown.
+    private fun parseContinuity(root: JSONObject, run: Run, terminal: Boolean): Continuity? {
+        if (!root.has("continuity_contract")) {
+            if (CONTINUITY_FIELDS.any { root.has(it) }) {
+                throw ModelRigException("Ugyldigt read-only task-run: continuity-felter uden kontrakt")
+            }
+            return null
+        }
+        if (root.opt("continuity_contract") != CONTINUITY_CONTRACT) {
+            throw ModelRigException("Ugyldigt read-only task-run: ukendt continuity-kontrakt")
+        }
+        val taskId = root.opt("task_id") as? String
+        if (taskId != run.id) {
+            throw ModelRigException("Ugyldigt read-only task-run: task-id matcher ikke run-id")
+        }
+        val revision = when (val raw = root.opt("revision")) {
+            is Int -> raw.toLong()
+            is Long -> raw
+            else -> null
+        }
+        if (revision == null || revision < 0) {
+            throw ModelRigException("Ugyldigt read-only task-run: revision er ikke et ikke-negativt heltal")
+        }
+        val presentation = root.requireObject("presentation")
+        if (
+            presentation.opt("phase") != PHASES[run.state] ||
+            presentation.requireBoolean("terminal") != terminal ||
+            presentation.requireBoolean("awaiting_approval") ||
+            presentation.requireBoolean("can_request_approval") ||
+            presentation.requireBoolean("is_running") != (run.state == "running")
+        ) {
+            throw ModelRigException("Ugyldigt read-only task-run: presentation matcher ikke run-state")
+        }
+        return Continuity(taskId = run.id, revision = revision)
     }
 
     private fun Started.requireRunId(expected: String): Started {
@@ -572,6 +619,15 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val token: String) {
             "cancelled",
         )
         private val TERMINAL_STATES = setOf("blocked", "completed", "failed", "cancelled")
+        private const val CONTINUITY_CONTRACT = "kaliv-task-continuity/v1"
+        private val CONTINUITY_FIELDS = setOf("task_id", "revision", "presentation")
+        private val PHASES = mapOf(
+            "running" to "running",
+            "blocked" to "blocked",
+            "completed" to "completed",
+            "failed" to "failed",
+            "cancelled" to "cancelled",
+        )
         private val TASK_STEP_STATES = setOf(
             "pending",
             "executing",

@@ -39,6 +39,7 @@ import dk.ternedal.modelrig.data.Agent3TaskRunReferenceStore
 import dk.ternedal.modelrig.data.Agent3TaskStartRecoveryStore
 import dk.ternedal.modelrig.data.TokenStore
 import dk.ternedal.modelrig.logic.Agent3TaskUiPolicy
+import dk.ternedal.modelrig.logic.TaskRevisionGuard
 import dk.ternedal.modelrig.net.Agent3ReadonlyTaskClient
 import dk.ternedal.modelrig.net.Agent3TaskHttpException
 import dk.ternedal.modelrig.net.Agent3TaskReadinessClient
@@ -75,6 +76,7 @@ fun Agent3TaskScreen(
     var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
     var previewExpired by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskClient.Started?>(null) }
+    val revisionGuard = remember { TaskRevisionGuard() }
     var retainedRunId by remember { mutableStateOf(runReferenceStore.read()) }
     var retainedStartPlanId by remember { mutableStateOf(startRecoveryStore.read()) }
     var startRecoveryPending by remember {
@@ -104,6 +106,7 @@ fun Agent3TaskScreen(
     }
 
     fun publishSnapshot(value: Agent3ReadonlyTaskClient.Started) {
+        if (!revisionGuard.admit(value.run.id, value.continuity?.revision)) return
         snapshot = value
         val activeTool = value.termination.activeTool
         val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(
@@ -833,7 +836,11 @@ private fun TaskRunCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Task-run", color = KalivTheme.colors.textHigh, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(run.id, color = KalivTheme.colors.textMuted, fontSize = 10.sp)
+                Text(
+                    run.id + (snapshot.continuity?.let { " · rev ${it.revision}" } ?: ""),
+                    color = KalivTheme.colors.textMuted,
+                    fontSize = 10.sp,
+                )
             }
             Text(
                 presentAgent3TaskRunState(run.state),
