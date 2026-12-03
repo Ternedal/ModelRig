@@ -218,6 +218,11 @@ class ToolDenied(RuntimeError):
 # Audit log: append-only. There is no delete path in this module, by design.
 # Rotation means archiving the file, not deleting rows.
 # ---------------------------------------------------------------------------
+#: Default for AuditLog.record(actor=...): take the actor from the current gate
+#: call. Distinct from an explicit None, which records "no actor".
+_ACTOR_FROM_CONTEXT = object()
+
+
 class AuditLog:
     def __init__(self, path: str = _AUDIT_DB):
         self.path = path
@@ -272,14 +277,17 @@ class AuditLog:
         conversation_id: Optional[str] = None,
         confirmation_id: Optional[str] = None,
         result_summary: str = "", duration_ms: int = 0,
-        origin: str = "local", actor: Optional[str] = None,
+        origin: str = "local", actor: "Optional[str] | object" = _ACTOR_FROM_CONTEXT,
     ) -> None:
         # Never log the full result: it could be a whole file. Summaries only.
         summary = (result_summary or "")[:500]
         # P0 #2265: a row written during a gate call names its actor even when
         # the writer does not pass one -- e.g. the desktop tools' own audit rows,
-        # written inside their wrappers of propose/_execute.
-        if actor is None:
+        # written inside their wrappers of propose/_execute. Only an OMITTED
+        # actor is taken from context; an explicit None means "no actor" (an
+        # in-process proposal) and is recorded as such, never filled in from
+        # whoever happens to be calling right now.
+        if actor is _ACTOR_FROM_CONTEXT:
             actor = _ACTOR.get()
         with self._lock:
             self._conn.execute(
@@ -1289,9 +1297,14 @@ class ToolGate:
             for p in stale:
                 self._pending.pop(p.confirmation_id, None)
         for p in stale:
-            self.audit.record(tool=p.tool, args=p.args, risk=REGISTRY[p.tool].risk,
+            # The expiry belongs to the proposal's actor (possibly None for an
+            # in-process proposal), not to whichever request triggered this
+            # sweep (#2508 review).
+            self.audit.record(tool=p.tool, args=p.args,
+                              risk=REGISTRY[p.tool].risk if p.tool in REGISTRY else "unknown",
                               outcome="expired", conversation_id=p.conversation_id,
                               confirmation_id=p.confirmation_id, origin=p.origin,
+                              actor=p.actor,
                               result_summary="expired without an answer")
 
     def propose_as(self, actor: Optional[str], *args: Any, **kwargs: Any) -> dict:

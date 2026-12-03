@@ -143,6 +143,35 @@ check(raises(lambda: verify(v2, mint(nonce=nonce)), "already been used"),
       "the ledger is durable: a restart does not reopen the replay window")
 
 # ---------------------------------------------------------------------------
+print("\n-- #2508 review: an expired proposal keeps its own actor in the audit")
+os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
+sweep = T.ToolGate(audit=T.AuditLog(os.path.join(_tmp, "sweep-audit.db")), state_file=None)
+sweep.enabled = True
+by_a = sweep.propose_as("device:A", "note_append", {"text": "glemt"}, "conv-sweep-a")["confirmation_id"]
+internal = sweep.propose("note_append", {"text": "intern"}, "conv-sweep-i")["confirmation_id"]
+for cid in (by_a, internal):
+    sweep._pending[cid].expires_at = 0.0  # both proposals are now stale
+sweep.propose_as("device:B", "note_append", {"text": "udløser oprydning"}, "conv-sweep-b")
+expired = {r["confirmation_id"]: r for r in sweep.audit.recent(20) if r["outcome"] == "expired"}
+check(by_a in expired and expired[by_a]["actor"] == "device:A",
+      "an expired proposal is attributed to its proposer, not to the request that swept it")
+check(internal in expired and expired[internal]["actor"] is None,
+      "an expired actorless (in-process) proposal stays actorless")
+check(not any(r["actor"] == "device:B" and r["outcome"] == "expired" for r in sweep.audit.recent(20)),
+      "the sweeping actor appears on no expiry row")
+sweep.audit.record(tool="note_append", args={}, risk="write", outcome="probe", actor=None)
+token = T._ACTOR.set("device:C")
+try:
+    sweep.audit.record(tool="note_append", args={}, risk="write", outcome="probe-ctx")
+    sweep.audit.record(tool="note_append", args={}, risk="write", outcome="probe-none", actor=None)
+finally:
+    T._ACTOR.reset(token)
+rows = {r["outcome"]: r for r in sweep.audit.recent(20)}
+check(rows["probe-ctx"]["actor"] == "device:C", "an omitted actor is taken from the gate call")
+check(rows["probe-none"]["actor"] is None, "an explicit None is recorded as no actor, not filled in")
+os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
+
+# ---------------------------------------------------------------------------
 print("\n-- gate: bound mode")
 os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
 gate = T.ToolGate(audit=T.AuditLog(os.path.join(_tmp, "gate-audit.db")), state_file=None)
