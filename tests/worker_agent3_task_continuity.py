@@ -146,6 +146,23 @@ with sqlite3.connect(str(root / "runs.db")) as connection:
         "UPDATE agent_events SET payload=? WHERE run_id=?", ('{"edited": true}', foreign.id)
     )
 check(store.revision(foreign.id) == 3, "editing a journal entry advances the revision")
+moved_to = new_run("moved-to")
+store.save(moved_to)
+try:
+    with sqlite3.connect(str(root / "runs.db")) as connection:
+        connection.execute(
+            "UPDATE agent_events SET run_id=? WHERE run_id=?", (moved_to.id, foreign.id)
+        )
+    moved = True
+except sqlite3.IntegrityError:
+    moved = False
+check(
+    not moved
+    and store.revision(foreign.id) == 3
+    and store.revision(moved_to.id) == 1
+    and len(store.events(foreign.id)) == 1,
+    "a journal entry can not be moved to another task",
+)
 with sqlite3.connect(str(root / "runs.db")) as connection:
     connection.execute("DELETE FROM agent_events WHERE run_id=?", (foreign.id,))
 check(store.revision(foreign.id) == 4, "removing a journal entry advances the revision")
