@@ -148,24 +148,36 @@ with sqlite3.connect(str(root / "runs.db")) as connection:
 check(store.revision(foreign.id) == 3, "editing a journal entry advances the revision")
 moved_to = new_run("moved-to")
 store.save(moved_to)
+move_error = ""
 try:
     with sqlite3.connect(str(root / "runs.db")) as connection:
         connection.execute(
             "UPDATE agent_events SET run_id=? WHERE run_id=?", (moved_to.id, foreign.id)
         )
     moved = True
-except sqlite3.IntegrityError:
+except sqlite3.IntegrityError as exc:
     moved = False
+    move_error = str(exc)
 check(
     not moved
     and store.revision(foreign.id) == 3
     and store.revision(moved_to.id) == 1
-    and len(store.events(foreign.id)) == 1,
+    and len(store.events(foreign.id)) == 1
+    and store.events(moved_to.id) == [],
     "a journal entry can not be moved to another task",
+)
+check(move_error == "agent_events.run_id is immutable", "the refusal names the rule it enforces")
+with sqlite3.connect(str(root / "runs.db")) as connection:
+    connection.execute(
+        "UPDATE agent_events SET run_id=run_id WHERE run_id=?", (foreign.id,)
+    )
+check(
+    store.events(foreign.id) != [] and store.revision(foreign.id) == 4,
+    "rewriting run_id to the same value is still allowed (and, as any journal write, advances)",
 )
 with sqlite3.connect(str(root / "runs.db")) as connection:
     connection.execute("DELETE FROM agent_events WHERE run_id=?", (foreign.id,))
-check(store.revision(foreign.id) == 4, "removing a journal entry advances the revision")
+check(store.revision(foreign.id) == 5, "removing a journal entry advances the revision")
 store._conn.close()
 
 # --- A database created before revisions existed. ----------------------------
@@ -192,6 +204,25 @@ check(
 )
 legacy_store.save(legacy_store.load(legacy.id))
 check(legacy_store.revision(legacy.id) == 1, "its next write makes it revision 1")
+with sqlite3.connect(str(legacy_path)) as connection:
+    connection.execute(
+        "INSERT INTO agent_events(run_id,ts,kind,payload) VALUES(?,?,?,?)",
+        (legacy.id, 0.0, "legacy_note", "{}"),
+    )
+other_legacy = new_run("legacy-other")
+legacy_store.save(other_legacy)
+try:
+    with sqlite3.connect(str(legacy_path)) as connection:
+        connection.execute(
+            "UPDATE agent_events SET run_id=? WHERE run_id=?", (other_legacy.id, legacy.id)
+        )
+    legacy_moved = True
+except sqlite3.IntegrityError:
+    legacy_moved = False
+check(
+    not legacy_moved and legacy_store.events(other_legacy.id) == [],
+    "an upgraded pre-existing database also refuses moving a journal entry",
+)
 legacy_store._conn.close()
 
 # --- Snapshot: one committed state for run, revision and events. -------------
