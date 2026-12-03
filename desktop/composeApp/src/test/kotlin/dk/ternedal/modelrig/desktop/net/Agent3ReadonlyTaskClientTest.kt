@@ -335,6 +335,76 @@ class Agent3ReadonlyTaskClientTest {
         }
         """.trimIndent()
 
+    private fun continuityJson(
+        state: String,
+        terminal: Boolean,
+        runId: String = "run-1",
+        revision: String = "3",
+        contract: String = "\"kaliv-task-continuity/v1\"",
+        phase: String = state,
+        awaiting: Boolean = false,
+        running: Boolean = state == "running",
+    ): String = """
+          "continuity_contract":$contract,
+          "task_id":"$runId",
+          "revision":$revision,
+          "presentation":{
+            "phase":"$phase",
+            "awaiting_approval":$awaiting,
+            "terminal":$terminal,
+            "can_request_approval":$awaiting,
+            "is_running":$running
+          },"""
+
+    @Test
+    fun continuityFieldsAreParsedForEveryRunState() {
+        val client = Agent3ReadonlyTaskClient("http://127.0.0.1", "token")
+        mapOf(
+            "running" to false,
+            "completed" to true,
+            "failed" to true,
+            "cancelled" to true,
+            "blocked" to true,
+        ).forEach { (state, terminal) ->
+            val value = client.parseSnapshot(
+                snapshotJson(state, terminal = terminal, continuity = continuityJson(state, terminal)),
+                expectedRunId = "run-1",
+            )
+            assertEquals("run-1", value.taskId, state)
+            assertEquals(3L, value.revision, state)
+        }
+    }
+
+    @Test
+    fun snapshotWithoutContinuityStillParsesForOlderRigs() {
+        val client = Agent3ReadonlyTaskClient("http://127.0.0.1", "token")
+        val value = client.parseSnapshot(snapshotJson("running", terminal = false))
+        assertNull(value.taskId)
+        assertNull(value.revision)
+    }
+
+    @Test
+    fun malformedOrContradictingContinuityIsRejected() {
+        val client = Agent3ReadonlyTaskClient("http://127.0.0.1", "token")
+        val bad = listOf(
+            "unknown contract" to continuityJson("running", false, contract = "\"kaliv-task-continuity/v2\""),
+            "null contract" to continuityJson("running", false, contract = "null"),
+            "other task id" to continuityJson("running", false, runId = "run-2"),
+            "negative revision" to continuityJson("running", false, revision = "-1"),
+            "string revision" to continuityJson("running", false, revision = "\"3\""),
+            "fractional revision" to continuityJson("running", false, revision = "3.5"),
+            "wrong phase" to continuityJson("running", false, phase = "completed"),
+            "awaiting approval" to continuityJson("running", false, awaiting = true),
+            "not running" to continuityJson("running", false, running = false),
+            "terminal disagrees" to continuityJson("running", true),
+            "fields without contract" to "\n          \"revision\":3,",
+        )
+        bad.forEach { (label, continuity) ->
+            val payload = snapshotJson("running", terminal = false, continuity = continuity)
+            assertIs<Agent3Exception>(runCatching { client.parseSnapshot(payload) }.exceptionOrNull(), label)
+        }
+    }
+
     private fun snapshotJson(
         state: String,
         terminal: Boolean,
@@ -347,6 +417,7 @@ class Agent3ReadonlyTaskClientTest {
         activeHandlePresent: Boolean = false,
         activeRequestState: String? = null,
         currentStepOverride: Int? = null,
+        continuity: String = "",
     ): String {
         val resolvedStepState = stepState ?: when (state) {
             "running" -> "executing"
@@ -387,7 +458,7 @@ class Agent3ReadonlyTaskClientTest {
             "ts":1.0,
             "kind":"task_surface_bound",
             "payload":{"surface":"agent3_readonly"}
-          }]$termination,
+          }]$termination,$continuity
           "terminal":$terminal
         }
         """.trimIndent()
