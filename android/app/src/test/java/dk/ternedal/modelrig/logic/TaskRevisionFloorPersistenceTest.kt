@@ -89,4 +89,19 @@ class TaskRevisionFloorPersistenceTest {
         assertFalse(persistence.record("A", 2))
         assertFalse(persistence.durable)
     }
+
+    @Test
+    fun aFailureForAnotherTaskDoesNotBlockRewritingTheFirst() {
+        // #2517 re-review: A@9 ok, B@1 fails, A@9 again with working storage.
+        val written = mutableListOf<String>()
+        var accept = true
+        val persistence = TaskRevisionFloorPersistence { value -> written += value; accept }
+        assertTrue(persistence.record("A", 9))
+        accept = false
+        assertFalse(persistence.record("B", 1))
+        accept = true
+        assertTrue(persistence.record("A", 9))
+        assertTrue(persistence.durable)
+        assertEquals(listOf("A@9", "B@1", "A@9"), written)
+    }
 }

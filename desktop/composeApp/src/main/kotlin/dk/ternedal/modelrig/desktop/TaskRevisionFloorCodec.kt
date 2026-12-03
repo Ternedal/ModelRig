@@ -50,7 +50,10 @@ class TaskRevisionFloorPersistence(private val write: (String) -> Boolean) {
             durable = false
             return false
         }
-        if (value == lastWritten) return durable
+        // Skip only a value that is on disk AND whose write is still the latest
+        // outcome; after any failure, retry even a previously written value
+        // (#2517 re-review: A ok, B failed, A again must be rewritten).
+        if (value == lastWritten && durable) return true
         val ok = try {
             write(value)
         } catch (e: Exception) {
