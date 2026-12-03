@@ -123,7 +123,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.7.0")
     testImplementation("junit:junit:4.13.2")
     // Screenshot-regression: Robolectric 4.17 (SDK 36 + JDK 21) + Roborazzi.
-    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.79.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.77.0")
     testImplementation(platform("androidx.compose:compose-bom:2026.08.00"))
