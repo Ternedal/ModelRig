@@ -104,6 +104,13 @@ fun Agent3TaskScreen(
     }
 
     fun publishSnapshot(value: Agent3ReadonlyTaskClient.Started) {
+        if (Agent3TaskUiPolicy.isOlderRevision(
+                currentRunId = snapshot?.run?.id,
+                currentRevision = snapshot?.continuity?.revision,
+                nextRunId = value.run.id,
+                nextRevision = value.continuity?.revision,
+            )
+        ) return
         snapshot = value
         val activeTool = value.termination.activeTool
         val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(
@@ -833,7 +840,11 @@ private fun TaskRunCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Task-run", color = KalivTheme.colors.textHigh, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(run.id, color = KalivTheme.colors.textMuted, fontSize = 10.sp)
+                Text(
+                    run.id + (snapshot.continuity?.let { " · rev ${it.revision}" } ?: ""),
+                    color = KalivTheme.colors.textMuted,
+                    fontSize = 10.sp,
+                )
             }
             Text(
                 presentAgent3TaskRunState(run.state),

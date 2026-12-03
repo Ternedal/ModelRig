@@ -128,6 +128,20 @@ object Agent3TaskUiPolicy {
     fun canPublish(requestEpoch: Long, currentEpoch: Long): Boolean =
         requestEpoch == currentEpoch
 
+    // Kaliv #2: a task's revision only moves forward. A response for the same
+    // task with a lower revision is an older state (a stale reply or a restored
+    // database) and must not replace the newer one already on screen.
+    fun isOlderRevision(
+        currentRunId: String?,
+        currentRevision: Long?,
+        nextRunId: String,
+        nextRevision: Long?,
+    ): Boolean =
+        currentRunId == nextRunId &&
+            currentRevision != null &&
+            nextRevision != null &&
+            nextRevision < currentRevision
+
     fun hasRunAuthority(snapshotPresent: Boolean, retainedRunId: String?): Boolean =
         snapshotPresent || !retainedRunId.isNullOrBlank()
 

@@ -320,4 +320,15 @@ class Agent3TaskUiPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun olderRevisionOfTheSameTaskNeverReplacesANewerOne() {
+        assertTrue(Agent3TaskUiPolicy.isOlderRevision("run-1", 5, "run-1", 4))
+        assertFalse(Agent3TaskUiPolicy.isOlderRevision("run-1", 5, "run-1", 5))
+        assertFalse(Agent3TaskUiPolicy.isOlderRevision("run-1", 5, "run-1", 6))
+        assertFalse(Agent3TaskUiPolicy.isOlderRevision("run-1", 5, "run-2", 1))
+        assertFalse(Agent3TaskUiPolicy.isOlderRevision(null, null, "run-1", 1))
+        assertFalse(Agent3TaskUiPolicy.isOlderRevision("run-1", null, "run-1", 1))
+        assertFalse(Agent3TaskUiPolicy.isOlderRevision("run-1", 5, "run-1", null))
+    }
 }
