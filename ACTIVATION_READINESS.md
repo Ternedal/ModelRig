@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.21`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2026-12-03 09:34 UTC
+**Genereret:** 2026-12-03 09:52 UTC
 
 ---
 
@@ -42,6 +42,16 @@ Hver probe bygger de RIGTIGE komponenter mod engangs-databaser og injicerer fejl
 | Ukendt udfald: slot beholdes og granten pauses | ✅ | ukendt udfald: slot beholdes og granten pauses — max_runs kan ikke blive N+1 via crash |
 | Recovery respekterer en levende ejers lease | ✅ | recovery uden lease rører intet — en levende ejers in-flight claims kan ikke opgives |
 | Forfalsket approval afvises og slot frigives | ✅ | en godkendelse der ikke matcher handlingen afvises før kørsel (runner-refusal + ToolGate som dobbelt bælte) og slotten frigives |
+
+---
+
+## Kan actor-bundne værktøjer (`KALIV_TOOL_ACTOR_MODE=bound`) aktiveres nu? **NEJ**
+
+Bound mode beskytter kun workeren, hvis BÅDE backend og worker kører bound med samme hemmelighed. En bound backend foran en legacy-worker lader workerens direkte ruter stå åbne for enhver lokal proces. Det er en kendsgerning om riggen, ikke noget én proces kan bevise om den anden, så det kræver en versionsbundet aktiveringsrapport (#2508 P2.3).
+
+- **Rapport:** `validation/tool-actor-activation-latest.json` (mangler)
+- **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
+- **Blokerende:** ingen aktiveringsrapport på disken
 
 ---
 

@@ -310,6 +310,52 @@ class Verifier:
         return Actor(principal=f"device:{device_id}", action=action, request_id=granted_request)
 
 
+ACTIVATION_SCHEMA = "kaliv-tool-actor-activation/v1"
+ACTIVATION_REPORT_ENV = "KALIV_TOOL_ACTOR_ACTIVATION_REPORT"
+ACTIVATION_REPORT_DEFAULT = "validation/tool-actor-activation-latest.json"
+
+
+def assess_activation(report: Any, *, current_version: str) -> dict[str, Any]:
+    """The mandatory gate before ``KALIV_TOOL_ACTOR_MODE=bound`` (#2508 P2.3).
+
+    Bound mode protects the worker only if BOTH sides are bound with the same
+    secret: a bound backend in front of a legacy worker leaves the worker's
+    direct routes open to any local process. That coordination is a rig fact,
+    not something code in one process can prove about the other, so it is a
+    recorded, version-bound activation report -- checked here, fail-closed:
+    no report, a wrong version or any missing proof means not ready.
+    """
+    blockers: list[str] = []
+    if not isinstance(report, dict):
+        return {"ready": False, "blockers": ["the report is not a JSON object"]}
+    if report.get("schema") != ACTIVATION_SCHEMA:
+        blockers.append("unknown report schema")
+    if report.get("version") != current_version:
+        blockers.append(f"report is for version {report.get('version')!r}, main is {current_version!r}")
+    if report.get("backend_mode") != "bound":
+        blockers.append("backend is not recorded in bound mode")
+    if report.get("worker_mode") != "bound":
+        blockers.append("worker is not recorded in bound mode")
+    if report.get("secret_fingerprints_match") is not True:
+        blockers.append("backend and worker secret fingerprints are not recorded as matching")
+    probes = report.get("probes") if isinstance(report.get("probes"), dict) else {}
+    for name, expected in (
+        ("direct_propose_status", 403),
+        ("direct_confirm_status", 403),
+        ("grantless_confirm_chat_status", 403),
+        ("granted_confirm_chat_status", 200),
+        ("replayed_grant_status", 403),
+    ):
+        value = probes.get(name)
+        if isinstance(value, bool) or value != expected:
+            blockers.append(f"probe {name} is {value!r}, expected {expected}")
+    for name in ("security_review", "owner_go"):
+        value = report.get(name)
+        if not isinstance(value, str) or not value.strip():
+            blockers.append(f"{name} is not recorded")
+    return {"ready": not blockers, "blockers": blockers}
+
+
 _verifier: Verifier | None = None
 _verifier_lock = threading.Lock()
 

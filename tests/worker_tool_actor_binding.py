@@ -296,6 +296,51 @@ except TA.ToolActorError as exc:
 check(reason == "expired", "an old grant is expired by the real clock again")
 
 # ---------------------------------------------------------------------------
+print("\n-- #2508 P2.3: coordinated-mode activation gate (fail closed)")
+good_report = {
+    "schema": TA.ACTIVATION_SCHEMA, "version": "9.9.9",
+    "backend_mode": "bound", "worker_mode": "bound", "secret_fingerprints_match": True,
+    "probes": {"direct_propose_status": 403, "direct_confirm_status": 403,
+               "grantless_confirm_chat_status": 403, "granted_confirm_chat_status": 200,
+               "replayed_grant_status": 403},
+    "security_review": "https://example.invalid/review", "owner_go": "Anders 2026-12-03",
+}
+check(TA.assess_activation(good_report, current_version="9.9.9")["ready"] is True,
+      "a complete, version-bound report opens the gate")
+check(TA.assess_activation(None, current_version="9.9.9")["ready"] is False, "no report: closed")
+
+
+def variant(**changes):
+    r = json.loads(json.dumps(good_report))
+    for key, value in changes.items():
+        if key.startswith("probe_"):
+            r["probes"][key[6:]] = value
+        elif value is None:
+            r.pop(key)
+        else:
+            r[key] = value
+    return TA.assess_activation(r, current_version="9.9.9")["ready"]
+
+
+for label, changes in [
+    ("worker legacy (the mismatch itself)", {"worker_mode": "legacy"}),
+    ("backend legacy", {"backend_mode": "legacy"}),
+    ("other version", {"version": "9.9.8"}),
+    ("secrets differ", {"secret_fingerprints_match": False}),
+    ("secrets unknown", {"secret_fingerprints_match": "true"}),
+    ("direct propose open", {"probe_direct_propose_status": 200}),
+    ("direct confirm open", {"probe_direct_confirm_status": 200}),
+    ("grantless chat open", {"probe_grantless_confirm_chat_status": 200}),
+    ("granted chat broken", {"probe_granted_confirm_chat_status": 403}),
+    ("replay accepted", {"probe_replayed_grant_status": 200}),
+    ("probe as boolean", {"probe_direct_propose_status": True}),
+    ("no security review", {"security_review": None}),
+    ("blank owner go", {"owner_go": "  "}),
+    ("unknown schema", {"schema": "x/v2"}),
+]:
+    check(variant(**changes) is False, f"activation gate stays closed: {label}")
+
+# ---------------------------------------------------------------------------
 print("\n-- HTTP boundary (bound mode)")
 try:
     from fastapi.testclient import TestClient
