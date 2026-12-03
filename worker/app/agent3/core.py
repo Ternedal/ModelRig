@@ -419,6 +419,16 @@ class AgentRunStore:
                 f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {table} "
                 f"BEGIN {bump.format(key=key)} END"
             )
+        # A journal entry belongs to one task for life. Moving it to another
+        # run would change two tasks' content while the update trigger above
+        # bumps only the new one, so the move itself is refused. No writer
+        # does this; the trigger keeps it impossible (#2509 review note).
+        self._conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS agent_events_run_id_immutable "
+            "BEFORE UPDATE OF run_id ON agent_events "
+            "WHEN NEW.run_id IS NOT OLD.run_id "
+            "BEGIN SELECT RAISE(ABORT, 'agent_events.run_id is immutable'); END"
+        )
         self._conn.commit()
 
     def save(self, run: AgentRun) -> None:
