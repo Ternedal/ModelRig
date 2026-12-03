@@ -71,6 +71,13 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
         var previewExpired by remember { mutableStateOf(false) }
         var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskSnapshot?>(null) }
+        var revisionFloorDurable by remember { mutableStateOf(true) }
+        val revisionFloorPersistence = remember {
+            TaskRevisionFloorPersistence { value ->
+                db.putSetting(TASK_REVISION_FLOOR_SETTING, value)
+                db.getSetting(TASK_REVISION_FLOOR_SETTING) == value
+            }
+        }
         val revisionGuard = remember {
             TaskRevisionGuard().also { guard ->
                 TaskRevisionFloorCodec.decode(db.getSetting(TASK_REVISION_FLOOR_SETTING))
@@ -120,9 +127,9 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         fun publishSnapshot(value: Agent3ReadonlyTaskSnapshot) {
             if (!revisionGuard.admit(value.run.id, value.revision)) return
             value.revision?.let { revision ->
-                // Persist the published task's floor per rig so a restart keeps it.
-                TaskRevisionFloorCodec.encode(value.run.id, revision)
-                    ?.let { db.putSetting(TASK_REVISION_FLOOR_SETTING, it) }
+                // Persist the published task's floor per rig so a restart keeps it;
+                // a failed write is shown, never assumed (#2517 review).
+                revisionFloorDurable = revisionFloorPersistence.record(value.run.id, revision)
             }
             snapshot = value
             val activeTool = value.termination.activeTool
@@ -734,6 +741,7 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
             snapshot?.let { value ->
                 Spacer(Modifier.height(12.dp))
                 DesktopRunCard(
+                    revisionFloorDurable = revisionFloorDurable,
                     value,
                     busy,
                     onRefresh = ::refreshRun,
@@ -818,6 +826,7 @@ private fun DesktopPlanReview(
 
 @Composable
 private fun DesktopRunCard(
+    revisionFloorDurable: Boolean,
     value: Agent3ReadonlyTaskSnapshot,
     busy: DesktopTaskBusy,
     onRefresh: () -> Unit,
@@ -834,7 +843,8 @@ private fun DesktopRunCard(
             Column(Modifier.weight(1f)) {
                 Text("Task-run", color = KalivTheme.colors.TextHigh, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    value.run.id + (value.revision?.let { " · rev $it" } ?: ""),
+                    value.run.id + (value.revision?.let { " · rev $it" } ?: "") +
+                        if (value.revision != null && !revisionFloorDurable) " · ikke gemt" else "",
                     color = KalivTheme.colors.TextMuted,
                     fontSize = 10.sp,
                 )

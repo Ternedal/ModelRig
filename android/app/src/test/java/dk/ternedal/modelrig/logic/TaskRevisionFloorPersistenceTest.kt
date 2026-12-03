@@ -14,8 +14,12 @@ class TaskRevisionFloorPersistenceTest {
         assertNull(TaskRevisionFloorCodec.encode("", 1))
         assertNull(TaskRevisionFloorCodec.encode("a@b", 1))
         assertNull(TaskRevisionFloorCodec.encode("run-1", -1))
+        // Every value encode() accepts must decode again (#2517 review).
+        listOf(0L, 1L, 9L, Long.MAX_VALUE).forEach { revision ->
+            assertEquals("run-1" to revision, TaskRevisionFloorCodec.decode(TaskRevisionFloorCodec.encode("run-1", revision)))
+        }
         listOf(null, "", "run-1", "@9", "run-1@", "run-1@-1", "run-1@9x", "a@b@9", "run-1@1e3",
-            "run-1@9999999999999999999").forEach {
+            "run-1@9223372036854775808", "run-1@99999999999999999999").forEach {
             assertNull(TaskRevisionFloorCodec.decode(it))
         }
     }
@@ -53,5 +57,36 @@ class TaskRevisionFloorPersistenceTest {
         assertTrue(guard.admit("B", 1))
         assertNull(guard.floor("A"))
         assertTrue(guard.admit("A", 1))
+    }
+
+    @Test
+    fun aFailedWriteIsReportedAndRetried() {
+        val written = mutableListOf<String>()
+        var accept = false
+        val persistence = TaskRevisionFloorPersistence { value -> written += value; accept }
+        assertFalse(persistence.record("A", 9))
+        assertFalse(persistence.durable)
+        accept = true
+        assertTrue(persistence.record("A", 9))      // retried, not skipped as unchanged
+        assertTrue(persistence.durable)
+        assertTrue(persistence.record("A", 9))      // unchanged and on disk: no rewrite
+        assertEquals(listOf("A@9", "A@9"), written)
+    }
+
+    @Test
+    fun aThrowingWriteIsAFailureNotACrash() {
+        val persistence = TaskRevisionFloorPersistence { throw IllegalStateException("disk full") }
+        assertFalse(persistence.record("A", 3))
+        assertFalse(persistence.durable)
+    }
+
+    @Test
+    fun aLaterFailureClearsDurability() {
+        var accept = true
+        val persistence = TaskRevisionFloorPersistence { accept }
+        assertTrue(persistence.record("A", 1))
+        accept = false
+        assertFalse(persistence.record("A", 2))
+        assertFalse(persistence.durable)
     }
 }
