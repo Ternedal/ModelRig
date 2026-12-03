@@ -68,20 +68,20 @@ check(store.revision(run.id) == 1, "creating a run is revision 1")
 store.save(run)
 check(store.revision(run.id) == 2, "a plain save advances the revision")
 store.save_with_event(run, "noted", {"n": 1})
-check(store.revision(run.id) == 3, "state+event write advances the revision once")
+check(store.revision(run.id) == 4, "a state+event write advances the revision for both parts")
 store.event(run.id, "side_note", {})
-check(store.revision(run.id) == 3, "an event without a run write leaves the revision alone")
+check(store.revision(run.id) == 5, "an event-only commit advances the revision (events are task content)")
 
 expected_payload = run.to_json()
 run.state = RunState.BLOCKED
 lost = store.save_if_unchanged(
     run, expected_state=RunState.RUNNING, expected_payload="not-the-payload"
 )
-check(lost is False and store.revision(run.id) == 3, "a lost compare-and-swap changes no revision")
+check(lost is False and store.revision(run.id) == 5, "a lost compare-and-swap changes no revision")
 won = store.save_if_unchanged(
     run, expected_state=RunState.RUNNING, expected_payload=expected_payload
 )
-check(won is True and store.revision(run.id) == 4, "a won compare-and-swap advances the revision")
+check(won is True and store.revision(run.id) == 6, "a won compare-and-swap advances the revision")
 
 before = store.load(run.id).to_json()
 run.state = RunState.FAILED
@@ -91,23 +91,23 @@ try:
 except sqlite3.IntegrityError:
     raised = True
 check(
-    raised and store.revision(run.id) == 4 and store.load(run.id).to_json() == before,
+    raised and store.revision(run.id) == 6 and store.load(run.id).to_json() == before,
     "a rolled-back state+event write leaves state and revision untouched",
 )
 
 other = new_run("other")
 store.save(other)
 check(
-    store.revision(other.id) == 1 and store.revision(run.id) == 4,
+    store.revision(other.id) == 1 and store.revision(run.id) == 6,
     "revisions are per task",
 )
 
 # --- Restart: the revision is durable and keeps counting. --------------------
 store._conn.close()
 store = AgentRunStore(str(root / "runs.db"))
-check(store.revision(run.id) == 4, "the revision survives a worker restart")
+check(store.revision(run.id) == 6, "the revision survives a worker restart")
 store.save(store.load(run.id))
-check(store.revision(run.id) == 5, "the revision keeps counting after restart")
+check(store.revision(run.id) == 7, "the revision keeps counting after restart")
 
 # --- A different connection (the campaign adapter's positional insert). ------
 foreign = new_run("campaign")
@@ -120,6 +120,35 @@ check(
     store.revision(foreign.id) == 1,
     "a write from another connection advances the revision (schema trigger)",
 )
+with sqlite3.connect(str(root / "runs.db")) as connection:
+    connection.execute(
+        "INSERT INTO agent_events(run_id,ts,kind,payload) VALUES(?,?,?,?)",
+        (foreign.id, 0.0, "foreign_note", "{}"),
+    )
+check(
+    store.revision(foreign.id) == 2,
+    "an event committed from another connection advances the revision",
+)
+rollback_connection = sqlite3.connect(str(root / "runs.db"))
+rollback_connection.execute(
+    "INSERT INTO agent_events(run_id,ts,kind,payload) VALUES(?,?,?,?)",
+    (foreign.id, 0.0, "never_committed", "{}"),
+)
+rollback_connection.rollback()
+rollback_connection.close()
+check(
+    store.revision(foreign.id) == 2
+    and [e["kind"] for e in store.events(foreign.id)] == ["foreign_note"],
+    "an event rolled back on another connection changes neither history nor revision",
+)
+with sqlite3.connect(str(root / "runs.db")) as connection:
+    connection.execute(
+        "UPDATE agent_events SET payload=? WHERE run_id=?", ('{"edited": true}', foreign.id)
+    )
+check(store.revision(foreign.id) == 3, "editing a journal entry advances the revision")
+with sqlite3.connect(str(root / "runs.db")) as connection:
+    connection.execute("DELETE FROM agent_events WHERE run_id=?", (foreign.id,))
+check(store.revision(foreign.id) == 4, "removing a journal entry advances the revision")
 store._conn.close()
 
 # --- A database created before revisions existed. ----------------------------
@@ -156,7 +185,7 @@ snapshot = snap_store.snapshot(snap_run.id)
 check(
     snapshot is not None
     and snapshot.run.id == snap_run.id
-    and snapshot.revision == 1
+    and snapshot.revision == 2
     and [event["kind"] for event in snapshot.events] == ["run_created"],
     "snapshot returns the run, its revision and its events",
 )
@@ -192,7 +221,7 @@ snap_store._event_rows = racing_rows
 raced = snap_store.snapshot(snap_run.id)
 snap_store._event_rows = original_rows
 check(
-    raced is not None and raced.revision == len(raced.events),
+    raced is not None and raced.revision == 2 * len(raced.events),
     "snapshot revision always matches the history it returns",
 )
 check(interleaved == ["excluded"], "no write lands inside a snapshot")
@@ -221,7 +250,7 @@ mismatches = observed = 0
 while thread.is_alive() or observed == 0:
     current = snap_store.snapshot(snap_run.id)
     observed += 1
-    if current is None or current.revision != len(current.events):
+    if current is None or current.revision != 2 * len(current.events):
         mismatches += 1
 stop.set()
 thread.join(timeout=10)
@@ -374,6 +403,30 @@ check(
 )
 cancelled = client.post(f"/experimental/agent3/task/runs/{run_id}/cancel").json()
 gate.release.set()
+
+# --- A run that unexpectedly waits for confirmation never leaks a stale view. -
+source = surface_store.snapshot(run_id)
+waiting = AgentRun.from_json(source.run.to_json())
+waiting.id = "waiting-" + run_id
+waiting.state = RunState.WAITING_CONFIRMATION
+bound_payload = next(e["payload"] for e in source.events if e["kind"] == "task_surface_bound")
+surface_store.save_with_event(waiting, "task_surface_bound", bound_payload)
+waiting_before = surface_store.revision(waiting.id)
+refused = client.get(f"/experimental/agent3/task/runs/{waiting.id}")
+check(
+    refused.status_code == 500
+    and "revision" not in refused.json()
+    and "presentation" not in refused.json(),
+    "the waiting-for-confirmation branch returns no continuity fields at all",
+)
+after_cancel = client.get(f"/experimental/agent3/task/runs/{waiting.id}").json()
+check(
+    after_cancel["revision"] > waiting_before
+    and after_cancel["revision"] == surface_store.revision(waiting.id)
+    and after_cancel["run"]["state"] == "cancelled"
+    and after_cancel["presentation"] == present(RunState.CANCELLED),
+    "the next read is one fresh snapshot of the cancelled run",
+)
 check(
     cancelled["revision"] > running["revision"]
     and cancelled["presentation"]["phase"] == "cancelled"

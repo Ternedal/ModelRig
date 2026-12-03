@@ -387,25 +387,37 @@ class AgentRunStore:
             "id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, ts REAL NOT NULL, "
             "kind TEXT NOT NULL, payload TEXT NOT NULL)"
         )
-        # Continuum task revision (Kaliv #2). Every committed write to a run row
-        # -- by this store, by a compare-and-swap, or by another connection such
-        # as the campaign adapter -- advances the run's revision in the SAME
-        # transaction, because the triggers live in the schema rather than in
-        # each writer. A rolled-back write or a lost compare-and-swap changes no
-        # row and therefore no revision. Two devices that show the same task id
-        # and revision are showing the same committed state; a run written
-        # before this table existed reads as revision 0 until its next write.
+        # Continuum task revision (Kaliv #2). The revision covers everything a
+        # task response is built from: the run row AND its event journal (the
+        # journal carries the task-surface binding, the capability receipt and
+        # the history). Every committed insert/update of a run row and every
+        # committed event insert -- by this store, a compare-and-swap, or
+        # another connection such as the campaign adapter -- advances the
+        # revision in the SAME transaction, because the triggers live in the
+        # schema rather than in each writer. A rolled-back write or a lost
+        # compare-and-swap changes nothing and therefore no revision. The
+        # revision is monotonic, not a write counter: one state+event write
+        # advances it by two. Same task id and revision means the same
+        # committed content; a run written before this table existed reads as
+        # revision 0 until its next write.
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS agent_run_revisions ("
             "run_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK (revision >= 1))"
         )
-        for event in ("INSERT", "UPDATE"):
+        bump = (
+            "INSERT INTO agent_run_revisions(run_id, revision) VALUES ({key}, 1) "
+            "ON CONFLICT(run_id) DO UPDATE SET revision = revision + 1;"
+        )
+        for name, event, table, key in (
+            ("agent_runs_revision_insert", "INSERT", "agent_runs", "NEW.id"),
+            ("agent_runs_revision_update", "UPDATE", "agent_runs", "NEW.id"),
+            ("agent_events_revision_insert", "INSERT", "agent_events", "NEW.run_id"),
+            ("agent_events_revision_update", "UPDATE", "agent_events", "NEW.run_id"),
+            ("agent_events_revision_delete", "DELETE", "agent_events", "OLD.run_id"),
+        ):
             self._conn.execute(
-                f"CREATE TRIGGER IF NOT EXISTS agent_runs_revision_{event.lower()} "
-                f"AFTER {event} ON agent_runs BEGIN "
-                "INSERT INTO agent_run_revisions(run_id, revision) VALUES (NEW.id, 1) "
-                "ON CONFLICT(run_id) DO UPDATE SET revision = revision + 1; "
-                "END"
+                f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {table} "
+                f"BEGIN {bump.format(key=key)} END"
             )
         self._conn.commit()
 
