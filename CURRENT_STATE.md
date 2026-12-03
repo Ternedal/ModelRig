@@ -486,6 +486,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_scheduler_time_store.py`
 - `tests/worker_staged_sink_conformance.py`
 - `tests/worker_t038_operator_read.py`
+- `tests/worker_tool_actor_binding.py`
 - `tests/worker_toolhost.py`
 - `tests/worker_tools.py`
 - `tests/worker_tools_cloud_history_wire.py`

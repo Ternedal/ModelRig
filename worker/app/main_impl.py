@@ -65,6 +65,98 @@ async def _loopback_only(request: Request, call_next):
     return await call_next(request)
 
 
+from . import tool_actor as _tool_actor  # noqa: E402
+
+
+class _ToolBodyTooLarge(Exception):
+    pass
+
+
+async def _cache_bounded_tool_body(request: Request) -> str:
+    """Read the body once, bounded, and leave it for the route (as Agent 3 does)."""
+    import hashlib as _hashlib
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdecimal():
+        if int(declared, 10) > _tool_actor.REQUEST_MAX_BYTES:
+            raise _ToolBodyTooLarge
+    buffered = bytearray()
+    digest = _hashlib.sha256()
+    async for chunk in request.stream():
+        if len(buffered) + len(chunk) > _tool_actor.REQUEST_MAX_BYTES:
+            raise _ToolBodyTooLarge
+        buffered.extend(chunk)
+        digest.update(chunk)
+    request._body = bytes(buffered)
+    return digest.hexdigest()
+
+
+def _tool_actor_of(request: "Request | None") -> "str | None":
+    """The verified actor the boundary attached (None: legacy, or a direct call)."""
+    if request is None:
+        return None
+    return getattr(request.state, "tool_actor", None)
+
+
+def _tool_actor_refusal(status: int, reason: str) -> JSONResponse:
+    # Only fixed texts from REFUSALS leave the worker; never an exception text.
+    # The code is re-taken from the constant table, so no exception-derived
+    # string reaches the response body.
+    code = next((known for known in _tool_actor.REFUSALS if known == reason), "invalid")
+    return JSONResponse(status_code=status,
+                        content={"detail": _tool_actor.REFUSALS[code], "reason": code})
+
+
+@app.middleware("http")
+async def _tool_actor_boundary(request: Request, call_next):
+    """P0 #2265: in bound mode a tool turn or confirmation needs a backend grant.
+
+    The verified device becomes ``request.state.tool_actor``; routes pass it to
+    the gate, which binds a proposal to it and lets only it answer. The direct
+    gate endpoints are closed in bound mode: the backend never calls them, and
+    they would let a local process act with no actor. Legacy mode: unchanged.
+    """
+    path = request.url.path
+    if path not in _tool_actor.GRANTED_PATHS and path not in _tool_actor.CLOSED_IN_BOUND_MODE:
+        return await call_next(request)
+    request.state.tool_actor = None
+    if not _tool_actor.bound():
+        if _tool_actor.GRANT_HEADER.lower() in request.headers:
+            # Backend bound, worker legacy: a grant here means the two sides
+            # disagree about the mode. Refuse loudly instead of ignoring the
+            # grant and silently running the call unbound (#2508 P2.3).
+            return _tool_actor_refusal(403, "mode")
+        return await call_next(request)
+    if path in _tool_actor.CLOSED_IN_BOUND_MODE:
+        return JSONResponse(status_code=403,
+                            content={"detail": "actor-bound tools: this route is closed; use the backend"})
+    try:
+        body_sha256 = await _cache_bounded_tool_body(request)
+    except _ToolBodyTooLarge:
+        return JSONResponse(status_code=413, content={"detail": "tool request body is too large"})
+    except Exception:
+        return JSONResponse(status_code=400, content={"detail": "tool request body could not be read"})
+    try:
+        verifier = _tool_actor.verifier()
+    except _tool_actor.ToolActorError:
+        return _tool_actor_refusal(503, "unavailable")
+    try:
+        actor = verifier.verify(
+            token=request.headers.get(_tool_actor.GRANT_HEADER, ""),
+            method=request.method, path=path, query=request.url.query,
+            body_sha256=body_sha256, request_id=request.headers.get("x-request-id", ""),
+        )
+    except _tool_actor.ToolActorError as exc:
+        _logger.info("level=warn tool_actor_refused reason=%s path=%s", exc.reason, path)
+        return _tool_actor_refusal(503 if exc.reason == "unavailable" else 403, exc.reason)
+    except Exception:
+        # Anything unexpected in verification is a refusal, never a 500 that
+        # might carry internals. The detail stays in the worker log.
+        _logger.exception("level=error tool_actor_verification_failed path=%s", path)
+        return _tool_actor_refusal(403, "invalid")
+    request.state.tool_actor = actor.principal
+    return await call_next(request)
+
+
 from . import paths as _paths
 store = DocStore()
 
@@ -715,7 +807,8 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                          cloud_base_url: "str | None", cloud_key: "str | None",
                          conversation_id: "str | None", origin: str,
                          sources: list, tools_used: list,
-                         on_phase=None, context: "list | None" = None) -> dict:
+                         on_phase=None, context: "list | None" = None,
+                         actor: "str | None" = None) -> dict:
     """One agent turn's tool loop. The model may chain READ tools -- each result
     fed back -- until it answers or the step budget runs out. A WRITE stops the
     loop and returns a confirmation card; the invariant never moves. Reused by
@@ -823,7 +916,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         await _phase("tool_run")
         try:
             result = await asyncio.to_thread(
-                t.GATE.propose, name, args, conversation_id,
+                t.GATE.propose_as, actor, name, args, conversation_id,
                 messages=messages, model=model, origin=origin,
             )
         except t.ToolDenied as e:
@@ -871,7 +964,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             "media_jobs": media_jobs, "media_refusals": media_refusals}
 
 
-async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
+async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" = None) -> dict:
     """One chat turn in which the model MAY propose a tool.
 
     Read tools run and the model answers, in one call. Write tools stop here
@@ -1011,7 +1104,7 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
         result = await _run_tool_loop(
             messages, req.model, req.cloud_base_url, req.cloud_key,
             req.conversation_id, origin, sources, [], on_phase=on_phase,
-            context=context_used,
+            context=context_used, actor=actor,
         )
     finally:
         CONVERSATION_IMAGE_JOBS.reset(shown)
@@ -1023,9 +1116,9 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
 
 
 @app.post("/tools/chat")
-async def tools_chat(req: ToolChatReq) -> dict:
+async def tools_chat(req: ToolChatReq, request: Request = None) -> dict:  # type: ignore[assignment]
     """Uaendret request/response-indgang. Se [_tools_chat_turn]."""
-    return await _tools_chat_turn(req)
+    return await _tools_chat_turn(req, actor=_tool_actor_of(request))
 
 
 class ConfirmChatReq(BaseModel):
@@ -1038,7 +1131,7 @@ class ConfirmChatReq(BaseModel):
 
 
 @app.post("/tools/chat/stream")
-async def tools_chat_stream(req: ToolChatReq):
+async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type: ignore[assignment]
     """Samme tur som ``/tools/chat``, men med fasen paa traaden.
 
     **Hvorfor et nyt endpoint frem for at aendre det gamle:** telefonen er en
@@ -1069,6 +1162,9 @@ async def tools_chat_stream(req: ToolChatReq):
     if not t.GATE.enabled:
         raise HTTPException(status_code=403, detail="the tool layer is disabled")
 
+    # Read before streaming starts: the verified actor of THIS request.
+    actor = _tool_actor_of(request)
+
     async def gen():
         queue: "asyncio.Queue[str | None]" = asyncio.Queue()
 
@@ -1077,7 +1173,7 @@ async def tools_chat_stream(req: ToolChatReq):
 
         async def run():
             try:
-                return await _tools_chat_turn(req, on_phase=on_phase)
+                return await _tools_chat_turn(req, on_phase=on_phase, actor=actor)
             finally:
                 await queue.put(None)
 
@@ -1106,7 +1202,7 @@ async def tools_chat_stream(req: ToolChatReq):
 
 
 @app.post("/tools/confirm/chat")
-async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
+async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> dict:  # type: ignore[assignment]
     """Approve or deny a pending write, and get the model's answer back.
 
     The conversation was parked with the confirmation, so approval executes
@@ -1115,7 +1211,8 @@ async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
     from . import tools as t
     try:
         # Same reason as tools_chat: approving a write executes it, here, now.
-        res = await asyncio.to_thread(t.GATE.confirm, req.confirmation_id, req.decision)
+        res = await asyncio.to_thread(t.GATE.confirm, req.confirmation_id, req.decision,
+                                      _tool_actor_of(request))
     except t.ToolDenied as e:
         m = str(e)
         if "expired" in m:
@@ -1141,6 +1238,8 @@ async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
     out = await _run_tool_loop(
         messages, res.get("model"), cont_base, cont_key,
         res.get("conversation_id"), orig_origin, [], [res["tool"]],
+        # A further write proposed here belongs to whoever approved this one.
+        actor=_tool_actor_of(request),
     )
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
