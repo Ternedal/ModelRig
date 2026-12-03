@@ -77,6 +77,13 @@ func (s *server) handleAgent3TaskPlanStart(w http.ResponseWriter, r *http.Reques
 	s.WorkerSlow.Forward(w, r, agent3TaskPlanTarget(r))
 }
 
+func (s *server) handleAgent3TaskRunList(w http.ResponseWriter, r *http.Request) {
+	// Kaliv #2 handoff: lets a second device find a task the first started. The
+	// worker lists only runs carrying its task_surface_bound journal event, the
+	// same set handleAgent3TaskRunGet already exposes; nothing generic.
+	s.Worker.Forward(w, r, agent3Target(r, "/experimental/agent3/task/runs"))
+}
+
 func (s *server) handleAgent3TaskRunGet(w http.ResponseWriter, r *http.Request) {
 	// Status remains reachable after readiness falls back to Agent 2. The worker
 	// exposes only runs carrying its task_surface_bound journal event.

@@ -12,6 +12,7 @@ func TestAgent3ReadonlyTaskControlRoutesRequireFlagAndBearer(t *testing.T) {
 		method string
 		path   string
 	}{
+		{http.MethodGet, "/api/v1/experimental/agent3/task/runs"},
 		{http.MethodGet, "/api/v1/experimental/agent3/task/runs/run-1"},
 		{http.MethodPost, "/api/v1/experimental/agent3/task/runs/run-1/cancel"},
 	}
@@ -50,6 +51,12 @@ func TestAgent3ReadonlyTaskControlProxiesToWorkerOnly(t *testing.T) {
 			method:     http.MethodGet,
 			publicPath: "/api/v1/experimental/agent3/task/runs/run-1?source=android",
 			workerPath: "/experimental/agent3/task/runs/run-1",
+		},
+		{
+			name:       "list",
+			method:     http.MethodGet,
+			publicPath: "/api/v1/experimental/agent3/task/runs?limit=5",
+			workerPath: "/experimental/agent3/task/runs",
 		},
 		{
 			name:       "cancel",

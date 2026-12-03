@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from .. import ollama_client as _oc
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import capability_probe
@@ -29,7 +29,7 @@ from .integration import Agent3PlanError, V2ToolAdapter
 from .plan_store import PlanStore, PlanStoreError
 from .planner import PlannerError, TypedPlanner
 from .routing import StrictTurnRouter
-from .task_continuity import continuity_fields
+from .task_continuity import CONTRACT, continuity_fields, present
 
 TASK_SURFACE = "agent3_readonly"
 TASK_REASON = "agent3_readonly_selected"
@@ -151,6 +151,11 @@ def _require_readiness(provider: ReadinessProvider) -> tuple[dict[str, Any], dic
         )
     return value, _readiness_binding(value)
 
+
+TASK_LIST_SCHEMA = "kaliv-agent3-task-runs/v1"
+TASK_LIST_MAX = 50
+TASK_LIST_SCAN = 200  # newest run rows inspected; generic runs count against it
+TASK_TITLE_MAX = 120
 
 def _assert_readonly_template(template: AgentRun) -> None:
     req = template.request
@@ -902,6 +907,44 @@ def build_task_surface_router(
         finally:
             if reserved:
                 execution_pool.release_reserved()
+
+    @router.get("/runs")
+    def list_runs(limit: int = Query(20, ge=1, le=TASK_LIST_MAX)) -> dict[str, Any]:
+        # Kaliv #2 handoff: a second device must be able to find the task the
+        # first one started. Discovery is limited to runs carrying the
+        # task_surface_bound journal event -- exactly the runs /runs/{run_id}
+        # already serves -- so a generic Agent 3 run stays undiscoverable here.
+        # Read-only: no recovery, no execution, no authority.
+        entries: list[dict[str, Any]] = []
+        unreadable = 0
+        for candidate in orchestrator.store.recent(TASK_LIST_SCAN):
+            if len(entries) >= limit:
+                break
+            try:
+                snapshot, _binding, _receipt = task_snapshot(candidate.id)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    # A bound run that no longer validates is reported as a
+                    # count, never silently dropped and never shown.
+                    unreadable += 1
+                continue
+            run = snapshot.run
+            entries.append(
+                {
+                    "task_id": run.id,
+                    "revision": snapshot.revision,
+                    "state": run.state.value,
+                    "presentation": present(run.state),
+                    "title": run.request.message[:TASK_TITLE_MAX],
+                    "updated_at": run.updated_at,
+                }
+            )
+        return {
+            "schema": TASK_LIST_SCHEMA,
+            "continuity_contract": CONTRACT,
+            "runs": entries,
+            "unreadable": unreadable,
+        }
 
     @router.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -374,6 +375,68 @@ check(
 )
 cancelled = client.post(f"/experimental/agent3/task/runs/{run_id}/cancel").json()
 gate.release.set()
+
+# --- Discovery: a second device finds the task the first one started. --------
+# Let the released read settle: the revision stops moving once it is done.
+previous = None
+for _ in range(100):
+    current = client.get(f"/experimental/agent3/task/runs/{run_id}").json()["revision"]
+    if current == previous:
+        break
+    previous = current
+    time.sleep(0.2)
+generic = new_run("generic developer run")
+surface_store.save(generic)  # never bound to the task surface
+listing = client.get("/experimental/agent3/task/runs").json()
+listed = {entry["task_id"]: entry for entry in listing.get("runs", [])}
+check(
+    listing.get("schema") == "kaliv-agent3-task-runs/v1"
+    and listing.get("continuity_contract") == CONTRACT
+    and run_id in listed,
+    "the task list finds the task-surface run",
+)
+check(generic.id not in listed, "a generic Agent 3 run is never discoverable through the task list")
+entry = listed.get(run_id, {})
+detail = client.get(f"/experimental/agent3/task/runs/{run_id}").json()
+check(
+    entry.get("revision") == detail["revision"]
+    and entry.get("state") == detail["run"]["state"]
+    and entry.get("presentation") == detail["presentation"]
+    and entry.get("title") == "status",
+    "a listed task carries the same id, revision and presentation as its detail",
+)
+check(
+    set(entry) == {"task_id", "revision", "state", "presentation", "title", "updated_at"},
+    "a listed task exposes only the summary fields",
+)
+check(
+    client.get("/experimental/agent3/task/runs?limit=0").status_code == 422
+    and client.get("/experimental/agent3/task/runs?limit=51").status_code == 422,
+    "the list limit is bounded",
+)
+check(listing.get("unreadable") == 0, "no bound run is unreadable in a healthy store")
+
+# A bound run whose journal no longer validates is counted, never shown.
+broken = new_run("broken")
+surface_store.save_with_event(
+    broken, "task_surface_bound", {"surface": "agent3_readonly", "readiness_binding": "not-a-dict"}
+)
+broken_listing = client.get("/experimental/agent3/task/runs").json()
+check(
+    broken.id not in {e["task_id"] for e in broken_listing["runs"]}
+    and broken_listing["unreadable"] == 1,
+    "a bound run that fails validation is counted as unreadable and not listed",
+)
+second_preview = client.post("/experimental/agent3/task/plan", json={"message": "status"})
+second_id = client.post(
+    f"/experimental/agent3/task/plans/{second_preview.json()['plan_id']}/start"
+).json()["run"]["id"]
+check(
+    len(client.get("/experimental/agent3/task/runs?limit=1").json()["runs"]) == 1
+    and {e["task_id"] for e in client.get("/experimental/agent3/task/runs?limit=2").json()["runs"]}
+    == {run_id, second_id},
+    "limit caps the number of listed tasks",
+)
 check(
     cancelled["revision"] > running["revision"]
     and cancelled["presentation"]["phase"] == "cancelled"
