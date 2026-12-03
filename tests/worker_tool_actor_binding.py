@@ -248,6 +248,54 @@ check(T.AuditLog.record is not None and T._ACTOR.get() is None, "no actor leaks 
 os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
 
 # ---------------------------------------------------------------------------
+print("\n-- #2508 P2.1: malformed tokens are refusals, never other exceptions")
+v = verifier()
+good = mint()
+for label, token in [
+    ("non-ASCII in payload", good.split(".")[0][:-1] + "\u00e9." + good.split(".")[1]),
+    ("non-ASCII in signature", good.split(".")[0] + "." + good.split(".")[1][:-1] + "\u00e9"),
+    ("non-ASCII only", "\u00e9\u00e9.\u00e9"),
+    ("payload not base64url", "a+b." + good.split(".")[1]),
+]:
+    try:
+        verify(v, token)
+        outcome = "accepted"
+    except TA.ToolActorError:
+        outcome = "refused"
+    except Exception as exc:  # noqa: BLE001 - the regression under test
+        outcome = type(exc).__name__
+    check(outcome == "refused", f"{label}: ToolActorError ({outcome})")
+
+# ---------------------------------------------------------------------------
+print("\n-- #2508 P2.2: clock rollback can not reopen a replay window")
+rb_path = os.path.join(_tmp, "rollback.db")
+clock_now = [1000.0]
+rb = TA.Verifier(SECRET, TA.ReplayLedger(rb_path), clock=lambda: clock_now[0])
+first = mint(iat=1000, exp=1030)
+check(verify(rb, first).principal == "device:dev-A", "a fresh grant is accepted at t=1000")
+clock_now[0] = 1200.0
+later = mint(iat=1200, exp=1230)
+verify(rb, later)  # this consume prunes `first` (expired relative to 1200)
+clock_now[0] = 1010.0  # the wall clock is set back
+check(raises(lambda: verify(rb, first), "behind the ledger clock"),
+      "after rollback a pruned grant is still refused (judged against the high-water mark)")
+restarted = TA.Verifier(SECRET, TA.ReplayLedger(rb_path), clock=lambda: clock_now[0])
+check(raises(lambda: verify(restarted, first), "behind the ledger clock"),
+      "the high-water mark survives a worker restart")
+fresh_after_rollback = mint(iat=1010, exp=1040)
+check(raises(lambda: verify(restarted, fresh_after_rollback), "behind the ledger clock"),
+      "while the clock is behind the mark, every grant fails closed")
+clock_now[0] = 1201.0
+check(verify(restarted, mint(iat=1201, exp=1231)).principal == "device:dev-A",
+      "once the clock passes the mark again, grants work")
+try:
+    verify(restarted, first)
+    reason = None
+except TA.ToolActorError as exc:
+    reason = exc.reason
+check(reason == "expired", "an old grant is expired by the real clock again")
+
+# ---------------------------------------------------------------------------
 print("\n-- HTTP boundary (bound mode)")
 try:
     from fastapi.testclient import TestClient
@@ -295,8 +343,32 @@ if TestClient is not None:
         r = client.post("/tools/confirm/chat", content=other,
                         headers={"content-type": "application/json", "x-request-id": "rid-h",
                                  TA.GRANT_HEADER: tok2})
-        check(r.status_code == 403 and "body mismatch" in r.text,
+        check(r.status_code == 403 and r.json().get("reason") == "binding",
               "a grant for one body can not carry another confirmation")
+        check(r.json().get("detail") == TA.REFUSALS["binding"],
+              "a refusal carries only the fixed text for its reason (CodeQL #66)")
+        # #2508 P2.1: a non-ASCII grant is a controlled refusal, not a 500.
+        payload_part = tok2.split(".")[0]
+        hostile = (payload_part[:-1] + "\u00e9." + tok2.split(".")[1]).encode("latin-1")
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                 TA.GRANT_HEADER: hostile})
+        check(r.status_code == 403 and r.json().get("reason") == "invalid",
+              "a non-ASCII grant header is refused with 403, not a 500")
+        real_verify = TA.Verifier.verify
+
+        def exploding_verify(self, **_kw):
+            raise RuntimeError("internal detail /secret/path")
+
+        TA.Verifier.verify = exploding_verify
+        try:
+            r = client.post("/tools/confirm/chat", content=body,
+                            headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                     TA.GRANT_HEADER: tok2})
+        finally:
+            TA.Verifier.verify = real_verify
+        check(r.status_code == 403 and "secret" not in r.text and r.json().get("reason") == "invalid",
+              "an unexpected verification error is a refusal that leaks nothing")
         os.environ.pop("KALIV_TOOL_ACTOR_SECRET")
         TA.reset_for_tests()
         tok3 = mint(device="dev-H", request_id="rid-h", body=body, iat=now, exp=now + 30)
@@ -309,6 +381,23 @@ if TestClient is not None:
         r = client.post("/tools/confirm/chat", content=body,
                         headers={"content-type": "application/json"})
         check(r.status_code == 200 and seen.get("actor") is None, "legacy mode: the route is unchanged")
+        # #2508 P2.3: backend bound, worker legacy -> the grant is refused, the
+        # call does not silently run unbound.
+        seen.clear()
+        tok4 = mint(device="dev-H", request_id="rid-h", body=body, iat=now, exp=now + 30)
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h",
+                                 TA.GRANT_HEADER: tok4})
+        check(r.status_code == 403 and r.json().get("reason") == "mode" and "actor" not in seen,
+              "mode mismatch (grant sent to a legacy worker) fails closed")
+        os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
+        os.environ["KALIV_TOOL_ACTOR_SECRET"] = SECRET.decode()
+        TA.reset_for_tests()
+        seen.clear()
+        r = client.post("/tools/confirm/chat", content=body,
+                        headers={"content-type": "application/json", "x-request-id": "rid-h"})
+        check(r.status_code == 403 and r.json().get("reason") == "required" and "actor" not in seen,
+              "mode mismatch (legacy backend, bound worker) fails closed")
     finally:
         T.GATE.confirm, T.GATE.enabled = real_confirm, real_enabled
         os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)

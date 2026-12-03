@@ -97,6 +97,15 @@ def _tool_actor_of(request: "Request | None") -> "str | None":
     return getattr(request.state, "tool_actor", None)
 
 
+def _tool_actor_refusal(status: int, reason: str) -> JSONResponse:
+    # Only fixed texts from REFUSALS leave the worker; never an exception text.
+    # The code is re-taken from the constant table, so no exception-derived
+    # string reaches the response body.
+    code = next((known for known in _tool_actor.REFUSALS if known == reason), "invalid")
+    return JSONResponse(status_code=status,
+                        content={"detail": _tool_actor.REFUSALS[code], "reason": code})
+
+
 @app.middleware("http")
 async def _tool_actor_boundary(request: Request, call_next):
     """P0 #2265: in bound mode a tool turn or confirmation needs a backend grant.
@@ -111,6 +120,11 @@ async def _tool_actor_boundary(request: Request, call_next):
         return await call_next(request)
     request.state.tool_actor = None
     if not _tool_actor.bound():
+        if _tool_actor.GRANT_HEADER.lower() in request.headers:
+            # Backend bound, worker legacy: a grant here means the two sides
+            # disagree about the mode. Refuse loudly instead of ignoring the
+            # grant and silently running the call unbound (#2508 P2.3).
+            return _tool_actor_refusal(403, "mode")
         return await call_next(request)
     if path in _tool_actor.CLOSED_IN_BOUND_MODE:
         return JSONResponse(status_code=403,
@@ -124,7 +138,7 @@ async def _tool_actor_boundary(request: Request, call_next):
     try:
         verifier = _tool_actor.verifier()
     except _tool_actor.ToolActorError:
-        return JSONResponse(status_code=503, content={"detail": "tool actor authorization is unavailable"})
+        return _tool_actor_refusal(503, "unavailable")
     try:
         actor = verifier.verify(
             token=request.headers.get(_tool_actor.GRANT_HEADER, ""),
@@ -132,7 +146,13 @@ async def _tool_actor_boundary(request: Request, call_next):
             body_sha256=body_sha256, request_id=request.headers.get("x-request-id", ""),
         )
     except _tool_actor.ToolActorError as exc:
-        return JSONResponse(status_code=403, content={"detail": str(exc)})
+        _logger.info("level=warn tool_actor_refused reason=%s path=%s", exc.reason, path)
+        return _tool_actor_refusal(503 if exc.reason == "unavailable" else 403, exc.reason)
+    except Exception:
+        # Anything unexpected in verification is a refusal, never a 500 that
+        # might carry internals. The detail stays in the worker log.
+        _logger.exception("level=error tool_actor_verification_failed path=%s", path)
+        return _tool_actor_refusal(403, "invalid")
     request.state.tool_actor = actor.principal
     return await call_next(request)
 

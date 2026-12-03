@@ -12,8 +12,20 @@ path, raw query and body digest. Each nonce is consumed once in a durable
 ledger, so a restart does not reopen a replay window. The verified device
 becomes the pending confirmation's actor, and only that actor may answer it.
 
-``legacy`` (the default) changes nothing. Independent of this module, the gate
-binds each confirmation to the tool's policy at proposal time.
+``legacy`` (the default) changes nothing for callers without a grant.
+Independent of this module, the gate binds each confirmation to the tool's
+policy at proposal time.
+
+Mode coordination (#2508 P2.3): backend and worker must both be ``bound``.
+Protection against a local process calling the worker directly exists ONLY
+when the worker itself is in bound mode; a bound backend in front of a legacy
+worker protects nothing. A mismatch therefore fails closed in both directions:
+a legacy worker refuses any request that carries a grant (reason ``mode``)
+instead of silently running it unbound, and a bound worker refuses a request
+without one (reason ``required``). Neither side downgrades.
+
+Clock assumption (#2508 P2.2): see :class:`ReplayLedger`. A clock rollback is
+refused until the clock passes the ledger's high-water mark again.
 """
 from __future__ import annotations
 
@@ -60,7 +72,34 @@ Clock = Callable[[], float]
 
 
 class ToolActorError(Exception):
-    """A grant is missing, malformed, mismatched, expired or replayed."""
+    """A grant is missing, malformed, mismatched, expired or replayed.
+
+    ``reason`` is a short code from :data:`REFUSALS`. The HTTP boundary answers
+    with the fixed text for that code only -- never the exception message -- so
+    a refusal can not echo request data or internals back to the caller.
+    """
+
+    def __init__(self, message: str, reason: str = "invalid"):
+        super().__init__(message)
+        self.reason = reason if reason in REFUSALS else "invalid"
+
+
+#: The only refusal texts the worker boundary ever sends.
+REFUSALS = {
+    "required": "tool actor grant is required",
+    "invalid": "tool actor grant is invalid",
+    "binding": "tool actor grant does not match this request",
+    "expired": "tool actor grant is expired or not yet valid",
+    "replayed": "tool actor grant has already been used",
+    "clock": "tool actor grant refused: the clock is behind the replay ledger",
+    "unavailable": "tool actor authorization is unavailable",
+    "mode": "tool actor grant presented to a worker in legacy mode",
+}
+
+
+def refusal(exc: ToolActorError) -> str:
+    """Fixed text for ``exc``'s reason code (never the exception message)."""
+    return REFUSALS.get(getattr(exc, "reason", "invalid"), REFUSALS["invalid"])
 
 
 def mode(value: str | None = None) -> str:
@@ -84,7 +123,7 @@ def secret(value: str | bytes | None = None) -> bytes:
     raw: str | bytes = os.getenv(SECRET_ENV, "") if value is None else value
     data = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
     if len(data) < 32 or len(data) > 4_096:
-        raise ToolActorError(f"{SECRET_ENV} must contain 32-4096 bytes")
+        raise ToolActorError(f"{SECRET_ENV} must contain 32-4096 bytes", "unavailable")
     return data
 
 
@@ -138,7 +177,18 @@ def _claims(payload: bytes) -> dict[str, Any]:
 
 
 class ReplayLedger:
-    """Each nonce is consumed once, durably (survives a worker restart)."""
+    """Each nonce is consumed once, durably (survives a worker restart).
+
+    Clock assumption: consumed nonces are pruned once they expire, which is
+    only safe if time never runs backwards. The ledger therefore keeps the
+    highest wall-clock time it has ever used (persisted, so it survives a
+    restart) and judges expiry and pruning against that high-water mark, not
+    the raw clock. After a clock rollback, a pruned grant is still expired
+    relative to the mark, and every grant is refused (reason ``clock``) until
+    the real clock passes the mark again: rollback fails closed, never open.
+    Deleting the ledger file discards the mark and the consumed set together;
+    it is protected state, like the grant secret.
+    """
 
     def __init__(self, path: str):
         self.path = path
@@ -147,6 +197,8 @@ class ReplayLedger:
         with self._connect() as c:
             c.execute("CREATE TABLE IF NOT EXISTS uses (nonce_sha256 TEXT PRIMARY KEY,"
                       " action TEXT NOT NULL, consumed_at REAL NOT NULL, expires_at REAL NOT NULL)")
+            c.execute("CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 1),"
+                      " high_water REAL NOT NULL)")
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
@@ -160,15 +212,23 @@ class ReplayLedger:
             c = self._connect()
             try:
                 c.execute("BEGIN IMMEDIATE")
-                c.execute("DELETE FROM uses WHERE expires_at <= ?", (now,))
+                row = c.execute("SELECT high_water FROM clock WHERE id = 1").fetchone()
+                high_water = max(now, float(row[0])) if row else now
+                if expires_at <= high_water:
+                    c.execute("ROLLBACK")
+                    raise ToolActorError("tool actor grant is behind the ledger clock", "clock")
+                c.execute("INSERT INTO clock(id, high_water) VALUES (1, ?) "
+                          "ON CONFLICT(id) DO UPDATE SET high_water = excluded.high_water",
+                          (high_water,))
+                c.execute("DELETE FROM uses WHERE expires_at <= ?", (high_water,))
                 try:
                     c.execute("INSERT INTO uses VALUES (?,?,?,?)", (digest, action, now, expires_at))
                 except sqlite3.IntegrityError as exc:
                     c.execute("ROLLBACK")
-                    raise ToolActorError("tool actor grant has already been used") from exc
+                    raise ToolActorError("tool actor grant has already been used", "replayed") from exc
                 c.execute("COMMIT")
             except sqlite3.Error as exc:
-                raise ToolActorError("tool actor grant could not be recorded durably") from exc
+                raise ToolActorError("tool actor grant could not be recorded durably", "unavailable") from exc
             finally:
                 c.close()
 
@@ -193,17 +253,24 @@ class Verifier:
 
     def verify(self, *, token: str, method: str, path: str, query: str,
                body_sha256: str, request_id: str) -> Actor:
-        if not token or len(token) > 8_192 or token != token.strip():
-            raise ToolActorError("tool actor grant is required")
+        if not isinstance(token, str) or not token:
+            raise ToolActorError("tool actor grant is required", "required")
+        # Header values arrive latin-1 decoded, so a token can hold any code
+        # point. Refuse non-ASCII before anything encodes it: an encode error
+        # outside ToolActorError would surface as a 500, not a refusal.
+        if len(token) > 8_192 or token != token.strip() or not token.isascii():
+            raise ToolActorError("tool actor grant is malformed")
         parts = token.split(".")
         if len(parts) != 2:
             raise ToolActorError("tool actor grant is malformed")
         payload_part, signature_part = parts
+        # Both segments are validated (base64url, canonical) before the MAC.
+        payload = _segment(payload_part, 6_144, "payload")
         signature = _segment(signature_part, 128, "signature")
         expected = hmac.new(self._key, _DOMAIN + payload_part.encode("ascii"), hashlib.sha256).digest()
         if len(signature) != len(expected) or not hmac.compare_digest(expected, signature):
             raise ToolActorError("tool actor grant signature is invalid")
-        claims = _claims(_segment(payload_part, 6_144, "payload"))
+        claims = _claims(payload)
         if claims["schema"] != GRANT_SCHEMA:
             raise ToolActorError("tool actor grant schema is invalid")
         nonce = _text("nonce", claims["nonce"], 128)
@@ -218,25 +285,25 @@ class Verifier:
         if not _SHA256_RE.fullmatch(granted_body):
             raise ToolActorError("tool actor grant body digest is invalid")
         if granted_method != method.upper():
-            raise ToolActorError("tool actor grant method mismatch")
+            raise ToolActorError("tool actor grant method mismatch", "binding")
         if granted_path != path:
-            raise ToolActorError("tool actor grant path mismatch")
+            raise ToolActorError("tool actor grant path mismatch", "binding")
         if granted_query != query:
-            raise ToolActorError("tool actor grant query mismatch")
+            raise ToolActorError("tool actor grant query mismatch", "binding")
         if not hmac.compare_digest(granted_body, body_sha256):
-            raise ToolActorError("tool actor grant body mismatch")
+            raise ToolActorError("tool actor grant body mismatch", "binding")
         if granted_request != request_id:
-            raise ToolActorError("tool actor grant request mismatch")
+            raise ToolActorError("tool actor grant request mismatch", "binding")
         action = claims["action"]
         if action not in {"propose", "confirm"} or GRANTED_PATHS.get(path) != action:
-            raise ToolActorError("tool actor grant action mismatch")
+            raise ToolActorError("tool actor grant action mismatch", "binding")
         issued_at = _timestamp("issued_at", claims["issued_at"])
         expires_at = _timestamp("expires_at", claims["expires_at"])
         now = _timestamp("clock", self._clock())
         if issued_at > now + 5.0:
-            raise ToolActorError("tool actor grant is future-dated")
+            raise ToolActorError("tool actor grant is future-dated", "expired")
         if issued_at < now - 120.0 or expires_at <= now:
-            raise ToolActorError("tool actor grant is expired")
+            raise ToolActorError("tool actor grant is expired", "expired")
         if expires_at <= issued_at or expires_at - issued_at > 120.0:
             raise ToolActorError("tool actor grant lifetime is invalid")
         self._ledger.consume(nonce, action, now, expires_at)
