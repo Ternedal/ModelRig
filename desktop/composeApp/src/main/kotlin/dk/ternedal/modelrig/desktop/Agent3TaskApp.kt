@@ -71,6 +71,7 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
         var previewExpired by remember { mutableStateOf(false) }
         var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskSnapshot?>(null) }
+        val revisionGuard = remember { TaskRevisionGuard() }
         var retainedRunId by remember {
             mutableStateOf(db.getSetting(ACTIVE_TASK_RUN_ID_SETTING)?.trim()?.takeIf { it.isNotEmpty() })
         }
@@ -112,13 +113,7 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         }
 
         fun publishSnapshot(value: Agent3ReadonlyTaskSnapshot) {
-            if (Agent3TaskUiPolicy.isOlderRevision(
-                    currentRunId = snapshot?.run?.id,
-                    currentRevision = snapshot?.revision,
-                    nextRunId = value.run.id,
-                    nextRevision = value.revision,
-                )
-            ) return
+            if (!revisionGuard.admit(value.run.id, value.revision)) return
             snapshot = value
             val activeTool = value.termination.activeTool
             val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(
