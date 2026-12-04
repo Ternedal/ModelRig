@@ -10,10 +10,16 @@ package dk.ternedal.modelrig.logic
 //
 // Scope: the guard lives as long as the screen that `remember`s it. Compose
 // drops it when that screen leaves the composition (navigating away, not only
-// an app restart); a fresh guard then admits the first response again. Across
-// that boundary no stale reply can arrive, because its request belonged to the
-// discarded screen, but a rig whose database was rolled back is not detected.
-// Persisting the floors with the retained run reference is a separate follow-up.
+// an app restart). The floor of the most recently published task is persisted
+// per rig next to the retained run reference (see TaskRevisionFloorCodec) and
+// seeded into the next guard, so the task that is reattached after a restart
+// keeps its floor and a rig whose database was rolled back is refused. Other
+// tasks' floors are not persisted.
+//
+// Eviction: beyond maxTasks, the least recently used task's floor is dropped,
+// and that task is then treated as never seen -- its next response is admitted
+// whatever its revision. The bound is generous for a single screen; a task
+// that is evicted and later resumed loses its rollback protection.
 class TaskRevisionGuard(private val maxTasks: Int = MAX_TASKS) {
     // Access-ordered; the least recently used task is evicted first, so
     // memory is bounded however many tasks one screen visits.
@@ -29,6 +35,25 @@ class TaskRevisionGuard(private val maxTasks: Int = MAX_TASKS) {
             while (floors.size > maxTasks) floors.remove(floors.keys.first())
         }
         return true
+    }
+
+    /** Highest revision recorded for [runId], or null if none (or evicted). */
+    @Synchronized
+    fun floor(runId: String): Long? = floors[runId]
+
+    /**
+     * Restores a floor persisted by an earlier screen (or app run), so a rig
+     * whose database was rolled back is caught across that boundary too. Only
+     * ever raises a floor.
+     */
+    @Synchronized
+    fun seed(runId: String, revision: Long) {
+        if (revision < 0) return
+        val current = floors[runId]
+        if (current == null || revision > current) {
+            floors[runId] = revision
+            while (floors.size > maxTasks) floors.remove(floors.keys.first())
+        }
     }
 
     companion object {
