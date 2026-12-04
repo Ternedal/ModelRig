@@ -15,11 +15,11 @@ from source_code import code_of  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop" / "composeApp" / "src" / "main" / "kotlin" / "dk" / "ternedal" / "modelrig" / "desktop"
-DARK_SHELL_LITERALS = ("0x990B0A09", "0x8C14110E", "0x8014110E", "0xFFE9DFCE", "0xFFD09A55", "0xFFC3B8A8")
+DARK_SHELL_LITERALS = ("0x990B0A09", "0x8C14110E", "0x8014110E", "0xFFE9DFCE", "0xFFD09A55", "0xFFC3B8A8", "0xFF6F665C")
 
 failures: list[str] = []
 for path in sorted(DESKTOP.glob("*.kt")):
-    if path.name == "Brand.kt":  # the token definitions themselves
+    if path.name in ("Brand.kt", "KalivTokens.kt"):  # token definitions themselves
         continue
     for number, line in enumerate(code_of(path).splitlines(), 1):
         for literal in DARK_SHELL_LITERALS:
@@ -35,6 +35,7 @@ checks = {
     "title text uses ShellTitleText": bool(title_bar) and "color = c.ShellTitleText" in title_bar.group(0),
     "subtitle uses ShellSubtitleText": bool(title_bar) and "color = c.ShellSubtitleText" in title_bar.group(0),
     "live text uses ShellLiveText": bool(title_bar) and "color = c.ShellLiveText" in title_bar.group(0),
+    "inactive nav label uses ShellInactiveText": "else KalivTheme.colors.ShellInactiveText" in screens,
     "nav rail uses ShellRail": ".background(KalivTheme.colors.ShellRail)" in screens,
     "context panel uses ShellPanel": ".background(KalivTheme.colors.ShellPanel)" in screens,
     "privacy seal text uses ShellTitleText": 'Text("100 % lokal", color = KalivTheme.colors.ShellTitleText' in screens,
