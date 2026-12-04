@@ -366,6 +366,75 @@ class Agent3ReadonlyTaskClientTest {
         .put("executed", false)
         .toString()
 
+    private fun withContinuity(
+        json: String,
+        state: String,
+        terminal: Boolean,
+        contract: Any = "kaliv-task-continuity/v1",
+        taskId: String = "run-1",
+        revision: Any = 3,
+        phase: String = state,
+        awaiting: Boolean = false,
+        running: Boolean = state == "running",
+    ): JSONObject = JSONObject(json)
+        .put("continuity_contract", contract)
+        .put("task_id", taskId)
+        .put("revision", revision)
+        .put(
+            "presentation",
+            JSONObject()
+                .put("phase", phase)
+                .put("awaiting_approval", awaiting)
+                .put("terminal", terminal)
+                .put("can_request_approval", awaiting)
+                .put("is_running", running),
+        )
+
+    @Test
+    fun continuityFieldsAreParsedForEveryRunState() {
+        val client = Agent3ReadonlyTaskClient("http://127.0.0.1", "token")
+        mapOf(
+            "running" to false,
+            "completed" to true,
+            "failed" to true,
+            "cancelled" to true,
+            "blocked" to true,
+        ).forEach { (state, terminal) ->
+            val value = client.parseStarted(
+                withContinuity(snapshotJson(state, terminal), state, terminal),
+            )
+            assertEquals(state, Agent3ReadonlyTaskClient.Continuity("run-1", 3L), value.continuity)
+        }
+    }
+
+    @Test
+    fun snapshotWithoutContinuityStillParsesForOlderRigs() {
+        val client = Agent3ReadonlyTaskClient("http://127.0.0.1", "token")
+        assertNull(client.parseStarted(JSONObject(snapshotJson("running", false))).continuity)
+    }
+
+    @Test
+    fun malformedOrContradictingContinuityIsRejected() {
+        val client = Agent3ReadonlyTaskClient("http://127.0.0.1", "token")
+        val base = snapshotJson("running", false)
+        val bad = listOf(
+            "unknown contract" to withContinuity(base, "running", false, contract = "kaliv-task-continuity/v2"),
+            "null contract" to withContinuity(base, "running", false, contract = JSONObject.NULL),
+            "other task id" to withContinuity(base, "running", false, taskId = "run-2"),
+            "negative revision" to withContinuity(base, "running", false, revision = -1),
+            "string revision" to withContinuity(base, "running", false, revision = "3"),
+            "fractional revision" to withContinuity(base, "running", false, revision = 3.5),
+            "wrong phase" to withContinuity(base, "running", false, phase = "completed"),
+            "awaiting approval" to withContinuity(base, "running", false, awaiting = true),
+            "not running" to withContinuity(base, "running", false, running = false),
+            "terminal disagrees" to withContinuity(base, "running", true),
+            "fields without contract" to JSONObject(base).put("revision", 3),
+        )
+        bad.forEach { (label, value) ->
+            assertTrue(label, runCatching { client.parseStarted(value) }.exceptionOrNull() is ModelRigException)
+        }
+    }
+
     private fun snapshotJson(
         state: String,
         terminal: Boolean,
