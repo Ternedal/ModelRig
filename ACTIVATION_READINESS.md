@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.21`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2026-11-20 09:03 UTC
+**Genereret:** 2026-12-03 09:52 UTC
 
 ---
 
@@ -45,6 +45,16 @@ Hver probe bygger de RIGTIGE komponenter mod engangs-databaser og injicerer fejl
 
 ---
 
+## Kan actor-bundne værktøjer (`KALIV_TOOL_ACTOR_MODE=bound`) aktiveres nu? **NEJ**
+
+Bound mode beskytter kun workeren, hvis BÅDE backend og worker kører bound med samme hemmelighed. En bound backend foran en legacy-worker lader workerens direkte ruter stå åbne for enhver lokal proces. Det er en kendsgerning om riggen, ikke noget én proces kan bevise om den anden, så det kræver en versionsbundet aktiveringsrapport (#2508 P2.3).
+
+- **Rapport:** `validation/tool-actor-activation-latest.json` (mangler)
+- **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
+- **Blokerende:** ingen aktiveringsrapport på disken
+
+---
+
 ## Planautoritet (Agent 3)
 
 - **Serverbygget plan:** ja
@@ -71,7 +81,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 
 ## Switches (læst fra koden, ikke fra hukommelsen)
 
-**0 af 42 feature-switches er tændt som default.** (36 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
+**0 af 43 feature-switches er tændt som default.** (37 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
 
 | Switch | Default | Tilstand |
 |---|---|---|
@@ -129,6 +139,8 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `KALIV_SCHEDULER_POLL_S` | `(tom)` | indstilling |
 | `KALIV_TOOLS_DIR` | `(unset)` | indstilling |
 | `KALIV_TOOLS_ENABLED` | `0` | slukket |
+| `KALIV_TOOL_ACTOR_MODE` | `(tom)` | slukket |
+| `KALIV_TOOL_ACTOR_SECRET` | `(tom)` | indstilling |
 | `KALIV_TOOL_ISOLATION` | `(tom)` | indstilling |
 | `KALIV_VIDEO_TOOL_ENABLED` | `0` | slukket |
 | `KALIV_VISIONRIG_SENSOR_CONTROL` | `0` | slukket |

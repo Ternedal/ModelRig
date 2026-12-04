@@ -263,10 +263,14 @@ class DesktopChatDb(
         private val CREDENTIAL_SETTING_KEYS = setOf("deviceToken", "cloudKey")
         private const val ACTIVE_TASK_RUN_ID_SETTING = "agent3TaskActiveRunId"
         private const val ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING = "agent3TaskPendingStartPlanId"
+        private const val TASK_REVISION_FLOOR_SETTING = "agent3TaskRevisionFloor"
         private const val DEFAULT_LOCAL_URL = "http://127.0.0.1:8080"
 
         internal fun taskRunReferenceStorageKey(baseUrl: String): String =
             "$ACTIVE_TASK_RUN_ID_SETTING:${baseUrl.trim().trimEnd('/')}"
+
+        internal fun taskRevisionFloorStorageKey(baseUrl: String): String =
+            "$TASK_REVISION_FLOOR_SETTING:${baseUrl.trim().trimEnd('/')}"
 
         internal fun taskStartRecoveryStorageKey(baseUrl: String?): String? =
             baseUrl
@@ -322,13 +326,18 @@ class DesktopChatDb(
     }
 
     private fun storageKey(key: String): String {
-        if (key != ACTIVE_TASK_RUN_ID_SETTING && key != ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING) return key
+        if (key != ACTIVE_TASK_RUN_ID_SETTING &&
+            key != ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING &&
+            key != TASK_REVISION_FLOOR_SETTING
+        ) return key
         val activeRig = System.getenv("MODELRIG_AGENT3_URL")?.takeIf { it.isNotBlank() }
             ?: System.getenv("MODELRIG_LOCAL_URL")?.takeIf { it.isNotBlank() }
             ?: getRawSetting("localUrl")?.takeIf { it.isNotBlank() }
             ?: DEFAULT_LOCAL_URL
         return if (key == ACTIVE_TASK_RUN_ID_SETTING) {
             taskRunReferenceStorageKey(activeRig)
+        } else if (key == TASK_REVISION_FLOOR_SETTING) {
+            taskRevisionFloorStorageKey(activeRig)
         } else {
             requireNotNull(taskStartRecoveryStorageKey(activeRig))
         }

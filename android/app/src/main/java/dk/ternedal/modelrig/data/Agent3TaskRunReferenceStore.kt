@@ -41,3 +41,27 @@ internal fun agent3TaskRunReferenceStorageKey(baseUrl: String?): String? =
         ?.let { "$TASK_RUN_REFERENCE_KEY_PREFIX:$it" }
 
 private const val TASK_RUN_REFERENCE_KEY_PREFIX = "agent3_task_active_run_id"
+
+/**
+ * The persisted revision floor of the most recently published task, scoped to
+ * the active rig URL like the run reference (Kaliv #2, #2515 follow-up).
+ * Value format and validation: TaskRevisionFloorCodec.
+ */
+class Agent3TaskRevisionFloorStore(context: Context) {
+    private val prefs = context.getSharedPreferences("modelrig", Context.MODE_PRIVATE)
+    private val key = agent3TaskRevisionFloorStorageKey(prefs.getString("base_url", null))
+
+    fun read(): String? = key?.let { prefs.getString(it, null) }
+
+    fun write(value: String): Boolean {
+        val scopedKey = key ?: return false
+        return prefs.edit().putString(scopedKey, value).commit()
+    }
+}
+
+internal fun agent3TaskRevisionFloorStorageKey(baseUrl: String?): String? =
+    baseUrl
+        ?.trim()
+        ?.trimEnd('/')
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { "agent3_task_revision_floor:$it" }
