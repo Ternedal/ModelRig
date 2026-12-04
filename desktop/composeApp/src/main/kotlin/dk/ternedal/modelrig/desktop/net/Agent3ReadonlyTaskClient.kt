@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -118,6 +120,10 @@ data class Agent3ReadonlyTaskSnapshot(
     val terminal: Boolean = false,
     @SerialName("production_activation") val productionActivation: Boolean = true,
     @SerialName("normal_chat_route_unchanged") val normalChatRouteUnchanged: Boolean = false,
+    // Kaliv #2 task continuity (kaliv-task-continuity/v1). Null when the rig
+    // predates the contract; otherwise validated against the raw response.
+    @SerialName("task_id") val taskId: String? = null,
+    val revision: Long? = null,
 )
 
 internal class Agent3TaskHttpException(
@@ -266,7 +272,43 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val bearer: String) {
         validateTermination(value.termination, value.run, terminal)
         validateEvidence(value.evidence)
         value.capabilityReceipt?.let(::validateReceipt)
+        validateContinuity(root, value, terminal)
         return value
+    }
+
+    // The continuity fields let Android and Windows agree that they show the
+    // same committed task state. They are display data, never authority, so a
+    // malformed or self-contradicting set is rejected rather than shown.
+    private fun validateContinuity(root: JsonObject, value: Agent3ReadonlyTaskSnapshot, terminal: Boolean) {
+        val contract = root["continuity_contract"]
+        if (contract == null) {
+            if (CONTINUITY_FIELDS.any { it in root }) {
+                throw Agent3Exception("Invalid read-only task snapshot: continuity fields without a contract")
+            }
+            return
+        }
+        if ((contract as? JsonPrimitive)?.takeIf { it.isString }?.content != CONTINUITY_CONTRACT) {
+            throw Agent3Exception("Invalid read-only task snapshot: unknown continuity contract")
+        }
+        val taskId = (root["task_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (taskId != value.run.id || value.taskId != value.run.id) {
+            throw Agent3Exception("Invalid read-only task snapshot: task id differs from run id")
+        }
+        val revision = (root["revision"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+        if (revision == null || revision < 0 || value.revision != revision) {
+            throw Agent3Exception("Invalid read-only task snapshot: revision is not a non-negative integer")
+        }
+        val presentation = requireObject(root, "presentation", "snapshot")
+        val phase = (presentation["phase"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (
+            phase != PHASES[value.run.state] ||
+            requireBoolean(presentation, "terminal", "presentation") != terminal ||
+            requireBoolean(presentation, "awaiting_approval", "presentation") ||
+            requireBoolean(presentation, "can_request_approval", "presentation") ||
+            requireBoolean(presentation, "is_running", "presentation") != (value.run.state == "running")
+        ) {
+            throw Agent3Exception("Invalid read-only task snapshot: presentation disagrees with run state")
+        }
     }
 
     private inline fun <reified T> decode(body: String, label: String): T = try {
@@ -472,6 +514,15 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val bearer: String) {
             "cancelled",
         )
         private val TERMINAL_STATES = setOf("blocked", "completed", "failed", "cancelled")
+        private const val CONTINUITY_CONTRACT = "kaliv-task-continuity/v1"
+        private val CONTINUITY_FIELDS = setOf("task_id", "revision", "presentation")
+        private val PHASES = mapOf(
+            "running" to "running",
+            "blocked" to "blocked",
+            "completed" to "completed",
+            "failed" to "failed",
+            "cancelled" to "cancelled",
+        )
         private val TASK_STEP_STATES = setOf(
             "pending",
             "executing",
