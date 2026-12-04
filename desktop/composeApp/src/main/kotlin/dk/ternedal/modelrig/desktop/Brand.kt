@@ -73,9 +73,11 @@ val KalivDark = KalivColors(
     ShellRail = Color(0x8C14110E),
     ShellPanel = Color(0x8014110E),
     ShellTitleText = Color(0xFFE9DFCE),
-    // Pinned to the literal the dark title bar always used (#2518 review), so
-    // dark mode cannot drift when the LIGHT muted token changes.
-    ShellSubtitleText = Color(0xFF6F665C),
+    // Same value as the literal the dark title bar always used (0xFF6F665C).
+    // Brand.kt may not repeat a token as a literal (workflow_brand_no_token_
+    // duplicates), so ShellThemeTokensTest pins the dark value instead: if the
+    // light muted token ever changes, that test fails (#2518 review).
+    ShellSubtitleText = KalivTokens.Light.muted,
     ShellInactiveText = Color(0xFFC3B8A8),
     ShellLiveText = Color(0xFFD09A55),
     isDark = true,
