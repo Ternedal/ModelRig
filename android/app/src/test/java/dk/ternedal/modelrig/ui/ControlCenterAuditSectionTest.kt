@@ -52,4 +52,17 @@ class ControlCenterAuditSectionTest {
         )
         assertEquals("Audit kunne ikke hentes.", controlCenterAuditError(null))
     }
+
+    @Test
+    fun unknownErrorsAreNeverEchoed() {
+        listOf(
+            "/data/user/0/dk.ternedal.modelrig/files/secret.db",
+            "http://100.64.0.7:8080/api/v1/x?token=abc123",
+            "java.lang.IllegalStateException: internal detail",
+        ).forEach { raw ->
+            val shown = controlCenterAuditError(raw)
+            assertEquals("Audit kunne ikke hentes (ukendt fejl).", shown)
+            org.junit.Assert.assertFalse(shown.contains("secret") || shown.contains("token") || shown.contains("Exception"))
+        }
+    }
 }

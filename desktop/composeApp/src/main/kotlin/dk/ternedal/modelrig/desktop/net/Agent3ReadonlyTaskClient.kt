@@ -314,13 +314,13 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val bearer: String) {
     private inline fun <reified T> decode(body: String, label: String): T = try {
         json.decodeFromString<T>(body)
     } catch (e: Exception) {
-        throw Agent3Exception("Agent 3.0 read-only task $label returned invalid JSON: ${e.message}")
+        throw Agent3Exception("Agent 3.0 read-only task $label returned invalid JSON")
     }
 
     private fun parseObject(body: String, label: String): JsonObject = try {
         json.parseToJsonElement(body).jsonObject
     } catch (e: Exception) {
-        throw Agent3Exception("Agent 3.0 read-only task $label returned invalid JSON: ${e.message}")
+        throw Agent3Exception("Agent 3.0 read-only task $label returned invalid JSON")
     }
 
     private fun requireObject(root: JsonObject, name: String, label: String): JsonObject =
@@ -482,7 +482,7 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val bearer: String) {
             throw Agent3TaskHttpException(
                 response.statusCode(),
                 reasonCode,
-                "Agent 3.0 read-only task failed (${response.statusCode()}): ${response.body().take(500)}",
+                "Agent 3.0 read-only task failed (${response.statusCode()})",
             )
         }
         return response.body()

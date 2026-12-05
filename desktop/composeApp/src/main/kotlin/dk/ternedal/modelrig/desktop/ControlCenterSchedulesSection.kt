@@ -49,6 +49,14 @@ internal fun desktopScheduleBudgetLabel(grant: ControlCenterScheduleGrant): Stri
         "${grant.runsUsed}/${grant.maxRuns} kørsler"
     }
 
+/**
+ * The worker fills `last_error` from `type(exc).__name__: exc`, so it is raw
+ * exception text, not a presentation vocabulary. Only its presence is shown.
+ */
+internal fun desktopSchedulerLastErrorLabel(lastError: String?): String? =
+    if (lastError.isNullOrBlank()) null
+    else "Scheduleren har registreret en fejl (detaljer vises ikke her)."
+
 internal fun desktopControlCenterSchedulesError(raw: String?): String {
     val message = raw.orEmpty()
     return when {
@@ -65,7 +73,9 @@ internal fun desktopControlCenterSchedulesError(raw: String?): String {
             message.contains("ConnectException") ->
             "Kan ikke nå riggen for scheduler-status."
         message.isBlank() -> "Scheduler-status kunne ikke hentes."
-        else -> message.take(300)
+        // Unknown text is never echoed: it can carry paths, endpoints,
+        // token-like strings or exception classes (#1000/#1317/#1344).
+        else -> "Scheduler-status kunne ikke hentes (ukendt fejl)."
     }
 }
 
@@ -178,8 +188,8 @@ private fun DesktopScheduleRuntimeCard(runtime: ControlCenterScheduleRuntime) {
             color = KalivTheme.colors.TextMuted,
             fontSize = 10.sp,
         )
-        runtime.lastError?.let {
-            Text("Seneste scheduler-fejl: $it", color = KalivTheme.colors.TextMuted, fontSize = 10.sp)
+        desktopSchedulerLastErrorLabel(runtime.lastError)?.let {
+            Text(it, color = KalivTheme.colors.TextMuted, fontSize = 10.sp)
         }
     }
 }

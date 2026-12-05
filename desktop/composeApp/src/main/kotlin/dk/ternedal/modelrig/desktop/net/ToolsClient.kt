@@ -109,6 +109,20 @@ private data class AuditResponse(val entries: List<AuditEntry> = emptyList())
 
 class ToolsException(message: String) : RuntimeException(message)
 
+/**
+ * Operator-facing ToolsClient errors carry operation + status only. Response
+ * bodies and streamed `error` fields are server-controlled and are never
+ * interpolated (#1373/#1375 class: paths, tokens, internals).
+ */
+internal object ToolsClientErrors {
+    fun http(operation: String, status: Int): String = "$operation failed ($status)"
+    fun invalidResponse(operation: String): String = "$operation failed (invalid response)"
+    fun remote(operation: String): String = "$operation failed (remote error)"
+
+    const val INTERRUPTED =
+        "vaerktoejsturen blev afbrudt undervejs — forbindelsen lukkede før riggen var færdig; prøv igen"
+}
+
 class ToolsClient(baseUrl: String, private val bearer: String?) {
     private val base = baseUrl.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
@@ -138,9 +152,9 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val resp = http.send(startReq, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException("pair/start failed (${resp.statusCode()}): ${resp.body().take(200)}")
+            throw ToolsException(ToolsClientErrors.http("pair/start", resp.statusCode()))
         val code = json.decodeFromString<PairStartResponse>(resp.body()).code
-        if (code.isEmpty()) throw ToolsException("pair/start returned no code")
+        if (code.isEmpty()) throw ToolsException(ToolsClientErrors.invalidResponse("pair/start"))
         return code
     }
 
@@ -153,9 +167,9 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val startResp = http.send(startReq, HttpResponse.BodyHandlers.ofString())
         if (startResp.statusCode() !in 200..299)
-            throw ToolsException("pair/start failed (${startResp.statusCode()}): ${startResp.body().take(200)}")
+            throw ToolsException(ToolsClientErrors.http("pair/start", startResp.statusCode()))
         val code = json.decodeFromString<PairStartResponse>(startResp.body()).code
-        if (code.isEmpty()) throw ToolsException("pair/start returned no code")
+        if (code.isEmpty()) throw ToolsException(ToolsClientErrors.invalidResponse("pair/start"))
 
         val claimBody = json.encodeToString(PairClaimRequest(device_name = deviceName, code = code))
         val claimReq = builder("/api/v1/pair/claim")
@@ -163,9 +177,9 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val claimResp = http.send(claimReq, HttpResponse.BodyHandlers.ofString())
         if (claimResp.statusCode() !in 200..299)
-            throw ToolsException("pair/claim failed (${claimResp.statusCode()}): ${claimResp.body().take(200)}")
+            throw ToolsException(ToolsClientErrors.http("pair/claim", claimResp.statusCode()))
         val token = json.decodeFromString<PairClaimResponse>(claimResp.body()).token
-        if (token.isEmpty()) throw ToolsException("pairing response missing token")
+        if (token.isEmpty()) throw ToolsException(ToolsClientErrors.invalidResponse("pair/claim"))
         return token
     }
 
@@ -190,7 +204,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException("tools chat failed (${resp.statusCode()}): ${resp.body().take(300)}")
+            throw ToolsException(ToolsClientErrors.http("tools chat", resp.statusCode()))
         return json.decodeFromString<ToolTurn>(resp.body())
     }
 
@@ -232,7 +246,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofLines())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException("tools chat failed (${resp.statusCode()})")
+            throw ToolsException(ToolsClientErrors.http("tools chat", resp.statusCode()))
         var turn: ToolTurn? = null
         resp.body().forEach { line ->
             if (line.isBlank()) return@forEach
@@ -241,15 +255,13 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             }.getOrNull()?.let { parsed ->
                 when {
                     parsed.error != null ->
-                        throw ToolsException("tools chat: ${parsed.error}")
+                        throw ToolsException(ToolsClientErrors.remote("tools chat"))
                     parsed.result != null -> turn = parsed.result
                     parsed.phase != null -> onPhase(parsed.phase)
                 }
             }
         }
-        return turn ?: throw ToolsException(
-            "vaerktoejsturen blev afbrudt undervejs — forbindelsen lukkede før riggen var færdig; prøv igen",
-        )
+        return turn ?: throw ToolsException(ToolsClientErrors.INTERRUPTED)
     }
 
     /** 409 = already used, 410 = expired -- both surface as thrown text, the
@@ -264,7 +276,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException("tools confirm failed (${resp.statusCode()}): ${resp.body().take(300)}")
+            throw ToolsException(ToolsClientErrors.http("tools confirm", resp.statusCode()))
         return json.decodeFromString<ToolTurn>(resp.body())
     }
 
@@ -272,7 +284,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
         val req = builder("/api/v1/tools/audit?limit=$limit").GET().build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException("tools audit failed (${resp.statusCode()}): ${resp.body().take(200)}")
+            throw ToolsException(ToolsClientErrors.http("tools audit", resp.statusCode()))
         return json.decodeFromString<AuditResponse>(resp.body()).entries
     }
 }
