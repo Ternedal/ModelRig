@@ -74,7 +74,9 @@ internal fun desktopGitHubConnectorError(raw: String?): String {
         message.contains("Connection refused", ignoreCase = true) ||
             message.contains("ConnectException") -> "Kan ikke nå riggen for GitHub connector-status."
         message.isBlank() -> "GitHub connector-status kunne ikke hentes."
-        else -> message.take(300)
+        // Unknown text is never echoed: it can carry paths, endpoints,
+        // token-like strings or exception classes (#1000/#1317/#1344).
+        else -> "GitHub connector-status kunne ikke hentes (ukendt fejl)."
     }
 }
 

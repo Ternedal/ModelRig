@@ -60,4 +60,17 @@ class ControlCenterGitHubConnectorSectionTest {
             desktopGitHubConnectorError("request failed (503): unavailable"),
         )
     }
+
+    @Test
+    fun unknownErrorsAreNeverEchoed() {
+        listOf(
+            "C:\\Users\\an001\\AppData\\kaliv\\secret.db",
+            "http://100.64.0.7:8080/api/v1/x?token=abc123",
+            "java.lang.IllegalStateException: internal detail",
+        ).forEach { raw ->
+            val shown = desktopGitHubConnectorError(raw)
+            assertEquals("GitHub connector-status kunne ikke hentes (ukendt fejl).", shown)
+            kotlin.test.assertFalse(shown.contains("an001") || shown.contains("token") || shown.contains("Exception"))
+        }
+    }
 }

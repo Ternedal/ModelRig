@@ -84,7 +84,9 @@ internal fun desktopControlCenterScheduleHistoryError(raw: String?): String {
             message.contains("ConnectException") ->
             "Kan ikke nå riggen for execution-historik."
         message.isBlank() -> "Execution-historikken kunne ikke hentes."
-        else -> message.take(300)
+        // Unknown text is never echoed: it can carry paths, endpoints,
+        // token-like strings or exception classes (#1000/#1317/#1344).
+        else -> "Execution-historikken kunne ikke hentes (ukendt fejl)."
     }
 }
 

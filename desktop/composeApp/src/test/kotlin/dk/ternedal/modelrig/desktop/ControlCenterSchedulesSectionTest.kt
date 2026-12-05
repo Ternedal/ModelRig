@@ -99,4 +99,25 @@ class ControlCenterSchedulesSectionTest {
         structurallyEligible = structurallyEligible,
         blockedReason = blockedReason,
     )
+
+    @Test
+    fun unknownErrorsAreNeverEchoed() {
+        listOf(
+            "C:\\Users\\an001\\AppData\\kaliv\\secret.db",
+            "http://100.64.0.7:8080/api/v1/x?token=abc123",
+            "java.lang.IllegalStateException: internal detail",
+        ).forEach { raw ->
+            val shown = desktopControlCenterSchedulesError(raw)
+            assertEquals("Scheduler-status kunne ikke hentes (ukendt fejl).", shown)
+            kotlin.test.assertFalse(shown.contains("an001") || shown.contains("token") || shown.contains("Exception"))
+        }
+    }
+
+    @Test
+    fun schedulerLastErrorShowsPresenceOnly() {
+        kotlin.test.assertNull(desktopSchedulerLastErrorLabel(null))
+        kotlin.test.assertNull(desktopSchedulerLastErrorLabel(" "))
+        val shown = desktopSchedulerLastErrorLabel("PermissionError: [Errno 13] C:\\Rig\\secret.db")
+        assertEquals("Scheduleren har registreret en fejl (detaljer vises ikke her).", shown)
+    }
 }

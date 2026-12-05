@@ -569,7 +569,7 @@ fun ScheduleScreen(store: TokenStore, onClose: () -> Unit) {
                     else -> "Slået fra på riggen"
                 },
                 ok = rt?.running == true,
-                errorText = rt?.lastError,
+                errorText = schedulerLastErrorLabel(rt?.lastError),
                 onReload = ::load,
             )
             Spacer(Modifier.height(24.dp))

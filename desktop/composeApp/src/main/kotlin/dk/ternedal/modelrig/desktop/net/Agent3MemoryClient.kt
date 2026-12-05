@@ -113,7 +113,7 @@ class Agent3MemoryClient(baseUrl: String, private val bearer: String) {
     private fun send(request: HttpRequest): String {
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {
-            throw Agent3Exception("Memory 3.0 failed (${response.statusCode()}): ${response.body().take(500)}")
+            throw Agent3Exception("Memory 3.0 failed (${response.statusCode()})")
         }
         return response.body()
     }
@@ -125,6 +125,6 @@ class Agent3MemoryClient(baseUrl: String, private val bearer: String) {
     private inline fun <reified T> decode(body: String): T = try {
         json.decodeFromString(body)
     } catch (e: Exception) {
-        throw Agent3Exception("Memory 3.0 returned invalid JSON: ${e.message}")
+        throw Agent3Exception("Memory 3.0 returned invalid JSON")
     }
 }

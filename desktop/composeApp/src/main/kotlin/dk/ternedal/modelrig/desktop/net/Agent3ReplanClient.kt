@@ -345,7 +345,7 @@ class Agent3ReplanClient(baseUrl: String, private val bearer: String) {
     } catch (e: Agent3Exception) {
         throw e
     } catch (e: Exception) {
-        throw Agent3Exception("Agent 3.0 replan returned invalid JSON: ${e.message}")
+        throw Agent3Exception("Agent 3.0 replan returned invalid JSON")
     }
 
     private fun JsonObject.requireObject(name: String): JsonObject =
@@ -442,7 +442,7 @@ class Agent3ReplanClient(baseUrl: String, private val bearer: String) {
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {
             throw Agent3Exception(
-                "Agent 3.0 replan failed (${response.statusCode()}): ${response.body().take(500)}"
+                "Agent 3.0 replan failed (${response.statusCode()})"
             )
         }
         return response.body()
@@ -451,7 +451,7 @@ class Agent3ReplanClient(baseUrl: String, private val bearer: String) {
     private inline fun <reified T> decode(body: String): T = try {
         json.decodeFromString(body)
     } catch (e: Exception) {
-        throw Agent3Exception("Agent 3.0 replan returned invalid JSON: ${e.message}")
+        throw Agent3Exception("Agent 3.0 replan returned invalid JSON")
     }
 
     /**

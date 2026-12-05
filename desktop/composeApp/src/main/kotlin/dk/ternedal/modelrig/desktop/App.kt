@@ -493,7 +493,7 @@ fun App() {
                 val cancelled = err != null && cur.text.isNotEmpty()
                 val msg = if (err == null) cur.text
                     else if (cur.text.isEmpty()) "Fejl: ${apiErrorHint(err.message)}"
-                    else cur.text + "\n[afbrudt: ${err.message}]"
+                    else cur.text + "\n[afbrudt: ${apiErrorHint(err.message)}]"
                 messages[assistantIdx] = cur.copy(text = msg, streaming = false)
                 if (err == null || cancelled) {
                     val finalText = messages[assistantIdx].text
@@ -1611,8 +1611,9 @@ private fun PresetRow(db: DesktopChatDb, source: String, currentPrompt: String, 
  * on-device testing (6/7-2026): a missing/stale token (401 -- fresh server
  * data file, or the pairing CODE pasted where the claimed token belongs),
  * and pointing the client at raw Ollama while asking for backend-only
- * features (404 -- Ollama has no /rag or /api/v1 endpoints). The raw message
- * stays first so screenshots/logs still show the real status code.
+ * features (404 -- Ollama has no /rag or /api/v1 endpoints). Unmatched text
+ * is shown only when it is the clients' own bounded vocabulary
+ * ([ClientErrorCopy]); arbitrary exception text is never echoed.
  */
 private fun apiErrorHint(raw: String?): String {
     val msg = raw.orEmpty()
@@ -1632,7 +1633,8 @@ private fun apiErrorHint(raw: String?): String {
         msg.contains("Connection refused", ignoreCase = true) || msg.contains("ConnectException") ->
             "Kan ikke nå adressen. Kører serveren, og er URL'en rigtig (Tailscale-IP hvis WiFi er slået fra)?"
         msg.isEmpty() -> "ukendt fejl"
-        else -> msg.take(300)
+        // Only the clients' own vocabulary passes; anything else is neutral.
+        else -> ClientErrorCopy.boundedOrNeutral(msg)
     }
 }
 

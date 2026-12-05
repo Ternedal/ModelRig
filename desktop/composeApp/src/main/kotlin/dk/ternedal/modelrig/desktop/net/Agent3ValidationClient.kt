@@ -76,14 +76,13 @@ class Agent3ValidationClient(baseUrl: String, private val bearer: String) {
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {
             throw Agent3Exception(
-                "Agent 3.0 validation-status failed (${response.statusCode()}): " +
-                    response.body().take(500)
+                "Agent 3.0 validation-status failed (${response.statusCode()})"
             )
         }
         val status = try {
             json.decodeFromString<Agent3ValidationStatus>(response.body())
         } catch (e: Exception) {
-            throw Agent3Exception("Agent 3.0 validation-status returned invalid JSON: ${e.message}")
+            throw Agent3Exception("Agent 3.0 validation-status returned invalid JSON")
         }
         if (!status.enabled || !status.experimental) {
             throw Agent3Exception("Agent 3.0 status is not an enabled experimental developer endpoint")

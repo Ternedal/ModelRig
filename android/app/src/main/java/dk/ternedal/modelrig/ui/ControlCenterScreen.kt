@@ -99,6 +99,15 @@ internal fun controlCenterTerminationLabel(mode: String): String = when (mode) {
     else -> mode
 }
 
+/**
+ * The worker fills `last_error` from `type(exc).__name__: exc`, so it is raw
+ * exception text, not a presentation vocabulary. Only its presence is shown
+ * (#1344); the Control Center and the schedule screen share this copy.
+ */
+internal fun schedulerLastErrorLabel(lastError: String?): String? =
+    if (lastError.isNullOrBlank()) null
+    else "Scheduleren har registreret en fejl (detaljer vises ikke her)."
+
 internal fun controlCenterSchedulerRuntimeLabel(runtime: ControlCenterScheduleRuntime): String = when {
     runtime.running -> "Kører"
     runtime.configured && runtime.resourcesOpen -> "Stoppet · ressourcer åbne"
@@ -532,8 +541,8 @@ private fun SchedulerRuntimeCard(runtime: ControlCenterScheduleRuntime, schedule
             color = KalivTheme.colors.textMuted,
             fontSize = 11.sp,
         )
-        runtime.lastError?.let {
-            Text("Runtime-fejl: $it", color = KalivTheme.colors.danger, fontSize = 11.sp)
+        schedulerLastErrorLabel(runtime.lastError)?.let {
+            Text(it, color = KalivTheme.colors.danger, fontSize = 11.sp)
         }
     }
 }

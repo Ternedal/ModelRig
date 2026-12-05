@@ -767,7 +767,7 @@ fun KalivAgentCockpit(
             val res = withContext(Dispatchers.IO) {
                 runCatching { ToolsClient(baseUrl, bearer).toolsChat(text, model, turns.dropLast(1), system) }
             }
-            res.onSuccess { applyTurn(it) }.onFailure { errorText = it.message }
+            res.onSuccess { applyTurn(it) }.onFailure { errorText = ClientErrorCopy.boundedOrNeutral(it.message.orEmpty()) }
             busy = false
         }
     }
@@ -794,7 +794,7 @@ fun KalivAgentCockpit(
             val res = withContext(Dispatchers.IO) {
                 runCatching { ToolsClient(baseUrl, bearer).toolsConfirm(card.confirmation_id, approve) }
             }
-            res.onSuccess { applyTurn(it) }.onFailure { errorText = it.message }
+            res.onSuccess { applyTurn(it) }.onFailure { errorText = ClientErrorCopy.boundedOrNeutral(it.message.orEmpty()) }
             busy = false
         }
     }
