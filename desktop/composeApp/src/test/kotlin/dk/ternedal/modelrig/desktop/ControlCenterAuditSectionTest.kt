@@ -35,4 +35,17 @@ class ControlCenterAuditSectionTest {
         assertTrue(desktopControlCenterAuditError("failed (502)").contains("utilgængelig"))
         assertTrue(desktopControlCenterAuditError("").contains("kunne ikke hentes"))
     }
+
+    @Test
+    fun unknownErrorsAreNeverEchoed() {
+        listOf(
+            "C:\\Users\\an001\\AppData\\kaliv\\secret.db",
+            "http://100.64.0.7:8080/api/v1/x?token=abc123",
+            "java.lang.IllegalStateException: internal detail",
+        ).forEach { raw ->
+            val shown = desktopControlCenterAuditError(raw)
+            assertEquals("Audit kunne ikke hentes (ukendt fejl).", shown)
+            kotlin.test.assertFalse(shown.contains("an001") || shown.contains("token") || shown.contains("Exception"))
+        }
+    }
 }

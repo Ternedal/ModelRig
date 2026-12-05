@@ -53,8 +53,7 @@ class Agent3CapabilityClient(baseUrl: String, private val bearer: String) {
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {
             throw Agent3Exception(
-                "Agent 3.0 capability graph failed (${response.statusCode()}): " +
-                    response.body().take(500)
+                "Agent 3.0 capability graph failed (${response.statusCode()})"
             )
         }
         val graph = try {

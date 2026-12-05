@@ -126,4 +126,14 @@ class ControlCenterScreenTest {
         structurallyEligible = eligible,
         blockedReason = if (eligible) null else "blocked",
     )
+
+    @Test
+    fun schedulerLastErrorShowsPresenceOnly() {
+        assertNull(schedulerLastErrorLabel(null))
+        assertNull(schedulerLastErrorLabel(""))
+        assertEquals(
+            "Scheduleren har registreret en fejl (detaljer vises ikke her).",
+            schedulerLastErrorLabel("PermissionError: [Errno 13] /srv/rig/secret.db"),
+        )
+    }
 }
