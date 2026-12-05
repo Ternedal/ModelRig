@@ -50,7 +50,9 @@ class ControlCenterCapabilitiesClient(baseUrl: String, private val token: String
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    fun inventory(): ControlCenterCapabilityInventory {
+    fun inventory(): ControlCenterCapabilityInventory = ClientErrorText.bounded("control center capabilities") { inventoryUnbounded() }
+
+    private fun inventoryUnbounded(): ControlCenterCapabilityInventory {
         val request = Request.Builder()
             .url(base + "/api/v1/tools")
             .header("Authorization", "Bearer $token")
@@ -64,7 +66,7 @@ class ControlCenterCapabilitiesClient(baseUrl: String, private val token: String
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrDefault("").ifBlank { body }.take(500)
                 throw ModelRigException(
-                    "control center capabilities failed (${response.code}): $detail",
+                    "control center capabilities failed (${response.code})${ClientErrorText.codeSuffix(detail)}",
                 )
             }
             if (body.isBlank()) {

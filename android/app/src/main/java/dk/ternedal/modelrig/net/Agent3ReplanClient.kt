@@ -576,7 +576,7 @@ class Agent3ReplanClient(baseUrl: String, private val token: String) {
                     val root = JSONObject(text)
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Agent 3.0 replan failed (${response.code}): $detail")
+                throw ModelRigException("Agent 3.0 replan failed (${response.code})${ClientErrorText.codeSuffix(detail)}")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Agent 3.0 replan returned invalid JSON") }

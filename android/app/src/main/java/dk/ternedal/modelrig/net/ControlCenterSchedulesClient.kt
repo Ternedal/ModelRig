@@ -24,10 +24,12 @@ class ControlCenterSchedulesClient(baseUrl: String, private val token: String) {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    fun snapshot(): ControlCenterScheduleSnapshot = ControlCenterScheduleSnapshot(
-        runtime = parseRuntime(get("/api/v1/schedules/status", "scheduler status")),
-        schedules = parseSchedules(get("/api/v1/schedules", "scheduler list")),
-    )
+    fun snapshot(): ControlCenterScheduleSnapshot = ClientErrorText.bounded("control center schedules") {
+        ControlCenterScheduleSnapshot(
+            runtime = parseRuntime(get("/api/v1/schedules/status", "scheduler status")),
+            schedules = parseSchedules(get("/api/v1/schedules", "scheduler list")),
+        )
+    }
 
     private fun get(path: String, label: String): JSONObject {
         val request = Request.Builder()
@@ -42,7 +44,7 @@ class ControlCenterSchedulesClient(baseUrl: String, private val token: String) {
                     val root = JSONObject(body)
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrDefault("").ifBlank { body }.take(500)
-                throw ModelRigException("control center $label failed (${response.code}): $detail")
+                throw ModelRigException("control center $label failed (${response.code})${ClientErrorText.codeSuffix(detail)}")
             }
             if (body.isBlank()) throw ModelRigException("control center $label returned an empty body")
             return JSONObject(body)

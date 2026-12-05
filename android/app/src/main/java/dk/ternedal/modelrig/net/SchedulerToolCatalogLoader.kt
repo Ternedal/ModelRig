@@ -24,7 +24,7 @@ internal class SchedulerToolCatalogLoader(
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw ModelRigException("tools list failed (${response.code}): $body")
+                throw ModelRigException("tools list failed (${response.code})${ClientErrorText.codeSuffix(body)}")
             }
             if (body.isBlank()) throw ModelRigException("tools list returned an empty body")
             return parseSchedulerToolCatalog(JSONObject(body))

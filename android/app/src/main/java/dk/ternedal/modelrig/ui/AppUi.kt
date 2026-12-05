@@ -792,6 +792,10 @@ private fun friendlyError(err: Throwable): String {
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->
             "Tidsudløb — der kom intet svar (prøvet to gange på frisk forbindelse). Ustabilt mobilnet eller en model i kø. Prøv igen, skift til WiFi, eller vælg en anden model (fx gpt-oss:120b)."
+        // Other transport failures: OkHttp's message can carry the rig's
+        // host/port or URL, so it is not shown (#779 pkt. 7/8).
+        err is java.io.IOException ->
+            "Forbindelsen til rig'en blev afbrudt undervejs. Prøv igen."
         else -> friendlyError(msg)
     }
 }
@@ -819,8 +823,6 @@ private fun friendlyError(msg: String): String {
             "Modellen eller endpointet blev ikke fundet. Tjek modelnavnet under Indstillinger."
         msg.contains("(502)") || msg.contains("(503)") ->
             "Rig'en/Ollama svarer ikke lige nu. Tjek at Ollama kører på maskinen."
-        msg.startsWith("rag chat error:") ->
-            "RAG-fejl: ${msg.removePrefix("rag chat error:").trim()}"
         msg.isEmpty() -> "Noget gik galt (ukendt fejl)."
         else -> "Noget gik galt: $msg"
     }

@@ -36,7 +36,7 @@ class ControlCenterAuditClient(baseUrl: String, private val token: String) {
                     val root = JSONObject(body)
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrDefault("").ifBlank { body }.take(500)
-                throw ModelRigException("control center audit failed (${response.code}): $detail")
+                throw ModelRigException("control center audit failed (${response.code})${ClientErrorText.codeSuffix(detail)}")
             }
             if (body.isBlank()) {
                 throw ModelRigException("control center audit returned an empty body")

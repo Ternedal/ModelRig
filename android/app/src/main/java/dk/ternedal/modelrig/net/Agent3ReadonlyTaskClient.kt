@@ -568,7 +568,7 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val token: String) {
                 throw Agent3TaskHttpException(
                     response.code,
                     reasonCode,
-                    "Read-only task fejlede (${response.code}): $detail",
+                    "Read-only task fejlede (${response.code})${ClientErrorText.codeSuffix(detail)}",
                 )
             }
             return runCatching { JSONObject(text) }

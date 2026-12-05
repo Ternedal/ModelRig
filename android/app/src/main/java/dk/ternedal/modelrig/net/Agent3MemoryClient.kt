@@ -106,7 +106,7 @@ class Agent3MemoryClient(baseUrl: String, private val token: String) {
                     val root = JSONObject(text)
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Memory 3.0 failed (${response.code}): $detail")
+                throw ModelRigException("Memory 3.0 failed (${response.code})${ClientErrorText.codeSuffix(detail)}")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Memory 3.0 returned invalid JSON") }

@@ -99,7 +99,7 @@ class Agent3CapabilityClient(baseUrl: String, private val token: String) {
                     val root = JSONObject(text)
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Capability Graph fejlede (${response.code}): $detail")
+                throw ModelRigException("Capability Graph fejlede (${response.code})${ClientErrorText.codeSuffix(detail)}")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Capability Graph returnerede ugyldig JSON") }

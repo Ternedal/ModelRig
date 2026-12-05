@@ -159,7 +159,8 @@ class ControlCenterCapabilitiesClientTest {
             }.exceptionOrNull()
             assertTrue(error is ModelRigException)
             assertTrue(error?.message.orEmpty().contains("(401)"))
-            assertTrue(error?.message.orEmpty().contains("invalid token"))
+            // Server free text is not echoed (#779 pkt. 7/8).
+            assertFalse(error?.message.orEmpty().contains("invalid token"))
         } finally {
             server.shutdown()
         }

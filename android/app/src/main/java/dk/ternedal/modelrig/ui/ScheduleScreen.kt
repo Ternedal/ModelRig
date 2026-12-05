@@ -669,7 +669,9 @@ private fun friendlyScheduleError(message: String): String = when {
     message.contains("(401)") -> "Ikke godkendt. Genpar telefonen under Indstillinger."
     message.contains("(403)") -> "Scheduler-administration blev afvist af sikkerhedsgaten."
     message.contains("(409)") -> "Planens godkendelse eller vilkår er ændret. Lav et nyt preview."
-    message.contains("(422)") -> "Planen er ugyldig: ${message.substringAfter(":", message)}"
+    // The client keeps only a plain machine code after the status (#779 pkt. 7/8).
+    message.contains("(422)") -> message.substringAfter("(422)").removePrefix(": ").trim()
+        .ifEmpty { null }?.let { "Planen er ugyldig ($it)." } ?: "Planen er ugyldig."
     message.contains("(502)") || message.contains("(503)") -> "Riggen eller scheduler-workeren svarer ikke."
     else -> message
 }

@@ -56,7 +56,7 @@ class ControlCenterScheduleHistoryClient(baseUrl: String, private val token: Str
                     val root = JSONObject(body)
                     root.optString("error").ifBlank { root.optString("detail") }
                 }.getOrDefault("").ifBlank { body }.take(500)
-                throw ModelRigException("control center schedule history failed (${response.code}): $detail")
+                throw ModelRigException("control center schedule history failed (${response.code})${ClientErrorText.codeSuffix(detail)}")
             }
             if (body.isBlank()) {
                 throw ModelRigException("control center schedule history returned an empty body")

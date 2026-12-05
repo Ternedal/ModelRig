@@ -182,14 +182,15 @@ class ControlCenterGitHubConnectorClient(baseUrl: String, private val token: Str
                     val json = JSONObject(body)
                     json.optString("detail").ifBlank { json.optString("error") }
                 }.getOrDefault("").ifBlank { body }.take(500)
-                val detail = if (
+                // Client-authored hint is shown as is; server text only as a plain code.
+                val suffix = if (
                     response.code == 404 && label.startsWith("GitHub connector GET ")
                 ) {
-                    "GitHub connector-piloten er ikke eksponeret på denne rig."
+                    ": GitHub connector-piloten er ikke eksponeret på denne rig."
                 } else {
-                    upstream
+                    ClientErrorText.codeSuffix(upstream)
                 }
-                throw ModelRigException("$label failed (${response.code}): $detail")
+                throw ModelRigException("$label failed (${response.code})$suffix")
             }
             if (body.isBlank()) throw ModelRigException("$label returned an empty body")
             return runCatching { JSONObject(body) }.getOrElse {
