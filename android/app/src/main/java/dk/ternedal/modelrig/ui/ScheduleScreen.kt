@@ -673,3 +673,12 @@ private fun friendlyScheduleError(message: String): String = when {
     message.contains("(502)") || message.contains("(503)") -> "Riggen eller scheduler-workeren svarer ikke."
     else -> message
 }
+
+/**
+ * The worker fills `last_error` from `type(exc).__name__: exc`, so it is raw
+ * exception text, not a presentation vocabulary. Only its presence is shown
+ * (#1344).
+ */
+internal fun schedulerLastErrorLabel(lastError: String?): String? =
+    if (lastError.isNullOrBlank()) null
+    else "Scheduleren har registreret en fejl (detaljer vises ikke her)."
