@@ -17,9 +17,25 @@ import dk.ternedal.modelrig.desktop.net.ToolsClientErrors
 internal object ClientErrorCopy {
     const val NEUTRAL = "Uventet fejl fra rig'en (detaljer vises ikke her)."
 
-    private val clause = Regex(
-        """^[a-z][a-z0-9 /_-]{0,60} (failed \((\d{3}|invalid endpoint|invalid request|invalid response|remote error|worker error)\)|unavailable)$""",
+    /**
+     * Every operation name the desktop clients put in front of an outcome.
+     * A semantic allow-list: an unknown first word never passes, even when the
+     * rest of the message has the right shape. Kept in sync with the client
+     * sources by ClientErrorCopyTest.
+     */
+    internal val operations = setOf(
+        "chat", "chat stream", "delete", "models", "pull", "pull stream", "running models",
+        "rag chat", "rag sources",
+        "pair/start", "pair/claim", "tools chat", "tools confirm", "tools audit",
     )
+
+    private val outcome = Regex(
+        """^(failed \((\d{3}|invalid endpoint|invalid request|invalid response|remote error|worker error)\)|unavailable)$""",
+    )
+
+    private fun knownClause(text: String): Boolean = operations.any { op ->
+        text.startsWith("$op ") && outcome.matches(text.removePrefix("$op "))
+    }
 
     /** Wrappers ChatRouter puts in front of a client message. */
     private val prefixes = setOf(
@@ -42,7 +58,7 @@ internal object ClientErrorCopy {
         val head = parts.dropLast(1)
         val last = parts.last()
         if (!head.all { it in prefixes }) return null
-        val lastOk = clause.matches(last) || last in fixedTexts ||
+        val lastOk = knownClause(last) || last in fixedTexts ||
             (head.isNotEmpty() && last == "none configured")
         return if (lastOk) message else null
     }
