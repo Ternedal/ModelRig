@@ -73,6 +73,10 @@ val KalivDark = KalivColors(
     ShellRail = Color(0x8C14110E),
     ShellPanel = Color(0x8014110E),
     ShellTitleText = Color(0xFFE9DFCE),
+    // Same value as the literal the dark title bar always used (0xFF6F665C).
+    // Brand.kt may not repeat a token as a literal (workflow_brand_no_token_
+    // duplicates), so ShellThemeTokensTest pins the dark value instead: if the
+    // light muted token ever changes, that test fails (#2518 review).
     ShellSubtitleText = KalivTokens.Light.muted,
     ShellInactiveText = Color(0xFFC3B8A8),
     ShellLiveText = Color(0xFFD09A55),
@@ -104,7 +108,10 @@ val KalivLight = KalivColors(
     ShellTitleText = KalivTokens.Light.text,
     ShellSubtitleText = KalivTokens.Light.muted,
     ShellInactiveText = KalivTokens.Light.muted,
-    ShellLiveText = KalivTokens.Light.warn,
+    // Light warn (#957620) is only 3.5:1 on the title bar; the live label is
+    // 11sp body text and needs 4.5:1 (WCAG AA). The dot beside it keeps the
+    // warning colour, so the label uses muted ink (4.6:1) (#2518 review).
+    ShellLiveText = KalivTokens.Light.muted,
     isDark = false,
 )
 

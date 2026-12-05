@@ -615,7 +615,7 @@ fun KalivAgentCockpitA3(
         // ----------------------------------------------------------- log
         Column(
             Modifier.width(264.dp).fillMaxHeight()
-                .background(Color(0x8014110E)).padding(20.dp)
+                .background(KalivTheme.colors.ShellPanel).padding(20.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             SectionLabel("HÆNDELSER")

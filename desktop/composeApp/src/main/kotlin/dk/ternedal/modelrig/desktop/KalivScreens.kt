@@ -251,12 +251,15 @@ fun KalivTitleBar(
     live: String? = null,
     onClose: (() -> Unit)? = null,
 ) {
+    // Shell tokens, not literals: dark keeps its exact values, light gets its
+    // own surfaces and text instead of a dark bar on a light window (#910).
+    val c = KalivTheme.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .background(Color(0x990B0A09))
+            .background(c.ShellTitleBar)
             .padding(start = 14.dp),
     ) {
         KalivAnkh(24)
@@ -267,10 +270,10 @@ fun KalivTitleBar(
             fontSize = 14.sp,
             letterSpacing = 3.sp,
             fontWeight = FontWeight.Medium,
-            color = Color(0xFFE9DFCE),
+            color = c.ShellTitleText,
         )
         Spacer(Modifier.width(10.dp))
-        Text(subtitle, fontSize = 11.5.sp, color = Color(0xFF6F665C))
+        Text(subtitle, fontSize = 11.5.sp, color = c.ShellSubtitleText)
         if (live != null) {
             Spacer(Modifier.width(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -279,7 +282,7 @@ fun KalivTitleBar(
                         .background(KalivTheme.colors.Warning),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(live, fontSize = 11.sp, color = Color(0xFFD09A55))
+                Text(live, fontSize = 11.sp, color = c.ShellLiveText)
             }
         }
         Spacer(Modifier.weight(1f))
@@ -376,7 +379,7 @@ fun KalivNavRail(
         modifier
             .width(246.dp)
             .fillMaxHeight()
-            .background(Color(0x8C14110E)) // rgba(20,17,14,.55)
+            .background(KalivTheme.colors.ShellRail) // dark: rgba(20,17,14,.55) (#910)
             .padding(horizontal = 14.dp, vertical = 16.dp),
     ) {
         // No brand row here: the 40dp KalivTitleBar above owns the ankh and
@@ -425,7 +428,7 @@ private fun NavRow(item: NavItem, active: Boolean, onClick: () -> Unit) {
         Spacer(Modifier.width(6.dp))
         Text(
             item.label,
-            color = if (active) KalivTheme.colors.TextHigh else Color(0xFFC3B8A8),
+            color = if (active) KalivTheme.colors.TextHigh else KalivTheme.colors.ShellInactiveText,
             fontSize = 13.5.sp,
             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
         )
@@ -476,7 +479,7 @@ private fun PrivacySeal() {
         Text("\uD83D\uDD12", color = KalivTheme.colors.Highlight, fontSize = 15.sp) // 🔒
         Spacer(Modifier.width(9.dp))
         Column {
-            Text("100 % lokal", color = Color(0xFFE9DFCE), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            Text("100 % lokal", color = KalivTheme.colors.ShellTitleText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             Text("Intet forlader maskinen", color = KalivTheme.colors.TextMuted, fontSize = 10.5.sp)
         }
     }
@@ -514,7 +517,7 @@ fun KalivContextPanel(
         modifier
             .width(300.dp)
             .fillMaxHeight()
-            .background(Color(0x8014110E)) // rgba(20,17,14,.5)
+            .background(KalivTheme.colors.ShellPanel) // dark: rgba(20,17,14,.5) (#910)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
