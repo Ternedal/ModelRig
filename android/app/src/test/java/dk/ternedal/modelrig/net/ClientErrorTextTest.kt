@@ -13,15 +13,6 @@ class ClientErrorTextTest {
     private val secret = "token=super-secret /srv/private C:\\Users\\an001"
 
     @Test
-    fun onlyPlainMachineCodesSurvive() {
-        assertEquals(": queue_full", ClientErrorText.codeSuffix("queue_full"))
-        assertEquals(": task_busy", ClientErrorText.codeSuffix(" task_busy "))
-        listOf(null, "", secret, "Internal Server Error", "<html>x</html>", "{\"a\":1}",
-            "http://10.0.0.7:8080/x", "a".repeat(65), "Queue_Full")
-            .forEach { assertEquals("", ClientErrorText.codeSuffix(it)) }
-    }
-
-    @Test
     fun boundedMapsTransportAndJsonFailures() {
         assertMessage("x unavailable") {
             ClientErrorText.bounded("x") { throw java.io.IOException("Failed to connect to /100.64.0.7:8080") }
@@ -34,17 +25,52 @@ class ClientErrorTextTest {
         }
     }
 
+    /** Code-shaped secrets are the reviewer's counterexample: they must not pass either. */
     @Test
-    fun controlCenterStatusHttpFailureDoesNotEchoBody() = withResponse(500, "{\"detail\":\"$secret\"}") { base ->
-        assertNoSecret("control center status failed (500)") { ControlCenterClient(base, "t").status() }
+    fun controlCenterStatusNeverEchoesServerText() {
+        listOf(
+            "secret_token_abc123",
+            "{\"detail\":\"secret_token_abc123\"}",
+            "{\"error\":\"secret_token_abc123\"}",
+            "{\"detail\":\"queue_full\"}",
+            "{\"detail\":\"$secret\"}",
+        ).forEach { body ->
+            withResponse(500, body) { base ->
+                assertNoSecret("control center status failed (500)") { ControlCenterClient(base, "t").status() }
+            }
+        }
     }
 
     @Test
-    fun controlCenterStatusKeepsPlainCode() = withResponse(503, "{\"detail\":\"worker_unavailable\"}") { base ->
-        assertNoSecret("control center status failed (503): worker_unavailable") {
-            ControlCenterClient(base, "t").status()
+    fun controlCenterSchedulesAndCapabilitiesNeverEchoCodeShapedSecrets() =
+        withResponse(500, "{\"detail\":\"secret_token_abc123\"}") { base ->
+            assertNoSecret("control center capabilities failed (500)") {
+                ControlCenterCapabilitiesClient(base, "t").inventory()
+            }
+            assertNoSecret("control center scheduler status failed (500)") {
+                ControlCenterSchedulesClient(base, "t").snapshot()
+            }
         }
+
+    @Test
+    fun clientAuthoredSchedulerHintIsKept() = withResponse(404, "secret_token_abc123") { base ->
+        assertNoSecret(
+            "scheduler GET /api/v1/schedules/status failed (404): Plan-API'et er slået fra på backend. " +
+                "Sæt KALIV_SCHEDULER_API=1 og genstart backend.",
+        ) { ScheduleClient(base, "t").status() }
     }
+
+    @Test
+    fun agent3TaskReasonCodeStaysTypedNotInText() =
+        withResponse(409, "{\"detail\":{\"reason\":\"task_start_refused\",\"note\":\"secret_token_abc123\"}}") { base ->
+            try {
+                Agent3ReadonlyTaskClient(base, "t").status("run_1")
+                fail("expected failure")
+            } catch (e: Agent3TaskHttpException) {
+                assertEquals("task_start_refused", e.reasonCode)
+                assertEquals("Read-only task fejlede (409)", e.message)
+            }
+        }
 
     @Test
     fun controlCenterStatusInvalidJsonDoesNotEchoPayload() = withResponse(200, "<html>$secret</html>") { base ->
@@ -86,6 +112,7 @@ class ClientErrorTextTest {
         } catch (e: ModelRigException) {
             assertEquals(expected, e.message)
             assertFalse(e.message.orEmpty().contains("secret"))
+            assertFalse(e.message.orEmpty().contains("queue_full"))
             assertFalse(e.message.orEmpty().contains("100.64"))
         }
     }

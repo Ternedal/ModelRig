@@ -554,21 +554,16 @@ class Agent3ReadonlyTaskClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                var reasonCode: String? = null
-                val detail = runCatching {
-                    val root = JSONObject(text)
-                    when (val raw = root.opt("detail")) {
-                        is JSONObject -> {
-                            reasonCode = raw.optString("reason").ifBlank { null }
-                            reasonCode ?: raw.toString()
-                        }
-                        else -> root.optString("error").ifBlank { raw?.toString().orEmpty() }
-                    }
-                }.getOrNull()?.ifBlank { null } ?: text.take(500)
+                // The structured reason code is a separate field mapped by the
+                // task presentation; it is never put in the message text.
+                val reasonCode = runCatching {
+                    (JSONObject(text).opt("detail") as? JSONObject)
+                        ?.optString("reason")?.ifBlank { null }
+                }.getOrNull()
                 throw Agent3TaskHttpException(
                     response.code,
                     reasonCode,
-                    "Read-only task fejlede (${response.code})${ClientErrorText.codeSuffix(detail)}",
+                    "Read-only task fejlede (${response.code})",
                 )
             }
             return runCatching { JSONObject(text) }

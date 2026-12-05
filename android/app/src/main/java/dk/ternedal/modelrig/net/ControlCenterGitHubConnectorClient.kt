@@ -178,17 +178,13 @@ class ControlCenterGitHubConnectorClient(baseUrl: String, private val token: Str
         http.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val upstream = runCatching {
-                    val json = JSONObject(body)
-                    json.optString("detail").ifBlank { json.optString("error") }
-                }.getOrDefault("").ifBlank { body }.take(500)
-                // Client-authored hint is shown as is; server text only as a plain code.
+                // Client-authored hint is shown as is; server text is never echoed.
                 val suffix = if (
                     response.code == 404 && label.startsWith("GitHub connector GET ")
                 ) {
                     ": GitHub connector-piloten er ikke eksponeret på denne rig."
                 } else {
-                    ClientErrorText.codeSuffix(upstream)
+                    ""
                 }
                 throw ModelRigException("$label failed (${response.code})$suffix")
             }

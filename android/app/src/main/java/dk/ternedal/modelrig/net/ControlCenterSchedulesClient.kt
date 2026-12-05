@@ -40,11 +40,7 @@ class ControlCenterSchedulesClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(body)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrDefault("").ifBlank { body }.take(500)
-                throw ModelRigException("control center $label failed (${response.code})${ClientErrorText.codeSuffix(detail)}")
+                throw ModelRigException("control center $label failed (${response.code})")
             }
             if (body.isBlank()) throw ModelRigException("control center $label returned an empty body")
             return JSONObject(body)

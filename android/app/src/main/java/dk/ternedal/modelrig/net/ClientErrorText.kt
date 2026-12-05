@@ -3,19 +3,14 @@ package dk.ternedal.modelrig.net
 /**
  * Operator-facing client error text (#779 pkt. 7/8 class on Android).
  *
- * HTTP failures carry operation + status. A server `detail`/`error` is kept
- * only when it is a plain machine code such as `queue_full` or a reason code;
- * free text, HTML, JSON fragments, paths, URLs and exception strings are
- * dropped. Streamed `error` fields are reported as a remote error, never
- * echoed. Same rule as the desktop clients after #2519.
+ * HTTP failures carry operation + status only. Nothing the server sent -- raw
+ * body, JSON `detail`/`error`, streamed `error` -- is put in the message,
+ * however code-like it looks (a shape filter would let `secret_token_abc123`
+ * through). Client-authored hints stay. Structured server codes that logic
+ * needs (e.g. the Agent 3 task `reason`) travel in typed fields, never in
+ * the text. Same rule as the desktop clients after #2519.
  */
 internal object ClientErrorText {
-    private val CODE = Regex("^[a-z0-9_]{1,64}$")
-
-    /** `": <code>"` when [detail] is a plain machine code, otherwise empty. */
-    fun codeSuffix(detail: String?): String =
-        detail?.trim()?.takeIf { CODE.matches(it) }?.let { ": $it" }.orEmpty()
-
     fun remote(operation: String): String = "$operation failed (remote error)"
 
     /**

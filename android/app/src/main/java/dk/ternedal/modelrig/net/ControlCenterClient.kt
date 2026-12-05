@@ -47,12 +47,8 @@ class ControlCenterClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val json = JSONObject(body)
-                    json.optString("detail").ifBlank { json.optString("error") }
-                }.getOrDefault("").ifBlank { body }.take(500)
                 throw ModelRigException(
-                    "control center status failed (${response.code})${ClientErrorText.codeSuffix(detail)}",
+                    "control center status failed (${response.code})",
                 )
             }
             if (body.isBlank()) {

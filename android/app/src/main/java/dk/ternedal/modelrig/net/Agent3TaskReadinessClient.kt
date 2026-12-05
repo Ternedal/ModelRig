@@ -189,11 +189,7 @@ class Agent3TaskReadinessClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(text)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Agent 3 task-readiness fejlede (${response.code})${ClientErrorText.codeSuffix(detail)}")
+                throw ModelRigException("Agent 3 task-readiness fejlede (${response.code})")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Agent 3 task-readiness returnerede ugyldig JSON") }
