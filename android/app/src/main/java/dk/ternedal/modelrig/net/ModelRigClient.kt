@@ -10,7 +10,7 @@ import dk.ternedal.modelrig.logic.StreamEvent
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-class ModelRigException(message: String) : RuntimeException(message)
+open class ModelRigException(message: String) : RuntimeException(message)
 
 /**
  * Client for the ModelRig backend. Two calls for V1:

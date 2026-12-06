@@ -105,6 +105,50 @@ class ClientErrorTextTest {
         assertNoSecret("Agent 3.0 failed (500)") { Agent3Client(base, "t").getRun("run_1") }
     }
 
+    @Test
+    fun cloudStreamErrorIsNotEchoed() = withResponse(200, "{\"error\":\"secret_token_abc123\"}\n") { base ->
+        assertNoSecret("cloud chat failed (remote error)") {
+            CloudClient("k", base).chatStream("m", listOf("user" to "hej")) { }
+        }
+    }
+
+    @Test
+    fun cloudModelListFailuresDoNotEchoForeignText() = withResponse(200, "<html>secret_token_abc123</html>") { base ->
+        try {
+            CloudClient("k", base).listModels()
+            fail("expected failure")
+        } catch (e: ModelRigException) {
+            assertFalse(e.message.orEmpty(), e.message.orEmpty().contains("secret"))
+            assertFalse(e.message.orEmpty(), e.message.orEmpty().contains("html"))
+        }
+    }
+
+    @Test
+    fun protocolFailuresKeepDiagnosticOutOfTheMessage() {
+        // Schema is the first rule checked, so a minimal payload reaches it.
+        val wrongSchema = org.json.JSONObject().put("schema", "secret_token_abc123")
+        try {
+            ControlCenterClient("http://127.0.0.1:1", "t").parse(wrongSchema)
+            fail("expected failure")
+        } catch (e: ModelRigProtocolException) {
+            assertEquals("control center status failed (invalid response)", e.message)
+            assertTrue(e.diagnostic.contains("unsupported schema"))
+            assertFalse(e.message.orEmpty().contains("secret"))
+        }
+    }
+
+    @Test
+    fun authoredOrNeverWrapsForeignText() {
+        assertEquals("x failed (500)", ClientErrorText.authoredOr(ModelRigException("x failed (500)"), "fb"))
+        assertEquals("fb", ClientErrorText.authoredOr(IllegalStateException(secret), "fb"))
+        assertEquals("fb", ClientErrorText.authoredOr(org.json.JSONException(secret), "fb"))
+        assertEquals("fb (forbindelsen fejlede)", ClientErrorText.authoredOr(java.io.IOException(secret), "fb"))
+        assertEquals(
+            "control center status failed (invalid response)",
+            ClientErrorText.authoredOr(ModelRigProtocolException("control center status", secret), "fb"),
+        )
+    }
+
     private fun assertNoSecret(expected: String, block: () -> Unit) {
         try {
             block()

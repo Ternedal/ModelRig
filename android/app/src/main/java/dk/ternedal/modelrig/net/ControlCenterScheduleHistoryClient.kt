@@ -253,7 +253,7 @@ class ControlCenterScheduleHistoryClient(baseUrl: String, private val token: Str
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center schedule history: $message")
+        throw ModelRigProtocolException("control center schedule history", message)
 }
 
 data class ControlCenterScheduleHistory(

@@ -300,7 +300,7 @@ class ControlCenterClient(baseUrl: String, private val token: String) {
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center status: $message")
+        throw ModelRigProtocolException("control center status", message)
 }
 
 data class ControlCenterStatus(

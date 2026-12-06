@@ -528,7 +528,7 @@ class Agent3Client(baseUrl: String, private val token: String) {
         val value = receipt
             ?: throw ModelRigException("Ugyldigt termination receipt: mangler for run-svar")
         if (value.schema != "kaliv-agent3-termination/v1") {
-            throw ModelRigException("Ukendt termination receipt-schema: ${value.schema}")
+            throw ModelRigProtocolException("Agent 3.0 termination receipt", "unknown schema: ${value.schema}")
         }
         if (value.productionActivation) {
             throw ModelRigException("Ugyldigt termination receipt: produktion må aldrig aktiveres")
@@ -720,7 +720,7 @@ class Agent3Client(baseUrl: String, private val token: String) {
 
     private fun validateCapabilityReceipt(receipt: CapabilityReceipt) {
         if (receipt.schema != "kaliv-agent3-capability-receipt/v1") {
-            throw ModelRigException("Ukendt capability receipt-schema: ${receipt.schema}")
+            throw ModelRigProtocolException("Agent 3.0 capability receipt", "unknown schema: ${receipt.schema}")
         }
         if (receipt.productionActivation) {
             throw ModelRigException("Ugyldigt capability receipt: produktion må aldrig aktiveres")

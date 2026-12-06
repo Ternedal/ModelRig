@@ -176,7 +176,7 @@ class ControlCenterSchedulesClientTest {
     ) {
         val error = runCatching { client.parseRuntime(payload) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue("${error?.message} should contain $text", error?.message.orEmpty().contains(text))
+        assertTrue("${error?.message} should contain $text", ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text))
     }
 
     private fun assertInvalidSchedules(
@@ -186,7 +186,7 @@ class ControlCenterSchedulesClientTest {
     ) {
         val error = runCatching { client.parseSchedules(payload) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue("${error?.message} should contain $text", error?.message.orEmpty().contains(text))
+        assertTrue("${error?.message} should contain $text", ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text))
     }
 
     private fun runtimePayload() = JSONObject()

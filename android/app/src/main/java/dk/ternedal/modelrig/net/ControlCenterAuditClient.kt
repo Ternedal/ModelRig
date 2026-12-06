@@ -105,7 +105,7 @@ class ControlCenterAuditClient(baseUrl: String, private val token: String) {
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center audit: $message")
+        throw ModelRigProtocolException("control center audit", message)
 }
 
 data class ControlCenterAuditSnapshot(

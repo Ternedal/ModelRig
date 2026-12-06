@@ -241,7 +241,7 @@ class ControlCenterGitHubConnectorClient(baseUrl: String, private val token: Str
         URLEncoder.encode(value, StandardCharsets.UTF_8.toString()).replace("+", "%20")
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid GitHub connector Control Center payload: $message")
+        throw ModelRigProtocolException("GitHub connector Control Center", message)
 
     private companion object {
         const val GRANT_SCHEMA = "kaliv-github-connector-grant/v1"
