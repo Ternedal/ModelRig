@@ -4,6 +4,7 @@ import dk.ternedal.modelrig.net.ModelRigException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Test
@@ -46,40 +47,49 @@ class SafeErrorTextTest {
         assertEquals("fb", safeErrorText(ModelRigException(""), "fb"))
     }
 
-    /** End to end: server response -> real client -> exception -> operator text. */
+    /**
+     * End to end: server response -> real client -> exception -> operator text.
+     * Each case must fail with a ModelRigException (not a silent success, not
+     * an arbitrary exception reduced to the fallback) and show exactly the
+     * bounded client text.
+     */
     @Test
     fun clientFailuresReachTheOperatorWithoutServerText() {
-        val cases: List<Pair<Int, String>> = listOf(
-            500 to "secret_token_abc123",
-            500 to "{\"detail\":\"secret_token_abc123\"}",
-            500 to "{\"error\":\"secret_token_abc123\"}",
-            200 to "<html>secret_token_abc123</html>",
-            200 to "{\"schema\":\"secret_token_abc123\"}",
+        val cases = listOf(
+            Triple(500, "secret_token_abc123", "control center status failed (500)"),
+            Triple(500, "{\"detail\":\"secret_token_abc123\"}", "control center status failed (500)"),
+            Triple(500, "{\"error\":\"secret_token_abc123\"}", "control center status failed (500)"),
+            Triple(200, "<html>secret_token_abc123</html>", "control center status failed (invalid response)"),
+            Triple(200, "{\"schema\":\"secret_token_abc123\"}", "control center status failed (invalid response)"),
         )
-        cases.forEach { (code, body) ->
-            val shown = shownFor(code, body) {
+        cases.forEach { (code, body, expected) ->
+            assertEquals("$code $body", expected, shownFor(code, body) {
                 dk.ternedal.modelrig.net.ControlCenterClient(it, "t").status()
-            }
-            assertFalse("$code $body -> $shown", shown.contains("secret"))
-            assertFalse("$code $body -> $shown", shown.contains("html"))
+            })
         }
-        val cloud = shownFor(200, "{\"error\":\"secret_token_abc123\"}\n") {
-            dk.ternedal.modelrig.net.CloudClient("k", it).chatStream("m", listOf("user" to "hej")) { }
-        }
-        assertEquals("cloud chat failed (remote error)", cloud)
+        assertEquals(
+            "cloud chat failed (remote error)",
+            shownFor(200, "{\"error\":\"secret_token_abc123\"}\n") {
+                dk.ternedal.modelrig.net.CloudClient("k", it).chatStream("m", listOf("user" to "hej")) { }
+            },
+        )
     }
 
+    /** Operator text for the failure [call] must raise; fails the test on success or a foreign exception type. */
     private fun shownFor(code: Int, body: String, call: (String) -> Unit): String {
         val server = MockWebServer()
         repeat(4) { server.enqueue(MockResponse().setResponseCode(code).setBody(body)) }
         server.start()
-        return try {
+        try {
             call(server.url("/").toString())
-            "no failure"
-        } catch (e: Exception) {
-            safeErrorText(e, "Fallback.")
+        } catch (e: ModelRigException) {
+            val shown = safeErrorText(e, "Fallback.")
+            assertFalse(shown, shown.contains("secret"))
+            return shown
         } finally {
             server.shutdown()
         }
+        fail("expected ModelRigException for $code $body, but the client accepted the response")
+        throw AssertionError("unreachable")
     }
 }
