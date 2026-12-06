@@ -172,10 +172,19 @@ class DesktopTrustedErrorSourceGuardTest {
     /** Names of classes/objects whose supertype list contains a trusted type. */
     internal fun subclasses(s: String): Set<String> {
         val flat = s.replace(Regex("\\s+"), " ")
-        val sup = Regex("""[:,]\s*(${trusted.joinToString("|")})\s*\(""")
+        val sup = Regex("""[:,]\s*(?:[\w.]+\.)?(${trusted.joinToString("|")})\s*\(""")
         return sup.findAll(flat).mapNotNull { m ->
             Regex("""\b(?:class|object)\s+(\w+)""").findAll(flat.substring(0, m.range.first)).lastOrNull()?.groupValues?.get(1)
         }.toSet()
+    }
+
+    /** Import aliases and typealiases of trusted types; any alias would hide calls and supertypes from the scan. */
+    internal fun aliases(s: String): List<String> {
+        val flat = s.replace(Regex("\\s+"), " ")
+        val names = trusted.joinToString("|")
+        val importAlias = Regex("""\bimport\s+(?:[\w.]+\.)?($names)\s+as\s+\w+""")
+        val typeAlias = Regex("""\btypealias\s+\w+\s*(?:<[^=]*>)?\s*=\s*(?:[\w.]+\.)?($names)\b""")
+        return (importAlias.findAll(flat) + typeAlias.findAll(flat)).map { it.value }.toList()
     }
 
     // ---- guards over src/main ------------------------------------------
@@ -200,6 +209,12 @@ class DesktopTrustedErrorSourceGuardTest {
     fun trustedConstructorArgumentsAreAllowListed() {
         val offenders = sources().flatMap { violations(it.name, it.readText()) }
         assertTrue(offenders.isEmpty(), offenders.joinToString("\n"))
+    }
+
+    @Test
+    fun trustedTypesAreNeverAliased() {
+        val found = sources().flatMap { f -> aliases(f.readText()).map { "${f.name}: $it" } }
+        assertTrue(found.isEmpty(), found.joinToString("\n"))
     }
 
     // ---- mutation tests: concrete bypasses must be caught ----------------
@@ -231,5 +246,16 @@ class DesktopTrustedErrorSourceGuardTest {
         val multiLine = "internal class Sneaky(\n    message: String,\n) :\n    Agent3Exception(\n        message,\n    )"
         assertEquals(setOf("Sneaky"), subclasses(multiLine))
         assertEquals(setOf("Two"), subclasses("class Two(x: Int)\n    : Foo(), \n  ToolsException(\"m\")"))
+    }
+
+    @Test
+    fun aliasAndQualifiedBypassesAreCaught() {
+        val importAlias = "import dk.ternedal.modelrig.desktop.net.Agent3Exception as TrustedFailure\nfun leak(raw: String) = TrustedFailure(raw)\nclass Leaky(raw: String) : TrustedFailure(raw)"
+        assertTrue(aliases(importAlias).isNotEmpty())
+        assertTrue(aliases("typealias TF = dk.ternedal.modelrig.desktop.net.Agent3Exception").isNotEmpty())
+        assertTrue(aliases("typealias TF =\n    Agent3Exception").isNotEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.desktop.net.Agent3Exception").isEmpty())
+        assertEquals(setOf("Q"), subclasses("class Q(m: String) :\n  dk.ternedal.modelrig.desktop.net.Agent3Exception(m)"))
+        assertTrue(violations("Synthetic.kt", "throw dk.ternedal.modelrig.desktop.net.Agent3Exception(raw)").isNotEmpty())
     }
 }
