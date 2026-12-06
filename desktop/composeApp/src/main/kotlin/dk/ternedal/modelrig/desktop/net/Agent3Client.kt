@@ -18,7 +18,20 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 
-open class Agent3Exception(message: String) : RuntimeException(message)
+/**
+ * Agent 3 client error whose message `desktopSafeErrorText` shows verbatim.
+ * Sealed so the hierarchy is closed by the compiler: only the two leaves in
+ * this package exist. `Agent3Exception("...")` keeps working through the
+ * companion and creates an [Agent3ClientException].
+ */
+sealed class Agent3Exception(message: String) : RuntimeException(message) {
+    companion object {
+        operator fun invoke(message: String): Agent3Exception = Agent3ClientException(message)
+    }
+}
+
+/** Client-authored Agent 3 error text (operation + status, or client validation). */
+class Agent3ClientException internal constructor(message: String) : Agent3Exception(message)
 
 /**
  * A payload that failed client-side validation. The operator-facing message is

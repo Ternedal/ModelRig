@@ -11,8 +11,9 @@ import kotlin.test.Test
  *
  * `desktopSafeErrorText` shows the message of Agent3Exception,
  * Agent3TaskHttpException and ToolsException verbatim, so:
- *  (a) the hierarchy is closed: the only subclass is Agent3ProtocolException,
- *      and it -- like the other trusted leaves -- is final;
+ *  (a) the hierarchy is closed: Agent3Exception is sealed (compiler-enforced)
+ *      with the leaves Agent3ClientException and Agent3ProtocolException,
+ *      all leaves are final, and the source scan agrees;
  *  (b) every argument of every trusted constructor call is on an explicit
  *      allow-list: string literals may interpolate only reviewed client
  *      identifiers, and each non-literal argument is pinned per file. A new
@@ -22,7 +23,7 @@ import kotlin.test.Test
  */
 class DesktopTrustedErrorSourceGuardTest {
     private val root = File("src/main/kotlin/dk/ternedal/modelrig/desktop")
-    private val trusted = listOf("Agent3Exception", "Agent3ProtocolException", "Agent3TaskHttpException", "ToolsException")
+    private val trusted = listOf("Agent3Exception", "Agent3ClientException", "Agent3ProtocolException", "Agent3TaskHttpException", "ToolsException")
 
     /** Identifiers a trusted message literal may interpolate (all client-authored, reviewed in #2520/#2521). */
     private val allowedInterpolations = setOf(
@@ -32,6 +33,7 @@ class DesktopTrustedErrorSourceGuardTest {
 
     /** Non-literal arguments, pinned per file (`File.kt: expression`). */
     private val allowedNonLiterals = setOf(
+        "Agent3Client.kt: message",
         "Agent3ReadonlyTaskClient.kt: reasonCode",
         "Agent3ReadonlyTaskClient.kt: response.statusCode()",
         "ToolsClient.kt: ToolsClientErrors.INTERRUPTED",
@@ -181,9 +183,17 @@ class DesktopTrustedErrorSourceGuardTest {
     @Test
     fun trustedHierarchyIsClosedAndLeavesAreFinal() {
         val subs = sources().flatMap { subclasses(it.readText()) }.toSet()
-        assertEquals(setOf("Agent3ProtocolException"), subs)
-        listOf(Agent3ProtocolException::class.java, Agent3TaskHttpException::class.java, ToolsException::class.java)
-            .forEach { assertTrue(Modifier.isFinal(it.modifiers), "${it.simpleName} must be final") }
+        assertEquals(setOf("Agent3ClientException", "Agent3ProtocolException"), subs)
+        listOf(
+            Agent3ClientException::class.java,
+            Agent3ProtocolException::class.java,
+            Agent3TaskHttpException::class.java,
+            ToolsException::class.java,
+        ).forEach { assertTrue(Modifier.isFinal(it.modifiers), "${it.simpleName} must be final") }
+        // Sealed base: abstract with no public constructor, so no subclass outside this package/module.
+        val base = Agent3Exception::class.java
+        assertTrue(Modifier.isAbstract(base.modifiers), "Agent3Exception must be sealed/abstract")
+        assertTrue(base.declaredConstructors.none { Modifier.isPublic(it.modifiers) && !it.isSynthetic }, "Agent3Exception constructors must not be public")
     }
 
     @Test
