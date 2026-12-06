@@ -59,7 +59,7 @@ fun Agent3CapabilityScreen(store: TokenStore, onClose: () -> Unit) {
             val result = withContext(Dispatchers.IO) { runCatching { client().graph() } }
             busy = false
             result.onSuccess { graph = it }
-                .onFailure { error = it.message ?: "Capability Graph kunne ikke hentes" }
+                .onFailure { error = safeErrorText(it, "Capability Graph kunne ikke hentes") }
         }
     }
 
