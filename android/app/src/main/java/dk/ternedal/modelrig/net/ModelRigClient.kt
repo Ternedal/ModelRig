@@ -10,7 +10,20 @@ import dk.ternedal.modelrig.logic.StreamEvent
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-open class ModelRigException(message: String) : RuntimeException(message)
+/**
+ * Client error whose message `safeErrorText` shows verbatim. Sealed so the
+ * hierarchy is closed by the compiler: only the two leaves in this package
+ * exist. `ModelRigException("...")` keeps working through the companion and
+ * creates a [ModelRigClientException].
+ */
+sealed class ModelRigException(message: String) : RuntimeException(message) {
+    companion object {
+        operator fun invoke(message: String): ModelRigException = ModelRigClientException(message)
+    }
+}
+
+/** Client-authored error text (operation + status, or client validation). */
+class ModelRigClientException internal constructor(message: String) : ModelRigException(message)
 
 /**
  * Client for the ModelRig backend. Two calls for V1:
