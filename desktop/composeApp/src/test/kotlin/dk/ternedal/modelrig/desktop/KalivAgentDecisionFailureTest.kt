@@ -18,6 +18,7 @@ class KalivAgentDecisionFailureTest {
         val o = agentDecisionFailureOutcome(f)
         assertFalse(o.keepPending)
         assertEquals(StepStatus.CANCELLED, o.stepStatus)
+        assertEquals(StepStatus.CANCELLED, o.remainingStatus)
         assertTrue(o.assistantText!!.contains("ikke udført"))
         assertFalse(o.showError)
     }
@@ -66,5 +67,41 @@ class KalivAgentDecisionFailureTest {
             assertTrue(presentAgentConfirmation(hasPendingConfirmation = o.keepPending, busy = false).newTurnEnabled)
             assertTrue(presentAgentClear(taskStarted = true, busy = false, hasPendingConfirmation = o.keepPending, hasError = o.showError).visible)
         }
+    }
+
+    /** Whole plan after a lost response followed by 409: nothing claims executed, cancelled or stopped. */
+    @Test
+    fun wholePlanAfterLostResponseThenConflictStaysUnknown() {
+        val plan = listOf(
+            PlanStep("read_note", RiskLevel.values().first(), StepStatus.DONE, "Læste noten"),
+            PlanStep("note_append", RiskLevel.values().first(), StepStatus.ACTIVE, "Tilføj linje"),
+            PlanStep("note_read", RiskLevel.values().first(), StepStatus.PENDING),
+            PlanStep("summarize", RiskLevel.values().first(), StepStatus.PENDING),
+        )
+        // 1) Lost response: retryable, plan untouched.
+        val lost = agentDecisionFailureOutcome(classifyAgentDecisionFailure(java.io.IOException("reset")))
+        assertEquals(plan, applyAgentDecisionFailure(plan, lost))
+        // 2) Retry answers 409: released, every open step UNKNOWN, the finished one untouched.
+        val after = applyAgentDecisionFailure(plan, agentDecisionFailureOutcome(classifyAgentDecisionFailure(confirmFailure(409))))
+        assertEquals(StepStatus.DONE, after[0].status)
+        assertEquals("Læste noten", after[0].resultSummary)
+        assertEquals(listOf(StepStatus.UNKNOWN, StepStatus.UNKNOWN, StepStatus.UNKNOWN), after.drop(1).map { it.status })
+        after.drop(1).forEach { s ->
+            listOf("Ikke udført", "stoppet", "Afvist", "Udført", "udført").forEach {
+                assertFalse(s.resultSummary.contains(it), "${s.tool}: '${s.resultSummary}' claims '$it'")
+            }
+            assertTrue(s.resultSummary.contains("ukendt"))
+        }
+    }
+
+    @Test
+    fun expiredPlanMarksOpenStepsNotExecuted() {
+        val plan = listOf(
+            PlanStep("a", RiskLevel.values().first(), StepStatus.ACTIVE),
+            PlanStep("b", RiskLevel.values().first(), StepStatus.PENDING),
+        )
+        val after = applyAgentDecisionFailure(plan, agentDecisionFailureOutcome(AgentDecisionFailure.EXPIRED))
+        assertEquals(listOf(StepStatus.CANCELLED, StepStatus.CANCELLED), after.map { it.status })
+        assertFalse(after.any { it.resultSummary.contains("stoppet") })
     }
 }

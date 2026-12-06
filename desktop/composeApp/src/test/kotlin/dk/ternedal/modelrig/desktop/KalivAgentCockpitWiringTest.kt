@@ -40,6 +40,8 @@ class KalivAgentCockpitWiringTest {
         val failure = decide.substringAfter("onFailure")
         assertTrue(failure.contains("agentDecisionFailureOutcome(classifyAgentDecisionFailure("), "failures must be classified, not kept unconditionally")
         assertTrue(failure.contains("outcome.keepPending"))
+        assertTrue(failure.contains("applyAgentDecisionFailure("), "plan state must come from the tested reducer")
+        assertFalse(failure.contains("kørslen blev stoppet"), "no ad-hoc stop claim in the failure path")
     }
 
     @Test

@@ -48,6 +48,9 @@ internal data class AgentDecisionFailureOutcome(
     /** Status/summary for the active plan step, or null to leave it as is. */
     val stepStatus: StepStatus?,
     val stepSummary: String?,
+    /** Status/summary for the steps after it that had not started, or null to leave them. */
+    val remainingStatus: StepStatus?,
+    val remainingSummary: String?,
     /** Assistant line for the chat column when the card is resolved, else null. */
     val assistantText: String?,
     /** Whether the bounded request error should be shown (retry path). */
@@ -56,23 +59,47 @@ internal data class AgentDecisionFailureOutcome(
 
 internal fun agentDecisionFailureOutcome(failure: AgentDecisionFailure): AgentDecisionFailureOutcome = when (failure) {
     AgentDecisionFailure.RETRYABLE -> AgentDecisionFailureOutcome(
-        keepPending = true, stepStatus = null, stepSummary = null, assistantText = null, showError = true,
+        keepPending = true, stepStatus = null, stepSummary = null,
+        remainingStatus = null, remainingSummary = null, assistantText = null, showError = true,
     )
-    // Expiry is checked before execution on the worker, so nothing ran.
+    // Expiry is checked before execution on the worker, so nothing ran and the
+    // turn ended there: "not executed" is evidence-backed for every open step.
     AgentDecisionFailure.EXPIRED -> AgentDecisionFailureOutcome(
         keepPending = false,
         stepStatus = StepStatus.CANCELLED,
         stepSummary = "Udløbet — intet udført",
+        remainingStatus = StepStatus.CANCELLED,
+        remainingSummary = "Ikke udført — bekræftelsen udløb",
         assistantText = "Bekræftelsen udløb på riggen, før beslutningen nåede frem. Handlingen blev ikke udført.",
         showError = false,
     )
     // Already used, unknown, changed or switched off: the card is gone on the rig,
-    // but an earlier attempt may have run. Never claim success or failure.
+    // but an earlier attempt may have run and continued. No step -- active or
+    // later -- may claim executed, cancelled or stopped.
     AgentDecisionFailure.NO_LONGER_ACTIVE -> AgentDecisionFailureOutcome(
         keepPending = false,
-        stepStatus = StepStatus.CANCELLED,
-        stepSummary = "Ikke længere aktiv — udfald ukendt",
+        stepStatus = StepStatus.UNKNOWN,
+        stepSummary = "Udfald ukendt — se handlingsloggen",
+        remainingStatus = StepStatus.UNKNOWN,
+        remainingSummary = "Udfald ukendt — afhænger af trinnet før",
         assistantText = "Bekræftelsen er ikke længere aktiv på riggen. Udfaldet kan ikke bekræftes herfra — se handlingsloggen.",
         showError = false,
     )
+}
+
+/**
+ * The plan after a failed decision: the active step and the not-yet-started
+ * steps after it take the outcome's statuses; finished steps are untouched.
+ */
+internal fun applyAgentDecisionFailure(plan: List<PlanStep>, outcome: AgentDecisionFailureOutcome): List<PlanStep> {
+    val active = plan.indexOfFirst { it.status == StepStatus.ACTIVE }
+    return plan.mapIndexed { i, step ->
+        when {
+            i == active && outcome.stepStatus != null ->
+                step.copy(status = outcome.stepStatus, resultSummary = outcome.stepSummary.orEmpty())
+            step.status == StepStatus.PENDING && outcome.remainingStatus != null ->
+                step.copy(status = outcome.remainingStatus, resultSummary = outcome.remainingSummary.orEmpty())
+            else -> step
+        }
+    }
 }

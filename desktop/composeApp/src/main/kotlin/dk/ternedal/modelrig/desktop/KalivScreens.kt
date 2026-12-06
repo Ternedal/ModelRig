@@ -660,7 +660,8 @@ data class PlanStep(
     val resultSummary: String = "",
 )
 
-enum class StepStatus { DONE, ACTIVE, PENDING, CANCELLED }
+/** UNKNOWN: the rig gave no evidence either way (e.g. a lost confirm response). */
+enum class StepStatus { DONE, ACTIVE, PENDING, CANCELLED, UNKNOWN }
 
 /** Map a worker risk string / tool name to the badge level. */
 /**
@@ -816,15 +817,9 @@ fun KalivAgentCockpit(
                     // The rig no longer holds this confirmation; release the cockpit
                     // without claiming the action ran.
                     pending = null
-                    val idx = plan.indexOfFirst { it.status == StepStatus.ACTIVE }
-                    if (idx >= 0 && outcome.stepStatus != null) {
-                        plan[idx] = plan[idx].copy(status = outcome.stepStatus, resultSummary = outcome.stepSummary.orEmpty())
-                    }
-                    for (i in plan.indices) {
-                        if (plan[i].status == StepStatus.PENDING) {
-                            plan[i] = plan[i].copy(status = StepStatus.CANCELLED, resultSummary = "Ikke udf\u00f8rt \u2014 kørslen blev stoppet")
-                        }
-                    }
+                    val next = applyAgentDecisionFailure(plan.toList(), outcome)
+                    plan.clear()
+                    plan.addAll(next)
                     outcome.assistantText?.let { turns.add("assistant" to it) }
                     refreshLog()
                 }
@@ -1149,6 +1144,12 @@ internal fun StatusCircle(index: Int, status: StepStatus) {
                 .border(1.dp, cancelledBorder, RoundedCornerShape(999.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("\u2715", color = cancelledInk, fontSize = 12.sp) }
+        StepStatus.UNKNOWN -> Box(
+            Modifier.size(size.dp).clip(RoundedCornerShape(999.dp))
+                .background(c.SurfaceHigh)
+                .border(1.dp, pendingBorder, RoundedCornerShape(999.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Text("?", color = c.TextMuted, fontSize = 12.sp) }
     }
 }
 
@@ -1486,6 +1487,11 @@ private fun StatusCircleSmall(index: Int, status: StepStatus) {
                 .border(1.dp, cancelledBorder, RoundedCornerShape(999.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("\u2715", color = cancelledInk, fontSize = 11.sp) }
+        StepStatus.UNKNOWN -> Box(
+            Modifier.size(22.dp).clip(RoundedCornerShape(999.dp)).background(c.SurfaceHigh)
+                .border(1.dp, pendingBorder, RoundedCornerShape(999.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Text("?", color = c.TextMuted, fontSize = 11.sp) }
     }
 }
 
