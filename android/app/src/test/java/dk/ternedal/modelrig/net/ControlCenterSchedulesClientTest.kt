@@ -159,7 +159,8 @@ class ControlCenterSchedulesClientTest {
             }.exceptionOrNull()
             assertTrue(error is ModelRigException)
             assertTrue(error?.message.orEmpty().contains("(404)"))
-            assertTrue(error?.message.orEmpty().contains("scheduler api disabled"))
+            // Server free text is not echoed (#779 pkt. 7/8).
+            assertFalse(error?.message.orEmpty().contains("scheduler api disabled"))
             assertEquals(1, server.requestCount)
         } finally {
             server.shutdown()

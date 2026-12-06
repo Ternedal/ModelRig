@@ -36,7 +36,9 @@ class ControlCenterClient(baseUrl: String, private val token: String) {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    fun status(): ControlCenterStatus {
+    fun status(): ControlCenterStatus = ClientErrorText.bounded("control center status") { statusUnbounded() }
+
+    private fun statusUnbounded(): ControlCenterStatus {
         val request = Request.Builder()
             .url(base + "/api/v1/control-center/status")
             .header("Authorization", "Bearer $token")
@@ -45,12 +47,8 @@ class ControlCenterClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val json = JSONObject(body)
-                    json.optString("detail").ifBlank { json.optString("error") }
-                }.getOrDefault("").ifBlank { body }.take(500)
                 throw ModelRigException(
-                    "control center status failed (${response.code}): $detail",
+                    "control center status failed (${response.code})",
                 )
             }
             if (body.isBlank()) {

@@ -196,7 +196,8 @@ class ScheduleClientTest {
             val error = runCatching { client.create(preview) }.exceptionOrNull()
             assertTrue(error is ModelRigException)
             assertTrue(error?.message.orEmpty().contains("(409)"))
-            assertTrue(error?.message.orEmpty().contains("preview changed"))
+            // Server free text is not echoed (#779 pkt. 7/8).
+            assertFalse(error?.message.orEmpty().contains("preview changed"))
             assertEquals("/api/v1/schedules/approve", server.takeRequest().path)
         } finally {
             server.shutdown()

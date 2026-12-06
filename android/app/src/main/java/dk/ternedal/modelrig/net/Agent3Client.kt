@@ -437,11 +437,7 @@ class Agent3Client(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(text)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Agent 3.0 failed (${response.code}): $detail")
+                throw ModelRigException("Agent 3.0 failed (${response.code})")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Agent 3.0 returned invalid JSON") }

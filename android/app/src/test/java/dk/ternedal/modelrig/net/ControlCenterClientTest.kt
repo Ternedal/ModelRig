@@ -190,7 +190,8 @@ class ControlCenterClientTest {
             }.exceptionOrNull()
             assertTrue(error is ModelRigException)
             assertTrue(error?.message.orEmpty().contains("(502)"))
-            assertTrue(error?.message.orEmpty().contains("status unavailable"))
+            // Server free text is not echoed (#779 pkt. 7/8); status stays.
+            assertFalse(error?.message.orEmpty().contains("status unavailable"))
         } finally {
             server.shutdown()
         }

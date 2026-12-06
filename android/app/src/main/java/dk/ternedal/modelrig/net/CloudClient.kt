@@ -172,7 +172,7 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
             try {
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        throw ModelRigException("cloud chat failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                        throw ModelRigException("cloud chat failed (${resp.code})")
                     }
                     val source = resp.body?.source() ?: throw ModelRigException("empty response body")
                     while (!source.exhausted()) {
