@@ -200,7 +200,7 @@ class ControlCenterClientTest {
     private fun assertInvalid(client: ControlCenterClient, payload: JSONObject, text: String) {
         val error = runCatching { client.parse(payload) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue("${error?.message} should contain $text", error?.message.orEmpty().contains(text))
+        assertTrue("${error?.message} should contain $text", ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text))
     }
 
     private fun validStatus(): JSONObject {

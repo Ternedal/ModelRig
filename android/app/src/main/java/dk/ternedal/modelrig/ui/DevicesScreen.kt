@@ -67,7 +67,7 @@ fun DevicesScreen(store: TokenStore, onBack: () -> Unit, onSelfRevoked: () -> Un
         scope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { c.listDevices() } }
             res.onSuccess { devices = it; error = null }
-                .onFailure { error = it.message ?: "Kunne ikke hente enheder" }
+                .onFailure { error = safeErrorText(it, "Kunne ikke hente enheder") }
             loading = false
         }
     }
@@ -115,7 +115,7 @@ fun DevicesScreen(store: TokenStore, onBack: () -> Unit, onSelfRevoked: () -> Un
                                 } else {
                                     load()
                                 }
-                            }.onFailure { error = it.message ?: "Fjernelsen fejlede" }
+                            }.onFailure { error = safeErrorText(it, "Fjernelsen fejlede") }
                         }
                     },
                     onCancel = { confirming = null },

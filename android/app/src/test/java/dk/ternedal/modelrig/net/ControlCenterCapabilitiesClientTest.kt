@@ -177,7 +177,7 @@ class ControlCenterCapabilitiesClientTest {
         assertTrue(error is ModelRigException)
         assertTrue(
             "${error?.message} should contain $text",
-            error?.message.orEmpty().contains(text),
+            ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text),
         )
     }
 

@@ -1,0 +1,29 @@
+package dk.ternedal.modelrig.ui
+
+import dk.ternedal.modelrig.net.Agent3TaskHttpException
+import dk.ternedal.modelrig.net.ModelRigException
+
+/** A failure whose message was written by the app itself and may be shown verbatim. */
+internal class UserFacingException(message: String) : RuntimeException(message)
+
+/**
+ * Operator-facing text for a caught [Throwable] (#779 pkt. 7/8, #1344 class).
+ *
+ * Only messages the app authored are shown: [ModelRigException] (the net
+ * clients build these from operation + status or their own validation text,
+ * never from server bodies -- #2520), [Agent3TaskHttpException] and
+ * [UserFacingException]. Transport failures get a neutral connection hint;
+ * any other exception (JSON, platform, library, IllegalState...) shows only
+ * [fallback], because its message can quote payloads, URIs, paths or hosts.
+ * Type-based, not text-based: no message content is inspected.
+ */
+internal fun safeErrorText(err: Throwable, fallback: String): String = when (err) {
+    is ModelRigException, is Agent3TaskHttpException, is UserFacingException ->
+        err.message?.takeIf { it.isNotBlank() } ?: fallback
+    is java.io.IOException -> "$fallback — forbindelsen til rig'en fejlede."
+    else -> fallback
+}
+
+/** True when [err]'s message is app-authored and safe to map or show. */
+internal fun hasAppAuthoredMessage(err: Throwable): Boolean =
+    err is ModelRigException || err is Agent3TaskHttpException || err is UserFacingException

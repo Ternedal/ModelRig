@@ -10,8 +10,29 @@ package dk.ternedal.modelrig.net
  * needs (e.g. the Agent 3 task `reason`) travel in typed fields, never in
  * the text. Same rule as the desktop clients after #2519.
  */
+/**
+ * A payload that failed client-side validation. The operator-facing message is
+ * bounded ("<operation> failed (invalid response)"); the rule that fired --
+ * which may quote server values such as an unknown schema or state -- stays
+ * in [diagnostic] for tests and debugging and is never displayed.
+ */
+class ModelRigProtocolException(operation: String, val diagnostic: String) :
+    ModelRigException("$operation failed (invalid response)")
+
 internal object ClientErrorText {
     fun remote(operation: String): String = "$operation failed (remote error)"
+
+    /**
+     * The message of [err] when it is client-authored (a [ModelRigException]),
+     * otherwise a bounded stand-in. Used where one client error is composed
+     * from another, so foreign exception text is never wrapped into a trusted
+     * type.
+     */
+    fun authoredOr(err: Throwable, fallback: String): String = when (err) {
+        is ModelRigException -> err.message?.takeIf { it.isNotBlank() } ?: fallback
+        is java.io.IOException -> "$fallback (forbindelsen fejlede)"
+        else -> fallback
+    }
 
     /**
      * Runs a client call so that transport and JSON-decoding exceptions surface

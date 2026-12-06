@@ -76,7 +76,7 @@ fun Agent3MemoryScreen(store: TokenStore, onClose: () -> Unit) {
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching(action) }
             busy = false
-            result.onSuccess(success).onFailure { error = it.message ?: fallback }
+            result.onSuccess(success).onFailure { error = safeErrorText(it, fallback) }
         }
     }
 

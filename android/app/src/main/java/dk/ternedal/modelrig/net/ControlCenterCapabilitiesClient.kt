@@ -253,7 +253,7 @@ class ControlCenterCapabilitiesClient(baseUrl: String, private val token: String
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center capabilities: $message")
+        throw ModelRigProtocolException("control center capabilities", message)
 }
 
 data class ControlCenterCapabilityInventory(

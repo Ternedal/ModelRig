@@ -177,7 +177,7 @@ class ControlCenterSchedulesClient(baseUrl: String, private val token: String) {
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center schedules: $message")
+        throw ModelRigProtocolException("control center schedules", message)
 }
 
 data class ControlCenterScheduleSnapshot(

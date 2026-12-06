@@ -43,7 +43,7 @@ class Agent3CapabilityClient(baseUrl: String, private val token: String) {
         val root = execute(request)
         val schema = root.optString("schema")
         if (schema != "kaliv-agent3-capability-graph/v1") {
-            throw ModelRigException("Ukendt Capability Graph-schema: $schema")
+            throw ModelRigProtocolException("Capability Graph", "unknown schema: $schema")
         }
         if (root.optBoolean("production_activation", true)) {
             throw ModelRigException("Ugyldig Capability Graph: produktion må aldrig aktiveres")

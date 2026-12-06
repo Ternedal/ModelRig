@@ -51,6 +51,7 @@ import dk.ternedal.modelrig.net.VoiceCapability
 import dk.ternedal.modelrig.net.WorkerCapabilities
 import dk.ternedal.modelrig.net.IngestCapability
 import dk.ternedal.modelrig.net.ModelRigClient
+import dk.ternedal.modelrig.net.ModelRigException
 import dk.ternedal.modelrig.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -512,7 +513,7 @@ private fun RigCard(
                                         reachable = true
                                         msg = "Parringen lykkedes, men credential kunne ikke gemmes sikkert. Par igen."
                                     }
-                                }.onFailure { msg = it.message ?: "Kunne ikke forbinde"; busy = false }
+                                }.onFailure { msg = safeErrorText(it, "Kunne ikke forbinde"); busy = false }
                             }
                         }
                     },
@@ -579,7 +580,7 @@ private fun RigProfileRow(
                             runCatching {
                                 db.deleteRigProfile(p.id)
                                 profiles = db.listRigProfiles()
-                            }.onFailure { profileError = "Kunne ikke slette: ${it.message}" }
+                            }.onFailure { profileError = "Kunne ikke slette: ${safeErrorText(it, "ukendt fejl")}" }
                         },
                         contentPadding = PaddingValues(start = 4.dp, end = 12.dp),
                     ) { Text("✕", color = KalivTheme.colors.textMuted, fontSize = 11.sp) }
@@ -617,7 +618,7 @@ private fun RigProfileRow(
                             db.saveRigProfile(newName.trim(), currentUrl, tok)
                             profiles = db.listRigProfiles()
                             newName = ""; saving = false
-                        }.onFailure { profileError = "Kunne ikke gemme: ${it.message}" }
+                        }.onFailure { profileError = "Kunne ikke gemme: ${safeErrorText(it, "ukendt fejl")}" }
                     }
                 },
             ) { Text("Gem", color = if (newName.isNotBlank() && currentToken != null) KalivTheme.colors.signal else KalivTheme.colors.textMuted, fontWeight = FontWeight.Bold) }
@@ -654,7 +655,7 @@ private fun PresetRow(db: ChatDb, source: String, currentPrompt: String, onApply
                             runCatching {
                                 db.deletePreset(p.id)
                                 presets = db.listPresets(source)
-                            }.onFailure { presetError = "Kunne ikke slette: ${it.message}" }
+                            }.onFailure { presetError = "Kunne ikke slette: ${safeErrorText(it, "ukendt fejl")}" }
                         },
                         contentPadding = PaddingValues(start = 4.dp, end = 12.dp),
                     ) { Text("✕", color = KalivTheme.colors.textMuted, fontSize = 11.sp) }
@@ -690,7 +691,7 @@ private fun PresetRow(db: ChatDb, source: String, currentPrompt: String, onApply
                         db.savePreset(source, newName.trim(), currentPrompt)
                         presets = db.listPresets(source)
                         newName = ""; saving = false
-                    }.onFailure { presetError = "Kunne ikke gemme: ${it.message}" }
+                    }.onFailure { presetError = "Kunne ikke gemme: ${safeErrorText(it, "ukendt fejl")}" }
                 },
             ) { Text("Gem", color = if (newName.isNotBlank()) KalivTheme.colors.signal else KalivTheme.colors.textMuted, fontWeight = FontWeight.Bold) }
         }
@@ -786,7 +787,7 @@ private fun stripEmojis(text: String): String {
 }
 
 private fun friendlyError(err: Throwable): String {
-    val msg = err.message ?: ""
+    val msg = safeErrorText(err, "")
     return when {
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
@@ -796,7 +797,10 @@ private fun friendlyError(err: Throwable): String {
         // host/port or URL, so it is not shown (#779 pkt. 7/8).
         err is java.io.IOException ->
             "Forbindelsen til rig'en blev afbrudt undervejs. Prøv igen."
-        else -> friendlyError(msg)
+        // Only app-authored text is mapped or shown; anything else (JSON,
+        // platform, library) may quote payloads, URIs or hosts.
+        hasAppAuthoredMessage(err) -> friendlyError(msg)
+        else -> friendlyError("")
     }
 }
 
@@ -960,7 +964,7 @@ private fun ChatScreen(
             recording = true
             true
         } catch (e: Exception) {
-            voiceError = "Optagelse fejlede: ${e.message}"
+            voiceError = "Optagelse fejlede: ${safeErrorText(e, "ukendt fejl")}"
             false
         }
     }
@@ -1311,7 +1315,8 @@ private fun ChatScreen(
                 player.join()
 
                 streamError?.let { (status, detail) ->
-                    voiceError = friendlyError(RuntimeException("voice ($status): $detail"))
+                    // Server detail is never echoed (#779 pkt. 7/8); the status maps to a hint.
+                    voiceError = friendlyError(ModelRigException("voice failed ($status)"))
                     // A terminal error is not a completed assistant turn.
                     // Never persist partial generated chunks as conversation memory.
                     return@launch
@@ -1355,7 +1360,7 @@ private fun ChatScreen(
             } catch (e: Exception) {
                 // Stop and barge-in close OkHttp on purpose; the IOException
                 // that follows is not an error to show in the voice overlay.
-                if (!playbackStop.get()) voiceError = e.message ?: "stemme-fejl"
+                if (!playbackStop.get()) voiceError = safeErrorText(e, "stemme-fejl")
                 audioChan.close()
             } finally {
                 cancellation.clear()
@@ -1403,14 +1408,14 @@ private fun ChatScreen(
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw RuntimeException("kunne ikke læse billedet")
+                        ?: throw UserFacingException("kunne ikke læse billedet")
                     // Cap at ~8 MB raw to avoid oversized base64 payloads / OOM.
-                    if (bytes.size > 8 * 1024 * 1024) throw RuntimeException("billedet er for stort (max 8 MB)")
+                    if (bytes.size > 8 * 1024 * 1024) throw UserFacingException("billedet er for stort (max 8 MB)")
                     android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                 }
             }
             result.onSuccess { pendingImageB64 = it }
-                .onFailure { pendingImageError = it.message }
+                .onFailure { pendingImageError = safeErrorText(it, "Billedet kunne ikke vedhæftes.") }
         }
     }
 
@@ -1441,8 +1446,8 @@ private fun ChatScreen(
                     // sent through ingestText would keep all its markup.
                     val isHtml = lower.endsWith(".html") || lower.endsWith(".htm") || mime == "text/html"
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw RuntimeException("kunne ikke læse filen")
-                    if (bytes.isEmpty()) throw RuntimeException("filen er tom")
+                        ?: throw UserFacingException("kunne ikke læse filen")
+                    if (bytes.isEmpty()) throw UserFacingException("filen er tom")
                     val client = ModelRigClient(store.baseUrl ?: "", store.token)
 
                     // Spoerg riggen FOER filen sendes. Den udgivne core-worker
@@ -1460,7 +1465,7 @@ private fun ChatScreen(
                     }
                     val verdict = IngestCapability.check(format, client.workerCapabilities())
                     if (verdict is IngestCapability.Verdict.Blocked) {
-                        throw RuntimeException(verdict.reason)
+                        throw UserFacingException(verdict.reason)
                     }
 
                     when {
@@ -1471,7 +1476,7 @@ private fun ChatScreen(
                         else -> {
                             // Plain text/markdown: send decoded text as before.
                             val text = bytes.toString(Charsets.UTF_8)
-                            if (text.isBlank()) throw RuntimeException("filen er tom")
+                            if (text.isBlank()) throw UserFacingException("filen er tom")
                             name to client.ingestText(name, text)
                         }
                     }
@@ -1484,7 +1489,7 @@ private fun ChatScreen(
                     runCatching { ModelRigClient(store.baseUrl ?: "", store.token).listRagSources() }
                 }
                 res2.onSuccess { ragSources = it }
-            }.onFailure { ingestError = it.message }
+            }.onFailure { ingestError = safeErrorText(it, "Indlæsning fejlede.") }
         }
     }
 
@@ -1732,7 +1737,7 @@ private fun ChatScreen(
                             .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
                                 onDelta = onDelta, onPhase = onPhase)
                         useCloud -> {
-                            val key = store.cloudKey ?: throw RuntimeException("ingen cloud-nøgle")
+                            val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
                             CloudClient(key).chatStream(cModel, history, registerCall = hook, imageB64 = imageB64, onDelta = onDelta)
                         }
                         else -> {
@@ -1908,7 +1913,7 @@ private fun ChatScreen(
                             .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
                                 onDelta = onDelta, onPhase = onPhase)
                         useCloud -> {
-                            val key = store.cloudKey ?: throw RuntimeException("ingen cloud-nøgle")
+                            val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
                             CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = onDelta)
                         }
                         else -> {
@@ -3183,11 +3188,11 @@ private fun ConversationsScreen(
                     root.put("conversations", arr)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(root.toString(2).toByteArray())
-                    } ?: throw RuntimeException("kunne ikke åbne filen til skrivning")
+                    } ?: throw UserFacingException("kunne ikke åbne filen til skrivning")
                     arr.length()
                 }
             }
-            ioStatus = res.fold({ "✓ $it samtaler eksporteret" }, { "eksport fejlede: ${it.message}" })
+            ioStatus = res.fold({ "✓ $it samtaler eksporteret" }, { "eksport fejlede: ${safeErrorText(it, "ukendt fejl")}" })
         }
     }
     val importLauncher = rememberLauncherForActivityResult(
@@ -3199,10 +3204,10 @@ private fun ConversationsScreen(
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-                        ?: throw RuntimeException("kunne ikke læse filen")
+                        ?: throw UserFacingException("kunne ikke læse filen")
                     val root = org.json.JSONObject(text)
                     if (root.optString("format") != "kaliv-conversations") {
-                        throw RuntimeException("ikke en Kaliv-samtale-eksport")
+                        throw UserFacingException("ikke en Kaliv-samtale-eksport")
                     }
                     val arr = root.getJSONArray("conversations")
                     var imported = 0; var skipped = 0
@@ -3233,7 +3238,7 @@ private fun ConversationsScreen(
             res.onSuccess { (imp, skip) ->
                 convos = db.listConversations()
                 ioStatus = "✓ $imp importeret" + (if (skip > 0) " · $skip dubletter sprunget over" else "")
-            }.onFailure { ioStatus = "import fejlede: ${it.message}" }
+            }.onFailure { ioStatus = "import fejlede: ${safeErrorText(it, "ukendt fejl")}" }
         }
     }
 
@@ -3515,8 +3520,8 @@ private fun KnowledgeScreen(store: TokenStore, onBack: () -> Unit) {
                     val mime = resolver.getType(uri) ?: ""
                     val lower = name.lowercase()
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw RuntimeException("kunne ikke læse filen")
-                    if (bytes.isEmpty()) throw RuntimeException("filen er tom")
+                        ?: throw UserFacingException("kunne ikke læse filen")
+                    if (bytes.isEmpty()) throw UserFacingException("filen er tom")
                     val client = ModelRigClient(store.baseUrl ?: "", store.token)
                     when {
                         mime == "application/pdf" || lower.endsWith(".pdf") -> name to client.ingestPdf(name, bytes)
@@ -3782,7 +3787,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                 runCatching { client.listModelsDetailed() to client.listRunningModels() }
             }
             res.onSuccess { (i, r) -> installed = i; running = r }
-                .onFailure { loadError = it.message }
+                .onFailure { loadError = safeErrorText(it, "Kunne ikke hente modeller.") }
             loading = false
         }
     }
@@ -3862,7 +3867,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                                     }.exceptionOrNull()
                                 }
                                 pulling = false
-                                if (err != null) { pullError = err.message }
+                                if (err != null) { pullError = safeErrorText(err, "Pull fejlede.") }
                                 else {
                                     pullStatus = "F\u00e6rdig og verificeret: $name"
                                     pullName = ""; showPull = false
@@ -3938,7 +3943,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                     confirmDelete = null
                     scope.launch {
                         val err = withContext(Dispatchers.IO) { runCatching { client.deleteModel(name) }.exceptionOrNull() }
-                        if (err == null) refresh() else loadError = err.message
+                        if (err == null) refresh() else loadError = safeErrorText(err, "Handlingen fejlede.")
                     }
                 }) { Text("Slet", color = KalivTheme.colors.danger) }
             },

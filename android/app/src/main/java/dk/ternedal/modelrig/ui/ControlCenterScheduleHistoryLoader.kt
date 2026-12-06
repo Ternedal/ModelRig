@@ -53,7 +53,7 @@ internal fun ControlCenterScheduleHistoryLoader(
             error = null
         }.onFailure {
             history = null
-            error = it.message ?: "Execution-historik kunne ikke hentes."
+            error = safeErrorText(it, "Execution-historik kunne ikke hentes.")
         }
         loading = false
     }
