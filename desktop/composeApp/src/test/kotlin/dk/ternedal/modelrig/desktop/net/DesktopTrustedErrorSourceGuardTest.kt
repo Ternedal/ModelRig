@@ -150,7 +150,34 @@ class DesktopTrustedErrorSourceGuardTest {
      * plain identifiers are unquoted before every scan (otherwise
      * `import ...X as \`Alias\`` or a call to \`X\`(...) would slip by).
      */
-    internal fun normalize(s: String): String = s.replace(Regex("`(\\w+)`"), "$1")
+    internal fun normalize(s: String): String = stripComments(s).replace(Regex("`(\\w+)`"), "$1")
+
+    /**
+     * Removes `//` and (nested) `/* */` comments outside string literals,
+     * replacing each with a space, so a comment between tokens cannot split
+     * a name, a call or an alias from the scan.
+     */
+    internal fun stripComments(s: String): String {
+        val out = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            when {
+                s[i] == '"' -> { val end = skipString(s, i); out.append(s, i, end); i = end }
+                s.startsWith("//", i) -> { while (i < s.length && s[i] != '\n') i++; out.append(' ') }
+                s.startsWith("/*", i) -> {
+                    var depth = 0
+                    while (i < s.length) {
+                        if (s.startsWith("/*", i)) { depth++; i += 2; continue }
+                        if (s.startsWith("*/", i)) { depth--; i += 2; if (depth == 0) break; continue }
+                        i++
+                    }
+                    out.append(' ')
+                }
+                else -> { out.append(s[i]); i++ }
+            }
+        }
+        return out.toString()
+    }
 
     /** Violations in one file's source text. */
     internal fun violations(fileName: String, source: String): List<String> {
@@ -162,9 +189,15 @@ class DesktopTrustedErrorSourceGuardTest {
             if (before.endsWith("class")) return@forEach // declaration header
             val open = m.range.last
             val args = splitArgs(s.substring(open + 1, skipBlock(s, open) - 1))
-            args.forEachIndexed { idx, arg ->
-                // Agent3ProtocolException(operation, diagnostic): diagnostic is never displayed.
-                if (m.groupValues[1] == "Agent3ProtocolException" && idx == 1) return@forEachIndexed
+            args.forEachIndexed { idx, rawArg ->
+                // Named argument: bind by parameter name, not position.
+                val named = Regex("""^(\w+)\s*=(?!=)\s*(.*)$""", RegexOption.DOT_MATCHES_ALL).find(rawArg)
+                val paramName = named?.groupValues?.get(1)
+                val arg = named?.groupValues?.get(2)?.trim() ?: rawArg
+                // Agent3ProtocolException(operation, diagnostic): only the diagnostic parameter is exempt (never displayed).
+                val isDiagnostic = m.groupValues[1] == "Agent3ProtocolException" &&
+                    (if (paramName != null) paramName == "diagnostic" else idx == 1)
+                if (isDiagnostic) return@forEachIndexed
                 val literals = literalBranches(arg)
                 if (literals != null) {
                     literals.flatMap { interpolations(it) }.filterNot { it in allowedInterpolations }
@@ -279,5 +312,21 @@ class DesktopTrustedErrorSourceGuardTest {
         assertTrue(aliases("typealias `TF` = `Agent3Exception`").isNotEmpty())
         assertTrue(violations("Synthetic.kt", "throw `Agent3Exception`(raw)").isNotEmpty())
         assertEquals(setOf("Q"), subclasses("class `Q`(m: String) : `Agent3Exception`(m)"))
+    }
+
+    @Test
+    fun commentAndNamedArgumentBypassesAreCaught() {
+        listOf(
+            "throw Agent3Exception/* hidden */(raw)",
+            "throw Agent3Exception( // note\n    raw)",
+            "throw Agent3Exception(/* a /* nested */ b */ raw)",
+            "throw Agent3ProtocolException(diagnostic = \"ok\", operation = \"op \$raw\")",
+            "throw Agent3ProtocolException(diagnostic = \"ok\", operation = serverText)",
+        ).forEach { assertTrue(violations("Synthetic.kt", it).isNotEmpty(), "not caught: $it") }
+        assertTrue(violations("Synthetic.kt", "throw Agent3ProtocolException(operation = \"op\", diagnostic = \"x \$raw\")").isEmpty())
+        assertTrue(violations("Synthetic.kt", "throw Agent3Exception(\"see http://x/y // not a comment\")").isEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.desktop.net.Agent3Exception /* c */ as TF").isNotEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.desktop.net.Agent3Exception // c\n as TF").isNotEmpty())
+        assertEquals(setOf("Q"), subclasses("class Q(m: String) : /* c */ Agent3Exception(m)"))
     }
 }
