@@ -12,8 +12,9 @@ import org.junit.Test
  *
  * `safeErrorText` shows the message of ModelRigException, UserFacingException
  * and Agent3TaskHttpException verbatim, so:
- *  (a) the hierarchy is closed: the only subclass is ModelRigProtocolException,
- *      and it -- like the other two trusted leaves -- is final;
+ *  (a) the hierarchy is closed: ModelRigException is sealed (compiler-enforced)
+ *      with the leaves ModelRigClientException and ModelRigProtocolException,
+ *      all trusted leaves are final, and the source scan agrees;
  *  (b) every argument of every trusted constructor call is on an explicit
  *      allow-list: string literals may interpolate only reviewed client
  *      identifiers, and each non-literal argument is pinned per file. A new
@@ -23,7 +24,7 @@ import org.junit.Test
  */
 class TrustedErrorSourceGuardTest {
     private val root = File("src/main/java/dk/ternedal/modelrig")
-    private val trusted = listOf("ModelRigException", "ModelRigProtocolException", "UserFacingException", "Agent3TaskHttpException")
+    private val trusted = listOf("ModelRigException", "ModelRigClientException", "ModelRigProtocolException", "UserFacingException", "Agent3TaskHttpException")
 
     /** Identifiers a trusted message literal may interpolate (all client-authored, reviewed in #2520/#2521). */
     private val allowedInterpolations = setOf(
@@ -33,6 +34,7 @@ class TrustedErrorSourceGuardTest {
 
     /** Non-literal arguments, pinned per file (`File.kt: expression`). */
     private val allowedNonLiterals = setOf(
+        "ModelRigClient.kt: message",
         "CloudClient.kt: it",
         "ModelRigClient.kt: it",
         "Agent3ReadonlyTaskClient.kt: reasonCode",
@@ -169,10 +171,19 @@ class TrustedErrorSourceGuardTest {
     /** Names of classes/objects whose supertype list contains a trusted type. */
     internal fun subclasses(s: String): Set<String> {
         val flat = s.replace(Regex("\\s+"), " ")
-        val sup = Regex("""[:,]\s*(${trusted.joinToString("|")})\s*\(""")
+        val sup = Regex("""[:,]\s*(?:[\w.]+\.)?(${trusted.joinToString("|")})\s*\(""")
         return sup.findAll(flat).mapNotNull { m ->
             Regex("""\b(?:class|object)\s+(\w+)""").findAll(flat.substring(0, m.range.first)).lastOrNull()?.groupValues?.get(1)
         }.toSet()
+    }
+
+    /** Import aliases and typealiases of trusted types; any alias would hide calls and supertypes from the scan. */
+    internal fun aliases(s: String): List<String> {
+        val flat = s.replace(Regex("\\s+"), " ")
+        val names = trusted.joinToString("|")
+        val importAlias = Regex("""\bimport\s+(?:[\w.]+\.)?($names)\s+as\s+\w+""")
+        val typeAlias = Regex("""\btypealias\s+\w+\s*(?:<[^=]*>)?\s*=\s*(?:[\w.]+\.)?($names)\b""")
+        return (importAlias.findAll(flat) + typeAlias.findAll(flat)).map { it.value }.toList()
     }
 
     // ---- guards over src/main ------------------------------------------
@@ -180,15 +191,32 @@ class TrustedErrorSourceGuardTest {
     @Test
     fun trustedHierarchyIsClosedAndLeavesAreFinal() {
         val subs = sources().flatMap { subclasses(it.readText()) }.toSet()
-        assertEquals(setOf("ModelRigProtocolException"), subs)
-        listOf(ModelRigProtocolException::class.java, UserFacingException::class.java, Agent3TaskHttpException::class.java)
-            .forEach { assertTrue("${it.simpleName} must be final", Modifier.isFinal(it.modifiers)) }
+        assertEquals(setOf("ModelRigClientException", "ModelRigProtocolException"), subs)
+        listOf(
+            ModelRigClientException::class.java,
+            ModelRigProtocolException::class.java,
+            UserFacingException::class.java,
+            Agent3TaskHttpException::class.java,
+        ).forEach { assertTrue("${it.simpleName} must be final", Modifier.isFinal(it.modifiers)) }
+        // Sealed base: abstract with no public constructor, so no subclass outside this package/module.
+        val base = ModelRigException::class.java
+        assertTrue("ModelRigException must be sealed/abstract", Modifier.isAbstract(base.modifiers))
+        assertTrue(
+            "ModelRigException constructors must not be public",
+            base.declaredConstructors.none { Modifier.isPublic(it.modifiers) && !it.isSynthetic },
+        )
     }
 
     @Test
     fun trustedConstructorArgumentsAreAllowListed() {
         val offenders = sources().flatMap { violations(it.name, it.readText()) }
         assertTrue(offenders.joinToString("\n"), offenders.isEmpty())
+    }
+
+    @Test
+    fun trustedTypesAreNeverAliased() {
+        val found = sources().flatMap { f -> aliases(f.readText()).map { "${f.name}: $it" } }
+        assertTrue(found.joinToString("\n"), found.isEmpty())
     }
 
     // ---- mutation tests: concrete bypasses must be caught ----------------
@@ -220,5 +248,16 @@ class TrustedErrorSourceGuardTest {
         val multiLine = "internal class Sneaky(\n    message: String,\n) :\n    ModelRigException(\n        message,\n    )"
         assertEquals(setOf("Sneaky"), subclasses(multiLine))
         assertEquals(setOf("Two"), subclasses("class Two(x: Int)\n    : Foo(), \n  UserFacingException(\"m\")"))
+    }
+
+    @Test
+    fun aliasAndQualifiedBypassesAreCaught() {
+        val importAlias = "import dk.ternedal.modelrig.net.ModelRigException as TrustedFailure\nfun leak(raw: String) = TrustedFailure(raw)\nclass Leaky(raw: String) : TrustedFailure(raw)"
+        assertTrue(aliases(importAlias).isNotEmpty())
+        assertTrue(aliases("typealias TF = dk.ternedal.modelrig.net.ModelRigException").isNotEmpty())
+        assertTrue(aliases("typealias TF =\n    ModelRigException").isNotEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.net.ModelRigException").isEmpty())
+        assertEquals(setOf("Q"), subclasses("class Q(m: String) :\n  dk.ternedal.modelrig.net.ModelRigException(m)"))
+        assertTrue(violations("Synthetic.kt", "throw dk.ternedal.modelrig.net.ModelRigException(raw)").isNotEmpty())
     }
 }
