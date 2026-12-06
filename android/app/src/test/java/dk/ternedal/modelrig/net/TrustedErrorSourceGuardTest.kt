@@ -149,7 +149,34 @@ class TrustedErrorSourceGuardTest {
      * plain identifiers are unquoted before every scan (otherwise
      * `import ...X as \`Alias\`` or a call to \`X\`(...) would slip by).
      */
-    internal fun normalize(s: String): String = s.replace(Regex("`(\\w+)`"), "$1")
+    internal fun normalize(s: String): String = stripComments(s).replace(Regex("`(\\w+)`"), "$1")
+
+    /**
+     * Removes `//` and (nested) `/* */` comments outside string literals,
+     * replacing each with a space, so a comment between tokens cannot split
+     * a name, a call or an alias from the scan.
+     */
+    internal fun stripComments(s: String): String {
+        val out = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            when {
+                s[i] == '"' -> { val end = skipString(s, i); out.append(s, i, end); i = end }
+                s.startsWith("//", i) -> { while (i < s.length && s[i] != '\n') i++; out.append(' ') }
+                s.startsWith("/*", i) -> {
+                    var depth = 0
+                    while (i < s.length) {
+                        if (s.startsWith("/*", i)) { depth++; i += 2; continue }
+                        if (s.startsWith("*/", i)) { depth--; i += 2; if (depth == 0) break; continue }
+                        i++
+                    }
+                    out.append(' ')
+                }
+                else -> { out.append(s[i]); i++ }
+            }
+        }
+        return out.toString()
+    }
 
     /** Violations in one file's source text. */
     internal fun violations(fileName: String, source: String): List<String> {
@@ -161,9 +188,15 @@ class TrustedErrorSourceGuardTest {
             if (before.endsWith("class")) return@forEach // declaration header
             val open = m.range.last
             val args = splitArgs(s.substring(open + 1, skipBlock(s, open) - 1))
-            args.forEachIndexed { idx, arg ->
-                // ModelRigProtocolException(operation, diagnostic): diagnostic is never displayed.
-                if (m.groupValues[1] == "ModelRigProtocolException" && idx == 1) return@forEachIndexed
+            args.forEachIndexed { idx, rawArg ->
+                // Named argument: bind by parameter name, not position.
+                val named = Regex("""^(\w+)\s*=(?!=)\s*(.*)$""", RegexOption.DOT_MATCHES_ALL).find(rawArg)
+                val paramName = named?.groupValues?.get(1)
+                val arg = named?.groupValues?.get(2)?.trim() ?: rawArg
+                // ModelRigProtocolException(operation, diagnostic): only the diagnostic parameter is exempt (never displayed).
+                val isDiagnostic = m.groupValues[1] == "ModelRigProtocolException" &&
+                    (if (paramName != null) paramName == "diagnostic" else idx == 1)
+                if (isDiagnostic) return@forEachIndexed
                 val literals = literalBranches(arg)
                 if (literals != null) {
                     literals.flatMap { interpolations(it) }.filterNot { it in allowedInterpolations }
@@ -281,5 +314,21 @@ class TrustedErrorSourceGuardTest {
         assertTrue(aliases("typealias `TF` = `ModelRigException`").isNotEmpty())
         assertTrue(violations("Synthetic.kt", "throw `ModelRigException`(raw)").isNotEmpty())
         assertEquals(setOf("Q"), subclasses("class `Q`(m: String) : `ModelRigException`(m)"))
+    }
+
+    @Test
+    fun commentAndNamedArgumentBypassesAreCaught() {
+        listOf(
+            "throw ModelRigException/* hidden */(raw)",
+            "throw ModelRigException( // note\n    raw)",
+            "throw ModelRigException(/* a /* nested */ b */ raw)",
+            "throw ModelRigProtocolException(diagnostic = \"ok\", operation = \"op \$raw\")",
+            "throw ModelRigProtocolException(diagnostic = \"ok\", operation = serverText)",
+        ).forEach { assertTrue("not caught: $it", violations("Synthetic.kt", it).isNotEmpty()) }
+        assertTrue(violations("Synthetic.kt", "throw ModelRigProtocolException(operation = \"op\", diagnostic = \"x \$raw\")").isEmpty())
+        assertTrue(violations("Synthetic.kt", "throw ModelRigException(\"see http://x/y // not a comment\")").isEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.net.ModelRigException /* c */ as TF").isNotEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.net.ModelRigException // c\n as TF").isNotEmpty())
+        assertEquals(setOf("Q"), subclasses("class Q(m: String) : /* c */ ModelRigException(m)"))
     }
 }
