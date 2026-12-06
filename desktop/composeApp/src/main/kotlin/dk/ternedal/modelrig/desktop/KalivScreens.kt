@@ -806,10 +806,28 @@ fun KalivAgentCockpit(
             res.onSuccess {
                 if (!approve) markRejected()
                 applyTurn(it)
-            }.onFailure {
-                // Keep `pending`: the worker still holds the confirmation, so the
-                // operator can retry or choose again.
-                errorText = ClientErrorCopy.boundedOrNeutral(it.message.orEmpty())
+            }.onFailure { err ->
+                val outcome = agentDecisionFailureOutcome(classifyAgentDecisionFailure(err))
+                if (outcome.keepPending) {
+                    // Unknown outcome: the worker may still hold the confirmation, so
+                    // the card stays for a retry (a consumed id answers 409 next time).
+                    errorText = ClientErrorCopy.boundedOrNeutral(err.message.orEmpty())
+                } else {
+                    // The rig no longer holds this confirmation; release the cockpit
+                    // without claiming the action ran.
+                    pending = null
+                    val idx = plan.indexOfFirst { it.status == StepStatus.ACTIVE }
+                    if (idx >= 0 && outcome.stepStatus != null) {
+                        plan[idx] = plan[idx].copy(status = outcome.stepStatus, resultSummary = outcome.stepSummary.orEmpty())
+                    }
+                    for (i in plan.indices) {
+                        if (plan[i].status == StepStatus.PENDING) {
+                            plan[i] = plan[i].copy(status = StepStatus.CANCELLED, resultSummary = "Ikke udf\u00f8rt \u2014 kørslen blev stoppet")
+                        }
+                    }
+                    outcome.assistantText?.let { turns.add("assistant" to it) }
+                    refreshLog()
+                }
             }
             busy = false
         }

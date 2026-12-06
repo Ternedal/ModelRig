@@ -29,11 +29,17 @@ class KalivAgentCockpitWiringTest {
     @Test
     fun decisionKeepsPendingUntilWorkerAcknowledges() {
         val decide = body("decide")
-        assertFalse(Regex("""pending\s*=\s*null""").containsMatchIn(decide), "decide() must not clear pending before the worker answers")
+        val beforeRequest = decide.substringBefore("scope.launch")
+        assertFalse(Regex("""pending\s*=\s*null""").containsMatchIn(beforeRequest), "decide() must not clear pending before the worker answers")
+        val retryBranch = decide.substringAfter("if (outcome.keepPending)").substringBefore("} else {")
+        assertFalse(Regex("""pending\s*=\s*null""").containsMatchIn(retryBranch), "a retryable failure must keep the card")
         assertTrue(decide.contains("decisionEnabled"), "decide() must refuse a duplicate decision while one is in flight")
         val success = decide.substringAfter("onSuccess").substringBefore("onFailure")
         assertTrue(success.contains("markRejected()"), "rejection bookkeeping only after acknowledgement")
         assertFalse(decide.substringBefore("scope.launch").contains("markRejected()"), "no rejection bookkeeping before the request")
+        val failure = decide.substringAfter("onFailure")
+        assertTrue(failure.contains("agentDecisionFailureOutcome(classifyAgentDecisionFailure("), "failures must be classified, not kept unconditionally")
+        assertTrue(failure.contains("outcome.keepPending"))
     }
 
     @Test
