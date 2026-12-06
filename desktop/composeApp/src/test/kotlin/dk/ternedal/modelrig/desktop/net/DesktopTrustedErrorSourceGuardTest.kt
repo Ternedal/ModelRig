@@ -145,8 +145,16 @@ class DesktopTrustedErrorSourceGuardTest {
         Regex("""\$\{([^}]*)\}|\$([A-Za-z_]\w*)""").findAll(literal)
             .map { (it.groupValues[1].ifEmpty { it.groupValues[2] }).trim() }.toList()
 
+    /**
+     * Kotlin treats `Name` and Name as the same identifier, so backtick-quoted
+     * plain identifiers are unquoted before every scan (otherwise
+     * `import ...X as \`Alias\`` or a call to \`X\`(...) would slip by).
+     */
+    internal fun normalize(s: String): String = s.replace(Regex("`(\\w+)`"), "$1")
+
     /** Violations in one file's source text. */
-    internal fun violations(fileName: String, s: String): List<String> {
+    internal fun violations(fileName: String, source: String): List<String> {
+        val s = normalize(source)
         val out = mutableListOf<String>()
         val call = Regex("""\b(${trusted.joinToString("|")})\s*\(""")
         call.findAll(s).forEach { m ->
@@ -171,7 +179,7 @@ class DesktopTrustedErrorSourceGuardTest {
 
     /** Names of classes/objects whose supertype list contains a trusted type. */
     internal fun subclasses(s: String): Set<String> {
-        val flat = s.replace(Regex("\\s+"), " ")
+        val flat = normalize(s).replace(Regex("\\s+"), " ")
         val sup = Regex("""[:,]\s*(?:[\w.]+\.)?(${trusted.joinToString("|")})\s*\(""")
         return sup.findAll(flat).mapNotNull { m ->
             Regex("""\b(?:class|object)\s+(\w+)""").findAll(flat.substring(0, m.range.first)).lastOrNull()?.groupValues?.get(1)
@@ -180,7 +188,7 @@ class DesktopTrustedErrorSourceGuardTest {
 
     /** Import aliases and typealiases of trusted types; any alias would hide calls and supertypes from the scan. */
     internal fun aliases(s: String): List<String> {
-        val flat = s.replace(Regex("\\s+"), " ")
+        val flat = normalize(s).replace(Regex("\\s+"), " ")
         val names = trusted.joinToString("|")
         val importAlias = Regex("""\bimport\s+(?:[\w.]+\.)?($names)\s+as\s+\w+""")
         val typeAlias = Regex("""\btypealias\s+\w+\s*(?:<[^=]*>)?\s*=\s*(?:[\w.]+\.)?($names)\b""")
@@ -201,6 +209,10 @@ class DesktopTrustedErrorSourceGuardTest {
         ).forEach { assertTrue(Modifier.isFinal(it.modifiers), "${it.simpleName} must be final") }
         // Sealed base: abstract with no public constructor, so no subclass outside this package/module.
         val base = Agent3Exception::class.java
+        assertEquals(
+            setOf("Agent3ClientException", "Agent3ProtocolException"),
+            base.permittedSubclasses?.map { it.simpleName }?.toSet(),
+        )
         assertTrue(Modifier.isAbstract(base.modifiers), "Agent3Exception must be sealed/abstract")
         assertTrue(base.declaredConstructors.none { Modifier.isPublic(it.modifiers) && !it.isSynthetic }, "Agent3Exception constructors must not be public")
     }
@@ -257,5 +269,15 @@ class DesktopTrustedErrorSourceGuardTest {
         assertTrue(aliases("import dk.ternedal.modelrig.desktop.net.Agent3Exception").isEmpty())
         assertEquals(setOf("Q"), subclasses("class Q(m: String) :\n  dk.ternedal.modelrig.desktop.net.Agent3Exception(m)"))
         assertTrue(violations("Synthetic.kt", "throw dk.ternedal.modelrig.desktop.net.Agent3Exception(raw)").isNotEmpty())
+    }
+
+    @Test
+    fun backtickBypassesAreCaught() {
+        val quotedAlias = "import dk.ternedal.modelrig.desktop.net.Agent3ClientException as `TrustedFailure`\nfun leak(raw: String) = TrustedFailure(raw)"
+        assertTrue(aliases(quotedAlias).isNotEmpty())
+        assertTrue(aliases("import dk.ternedal.modelrig.desktop.net.`Agent3ClientException` as TF").isNotEmpty())
+        assertTrue(aliases("typealias `TF` = `Agent3Exception`").isNotEmpty())
+        assertTrue(violations("Synthetic.kt", "throw `Agent3Exception`(raw)").isNotEmpty())
+        assertEquals(setOf("Q"), subclasses("class `Q`(m: String) : `Agent3Exception`(m)"))
     }
 }
