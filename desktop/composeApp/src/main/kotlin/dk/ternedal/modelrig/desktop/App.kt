@@ -1715,7 +1715,7 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
                                 }.exceptionOrNull()
                             }
                             pulling = false
-                            if (err != null) { pullErr = err.message; pullStatus = null }
+                            if (err != null) { pullErr = apiErrorHint(err.message); pullStatus = null }
                             else { pullStatus = "Færdig: $name"; pullName = ""; refresh() }
                         }
                     },

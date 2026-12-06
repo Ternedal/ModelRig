@@ -82,7 +82,7 @@ fun Agent3ValidationDevApp() {
                 result.onSuccess {
                     status = it.first
                     readiness = it.second
-                }.onFailure { error = it.message ?: "Validation status could not be loaded" }
+                }.onFailure { error = desktopSafeErrorText(it, "Validation status could not be loaded") }
             }
         }
 

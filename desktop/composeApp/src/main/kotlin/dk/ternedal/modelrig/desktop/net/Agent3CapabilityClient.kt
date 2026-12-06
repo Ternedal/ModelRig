@@ -59,10 +59,10 @@ class Agent3CapabilityClient(baseUrl: String, private val bearer: String) {
         val graph = try {
             json.decodeFromString<Agent3CapabilityGraph>(response.body())
         } catch (e: Exception) {
-            throw Agent3Exception("Agent 3.0 capability graph returned invalid JSON: ${e.message}")
+            throw Agent3ProtocolException("Agent 3.0 capability graph", "invalid JSON: ${e::class.simpleName}")
         }
         if (graph.schema != "kaliv-agent3-capability-graph/v1") {
-            throw Agent3Exception("Unsupported Agent 3.0 capability graph schema: ${graph.schema}")
+            throw Agent3ProtocolException("Agent 3.0 capability graph", "unsupported schema: ${graph.schema}")
         }
         if (graph.productionActivation) {
             throw Agent3Exception("Invalid capability graph: it must never activate production")
