@@ -111,7 +111,7 @@ fun Agent3DevApp() {
             ) return
             val connection = runCatching { currentConnection() }
                 .getOrElse {
-                    error = it.message ?: "Forbindelsen er ugyldig"
+                    error = desktopSafeErrorText(it, "Forbindelsen er ugyldig")
                     return
                 }
             val requestStartedAtMillis = System.nanoTime() / 1_000_000L
@@ -149,7 +149,7 @@ fun Agent3DevApp() {
                         deadline,
                         System.nanoTime() / 1_000_000L,
                     )
-                }.onFailure { error = it.message ?: "Planlægning fejlede" }
+                }.onFailure { error = desktopSafeErrorText(it, "Planlægning fejlede") }
             }
         }
 
@@ -189,7 +189,7 @@ fun Agent3DevApp() {
                     run = started
                     runConnection = connection
                 }.onFailure {
-                    val detail = it.message ?: "Planen kunne ikke startes"
+                    val detail = desktopSafeErrorText(it, "Planen kunne ikke startes")
                     error = "$detail. Plan-preview-authority er forbrugt lokalt; lav et nyt preview før nyt forsøg."
                 }
             }
@@ -207,7 +207,7 @@ fun Agent3DevApp() {
                 }
                 busy = false
                 result.onSuccess { run = it }
-                    .onFailure { error = it.message ?: "Run-status kunne ikke hentes" }
+                    .onFailure { error = desktopSafeErrorText(it, "Run-status kunne ikke hentes") }
             }
         }
 
@@ -239,7 +239,7 @@ fun Agent3DevApp() {
                 busy = false
                 result.onSuccess { run = it }
                     .onFailure {
-                        val detail = it.message ?: "Godkendelsen fejlede"
+                        val detail = desktopSafeErrorText(it, "Godkendelsen fejlede")
                         error = "$detail. Beslutningen kan allerede være gennemført på serveren; den gamle godkendelse genbruges ikke. Opdatér run-status."
                     }
             }
@@ -263,7 +263,7 @@ fun Agent3DevApp() {
                 busy = false
                 result.onSuccess { run = it }
                     .onFailure {
-                        val detail = it.message ?: "Stop-kaldet gav ikke et autoritativt svar"
+                        val detail = desktopSafeErrorText(it, "Stop-kaldet gav ikke et autoritativt svar")
                         error = "$detail. Stop-resultatet er ukendt; serveren kan allerede have stoppet planen. Opdatér run-status før du konkluderer eller prøver igen."
                     }
             }

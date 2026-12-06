@@ -70,7 +70,7 @@ fun Agent3CapabilityDevApp() {
                 }
                 busy = false
                 result.onSuccess { graph = it }
-                    .onFailure { error = it.message ?: "Capability Graph kunne ikke hentes" }
+                    .onFailure { error = desktopSafeErrorText(it, "Capability Graph kunne ikke hentes") }
             }
         }
 

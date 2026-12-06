@@ -152,7 +152,7 @@ fun KalivAgentCockpitA3(
                 if (lastTotal != 0 && total != lastTotal) revision += 1
                 lastTotal = total
                 run = fresh
-            }.onFailure { error = it.message }
+            }.onFailure { error = desktopSafeErrorText(it, "Handlingen fejlede.") }
 
             val ev = withContext(Dispatchers.IO) {
                 runCatching { previewClient(connection).events(runId) }
@@ -209,7 +209,7 @@ fun KalivAgentCockpitA3(
                 lastTotal = p.plan.size
                 revision = 1
                 run = null
-            }.onFailure { error = it.message }
+            }.onFailure { error = desktopSafeErrorText(it, "Handlingen fejlede.") }
             busy = false
         }
     }
@@ -259,7 +259,7 @@ fun KalivAgentCockpitA3(
                     lastTotal = it.steps.size
                     refresh(it.id, mutationEpoch)
                 }.onFailure {
-                    val detail = it.message ?: "Planen kunne ikke startes"
+                    val detail = desktopSafeErrorText(it, "Planen kunne ikke startes")
                     error = "$detail. Start-resultatet kan allerede være ændret på serveren; det gamle plan-preview er forbrugt lokalt og kan ikke genbruges. Lav et nyt preview eller genindlæs run-sandhed før nyt forsøg."
                 }
             }
@@ -315,7 +315,7 @@ fun KalivAgentCockpitA3(
                     run = it
                     refresh(it.id, mutationEpoch)
                 }.onFailure {
-                    val detail = it.message ?: "Godkendelsen fejlede"
+                    val detail = desktopSafeErrorText(it, "Godkendelsen fejlede")
                     error = "$detail. Beslutningen kan allerede være gennemført på serveren; den gamle godkendelse genbruges ikke. Opdatér run-status."
                 }
             }
@@ -348,7 +348,7 @@ fun KalivAgentCockpitA3(
                     run = fresh
                     refresh(fresh.id, mutationEpoch)
                 }.onFailure {
-                    val detail = it.message ?: "Stop-kaldet gav ikke et autoritativt svar"
+                    val detail = desktopSafeErrorText(it, "Stop-kaldet gav ikke et autoritativt svar")
                     error = "$detail. Stop-resultatet er ukendt; serveren kan allerede have stoppet planen. Opdatér run-status før du konkluderer eller prøver igen."
                 }
             }
@@ -386,7 +386,7 @@ fun KalivAgentCockpitA3(
                     run = fresh
                     refresh(fresh.id, mutationEpoch)
                 }.onFailure {
-                    error = it.message ?: "Task-status kunne ikke hentes"
+                    error = desktopSafeErrorText(it, "Task-status kunne ikke hentes")
                 }
             }
             busy = false
