@@ -989,8 +989,26 @@ fun App() {
                             }
                         }
                     }.onFailure { e ->
-                        // Worker authority is unresolved: keep the card visible for retry/deny.
-                        pendingCardError = apiErrorHint(e.message)
+                        // Same worker semantics as the agent cockpit (#2524): the rig consumes the
+                        // pending id before it checks policy and expiry. 410: expired, nothing ran.
+                        // 409/400: no longer active -- a retry can never succeed, and an earlier
+                        // attempt whose answer was lost may have run. Transport/5xx: unresolved,
+                        // keep the card for retry/deny.
+                        val outcome = agentDecisionFailureOutcome(classifyAgentDecisionFailure(e))
+                        if (outcome.keepPending) {
+                            pendingCardError = apiErrorHint(e.message)
+                        } else {
+                            // The card is gone on the rig: release it here, with the outcome as the
+                            // rig gave it -- never "executed" or "not executed" for 409/400.
+                            pendingCard = null
+                            pendingCardTurnConfig = null
+                            pendingCardError = null
+                            pendingCardJobs = emptyList()
+                            val text = outcome.assistantText.orEmpty()
+                            messages.add(UiMessage("assistant", text, source = toolsReplySource()))
+                            val cid = convId
+                            if (cid != null) withContext(Dispatchers.IO) { db.addMessage(cid, "assistant", text) }
+                        }
                     }
                     busy = false
                 }
