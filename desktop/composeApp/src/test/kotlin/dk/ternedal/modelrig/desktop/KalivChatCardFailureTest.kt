@@ -1,51 +1,78 @@
 package dk.ternedal.modelrig.desktop
 
+import dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef
+import dk.ternedal.modelrig.desktop.net.DesktopMediaKind
+import dk.ternedal.modelrig.desktop.net.ToolsException
 import java.io.File
+import java.io.IOException
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * The normal chat's confirmation card (App.kt) follows the same worker semantics as
- * the agent cockpit (#2524): 410/409/400 release the card with the rig's outcome; only
- * an unresolved failure keeps it. Before, every failure kept the modal card, and a
- * consumed confirmation (409) could never be retried away -- the chat was locked.
+ * the agent cockpit (#2524): 410/409/400 release the card with the rig's outcome and
+ * save any media it carries; only an unresolved failure keeps the card -- with its
+ * media. Before, every failure kept the modal card, and a consumed confirmation (409)
+ * could never be retried away: the chat was locked until restart.
  */
 class KalivChatCardFailureTest {
-    private val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
-    private val failure = src.substring(src.indexOf("fun decide(approve: Boolean)"))
-        .let { it.substring(it.indexOf("}.onFailure { e ->"), it.indexOf("busy = false")) }
+    private val jobs = listOf(
+        DesktopMediaJobRef("0123456789abcdef0123456789abcdef", DesktopMediaKind.IMAGE),
+        DesktopMediaJobRef("fedcba9876543210fedcba9876543210", DesktopMediaKind.VIDEO),
+    )
+
+    private fun status(code: Int) = ToolsException("confirm failed ($code)", status = code)
 
     @Test
-    fun failureIsClassifiedByTheSharedPolicy() {
-        assertTrue(failure.contains("agentDecisionFailureOutcome(classifyAgentDecisionFailure(e))"))
-        assertTrue(failure.contains("if (outcome.keepPending)"))
-    }
-
-    @Test
-    fun onlyTheRetryBranchKeepsTheCard() {
-        val keep = failure.substring(failure.indexOf("if (outcome.keepPending)"), failure.indexOf("} else {"))
-        assertTrue(keep.contains("pendingCardError = apiErrorHint(e.message)"))
-        assertFalse(keep.contains("pendingCard = null"))
-        val release = failure.substring(failure.indexOf("} else {"))
-        listOf("pendingCard = null", "pendingCardTurnConfig = null", "pendingCardError = null").forEach {
-            assertTrue(release.contains(it), it)
+    fun terminalFailuresReleaseTheCardAndKeepItsMedia() {
+        for (code in listOf(410, 409, 400)) {
+            val f = chatCardFailure(status(code), jobs)
+            assertFalse(f.keepCard, "$code")
+            assertEquals(jobs, f.jobs, "$code: media carried by the card is saved, never dropped")
+            val text = f.message!!
+            assertTrue(text.isNotBlank())
+            if (code == 410) assertTrue(text.contains("ikke udført")) else {
+                assertTrue(text.contains("kan ikke bekræftes"), "$code")
+                assertFalse(text.contains("ikke udført") || text.contains("Udført"), "$code: no outcome claimed")
+            }
         }
-        assertTrue(release.contains("outcome.assistantText"), "the rig's outcome, not an ad-hoc claim")
-        assertFalse(release.contains("Udført") || release.contains("Afvist"), "no executed/rejected claim on failure")
-        assertTrue(release.contains("db.addMessage(cid, \"assistant\", text)"))
     }
 
     @Test
-    fun statusesMapAsOnTheCockpit() {
-        val conflict = agentDecisionFailureOutcome(classifyAgentDecisionFailure(
-            dk.ternedal.modelrig.desktop.net.ToolsException("confirm failed (409)", status = 409)))
-        assertFalse(conflict.keepPending)
-        assertTrue(conflict.assistantText!!.contains("kan ikke bekræftes"))
-        val expired = agentDecisionFailureOutcome(classifyAgentDecisionFailure(
-            dk.ternedal.modelrig.desktop.net.ToolsException("confirm failed (410)", status = 410)))
-        assertFalse(expired.keepPending)
-        val lost = agentDecisionFailureOutcome(classifyAgentDecisionFailure(java.io.IOException("reset")))
-        assertTrue(lost.keepPending)
+    fun unresolvedFailuresKeepCardAndMedia() {
+        for (err in listOf<Throwable>(IOException("reset"), status(500), status(502), status(503), RuntimeException("x"))) {
+            val f = chatCardFailure(err, jobs)
+            assertTrue(f.keepCard, err.toString())
+            assertNull(f.message)
+            assertTrue(f.jobs.isEmpty(), "kept media stays on the card, not saved twice")
+        }
+    }
+
+    @Test
+    fun releaseWithoutMediaSavesJustTheLine() {
+        val f = chatCardFailure(status(409), emptyList())
+        assertFalse(f.keepCard)
+        assertTrue(f.jobs.isEmpty())
+    }
+
+    /** App.kt: the failure branch uses the policy; media is saved with the line BEFORE the card state is cleared. */
+    @Test
+    fun appWiring() {
+        val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
+        val failure = src.substring(src.indexOf("fun decide(approve: Boolean)"))
+            .let { it.substring(it.indexOf("}.onFailure { e ->"), it.indexOf("busy = false")) }
+        assertTrue(failure.contains("chatCardFailure(e, pendingCardJobs)"))
+        val keep = failure.substring(failure.indexOf("if (failure.keepCard)"), failure.indexOf("} else {"))
+        assertFalse(keep.contains("pendingCard = null") || keep.contains("pendingCardJobs = emptyList()"))
+        val release = failure.substring(failure.indexOf("} else {"))
+        val save = release.indexOf("db.addMessage(cid, \"assistant\", text, DesktopMediaContract.encodeRefs(jobs))")
+        assertTrue(save >= 0)
+        assertTrue(release.contains("mediaJobs = jobs"))
+        listOf("pendingCard = null", "pendingCardTurnConfig = null", "pendingCardError = null", "pendingCardJobs = emptyList()").forEach {
+            assertTrue(release.indexOf(it) > save, "$it after the media is saved")
+        }
     }
 }

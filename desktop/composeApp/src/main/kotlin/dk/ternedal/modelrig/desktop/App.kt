@@ -994,20 +994,25 @@ fun App() {
                         // 409/400: no longer active -- a retry can never succeed, and an earlier
                         // attempt whose answer was lost may have run. Transport/5xx: unresolved,
                         // keep the card for retry/deny.
-                        val outcome = agentDecisionFailureOutcome(classifyAgentDecisionFailure(e))
-                        if (outcome.keepPending) {
+                        val failure = chatCardFailure(e, pendingCardJobs)
+                        if (failure.keepCard) {
+                            // Unresolved: the card -- and any media it carries -- stays for retry/deny.
                             pendingCardError = apiErrorHint(e.message)
                         } else {
                             // The card is gone on the rig: release it here, with the outcome as the
-                            // rig gave it -- never "executed" or "not executed" for 409/400.
+                            // rig gave it -- never "executed" or "not executed" for 409/400. Media the
+                            // card still carries is saved with that line before the card is cleared.
+                            val text = failure.message.orEmpty()
+                            val jobs = failure.jobs
+                            messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
+                            val cid = convId
+                            if (cid != null) withContext(Dispatchers.IO) {
+                                db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
+                            }
                             pendingCard = null
                             pendingCardTurnConfig = null
                             pendingCardError = null
                             pendingCardJobs = emptyList()
-                            val text = outcome.assistantText.orEmpty()
-                            messages.add(UiMessage("assistant", text, source = toolsReplySource()))
-                            val cid = convId
-                            if (cid != null) withContext(Dispatchers.IO) { db.addMessage(cid, "assistant", text) }
                         }
                     }
                     busy = false
