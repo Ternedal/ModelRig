@@ -2960,8 +2960,10 @@ private fun ChatScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 val cid = prop.confirmationId
                                 val decide: (Boolean) -> Unit = decide@{ approve ->
-                                    // One decision at a time, for any card.
+                                    // One decision at a time, for any card -- and only for the
+                                    // card that is on screen at the moment of the tap.
                                     if (toolInFlightFor != null || cid == null) return@decide
+                                    if (pendingTool?.confirmationId != cid) return@decide
                                     toolInFlightFor = cid
                                     toolCardError = null
                                     toolDecisionSentFor = cid
@@ -2983,53 +2985,28 @@ private fun ChatScreen(
                                             // a picture that is already rendering never gets its bubble.
                                             val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
                                                 .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
-                                            // Only an answer for the card still on screen, in the conversation
-                                            // that proposed it, may change the card state. A stale answer
-                                            // never touches a newer card.
-                                            val cardStillShown = convId == ownerConv && pendingTool?.confirmationId == cid
-                                            val ownerOnScreen = convId == ownerConv
-                                            when (val res = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.result(
-                                                answer = next?.answer, status = next?.status,
-                                                error = r.exceptionOrNull(), cardStillShown = cardStillShown,
-                                            )) {
-                                                is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.Retry -> {
-                                                    // Transport/5xx/lost answer: nothing is known about the rig.
-                                                    // Keep the card so the same decision can be sent again.
-                                                    if (cardStillShown) toolCardError = res.cardError
-                                                }
-                                                is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.NextCard -> {
-                                                    // Agent v2: an approved write may continue the chain, and the
-                                                    // NEXT write comes back as its own card -- one approval never
-                                                    // authorises the next write. Media queued in between is saved
-                                                    // to the proposing conversation whether or not that card can
-                                                    // be shown: the jobs already run on the rig.
-                                                    if (carried.isNotEmpty()) {
-                                                        if (ownerOnScreen) messages.add(Msg("assistant", "", mediaJobs = carried))
-                                                        ownerConv?.let { id ->
-                                                            withContext(Dispatchers.IO) { db.addMessage(id, "assistant", "", carried) }
-                                                        }
+                                            // All screen changes re-check the current conversation and card
+                                            // and happen before the only suspension (persistence); see
+                                            // ToolConfirmationPolicy.apply.
+                                            dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
+                                                cid = cid, ownerConv = ownerConv, next = next,
+                                                error = r.exceptionOrNull(), carried = carried,
+                                                host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                                                    override fun currentConv() = convId
+                                                    override fun currentCardId() = pendingTool?.confirmationId
+                                                    override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
+                                                        messages.add(Msg("assistant", text, mediaJobs = media))
                                                     }
-                                                    if (res.showCard) pendingTool = next?.copy(mediaJobs = emptyList())
-                                                }
-                                                is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.Resolved -> {
-                                                    // 410: expired before the decision arrived, nothing ran.
-                                                    // 409/400: no longer active, outcome unknown -- never
-                                                    // "not executed" (ToolConfirmationPolicy).
-                                                    if (cardStillShown) pendingTool = null
-                                                    val text = res.text
-                                                    if (dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(text, carried)) {
-                                                        if (ownerOnScreen) messages.add(Msg("assistant", text, mediaJobs = carried))
-                                                        // Persist it. What you approved, and what Kaliv did
-                                                        // about it, belongs in the conversation that proposed
-                                                        // it -- not only in RAM until the next app restart.
-                                                        ownerConv?.let { id ->
-                                                            withContext(Dispatchers.IO) {
-                                                                db.addMessage(id, "assistant", text, carried)
-                                                            }
-                                                        }
+                                                    override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) { pendingTool = card }
+                                                    override fun setCardError(text: String) { toolCardError = text }
+                                                    // Persist it. What you approved, and what Kaliv did about it,
+                                                    // belongs in the conversation that proposed it -- not only in
+                                                    // RAM until the next app restart.
+                                                    override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
+                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
                                                     }
-                                                }
-                                            }
+                                                },
+                                            )
                                         } finally {
                                             // Released only after the transition and its persistence.
                                             if (toolInFlightFor == cid) toolInFlightFor = null

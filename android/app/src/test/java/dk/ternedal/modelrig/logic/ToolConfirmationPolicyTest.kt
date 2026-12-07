@@ -8,6 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dk.ternedal.modelrig.net.MediaJobRef
+import dk.ternedal.modelrig.net.ToolTurn
 import java.io.File
 import java.io.IOException
 
@@ -88,8 +90,8 @@ class ToolConfirmationPolicyTest {
         val start = src.indexOf("val decide: (Boolean) -> Unit")
         assertTrue("decide lambda not found", start >= 0)
         val decide = src.substring(start, src.indexOf("// Symmetric on purpose.", start))
-        assertTrue(decide.contains("ToolConfirmationPolicy.result("))
-        assertTrue("persist to the proposing conversation", decide.contains("ownerConv?.let"))
+        assertTrue(decide.contains("ToolConfirmationPolicy.apply("))
+        assertTrue("persist to the proposing conversation", decide.contains("ownerConv = ownerConv"))
         assertFalse("no message-text status parsing", decide.contains("contains(\"410\")"))
         assertFalse("no persisting to whatever conversation is open now", decide.contains("convId?.let"))
         assertTrue(src.contains("ToolConfirmationPolicy.localExpiryMayResolve("))
@@ -112,26 +114,94 @@ class ToolConfirmationPolicyTest {
             ToolConfirmationPolicy.result(null, null, confirmFailure(409), true))
     }
 
-    /**
-     * Conversation switch after the first approval; the rig starts a media job
-     * and proposes the next write. The next card is not shown on the other
-     * conversation -- and the AppUi wiring must still save the media.
-     */
-    @Test
-    fun conversationSwitchThenContinuationKeepsMedia() {
-        val r = ToolConfirmationPolicy.result(null, "confirmation_required", null, cardStillShown = false)
-        assertEquals(ToolConfirmationPolicy.Result.NextCard(showCard = false), r)
-        val src = File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
-        val branch = src.substring(src.indexOf("is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.NextCard ->"))
-            .let { it.substring(0, it.indexOf("is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.Resolved ->")) }
-        val save = branch.indexOf("db.addMessage(id, \"assistant\", \"\", carried)")
-        val gate = branch.indexOf("if (res.showCard)")
-        assertTrue("media saved in the NextCard branch", save >= 0)
-        assertTrue("media saved to the proposing conversation", branch.contains("ownerConv?.let"))
-        assertTrue("media save must not depend on showing the next card", gate > save)
+    // ---- the coroutine race: navigation during persistence (#2525 P2.3) -----
+
+    private val image = MediaJobRef("job-1", MediaJobRef.Kind.IMAGE)
+    private fun nextCard(id: String) = ToolTurn("confirmation_required", "", "note_append", id, "Tilføj", 60,
+        mediaJobs = listOf(image))
+
+    /** Fake screen. [onPersist] runs inside the suspension, like a user tapping meanwhile. */
+    private class FakeHost(var conv: Long?, var shownCard: ToolTurn?) : ToolConfirmationPolicy.Host {
+        val shown = mutableListOf<Pair<Long?, String>>()
+        val cardsSet = mutableListOf<Pair<Long?, ToolTurn?>>()
+        val persisted = mutableListOf<Triple<Long, String, List<MediaJobRef>>>()
+        var error: String? = null
+        var onPersist: FakeHost.() -> Unit = {}
+        override fun currentConv() = conv
+        override fun currentCardId() = shownCard?.confirmationId
+        override fun show(text: String, media: List<MediaJobRef>) { shown += conv to text }
+        override fun setCard(card: ToolTurn?) { cardsSet += conv to card; shownCard = card }
+        override fun setCardError(text: String) { error = text }
+        override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) {
+            kotlinx.coroutines.yield()
+            onPersist()
+            persisted += Triple(conv, text, media)
+        }
     }
 
-    /** The decision lock is held until the transition (incl. persistence) is done, per card. */
+    private val first = ToolTurn("confirmation_required", "", "note_append", "c1", "Første", 60)
+
+    /** Approve in A; rig returns media + next card; user switches to B during persistence. */
+    @Test
+    fun navigationDuringPersistenceNeverMovesTheCardToAnotherConversation() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 1L, shownCard = first)
+        host.onPersist = { conv = 2L; shownCard = null } // the conversation switch clears the card
+        ToolConfirmationPolicy.apply("c1", 1L, nextCard("c2"), null, listOf(image), host)
+        assertEquals(2L, host.conv)
+        assertNull("no card on B after the switch", host.shownCard)
+        host.cardsSet.forEach { (conv, card) ->
+            if (card != null) assertEquals("a card is only ever set while its own conversation is open", 1L, conv)
+        }
+        assertEquals(listOf(Triple(1L, "", listOf(image))), host.persisted)
+    }
+
+    /** Switch BEFORE the answer arrives: next card never shown, media still saved to A. */
+    @Test
+    fun conversationSwitchThenContinuationKeepsMedia() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 2L, shownCard = null)
+        ToolConfirmationPolicy.apply("c1", 1L, nextCard("c2"), null, listOf(image), host)
+        assertTrue(host.cardsSet.isEmpty())
+        assertTrue(host.shown.isEmpty())
+        assertEquals(listOf(Triple(1L, "", listOf(image))), host.persisted)
+    }
+
+    /** Tools switched off (card cleared, same conversation) during persistence of a resolved answer. */
+    @Test
+    fun toolsOffDuringPersistenceLeavesNoCard() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 1L, shownCard = first)
+        host.onPersist = { shownCard = null }
+        val done = ToolTurn("done", "Linjen er tilføjet.", "note_append", null, null, 0)
+        ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), host)
+        assertNull(host.shownCard)
+        assertEquals(listOf(1L to "Linjen er tilføjet."), host.shown)
+        assertEquals(1, host.persisted.size)
+    }
+
+    /** A stale answer for an old card never touches the newer card on screen. */
+    @Test
+    fun staleAnswerNeverTouchesNewerCard() = kotlinx.coroutines.runBlocking {
+        val newer = ToolTurn("confirmation_required", "", "note_append", "c9", "Ny", 60)
+        val host = FakeHost(conv = 1L, shownCard = newer)
+        ToolConfirmationPolicy.apply("c1", 1L, null, confirmFailure(409), emptyList(), host)
+        assertEquals("c9", host.shownCard?.confirmationId)
+        ToolConfirmationPolicy.apply("c1", 1L, null, IOException("lost"), emptyList(), host)
+        assertNull(host.error)
+        assertTrue(host.cardsSet.isEmpty())
+    }
+
+    /** Lost answer then 409 on the same card: card kept with retry line, then resolved as unknown. */
+    @Test
+    fun lostThenConflictOnScreen() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 1L, shownCard = first)
+        ToolConfirmationPolicy.apply("c1", 1L, null, IOException("lost"), emptyList(), host)
+        assertEquals("c1", host.shownCard?.confirmationId)
+        assertEquals(ToolConfirmationPolicy.RETRY_TEXT, host.error)
+        ToolConfirmationPolicy.apply("c1", 1L, null, confirmFailure(409), emptyList(), host)
+        assertNull(host.shownCard)
+        assertEquals(listOf(1L to ToolConfirmationPolicy.NO_LONGER_ACTIVE_TEXT), host.shown)
+    }
+
+    /** AppUi: per-card lock held through apply(), tap re-checks the card, no ad-hoc state changes. */
     @Test
     fun decisionLockHeldThroughTransition() {
         val src = File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
@@ -139,11 +209,17 @@ class ToolConfirmationPolicyTest {
         val start = src.indexOf("val decide: (Boolean) -> Unit")
         val decide = src.substring(start, src.indexOf("// Symmetric on purpose.", start))
         assertTrue(decide.contains("if (toolInFlightFor != null || cid == null) return@decide"))
+        assertTrue("tap only acts on the card on screen", decide.contains("if (pendingTool?.confirmationId != cid) return@decide"))
         val fin = decide.indexOf("} finally {")
-        assertTrue("released in finally", fin >= 0)
-        assertTrue("released only for its own card", decide.substring(fin).contains("if (toolInFlightFor == cid) toolInFlightFor = null"))
-        assertEquals("released exactly once", 1, Regex("""toolInFlightFor = null""").findAll(decide).count())
-        assertTrue("every persistence happens before the release", decide.lastIndexOf("db.addMessage") < fin)
-        assertTrue("stale answers never touch a newer card", decide.contains("pendingTool?.confirmationId == cid"))
+        assertTrue(fin >= 0)
+        assertTrue(decide.indexOf("ToolConfirmationPolicy.apply(") in 0 until fin)
+        assertTrue(decide.substring(fin).contains("if (toolInFlightFor == cid) toolInFlightFor = null"))
+        assertEquals(1, Regex("""toolInFlightFor = null""").findAll(decide).count())
+        // All screen state goes through the Host; the lambda assigns nothing else after the request.
+        val after = decide.substring(decide.indexOf("val next = r.getOrNull()"), fin)
+        listOf("messages.add(", "pendingTool = ", "toolCardError = ").forEach { stmt ->
+            val n = Regex(Regex.escape(stmt)).findAll(after).count()
+            assertEquals("'$stmt' only inside the Host object", 1, n)
+        }
     }
 }

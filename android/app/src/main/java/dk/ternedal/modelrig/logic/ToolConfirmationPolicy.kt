@@ -1,6 +1,8 @@
 package dk.ternedal.modelrig.logic
 
+import dk.ternedal.modelrig.net.MediaJobRef
 import dk.ternedal.modelrig.net.ModelRigClientException
+import dk.ternedal.modelrig.net.ToolTurn
 
 /**
  * What the chat does with a write-confirmation card (Android port of the
@@ -73,6 +75,62 @@ object ToolConfirmationPolicy {
         }
         if (status == "confirmation_required") return Result.NextCard(showCard = cardStillShown)
         return Result.Resolved(answer.orEmpty())
+    }
+
+    /** The chat screen as the decision sees it. Reads are always the CURRENT state. */
+    interface Host {
+        fun currentConv(): Long?
+        fun currentCardId(): String?
+        fun show(text: String, media: List<MediaJobRef>)
+        fun setCard(card: ToolTurn?)
+        fun setCardError(text: String)
+        /** Suspends: the user can navigate or switch Tools off meanwhile. */
+        suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>)
+    }
+
+    /**
+     * Applies the rig's answer for card [cid] proposed in [ownerConv].
+     *
+     * Every screen change re-reads the current conversation and card right
+     * before it happens, and all of them happen BEFORE the first suspension
+     * (persistence). Nothing after a suspension changes the screen, so a
+     * navigation during persistence can never move a card or message into
+     * another conversation.
+     */
+    suspend fun apply(
+        cid: String,
+        ownerConv: Long?,
+        next: ToolTurn?,
+        error: Throwable?,
+        carried: List<MediaJobRef>,
+        host: Host,
+    ) {
+        fun ownerOnScreen() = host.currentConv() == ownerConv
+        fun cardOnScreen() = ownerOnScreen() && host.currentCardId() == cid
+        val res = result(next?.answer, next?.status, error, cardStillShown = cardOnScreen())
+        val save: Pair<String, List<MediaJobRef>>? = when (res) {
+            is Result.Retry -> {
+                if (cardOnScreen()) host.setCardError(res.cardError)
+                null
+            }
+            is Result.NextCard -> {
+                // Media queued between the two cards already runs on the rig: always
+                // saved to the proposing conversation; the next card only if the
+                // first is still on screen, re-checked right here.
+                if (carried.isNotEmpty() && ownerOnScreen()) host.show("", carried)
+                if (cardOnScreen()) host.setCard(next?.copy(mediaJobs = emptyList()))
+                if (carried.isNotEmpty()) "" to carried else null
+            }
+            is Result.Resolved -> {
+                if (cardOnScreen()) host.setCard(null)
+                if (res.text.isNotBlank() || carried.isNotEmpty()) {
+                    if (ownerOnScreen()) host.show(res.text, carried)
+                    res.text to carried
+                } else null
+            }
+        }
+        // Last and only suspension. No screen change follows it.
+        if (save != null && ownerConv != null) host.persist(ownerConv, save.first, save.second)
     }
 
     /**
