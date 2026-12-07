@@ -55,10 +55,21 @@ def load_artifact(path: Path) -> Mapping[str, Any]:
         raise EvidenceReplayError(f"evidence artifact cannot be read: {path.name}") from exc
     if len(raw) > MAX_ARTIFACT_BYTES:
         raise EvidenceReplayError(f"evidence artifact is too large: {path.name}")
+    def _no_constant(name: str) -> Any:
+        raise ValueError(f"non-finite JSON constant {name}")
+
+    def _finite_float(text: str) -> float:
+        number = float(text)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise ValueError("non-finite JSON number")
+        return number
+
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise EvidenceReplayError(f"evidence artifact is not UTF-8 JSON: {path.name}") from exc
+        # Non-finite numbers (NaN, Infinity, 1e999) are not valid evidence and
+        # cannot be canonicalised by the producers: refuse them here.
+        value = json.loads(raw.decode("utf-8"), parse_constant=_no_constant, parse_float=_finite_float)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise EvidenceReplayError(f"evidence artifact is not finite UTF-8 JSON: {path.name}") from exc
     if not isinstance(value, dict):
         raise EvidenceReplayError(f"evidence artifact is not a JSON object: {path.name}")
     return value
@@ -173,4 +184,10 @@ def replay(gate: str, manifest_ref: str, artifact_path: Path) -> None:
         for name in ("raw_sensor_authority_granted", "identity_authority_granted", "production_activation"):
             if gate_block.get(name) is not False:
                 raise EvidenceReplayError(f"{gate}: artifact gate {name} must remain false")
-    rule(gate, artifact, manifest_ref)
+    try:
+        rule(gate, artifact, manifest_ref)
+    except EvidenceReplayError:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        # Any other malformation follows the normal failure path, never a traceback.
+        raise EvidenceReplayError(f"{gate}: evidence artifact cannot be replayed: {type(exc).__name__}") from exc

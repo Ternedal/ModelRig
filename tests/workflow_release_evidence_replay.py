@@ -110,6 +110,25 @@ acc["ok"] = False
 check(rejects(lambda: replay.replay("voicerig_physical_acceptance", refs["voicerig_physical_acceptance"], tmp / "voice-bad.json"), "producer rejects"),
       "voicerig: the producer's own validation is rerun")
 
+latency = (tmp / paths["end_to_end_latency"]).read_text(encoding="utf-8")
+for label, bad_text in (("NaN", latency.replace('"end_to_end_ms": 30', '"end_to_end_ms": NaN')),
+                        ("Infinity", latency.replace('"end_to_end_ms": 30', '"end_to_end_ms": Infinity')),
+                        ("1e999", latency.replace('"end_to_end_ms": 30', '"end_to_end_ms": 1e999'))):
+    p = tmp / f"latency-{label}.json"
+    p.write_text(bad_text, encoding="utf-8")
+    check(bad_text != latency and rejects(lambda p=p: replay.replay("end_to_end_latency", refs["end_to_end_latency"], p), "finite"),
+          f"a non-finite value ({label}) is a replay failure, not a traceback")
+p = tmp / "latency-NaN.json"
+nan_manifest = manifest(refs, artifacts={**paths, "end_to_end_latency": p.name})
+verdict = gate.evaluate_manifest(nan_manifest, tmp)
+check(verdict.state == "BLOCKED" and any("finite" in f for f in verdict.replay_failures),
+      "the gate turns a non-finite artifact into BLOCKED with replay_failures")
+vis = fx.visionrig_physical_perception()
+vis["visionrig"] = "not-a-mapping"
+(tmp / "vis-bad.json").write_text(json.dumps(vis))
+check(rejects(lambda: replay.replay("visionrig_physical_perception", refs["visionrig_physical_perception"], tmp / "vis-bad.json")),
+      "a malformed nested block is a replay failure, not a traceback")
+
 print("== 4. the system gate ==")
 fake = {g: r[:-64] + "a" * 64 for g, r in refs.items()}
 verdict = gate.evaluate_manifest(manifest(fake))
