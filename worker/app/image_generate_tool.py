@@ -324,7 +324,8 @@ def _submit_media_job(clean: dict, *, service_getter: Callable[[], object] | Non
     model relays; the first line is the machine-readable job reference the app
     turns into a bubble.
     """
-    from .image_job_store import ImageJobError
+    from .image_job_store import ImageJobError, conversation_ref_of
+    from .tools import current_conversation_id
     from .media_job_api import OWNER, MediaJobsUnavailable, SubmitRequest
 
     env = os.environ if env is None else env
@@ -367,7 +368,10 @@ def _submit_media_job(clean: dict, *, service_getter: Callable[[], object] | Non
     # is the wrong one: the job would fail with "input_asset_id required for this task".
     params["task"] = generation.task
     try:
-        created = service.store.submit(OWNER, clean["prompt"], profile_id=profile.profile_id, params=params)
+        # #2475: the conversation of the turn that called the tool (never a model argument), so a
+        # client that lost its own save can put the job back in the right conversation.
+        created = service.store.submit(OWNER, clean["prompt"], profile_id=profile.profile_id, params=params,
+                                       conversation_ref=conversation_ref_of(current_conversation_id()))
     except ImageJobError as exc:
         return _unavailable(_STORE_ERRORS.get(str(exc), "invalid_request"), modality)
     except Exception:  # a store that cannot be reached: a code, never a path
