@@ -50,7 +50,9 @@ def _sha256(data: bytes) -> str:
 
 def load_artifact(path: Path) -> Mapping[str, Any]:
     try:
-        raw = path.read_bytes()
+        # Bounded read: never more than the limit plus one byte in memory.
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_ARTIFACT_BYTES + 1)
     except OSError as exc:
         raise EvidenceReplayError(f"evidence artifact cannot be read: {path.name}") from exc
     if len(raw) > MAX_ARTIFACT_BYTES:
@@ -68,7 +70,9 @@ def load_artifact(path: Path) -> Mapping[str, Any]:
         # Non-finite numbers (NaN, Infinity, 1e999) are not valid evidence and
         # cannot be canonicalised by the producers: refuse them here.
         value = json.loads(raw.decode("utf-8"), parse_constant=_no_constant, parse_float=_finite_float)
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        # ValueError covers JSON syntax, non-finite numbers and integers past
+        # Python's digit limit; RecursionError covers absurdly deep nesting.
         raise EvidenceReplayError(f"evidence artifact is not finite UTF-8 JSON: {path.name}") from exc
     if not isinstance(value, dict):
         raise EvidenceReplayError(f"evidence artifact is not a JSON object: {path.name}")
@@ -152,7 +156,8 @@ RULES: dict[str, Callable[[str, Mapping[str, Any], str], None]] = {
          "consciousness_live_lifecycle_gate_satisfied": True, "production_activation": False}),
     "end_to_end_latency": _verdict_rule(
         "kaliv-end-to-end-latency", lambda a: a.get("candidate_git_sha"),
-        {"state": "MEASURED", "real_event": True, "simulated": False, "replay": False,
+        {"schema": "kaliv-system/end-to-end-latency-verdict/v2",
+         "state": "MEASURED", "real_event": True, "simulated": False, "replay": False,
          "end_to_end_latency_gate_satisfied": True, "production_activation": False}),
     "recovery_soak": _verdict_rule(
         "kaliv-recovery-soak", lambda a: a.get("candidate_sha"),
@@ -188,6 +193,6 @@ def replay(gate: str, manifest_ref: str, artifact_path: Path) -> None:
         rule(gate, artifact, manifest_ref)
     except EvidenceReplayError:
         raise
-    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         # Any other malformation follows the normal failure path, never a traceback.
         raise EvidenceReplayError(f"{gate}: evidence artifact cannot be replayed: {type(exc).__name__}") from exc

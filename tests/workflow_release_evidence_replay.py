@@ -129,6 +129,72 @@ vis["visionrig"] = "not-a-mapping"
 check(rejects(lambda: replay.replay("visionrig_physical_perception", refs["visionrig_physical_perception"], tmp / "vis-bad.json")),
       "a malformed nested block is a replay failure, not a traceback")
 
+# P2.2: every rule checks the producer's exact schema, even with a re-signed (consistent) ref.
+def resigned(build, gate_name, prefix, sha, schema_value):
+    value = build()
+    value.pop("release_evidence_ref", None)
+    if schema_value is None:
+        value.pop("schema", None)
+    else:
+        value["schema"] = schema_value
+    value["release_evidence_ref"] = f"{prefix}:{sha}:" + __import__("hashlib").sha256(replay.canonical_ascii(value)).hexdigest()
+    return value
+
+producers = {
+    "end_to_end_latency": (fx.end_to_end_latency, "kaliv-end-to-end-latency", fx.M),
+    "consciousness_live_lifecycle": (fx.consciousness_live_lifecycle, "consciousness-live-lifecycle", fx.M),
+    "recovery_soak": (fx.recovery_soak, "kaliv-recovery-soak", fx.M),
+    "visionrig_physical_perception": (fx.visionrig_physical_perception, "visionrig-physical-perception", fx.V),
+}
+for g, (build, prefix, sha) in producers.items():
+    for label, schema_value in (("missing", None), ("wrong", "kaliv-system/other/v1")):
+        bad = resigned(build, g, prefix, sha, schema_value)
+        p = tmp / f"schema-{label}-{g}.json"
+        p.write_text(json.dumps(bad))
+        check(rejects(lambda g=g, p=p, ref=bad["release_evidence_ref"]: replay.replay(g, ref, p), "schema"),
+              f"{g}: {label} schema with a re-signed ref fails on the schema")
+check(replay.RULES["end_to_end_latency"] is not None and
+      fx._load("kaliv_end_to_end_latency_qualifier").VERDICT_SCHEMA == fx.end_to_end_latency()["schema"],
+      "latency rule pins the producer's VERDICT_SCHEMA")
+
+# P2.3: bounded read and parser failures are replay failures.
+big = tmp / "big.json"
+with big.open("wb") as h:
+    h.write(b'{"a":"')
+    h.write(b"x" * (replay.MAX_ARTIFACT_BYTES + 10))
+    h.write(b'"}')
+check(rejects(lambda: replay.replay("end_to_end_latency", refs["end_to_end_latency"], big), "too large"), "an oversized artifact fails as too large")
+huge_int = tmp / "hugeint.json"
+huge_int.write_text('{"n": ' + "9" * 5000 + "}")
+check(rejects(lambda: replay.replay("end_to_end_latency", refs["end_to_end_latency"], huge_int), "finite UTF-8 JSON"),
+      "an integer past the digit limit is a replay failure")
+deep = tmp / "deep.json"
+deep.write_text("[" * 100000 + "]" * 100000)
+check(rejects(lambda: replay.replay("end_to_end_latency", refs["end_to_end_latency"], deep), "finite UTF-8 JSON"),
+      "absurdly deep nesting is a replay failure")
+bad_utf8 = tmp / "badutf8.json"
+bad_utf8.write_bytes(b'{"a": "' + bytes([0xff, 0xfe]) + b'"}')
+check(rejects(lambda: replay.replay("end_to_end_latency", refs["end_to_end_latency"], bad_utf8), "finite UTF-8 JSON"),
+      "invalid UTF-8 is a replay failure")
+import unittest.mock as _mock
+calls = []
+real_open = Path.open
+def spy_open(self, *a, **k):
+    handle = real_open(self, *a, **k)
+    if self == big:
+        real_read = handle.read
+        def read(n=-1):
+            calls.append(n)
+            return real_read(n)
+        handle.read = read
+    return handle
+with _mock.patch.object(Path, "open", spy_open):
+    try:
+        replay.replay("end_to_end_latency", refs["end_to_end_latency"], big)
+    except replay.EvidenceReplayError:
+        pass
+check(calls == [replay.MAX_ARTIFACT_BYTES + 1], f"the read itself is bounded to the limit plus one byte (got {calls})")
+
 print("== 4. the system gate ==")
 fake = {g: r[:-64] + "a" * 64 for g, r in refs.items()}
 verdict = gate.evaluate_manifest(manifest(fake))
@@ -161,6 +227,20 @@ emb = manifest({**refs, "bodyrig_photoreal_likeness": "bodyrig-photoreal-likenes
 verdict = gate.evaluate_manifest(emb, tmp)
 check(verdict.state == "BLOCKED" and any("no replay rule" in f for f in verdict.replay_failures),
       "embodied: photoreal/M6 have no replay rule yet, so never QUALIFIED")
+
+for label in ("NaN", "Infinity", "1e999"):
+    m = manifest(refs, artifacts={**paths, "end_to_end_latency": f"latency-{label}.json"})
+    v = gate.evaluate_manifest(m, tmp)
+    check(v.state == "BLOCKED" and any("finite" in f for f in v.replay_failures), f"gate: {label} artifact -> BLOCKED")
+    try:
+        import kaliv_release_manifest_assembler as asm
+        asm.assemble(release_id="kaliv-rc-test", release_scope="v1", modelrig_sha=fx.M, bodyrig_sha=fx.B,
+                     visionrig_sha=fx.V, voicerig_sha=fx.VOICE, evidence_refs=refs,
+                     evidence_artifacts={**paths, "end_to_end_latency": f"latency-{label}.json"}, artifacts_root=tmp)
+        ok = False
+    except asm.ReleaseManifestAssemblyError as exc:
+        ok = "finite" in str(exc)
+    check(ok, f"assembler: {label} artifact -> INVALID with the replay failure, no traceback")
 
 print("== 5. CLI ==")
 (tmp / "manifest.json").write_text(json.dumps(manifest(refs, artifacts=paths)))
