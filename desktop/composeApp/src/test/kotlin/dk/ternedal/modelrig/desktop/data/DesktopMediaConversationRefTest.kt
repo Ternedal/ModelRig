@@ -132,15 +132,46 @@ class DesktopMediaConversationRefTest {
         }
     }
 
-    /** App.kt sends the ref on tools turns and reconciles only for the open conversation when nothing is in flight. */
+    /** Two restores racing on the same conversation save each job exactly once. */
+    @Test
+    fun overlappingRestoresNeverSaveAJobTwice() {
+        withPath { path ->
+            DesktopChatDb(path.toString()).use { db ->
+                val c = db.newConversation("tools", "m", "t")
+                val ref = db.conversationRef(c)!!
+                val recent = (5 downTo 1).map { DesktopRecentMediaJob(img(it), ref) } // newest first, as the rig lists
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+                try {
+                    val start = java.util.concurrent.CountDownLatch(1)
+                    val results = (1..8).map { pool.submit<List<DesktopMediaJobRef>> { start.await(); db.addMissingMediaJobs(c, recent) } }
+                    start.countDown()
+                    val saved = results.map { it.get() }
+                    assertEquals(1, saved.count { it.isNotEmpty() }, "exactly one restore saves")
+                    assertEquals((1..5).map { img(it) }, saved.first { it.isNotEmpty() })
+                } finally {
+                    pool.shutdown()
+                }
+                val rows = db.loadMessages(c).filter { it.mediaJobs.isNotEmpty() }
+                assertEquals(1, rows.size)
+                assertEquals(setOf(id(1), id(2), id(3), id(4), id(5)), db.mediaJobIds(c))
+                assertTrue(db.addMissingMediaJobs(c, recent).isEmpty(), "a later restore finds nothing missing")
+                assertTrue(db.addMissingMediaJobs(9999, recent).isEmpty(), "a gone conversation gets nothing")
+            }
+        }
+    }
+
+    /** App.kt sends the ref and restores through KalivMediaRestore with epoch-bound ownership and the serialized write. */
     @Test
     fun appWiring() {
         val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
         assertTrue(src.contains("conversationImageJobs = pictureJobs, conversationId = convRef)"))
-        val fn = src.substring(src.indexOf("suspend fun restoreMissingMedia(id: Long)")).let { it.substring(0, it.indexOf("\n        }\n") ) }
-        assertTrue(fn.indexOf(".recent()") < fn.indexOf("if (convId != id || !presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) return"))
-        assertTrue(fn.contains("db.addMessage(id, \"assistant\", \"\", DesktopMediaContract.encodeRefs(missing))"))
-        assertTrue(fn.contains("if (restored.isNotEmpty() && convId == id)"))
+        val fn = src.substring(src.indexOf("suspend fun restoreMissingMedia(id: Long)")).let { it.substring(0, it.indexOf("\n        }\n")) }
+        assertTrue(fn.contains("val epoch = conversationPublicationEpoch.capture()"))
+        assertTrue(fn.contains("KalivMediaRestore.restore("))
+        assertTrue(fn.contains("conversationPublicationEpoch.mayPublish(epoch) && convId == id &&"))
+        assertTrue(fn.contains("presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled"))
+        assertTrue(fn.contains("db.addMissingMediaJobs(id, recent)"))
+        assertFalse(fn.contains("db.addMessage("), "no unserialized write")
         assertEquals(2, Regex("""restoreMissingMedia\((latest|id)\)""").findAll(src).count(), "startup and open")
     }
 }

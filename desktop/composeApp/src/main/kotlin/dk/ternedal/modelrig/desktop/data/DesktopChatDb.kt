@@ -5,6 +5,8 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Statement
 import dk.ternedal.modelrig.desktop.net.DesktopMediaContract
+import dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef
+import dk.ternedal.modelrig.desktop.net.DesktopRecentMediaJob
 
 /**
  * Conversation persistence for desktop, mirroring Android's ChatDb.kt schema
@@ -143,6 +145,21 @@ class DesktopChatDb(
         }
         return read()?.takeIf { isConversationRef(it) }
     }
+
+    private val restoreLock = Any()
+
+    /**
+     * #2475: decide what [recent] adds to this conversation and save it, in one serialized
+     * step -- two overlapping restores can never save the same job twice. Returns what was
+     * saved (empty when nothing was missing or the conversation is gone).
+     */
+    fun addMissingMediaJobs(convId: Long, recent: List<DesktopRecentMediaJob>): List<DesktopMediaJobRef> =
+        synchronized(restoreLock) {
+            val ref = conversationRef(convId) ?: return emptyList()
+            val missing = DesktopMediaContract.missingFor(recent, ref, mediaJobIds(convId))
+            if (missing.isNotEmpty()) addMessage(convId, "assistant", "", DesktopMediaContract.encodeRefs(missing))
+            missing
+        }
 
     /** Every media job id this conversation already shows (any message). */
     fun mediaJobIds(convId: Long): Set<String> =
