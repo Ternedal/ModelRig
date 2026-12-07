@@ -55,7 +55,7 @@
           1
         ],
         "stdout_json": {
-          "schema": "kaliv-system-release-verdict/v2",
+          "schema": "kaliv-system-release-verdict/v3",
           "state": "BLOCKED",
           "release_scope": "v1",
           "production_activation": false
@@ -482,6 +482,11 @@
     }
   ],
   "pending": [
+    {
+      "script": "scripts/release_evidence_replay.py",
+      "issue": 2111,
+      "why": "A library, not an operator: kaliv_system_release_gate.py imports it to replay each PASS ref from its artifact. The simulator's system-release-gate run exercises it through the gate; its own rules are covered by tests/workflow_release_evidence_replay.py."
+    },
     {
       "script": "scripts/consciousness_live_lifecycle_qualifier.py",
       "issue": 2390,

@@ -18,6 +18,9 @@ assert SPEC and SPEC.loader
 module = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = module
 SPEC.loader.exec_module(module)
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+import release_evidence_fixtures as fx  # noqa: E402
+import tempfile  # noqa: E402
 
 M = "1" * 40
 B = "2" * 40
@@ -73,20 +76,13 @@ def _reject(refs: dict[str, str], fragment: str) -> None:
 
 
 def run_contract() -> None:
-    manifest, verdict = _assemble()
-    assert manifest["schema"] == "kaliv-system-release-manifest/v2"
-    assert manifest["release_scope"] == "embodied"
-    assert verdict["release_scope"] == "embodied"
-    assert verdict["deferred_gates"] == []
-    assert manifest["production_activation"] is False
-    assert verdict["state"] == "QUALIFIED"
-    assert verdict["release_ready"] is True
-    assert verdict["production_activation"] is False
-    assert set(manifest["gates"]) == set(module.release_gate.REQUIRED_GATES)
-    assert all(
-        entry == {"status": "PASS", "evidence_refs": [manifest["gates"][gate]["evidence_refs"][0]]}
-        for gate, entry in manifest["gates"].items()
-    )
+    # #2111: ten well-formed but invented refs no longer assemble a QUALIFIED manifest.
+    try:
+        _assemble()
+    except module.ReleaseManifestAssemblyError as exc:
+        assert "STRUCTURAL_ONLY" in str(exc), str(exc)
+    else:
+        raise AssertionError("invented refs assembled a QUALIFIED manifest (#2111)")
 
     missing = _refs()
     del missing["recovery_soak"]
@@ -116,9 +112,32 @@ def run_contract() -> None:
     # body gates are written PENDING and reported as deferred, never claimed.
     body = set(module.release_gate.BODY_GATES)
     v1_refs = {gate: ref for gate, ref in _refs().items() if gate not in body}
-    v1_manifest, v1_verdict = _assemble(v1_refs, scope="v1")
+    evidence_dir = Path(tempfile.mkdtemp(prefix="kaliv-assembler-"))
+    real_refs, artifacts = fx.write_v1_artifacts(evidence_dir)
+    v1_manifest, v1_verdict = module.assemble(
+        release_id="kaliv-rc-test", release_scope="v1",
+        modelrig_sha=M, bodyrig_sha=B, visionrig_sha=V, voicerig_sha=VOICE,
+        evidence_refs=real_refs, evidence_artifacts=artifacts, artifacts_root=evidence_dir,
+    )
+    assert v1_manifest["schema"] == "kaliv-system-release-manifest/v2"
     assert v1_manifest["release_scope"] == "v1"
+    assert v1_manifest["production_activation"] is False
+    assert v1_manifest["evidence_artifacts"] == artifacts
     assert v1_verdict["state"] == "QUALIFIED" and v1_verdict["release_ready"] is True
+    assert v1_verdict["evidence_replayed"] is True and v1_verdict["production_activation"] is False
+    assert set(v1_manifest["gates"]) == set(module.release_gate.REQUIRED_GATES)
+    # A real ref with no artifact behind it is not enough.
+    try:
+        module.assemble(
+            release_id="kaliv-rc-test", release_scope="v1",
+            modelrig_sha=M, bodyrig_sha=B, visionrig_sha=V, voicerig_sha=VOICE,
+            evidence_refs=real_refs, evidence_artifacts={k: v for k, v in artifacts.items() if k != "recovery_soak"},
+            artifacts_root=evidence_dir,
+        )
+    except module.ReleaseManifestAssemblyError as exc:
+        assert "recovery_soak: no evidence artifact" in str(exc), str(exc)
+    else:
+        raise AssertionError("assembled without the soak artifact")
     assert set(v1_verdict["deferred_gates"]) == body
     for gate in body:
         assert v1_manifest["gates"][gate] == {"status": "PENDING", "evidence_refs": []}
