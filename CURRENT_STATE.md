@@ -405,6 +405,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_kaliv_voicerig_physical_qualifier.py`
 - `tests/worker_lease_dir_acl.py`
 - `tests/worker_media_chat_chain.py`
+- `tests/worker_media_conversation_ref_http.py`
 - `tests/worker_media_executor.py`
 - `tests/worker_media_executor_image_to_video.py`
 - `tests/worker_media_executor_main.py`
