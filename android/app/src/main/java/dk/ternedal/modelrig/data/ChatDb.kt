@@ -100,7 +100,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         if (isConversationRef(current)) return current
         // Only fills an empty ref: a concurrent caller that won keeps its value.
         db.execSQL("UPDATE conversation SET ref=? WHERE id=? AND (ref IS NULL OR ref='')",
-            arrayOf(newConversationRef(), convId))
+            arrayOf<Any>(newConversationRef(), convId))
         return read()?.takeIf { isConversationRef(it) }
     }
 
