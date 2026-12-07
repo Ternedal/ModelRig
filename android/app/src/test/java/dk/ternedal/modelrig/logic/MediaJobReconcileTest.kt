@@ -12,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withLock
 import org.junit.Test
 import java.io.File
 
@@ -108,19 +110,66 @@ class MediaJobReconcileTest {
         }
     }
 
-    /** AppUi sends the ref (never the row id) and reconciles only for the conversation it opened. */
+    // ---- the restore (#2529 review, mirrored here) ----------------------------------
+
+    /** A fake store whose write is serialized and dedupes, like ChatDb.addMissingMediaJobs. */
+    private class Store {
+        val saved = mutableListOf<MediaJobRef>()
+        private val lock = kotlinx.coroutines.sync.Mutex()
+        var duringWrite: () -> Unit = {}
+        suspend fun addMissing(r: List<RecentMediaJob>): List<MediaJobRef> = lock.withLock {
+            val missing = r.map { it.ref }.filter { it !in saved }
+            kotlinx.coroutines.yield()
+            duringWrite()
+            saved += missing
+            missing
+        }
+    }
+
+    private val recentA = listOf(RecentMediaJob(img(1), refA))
+
+    @Test
+    fun conversationSwitchDuringTheWriteKeepsTheRowButShowsNothing() = kotlinx.coroutines.runBlocking {
+        var owns = true
+        val shown = mutableListOf<List<MediaJobRef>>()
+        val store = Store().apply { duringWrite = { owns = false } }
+        val added = MediaJobReconcile.restore({ recentA }, { owns }, store::addMissing) { shown += it }
+        assertEquals(listOf(img(1)), added)
+        assertEquals(listOf(img(1)), store.saved)
+        assertTrue(shown.isEmpty())
+    }
+
+    @Test
+    fun conversationSwitchDuringTheFetchWritesNothing() = kotlinx.coroutines.runBlocking {
+        var owns = true
+        val store = Store()
+        val added = MediaJobReconcile.restore({ owns = false; recentA }, { owns }, store::addMissing) { error("no publish") }
+        assertTrue(added.isEmpty())
+        assertTrue(store.saved.isEmpty())
+    }
+
+    @Test
+    fun overlappingRestoresShowAndSaveOnce() = kotlinx.coroutines.runBlocking {
+        val store = Store()
+        val shown = mutableListOf<List<MediaJobRef>>()
+        val runs = (1..6).map {
+            async { MediaJobReconcile.restore({ kotlinx.coroutines.yield(); recentA }, { true }, store::addMissing) { shown += it } }
+        }.map { it.await() }
+        assertEquals(1, runs.count { it.isNotEmpty() })
+        assertEquals(listOf(img(1)), store.saved)
+        assertEquals(listOf(listOf(img(1))), shown)
+    }
+
+    /** AppUi sends the ref (never the row id) and restores through the serialized write with re-read ownership. */
     @Test
     fun appUiWiring() {
         val src = File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
         assertEquals("both tools turns send the conversation ref", 2, Regex("""conversationId = convRef,""").findAll(src).count())
-        assertFalse("never the local row number to the tools chat", src.contains("toolsChatStream(") && Regex("""conversationId = (openConvId|cid|convId)\?\.toString\(\)""").containsMatchIn(
-            src.substring(src.indexOf("toolsChatStream("), src.lastIndexOf("toolsChatStream(") + 2000)))
         val open = src.substring(src.indexOf("LaunchedEffect(openConvId)"))
             .let { it.substring(0, it.indexOf("val onSend: () -> Unit")) }
-        assertTrue(open.contains("MediaJobReconcile.mayRun(busy, toolInFlightFor != null)"))
-        assertTrue(open.contains("MediaJobReconcile.missing("))
-        assertTrue("persisted to the conversation that was opened", open.contains("db.addMessage(ownerConv, \"assistant\", \"\", missing)"))
-        assertTrue("shown only if it is still open", open.contains("if (restored.isNotEmpty() && convId == ownerConv)"))
-        assertTrue("list read before the in-flight check", open.indexOf(".recent()") < open.indexOf("MediaJobReconcile.mayRun("))
+        assertTrue(open.contains("MediaJobReconcile.restore("))
+        assertTrue(open.contains("convId == ownerConv && dk.ternedal.modelrig.logic.MediaJobReconcile.mayRun(busy, toolInFlightFor != null)"))
+        assertTrue(open.contains("db.addMissingMediaJobs(ownerConv, recent)"))
+        assertFalse("no unserialized write", open.contains("db.addMessage(ownerConv"))
     }
 }

@@ -24,4 +24,24 @@ object MediaJobReconcile {
      * them twice.
      */
     fun mayRun(turnInFlight: Boolean, decisionInFlight: Boolean): Boolean = !turnInFlight && !decisionInFlight
+
+    /**
+     * The restore itself. [stillOwns] (the opened conversation is still on screen, nothing in
+     * flight) is read fresh twice: before anything is written and before anything is shown.
+     * [addMissing] must decide and save in one serialized step (ChatDb.addMissingMediaJobs).
+     * A restore that loses ownership after writing keeps the row for the next open and never
+     * shows it in another context.
+     */
+    suspend fun restore(
+        fetchRecent: suspend () -> List<RecentMediaJob>?,
+        stillOwns: () -> Boolean,
+        addMissing: suspend (List<RecentMediaJob>) -> List<MediaJobRef>,
+        publish: (List<MediaJobRef>) -> Unit,
+    ): List<MediaJobRef> {
+        val recent = fetchRecent() ?: return emptyList()
+        if (recent.isEmpty() || !stillOwns()) return emptyList()
+        val added = addMissing(recent)
+        if (added.isNotEmpty() && stillOwns()) publish(added)
+        return added
+    }
 }

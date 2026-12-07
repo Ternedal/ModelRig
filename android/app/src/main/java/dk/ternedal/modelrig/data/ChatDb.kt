@@ -104,6 +104,21 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         return read()?.takeIf { isConversationRef(it) }
     }
 
+    private val restoreLock = Any()
+
+    /**
+     * #2475: decide what [recent] adds to this conversation and save it, in one serialized
+     * step -- overlapping restores (a reopened conversation while the previous restore is
+     * still writing) can never save the same job twice. Returns what was saved.
+     */
+    fun addMissingMediaJobs(convId: Long, recent: List<dk.ternedal.modelrig.net.RecentMediaJob>): List<MediaJobRef> =
+        synchronized(restoreLock) {
+            val ref = conversationRef(convId) ?: return emptyList()
+            val missing = dk.ternedal.modelrig.logic.MediaJobReconcile.missing(recent, ref, mediaJobIds(convId))
+            if (missing.isNotEmpty()) addMessage(convId, "assistant", "", missing)
+            missing
+        }
+
     /** Every media job id this conversation already shows (any message). */
     fun mediaJobIds(convId: Long): Set<String> =
         loadMessagesWithMedia(convId).flatMap { m -> m.mediaJobs.map { it.jobId } }.toSet()

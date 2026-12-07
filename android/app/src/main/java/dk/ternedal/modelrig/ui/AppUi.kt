@@ -1572,25 +1572,22 @@ private fun ChatScreen(
             cloudModel = store.cloudModel
             // #2475: jobs the rig recorded for this conversation that no message shows -- the
             // app died between the rig's answer and its own save. Older rigs, no pairing, no
-            // network: nothing happens. Never while a turn or decision is in flight (it saves
-            // its own jobs); the list is read first, the in-flight check after it.
+            // network: nothing happens. Ownership (this conversation still open, nothing in
+            // flight) is read before writing and before showing; the write is serialized in
+            // ChatDb. Switching conversation also cancels this effect.
             val ownerConv: Long = openConvId
-            val recent = withContext(Dispatchers.IO) {
-                runCatching { dk.ternedal.modelrig.net.MediaJobClient(store.baseUrl, store.token).recent() }.getOrNull()
-            }
-            if (recent != null && convId == ownerConv &&
-                dk.ternedal.modelrig.logic.MediaJobReconcile.mayRun(busy, toolInFlightFor != null)) {
-                val restored = withContext(Dispatchers.IO) {
-                    val missing = dk.ternedal.modelrig.logic.MediaJobReconcile.missing(
-                        recent, db.conversationRef(ownerConv), db.mediaJobIds(ownerConv),
-                    )
-                    if (missing.isNotEmpty()) db.addMessage(ownerConv, "assistant", "", missing)
-                    missing
-                }
-                if (restored.isNotEmpty() && convId == ownerConv) {
-                    messages.add(Msg("assistant", "", mediaJobs = restored))
-                }
-            }
+            dk.ternedal.modelrig.logic.MediaJobReconcile.restore(
+                fetchRecent = {
+                    withContext(Dispatchers.IO) {
+                        runCatching { dk.ternedal.modelrig.net.MediaJobClient(store.baseUrl, store.token).recent() }.getOrNull()
+                    }
+                },
+                stillOwns = {
+                    convId == ownerConv && dk.ternedal.modelrig.logic.MediaJobReconcile.mayRun(busy, toolInFlightFor != null)
+                },
+                addMissing = { recent -> withContext(Dispatchers.IO) { db.addMissingMediaJobs(ownerConv, recent) } },
+                publish = { restored -> messages.add(Msg("assistant", "", mediaJobs = restored)) },
+            )
         }
     }
 
