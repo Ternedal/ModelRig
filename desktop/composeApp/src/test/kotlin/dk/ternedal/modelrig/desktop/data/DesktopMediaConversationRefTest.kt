@@ -160,6 +160,60 @@ class DesktopMediaConversationRefTest {
         }
     }
 
+    /**
+     * #2529 review: the invariant is shared -- an ordinary turn saving its media and a restore
+     * of the same job race on one conversation; whichever writes first, the job is saved once
+     * and the turn's text is kept.
+     */
+    @Test
+    fun ordinaryPersistenceAndRestoreRacingSaveAJobOnce() {
+        withPath { path ->
+            DesktopChatDb(path.toString()).use { db ->
+                repeat(25) { round ->
+                    val c = db.newConversation("tools", "m", "t$round")
+                    val ref = db.conversationRef(c)!!
+                    val job = img(round % 9 + 1)
+                    val recent = listOf(DesktopRecentMediaJob(job, ref))
+                    val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+                    try {
+                        val start = java.util.concurrent.CountDownLatch(1)
+                        val tasks = listOf(
+                            pool.submit { start.await(); db.addMessage(c, "assistant", "Billedet er på vej.", DesktopMediaContract.encodeRefs(listOf(job))) },
+                            pool.submit { start.await(); db.addMissingMediaJobs(c, recent) },
+                            pool.submit { start.await(); db.addMissingMediaJobs(c, recent) },
+                        )
+                        start.countDown()
+                        tasks.forEach { it.get() }
+                    } finally {
+                        pool.shutdown()
+                    }
+                    val rows = db.loadMessages(c)
+                    val withJob = rows.filter { DesktopMediaContract.decodeRefs(it.mediaJobs).any { r -> r.jobId == job.jobId } }
+                    assertEquals(1, withJob.size, "round $round: the job is saved exactly once")
+                    assertTrue(rows.any { it.content == "Billedet er på vej." }, "round $round: the turn's text is kept")
+                    assertFalse(rows.any { it.content.isEmpty() && it.mediaJobs.isEmpty() }, "round $round: no empty row")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun ordinarySaveAfterRestoreKeepsTextDropsTheDuplicateJob() {
+        withPath { path ->
+            DesktopChatDb(path.toString()).use { db ->
+                val c = db.newConversation("tools", "m", "t")
+                val ref = db.conversationRef(c)!!
+                assertEquals(listOf(img(1)), db.addMissingMediaJobs(c, listOf(DesktopRecentMediaJob(img(1), ref))))
+                db.addMessage(c, "assistant", "Her er det.", DesktopMediaContract.encodeRefs(listOf(img(1), img(2))))
+                db.addMessage(c, "assistant", "", DesktopMediaContract.encodeRefs(listOf(img(2))))  // nothing new, no text: not written
+                val rows = db.loadMessages(c)
+                assertEquals(2, rows.size)
+                assertEquals(listOf(img(2)), DesktopMediaContract.decodeRefs(rows[1].mediaJobs))
+                assertEquals("Her er det.", rows[1].content)
+            }
+        }
+    }
+
     /** App.kt sends the ref and restores through KalivMediaRestore with epoch-bound ownership and the serialized write. */
     @Test
     fun appWiring() {

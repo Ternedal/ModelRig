@@ -146,7 +146,7 @@ class DesktopChatDb(
         return read()?.takeIf { isConversationRef(it) }
     }
 
-    private val restoreLock = Any()
+    private val persistLock = Any()
 
     /**
      * #2475: decide what [recent] adds to this conversation and save it, in one serialized
@@ -154,10 +154,10 @@ class DesktopChatDb(
      * saved (empty when nothing was missing or the conversation is gone).
      */
     fun addMissingMediaJobs(convId: Long, recent: List<DesktopRecentMediaJob>): List<DesktopMediaJobRef> =
-        synchronized(restoreLock) {
+        synchronized(persistLock) {
             val ref = conversationRef(convId) ?: return emptyList()
             val missing = DesktopMediaContract.missingFor(recent, ref, mediaJobIds(convId))
-            if (missing.isNotEmpty()) addMessage(convId, "assistant", "", DesktopMediaContract.encodeRefs(missing))
+            if (missing.isNotEmpty()) addMessageLocked(convId, "assistant", "", DesktopMediaContract.encodeRefs(missing))
             missing
         }
 
@@ -179,7 +179,24 @@ class DesktopChatDb(
      * (`DesktopMediaContract.encodeRefs`): job ids only, never a prompt. Empty for
      * every message that queued nothing.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "") {
+    /**
+     * #2475 invariant: a media job appears at most once per conversation. Every write
+     * that carries media -- an ordinary turn, a card, a restore -- goes through [persistLock]
+     * and drops the jobs the conversation already shows, so a turn and a restore that
+     * overlap can never save the same job twice, whichever writes first. A message that
+     * would then carry neither text nor media is not written.
+     */
+    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "") = synchronized(persistLock) {
+        addMessageLocked(convId, role, content, mediaJobs)
+    }
+
+    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: String) {
+        val media = if (mediaJobs.isEmpty()) "" else {
+            val known = mediaJobIds(convId)
+            val fresh = DesktopMediaContract.decodeRefs(mediaJobs).filter { it.jobId !in known }
+            if (fresh.isEmpty() && content.isEmpty()) return
+            DesktopMediaContract.encodeRefs(fresh)
+        }
         val now = System.currentTimeMillis()
         // Guard against a race: if the conversation was deleted between the send
         // starting and the reply finalizing, inserting would throw a FOREIGN KEY
@@ -191,7 +208,7 @@ class DesktopChatDb(
         }
         conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs) VALUES (?,?,?,?,?)").use { ps ->
             ps.setLong(1, convId); ps.setString(2, role); ps.setString(3, content); ps.setLong(4, now)
-            ps.setString(5, mediaJobs)
+            ps.setString(5, media)
             ps.executeUpdate()
         }
         conn.prepareStatement("UPDATE conversation SET updated_at=? WHERE id=?").use { ps ->
