@@ -40,6 +40,31 @@ VERSION = "1.58.143"
 app = FastAPI(title="ModelRig Worker", version=VERSION)
 
 
+def _start_asr_prewarm() -> None:
+    """#2165: opt-in (KALIV_ASR_PREWARM=1) background ASR load + warm-up; never blocks startup."""
+    try:
+        from . import voice_asr
+        voice_asr.start_prewarm()
+    except Exception:  # an optional subsystem must never stop the worker from starting
+        pylog.getLogger(__name__).warning("asr prewarm could not be started")
+
+
+def _wrap_lifespan_with_prewarm() -> None:
+    import contextlib
+    inner = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(application):
+        _start_asr_prewarm()  # starts a daemon thread and returns at once
+        async with inner(application) as state:
+            yield state
+
+    app.router.lifespan_context = lifespan
+
+
+_wrap_lifespan_with_prewarm()
+
+
 # The bind guard and the request guard ask different questions -- "may we
 # listen here" vs "may this peer talk to us" -- but they share one predicate,
 # and two copies of a safety check are a race to see which gets the next fix.
@@ -1585,6 +1610,8 @@ def voice_asr_status() -> dict:
         # Populated once the model has been loaded on a cuda device. Empty
         # before first use, or if the nvidia-* pip packages aren't installed.
         "cuda_dll_dirs": voice_asr.registered_dll_dirs(),
+        # #2165: startup prewarm readiness and timings (never audio or text).
+        "prewarm": voice_asr.prewarm_status(),
         # Old ALVA_* names still honoured after the Kaliv rename. Listed so a
         # pending migration is visible instead of silent.
         "legacy_env": legacy_names_in_use(),

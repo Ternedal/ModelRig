@@ -38,6 +38,13 @@ _model_lock = threading.Lock()
 _load_error: Optional[str] = None
 _dll_dirs_added = False
 _registered_dll_dirs: list[str] = []
+# #2165: opt-in startup prewarm (KALIV_ASR_PREWARM=1). The first request after a
+# worker restart paid the model load (~9.5 s measured on the rig at #2164). The
+# prewarm loads the model and runs one tiny warm-up inference in a daemon
+# thread, so health answers at once and nothing blocks the worker's start.
+_prewarm_lock = threading.Lock()   # guards the _prewarm dict
+_warmup_lock = threading.Lock()    # held while the warm-up inference runs
+_prewarm: dict = {"state": "off", "load_seconds": None, "warmup_seconds": None, "error_type": None}
 # Limit repeated optional-backend warnings from health/capability probes.
 _import_warning_lock = threading.Lock()
 _import_warning_signatures: set[tuple[str, str]] = set()
@@ -233,6 +240,70 @@ def _get_model():
         return _model
 
 
+def _prewarm_enabled() -> bool:
+    return env("ASR_PREWARM", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def prewarm_status() -> dict:
+    """Readiness of the startup prewarm. Never contains audio or text."""
+    with _prewarm_lock:
+        return dict(_prewarm)
+
+
+def _set_prewarm(**fields) -> None:
+    with _prewarm_lock:
+        _prewarm.update(fields)
+
+
+def _run_prewarm() -> None:
+    import time
+    try:
+        _set_prewarm(state="loading")
+        t0 = time.perf_counter()
+        model = _get_model()  # same lock as a request: the model is built once
+        load = round(time.perf_counter() - t0, 3)
+        _set_prewarm(state="warming", load_seconds=load)
+        # One tiny inference on silence so the first real request does not pay
+        # the CUDA/CTranslate2 first-call setup. vad_filter=False: with VAD on,
+        # silence is dropped before the model runs and nothing is warmed.
+        import numpy as np
+        t1 = time.perf_counter()
+        with _warmup_lock:
+            segments, _info = model.transcribe(
+                np.zeros(8000, dtype="float32"), language="da", beam_size=1, vad_filter=False,
+            )
+            for _ in segments:
+                pass
+        _set_prewarm(state="ready", warmup_seconds=round(time.perf_counter() - t1, 3))
+        logging.getLogger(__name__).info(
+            "asr prewarm ready device=%s model=%s load_s=%s warmup_s=%s",
+            _device(), _model_name(), load, prewarm_status()["warmup_seconds"],
+        )
+    except Exception as exc:  # never crashes the worker; the request path reports its own error
+        _set_prewarm(state="failed", error_type=type(exc).__name__)
+        logging.getLogger(__name__).warning("asr prewarm failed: %s", type(exc).__name__)
+
+
+def start_prewarm() -> bool:
+    """Start the prewarm thread when opted in and ASR is installed. Returns True if started.
+
+    Idempotent: a second call while one is pending/running/ready does nothing.
+    It never changes the configured device -- a CUDA failure is reported as
+    failed, it does not silently fall back to CPU.
+    """
+    if not _prewarm_enabled():
+        return False
+    with _prewarm_lock:
+        if _prewarm["state"] not in ("off", "failed"):
+            return False
+        if not is_available():
+            _prewarm.update(state="unavailable")
+            return False
+        _prewarm.update(state="pending", load_seconds=None, warmup_seconds=None, error_type=None)
+    threading.Thread(target=_run_prewarm, name="asr-prewarm", daemon=True).start()
+    return True
+
+
 def transcribe_wav(path: str, language: str = "da") -> dict:
     """Transcribe a 16 kHz mono WAV/audio file to Danish text.
 
@@ -257,6 +328,10 @@ def transcribe_wav(path: str, language: str = "da") -> dict:
     fall back to passing it straight through.
     """
     model = _get_model()
+    # A request that arrives during the warm-up waits for it instead of running
+    # a second inference beside it on the same GPU; afterwards this is free.
+    with _warmup_lock:
+        pass
     audio_input = path
     if isinstance(path, str):
         try:

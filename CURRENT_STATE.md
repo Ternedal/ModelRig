@@ -499,6 +499,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_unit.py`
 - `tests/worker_video_generate_tool.py`
 - `tests/worker_vision.py`
+- `tests/worker_voice_asr_prewarm.py`
 - `tests/worker_voice_asr_startup_race.py`
 - `tests/worker_voice_baseline.py`
 - `tests/worker_voice_cloud_history_wire.py`
