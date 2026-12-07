@@ -1007,6 +1007,15 @@ class Pending:
 #: arities (desktop_screenshot_tool, desktop_action_preview_tool), so a new
 #: parameter would break every tool turn where those wrappers are installed.
 _ACTOR: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("kaliv_tool_actor", default=None)
+# The conversation the executing tool call belongs to (#2475): set by _execute around the run,
+# for the one call, in the thread that runs it. A tool reads it; the model never supplies it.
+_CONVERSATION: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "kaliv_tool_conversation", default=None)
+
+
+def current_conversation_id() -> Optional[str]:
+    """The conversation id of the tool call now executing, or None outside a call."""
+    return _CONVERSATION.get()
 
 
 def policy_fingerprint(tool: "Tool") -> str:
@@ -1392,6 +1401,7 @@ class ToolGate:
                  cid: Optional[str], origin: str = "local") -> dict:
         actor = _ACTOR.get()
         t0 = time.time()
+        conv_token = _CONVERSATION.set(conv)
         try:
             result = EXECUTOR.execute(tool, args)
         except ToolDenied as e:
@@ -1405,6 +1415,8 @@ class ToolGate:
                               confirmation_id=cid, origin=origin, actor=actor, result_summary=str(e),
                               duration_ms=int((time.time() - t0) * 1000))
             raise ToolError(str(e)) from e
+        finally:
+            _CONVERSATION.reset(conv_token)
         ms = int((time.time() - t0) * 1000)
         self.audit.record(tool=tool.name, args=args, risk=tool.risk,
                           outcome="executed", conversation_id=conv,

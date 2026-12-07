@@ -56,6 +56,15 @@ class ImageJobError(ValueError):
 
 
 _PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+# #2475: a client's conversation, as a canonical lowercase UUID the client generated. Anything
+# else -- a local row number such as "5", which two devices both have -- is not stored at all,
+# so a job is never placed in a conversation it does not belong to.
+_CONVERSATION_REF = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def conversation_ref_of(raw: object) -> str | None:
+    """The storable conversation reference in ``raw``, or None. Never raises."""
+    return raw if isinstance(raw, str) and _CONVERSATION_REF.fullmatch(raw) else None
 _INSTANCE = re.compile(r"GPU-[0-9a-f-]{36}:[0-9a-f]{16}")
 ACTIVE_STATES = ("queued", "running", "publishing")  # all count toward the owner's limit
 _PARAM_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -196,6 +205,8 @@ class ImageJobStore:
                 db.execute("ALTER TABLE image_jobs ADD COLUMN deferred_since REAL")
             if "effective_prompt" not in columns:  # the prompt the model rendered when translation changed it
                 db.execute("ALTER TABLE image_jobs ADD COLUMN effective_prompt TEXT")
+            if "conversation_ref" not in columns:  # #2475: the client conversation that asked for it
+                db.execute("ALTER TABLE image_jobs ADD COLUMN conversation_ref TEXT")
             # A database written before every connection had secure_delete on may hold old prompt
             # text in free space (a state update can move a row and free its old copy without
             # zeroing it). The first time this version opens it, a scrub is owed; purge_prompts
@@ -274,7 +285,7 @@ class ImageJobStore:
             db.execute("UPDATE image_jobs_scrub SET owed = 0 WHERE id = 1 AND owed = ?", (owed,))
 
     def submit(self, owner: str, prompt: str, *, profile_id: str, params: dict | None = None,
-               max_queued: int = 16, max_owner_active: int = 3) -> dict:
+               max_queued: int = 16, max_owner_active: int = 3, conversation_ref: str | None = None) -> dict:
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 256 or (
             not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000
         ):
@@ -282,6 +293,8 @@ class ImageJobStore:
         if not isinstance(profile_id, str) or not _PROFILE_ID.fullmatch(profile_id):
             raise ImageJobError("invalid profile id")
         encoded_params = _encode_params(params)
+        if conversation_ref is not None and conversation_ref_of(conversation_ref) != conversation_ref:
+            raise ImageJobError("invalid conversation ref")
         if (type(max_queued) is not int or type(max_owner_active) is not int
                 or max_queued < 1 or max_owner_active < 1):
             raise ImageJobError("invalid queue limits")
@@ -298,9 +311,9 @@ class ImageJobStore:
                 (owner,)).fetchone()[0]
             if owner_active >= max_owner_active:
                 raise ImageJobError("owner image job limit reached")
-            db.execute("INSERT INTO image_jobs (id,owner,prompt,profile_id,params,state,created,updated) "
-                       "VALUES (?,?,?,?,?,?,?,?)",
-                       (job_id, owner, prompt, profile_id, encoded_params, "queued", now, now))
+            db.execute("INSERT INTO image_jobs (id,owner,prompt,profile_id,params,state,created,updated,"
+                       "conversation_ref) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (job_id, owner, prompt, profile_id, encoded_params, "queued", now, now, conversation_ref))
         return {"job_id": job_id, "state": "queued"}
 
     def get(self, job_id: str, owner: str) -> dict | None:
