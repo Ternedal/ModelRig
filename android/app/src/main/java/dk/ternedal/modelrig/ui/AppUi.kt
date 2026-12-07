@@ -1570,6 +1570,27 @@ private fun ChatScreen(
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
             cloudModel = store.cloudModel
+            // #2475: jobs the rig recorded for this conversation that no message shows -- the
+            // app died between the rig's answer and its own save. Older rigs, no pairing, no
+            // network: nothing happens. Never while a turn or decision is in flight (it saves
+            // its own jobs); the list is read first, the in-flight check after it.
+            val ownerConv: Long = openConvId
+            val recent = withContext(Dispatchers.IO) {
+                runCatching { dk.ternedal.modelrig.net.MediaJobClient(store.baseUrl, store.token).recent() }.getOrNull()
+            }
+            if (recent != null && convId == ownerConv &&
+                dk.ternedal.modelrig.logic.MediaJobReconcile.mayRun(busy, toolInFlightFor != null)) {
+                val restored = withContext(Dispatchers.IO) {
+                    val missing = dk.ternedal.modelrig.logic.MediaJobReconcile.missing(
+                        recent, db.conversationRef(ownerConv), db.mediaJobIds(ownerConv),
+                    )
+                    if (missing.isNotEmpty()) db.addMessage(ownerConv, "assistant", "", missing)
+                    missing
+                }
+                if (restored.isNotEmpty() && convId == ownerConv) {
+                    messages.add(Msg("assistant", "", mediaJobs = restored))
+                }
+            }
         }
     }
 
@@ -1616,6 +1637,9 @@ private fun ChatScreen(
                 db.addMessage(id, "user", t)
                 id
             }
+            // #2475: the conversation's rig-facing id. A media job the turn queues records it,
+            // so the job can be put back here if the app dies before its own save.
+            val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
             if (convId == null) { convId = cid; onConvChanged(cid) }
 
             val onDelta: (String) -> Unit = { delta ->
@@ -1725,6 +1749,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
+                                    conversationId = convRef,
                                 )
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
@@ -1855,6 +1880,8 @@ private fun ChatScreen(
         busy = true
         var proposal: dk.ternedal.modelrig.net.ToolTurn? = null
         scope.launch {
+            // #2475: same rig-facing conversation id as the original send.
+            val convRef = cidNow?.let { id -> withContext(Dispatchers.IO) { db.conversationRef(id) } }
             val onDelta: (String) -> Unit = { delta ->
                 scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(text = cur.text + delta) }
             }
@@ -1906,6 +1933,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
+                                    conversationId = convRef,
                                 )
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)

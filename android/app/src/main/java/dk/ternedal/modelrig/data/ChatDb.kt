@@ -66,7 +66,47 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         super.onOpen(db)
         db.execSQL("PRAGMA foreign_keys=ON")
         ensureMediaJobsColumn(db)
+        ensureConversationRefColumn(db)
     }
+
+    /**
+     * #2475: `conversation.ref` -- a random UUID per conversation, sent to the rig as the
+     * turn's `conversation_id` so a media job it queues records which conversation asked
+     * for it. Added like `media_jobs`: no version bump, so the previous app version still
+     * opens the file. Rows from before get theirs lazily in [conversationRef].
+     */
+    private fun ensureConversationRefColumn(db: SQLiteDatabase) {
+        if (db.isReadOnly) return
+        val present = db.rawQuery("PRAGMA table_info(conversation)", null).use { c ->
+            val name = c.getColumnIndex("name")
+            var found = false
+            while (name >= 0 && c.moveToNext()) if (c.getString(name) == "ref") found = true
+            found
+        }
+        if (!present) db.execSQL(CONVERSATION_REF_COLUMN_SQL)
+    }
+
+    /**
+     * The conversation's rig-facing id (#2475): a canonical lowercase UUID, minted once and
+     * kept. Never the local row number -- every device has a conversation 5. Null only when
+     * the conversation is gone.
+     */
+    fun conversationRef(convId: Long): String? {
+        val db = writableDatabase
+        fun read(): String? = db.rawQuery("SELECT ref FROM conversation WHERE id=?", arrayOf(convId.toString())).use {
+            if (it.moveToFirst()) (if (it.isNull(0)) "" else it.getString(0)) else null
+        }
+        val current = read() ?: return null
+        if (isConversationRef(current)) return current
+        // Only fills an empty ref: a concurrent caller that won keeps its value.
+        db.execSQL("UPDATE conversation SET ref=? WHERE id=? AND (ref IS NULL OR ref='')",
+            arrayOf(newConversationRef(), convId))
+        return read()?.takeIf { isConversationRef(it) }
+    }
+
+    /** Every media job id this conversation already shows (any message). */
+    fun mediaJobIds(convId: Long): Set<String> =
+        loadMessagesWithMedia(convId).flatMap { m -> m.mediaJobs.map { it.jobId } }.toSet()
 
     /**
      * #2419: `message.media_jobs` -- the image jobs an assistant turn queued, so the
@@ -101,6 +141,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("model", model)
             put("created_at", now)
             put("updated_at", now)
+            put("ref", newConversationRef())
         })
     }
 
@@ -352,6 +393,14 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
          * with a plan for going back (see [ensureMediaJobsColumn]).
          */
         const val SCHEMA_VERSION = 3
+        private const val CONVERSATION_REF_COLUMN_SQL = "ALTER TABLE conversation ADD COLUMN ref TEXT"
+        private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+        fun isConversationRef(value: String?): Boolean = value != null && CONVERSATION_REF.matches(value)
+
+        /** A fresh conversation ref: canonical lowercase UUID (java.util.UUID prints lowercase). */
+        fun newConversationRef(): String = java.util.UUID.randomUUID().toString().lowercase()
+
         private const val MEDIA_JOBS_COLUMN_SQL =
             "ALTER TABLE message ADD COLUMN media_jobs TEXT NOT NULL DEFAULT ''"
         private val JOB_ID = Regex("^[0-9a-f]{32}$")
