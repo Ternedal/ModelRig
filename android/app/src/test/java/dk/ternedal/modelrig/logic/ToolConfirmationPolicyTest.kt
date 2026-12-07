@@ -177,6 +177,32 @@ class ToolConfirmationPolicyTest {
         assertEquals(1, host.persisted.size)
     }
 
+    /**
+     * Tools switched off (card cleared, same conversation) during persistence of
+     * a continuation: the media queued in between is saved to the proposing
+     * conversation and the next card does not come back after the switch.
+     */
+    @Test
+    fun toolsOffDuringPersistenceOfContinuationKeepsMediaAndNoCard() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 1L, shownCard = first)
+        host.onPersist = { shownCard = null }
+        ToolConfirmationPolicy.apply("c1", 1L, nextCard("c2"), null, listOf(image), host)
+        assertNull("Tools off wins: no card after persistence", host.shownCard)
+        assertEquals(listOf(Triple(1L, "", listOf(image))), host.persisted)
+        assertEquals(listOf(1L to ""), host.shown)
+        host.cardsSet.forEach { (conv, card) -> if (card != null) assertEquals(1L, conv) }
+    }
+
+    /** Tools off BEFORE the continuation arrives: media still saved and shown, no card. */
+    @Test
+    fun toolsOffBeforeContinuationKeepsMedia() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 1L, shownCard = null)
+        ToolConfirmationPolicy.apply("c1", 1L, nextCard("c2"), null, listOf(image), host)
+        assertTrue(host.cardsSet.isEmpty())
+        assertEquals(listOf(1L to ""), host.shown)
+        assertEquals(listOf(Triple(1L, "", listOf(image))), host.persisted)
+    }
+
     /** A stale answer for an old card never touches the newer card on screen. */
     @Test
     fun staleAnswerNeverTouchesNewerCard() = kotlinx.coroutines.runBlocking {
