@@ -243,6 +243,24 @@ fun App() {
         val conversationPublicationEpoch = remember { KalivConversationPublicationEpoch() }
         val startupConversationEpoch = remember { conversationPublicationEpoch.capture() }
 
+        // #2475: after a conversation is on screen, add the media jobs the rig recorded for it
+        // that no message shows -- the app died between the rig's answer and its own save.
+        // Older rigs, no rig configured, no network: nothing happens. The list is read first;
+        // only then is it checked that this conversation is still open and nothing is in flight
+        // (a running turn or an open card saves its own jobs).
+        suspend fun restoreMissingMedia(id: Long) {
+            val recent = withContext(Dispatchers.IO) {
+                runCatching { DesktopMediaClient(localUrl, deviceToken.ifBlank { null }).recent() }.getOrNull()
+            } ?: return
+            if (convId != id || !presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) return
+            val restored = withContext(Dispatchers.IO) {
+                val missing = DesktopMediaContract.missingFor(recent, db.conversationRef(id), db.mediaJobIds(id))
+                if (missing.isNotEmpty()) db.addMessage(id, "assistant", "", DesktopMediaContract.encodeRefs(missing))
+                missing
+            }
+            if (restored.isNotEmpty() && convId == id) messages.add(UiMessage("assistant", "", mediaJobs = restored))
+        }
+
         // Resume the latest conversation only while startup still owns the
         // initial context. Any newer turn/open/new/reset invalidates this read;
         // the IO may finish, but stale bytes never replace newer UI state.
@@ -259,6 +277,7 @@ fun App() {
                         messages.add(UiMessage(role, content, at = at, mediaJobs = DesktopMediaContract.decodeRefs(media)))
                     }
                     convId = latest
+                    restoreMissingMedia(latest)
                 }
             }
         }
@@ -333,10 +352,13 @@ fun App() {
                         id
                     }
                     if (convId == null) convId = cid
+                    // #2475: the conversation's rig-facing id; a media job the turn queues records it.
+                    val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
                             ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
-                                .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT, conversationImageJobs = pictureJobs) { name ->
+                                .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
+                                    conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
                                     // Riggens egen fase undervejs. En vaerktoejstur
                                     // var foer en lukket doer: een statisk tekst og
                                     // ingen tegn paa liv foer svaret landede.
@@ -785,6 +807,7 @@ fun App() {
                                             }
                                             convId = id
                                             showConvos = false
+                                            restoreMissingMedia(id)
                                         }
                                     }
                                 }

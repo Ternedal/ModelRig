@@ -1,0 +1,146 @@
+package dk.ternedal.modelrig.desktop.data
+
+import dk.ternedal.modelrig.desktop.net.DesktopMediaContract
+import dk.ternedal.modelrig.desktop.net.DesktopMediaException
+import dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef
+import dk.ternedal.modelrig.desktop.net.DesktopMediaKind
+import dk.ternedal.modelrig.desktop.net.DesktopRecentMediaJob
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+import kotlin.io.path.deleteIfExists
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+/** #2475 on the desktop: a rig-facing conversation ref, and reconcile against `/recent`. */
+class DesktopMediaConversationRefTest {
+    private val refA = "3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b"
+    private val refB = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    private fun id(n: Int) = "a".repeat(31) + n
+    private fun img(n: Int) = DesktopMediaJobRef(id(n), DesktopMediaKind.IMAGE)
+
+    private fun withPath(block: (Path) -> Unit) {
+        val path = Files.createTempFile("kaliv-ref", ".db")
+        try { block(path) } finally { path.deleteIfExists() }
+    }
+
+    @Test
+    fun newConversationsGetADistinctCanonicalRefThatIsKept() {
+        withPath { path ->
+            DesktopChatDb(path.toString()).use { db ->
+                val a = db.newConversation("tools", "m", "a")
+                val b = db.newConversation("tools", "m", "b")
+                val refA = db.conversationRef(a)!!
+                assertTrue(DesktopChatDb.isConversationRef(refA))
+                assertEquals(refA, db.conversationRef(a), "minted once, kept")
+                assertNotEquals(refA, db.conversationRef(b))
+                assertEquals(null, db.conversationRef(9999), "a gone conversation has none")
+            }
+        }
+    }
+
+    @Test
+    fun anExistingDatabaseGainsTheColumnAndOldRowsGetARefLazily() {
+        withPath { path ->
+            DriverManager.getConnection("jdbc:sqlite:$path").use { c ->
+                c.createStatement().use { st ->
+                    st.execute("""CREATE TABLE conversation(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""")
+                    st.execute("INSERT INTO conversation(source, created_at, updated_at) VALUES ('tools', 1, 1)")
+                }
+            }
+            DesktopChatDb(path.toString()).use { db ->
+                val ref = db.conversationRef(1)
+                assertTrue(DesktopChatDb.isConversationRef(ref))
+                assertEquals(ref, db.conversationRef(1))
+            }
+        }
+    }
+
+    @Test
+    fun refFormat() {
+        repeat(20) { assertTrue(DesktopChatDb.isConversationRef(DesktopChatDb.newConversationRef())) }
+        listOf("5", "", null, refA.uppercase(), "{$refA}", refA.replace("-", "")).forEach {
+            assertFalse(DesktopChatDb.isConversationRef(it), "'$it'")
+        }
+    }
+
+    private fun entry(jobId: String, kind: String? = "image", ref: String? = refA) = JsonObject(
+        mapOf(
+            "schema" to JsonPrimitive("kaliv-media-job/v1"), "id" to JsonPrimitive(jobId),
+            "state" to JsonPrimitive("queued"), "profile_id" to JsonPrimitive("sdxl-a"),
+            "asset_id" to JsonNull, "asset_url" to JsonNull, "error" to JsonNull,
+            "cancel_requested" to JsonPrimitive(false), "created" to JsonPrimitive(1.0), "updated" to JsonPrimitive(1.0),
+            "kind" to (kind?.let(::JsonPrimitive) ?: JsonNull),
+            "conversation_ref" to (ref?.let(::JsonPrimitive) ?: JsonNull),
+        ),
+    )
+
+    private fun list(vararg e: JsonObject) =
+        JsonObject(mapOf("schema" to JsonPrimitive(DesktopMediaContract.LIST_SCHEMA), "jobs" to JsonArray(e.toList()))).toString()
+
+    @Test
+    fun parsesRefsAndSkipsWhatItCannotPlace() {
+        val parsed = DesktopMediaContract.parseRecent(
+            list(
+                entry(id(1)), entry(id(2), kind = "video", ref = refB), entry(id(3), ref = null),
+                entry(id(4), ref = "5"), entry(id(5), ref = refA.uppercase()),
+                entry(id(6), kind = null), entry(id(7), kind = "audio"), entry("not-a-job"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                DesktopRecentMediaJob(img(1), refA),
+                DesktopRecentMediaJob(DesktopMediaJobRef(id(2), DesktopMediaKind.VIDEO), refB),
+                DesktopRecentMediaJob(img(3), null), DesktopRecentMediaJob(img(4), null), DesktopRecentMediaJob(img(5), null),
+            ),
+            parsed,
+        )
+        assertFailsWith<DesktopMediaException> { DesktopMediaContract.parseRecent("""{"schema":"x","jobs":[]}""") }
+        assertFailsWith<DesktopMediaException> { DesktopMediaContract.parseRecent("""{"schema":"${DesktopMediaContract.LIST_SCHEMA}"}""") }
+    }
+
+    @Test
+    fun missingIsOnlyThisConversationsUnknownJobsOldestFirst() {
+        val recent = listOf(
+            DesktopRecentMediaJob(img(4), refA), DesktopRecentMediaJob(img(3), refB),
+            DesktopRecentMediaJob(img(2), refA), DesktopRecentMediaJob(img(1), refA), DesktopRecentMediaJob(img(5), null),
+        )
+        assertEquals(listOf(img(1), img(4)), DesktopMediaContract.missingFor(recent, refA, setOf(id(2))))
+        assertEquals(listOf(img(3)), DesktopMediaContract.missingFor(recent, refB, emptySet()))
+        assertTrue(DesktopMediaContract.missingFor(recent, null, emptySet()).isEmpty())
+    }
+
+    @Test
+    fun mediaJobIdsAreWhatTheConversationShows() {
+        withPath { path ->
+            DesktopChatDb(path.toString()).use { db ->
+                val c = db.newConversation("tools", "m", "t")
+                db.addMessage(c, "assistant", "x", DesktopMediaContract.encodeRefs(listOf(img(1), img(2))))
+                db.addMessage(c, "assistant", "y")
+                assertEquals(setOf(id(1), id(2)), db.mediaJobIds(c))
+            }
+        }
+    }
+
+    /** App.kt sends the ref on tools turns and reconciles only for the open conversation when nothing is in flight. */
+    @Test
+    fun appWiring() {
+        val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
+        assertTrue(src.contains("conversationImageJobs = pictureJobs, conversationId = convRef)"))
+        val fn = src.substring(src.indexOf("suspend fun restoreMissingMedia(id: Long)")).let { it.substring(0, it.indexOf("\n        }\n") ) }
+        assertTrue(fn.indexOf(".recent()") < fn.indexOf("if (convId != id || !presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) return"))
+        assertTrue(fn.contains("db.addMessage(id, \"assistant\", \"\", DesktopMediaContract.encodeRefs(missing))"))
+        assertTrue(fn.contains("if (restored.isNotEmpty() && convId == id)"))
+        assertEquals(2, Regex("""restoreMissingMedia\((latest|id)\)""").findAll(src).count(), "startup and open")
+    }
+}
