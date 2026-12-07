@@ -35,6 +35,8 @@ class TrustedErrorSourceGuardTest {
     /** Non-literal arguments, pinned per file (`File.kt: expression`). */
     private val allowedNonLiterals = setOf(
         "ModelRigClient.kt: message",
+        "ModelRigClient.kt: status",
+        "ModelRigClient.kt: resp.code",
         "CloudClient.kt: it",
         "ModelRigClient.kt: it",
         "Agent3ReadonlyTaskClient.kt: reasonCode",

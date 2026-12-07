@@ -1111,7 +1111,17 @@ private fun ChatScreen(
     // human decides -- nothing has run when this is non-null.
     var toolsMode by remember { mutableStateOf(store.toolsMode) }
     var pendingTool by remember { mutableStateOf<dk.ternedal.modelrig.net.ToolTurn?>(null) }
-    var toolBusy by remember { mutableStateOf(false) }
+    // The confirmation id whose decision is being sent AND applied. Held until
+    // the card's transition (incl. persistence) is done, so a second tap can
+    // never send another decision for the same card meanwhile.
+    var toolInFlightFor by remember { mutableStateOf<String?>(null) }
+    // The card a decision was sent for: from then on only the rig may say what
+    // happened (410/409 on a retry), never the local countdown.
+    var toolDecisionSentFor by remember { mutableStateOf<String?>(null) }
+    // Bounded retry line shown on the card when a decision did not get an answer.
+    var toolCardError by remember { mutableStateOf<String?>(null) }
+    // A different card (or none) never inherits the previous card's retry line.
+    LaunchedEffect(pendingTool?.confirmationId) { toolCardError = null }
     // Audit log viewer. An append-only log nobody can read is only half a
     // safeguard: the point is to SEE what was proposed, approved and refused.
     // Rig-side tool control. The kill switch used to be an env var only, so
@@ -1571,6 +1581,8 @@ private fun ChatScreen(
         val t = input.trim()
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && pendingImageB64 == null) || busy) return@onSend
+        // An open confirmation card blocks a new turn (desktop #933).
+        if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         messages.add(Msg("user", t)); input = ""; busy = true
         // Route decision comes from the ONE table-tested router (see
         // TurnRouter) -- the retry path derives its flags from the same place,
@@ -1814,6 +1826,7 @@ private fun ChatScreen(
     // usually what you want (you just hit retry right after the failure).
     val retry: (Int) -> Unit = retry@{ i ->
         if (busy) return@retry
+        if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
         if (!errMsg.error) return@retry
         val userMsg = messages.getOrNull(i - 1) ?: return@retry
@@ -2907,12 +2920,17 @@ private fun ChatScreen(
                                 while (remaining > 0) { delay(1000); remaining -= 1 }
                                 // Client-side only. The worker enforces the real
                                 // expiry; this just stops offering a dead button.
-                                if (pendingTool?.confirmationId == prop.confirmationId) {
+                                if (pendingTool?.confirmationId == prop.confirmationId &&
+                                    dk.ternedal.modelrig.logic.ToolConfirmationPolicy.localExpiryMayResolve(
+                                        decisionSent = toolDecisionSentFor == prop.confirmationId,
+                                        inFlight = toolInFlightFor == prop.confirmationId,
+                                    )
+                                ) {
                                     pendingTool = null
                                     // Saved like any other answer: after a restart the conversation
                                     // should still say that nothing was done. (A card carries no media
                                     // references any more; they were saved when they arrived.)
-                                    val expired = "Bekræftelsen udløb. Handlingen blev ikke udført."
+                                    val expired = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT
                                     messages.add(Msg("assistant", expired, mediaJobs = prop.mediaJobs))
                                     convId?.let { id ->
                                         withContext(Dispatchers.IO) { db.addMessage(id, "assistant", expired, prop.mediaJobs) }
@@ -2925,63 +2943,73 @@ private fun ChatScreen(
                                     "Udløber om $remaining s — sker der intet, bliver handlingen afvist.",
                                     color = KalivTheme.colors.textMuted, fontSize = 12.sp,
                                 )
+                            } else {
+                                // A decision was sent and its answer is unknown: only the rig
+                                // can say what happened, so the card stays for a retry.
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Tiden er gået på telefonen — tryk igen for at få riggens svar.",
+                                    color = KalivTheme.colors.textMuted, fontSize = 12.sp,
+                                )
+                            }
+                            toolCardError?.let {
+                                Spacer(Modifier.height(6.dp))
+                                Text(it, color = KalivTheme.colors.danger, fontSize = 12.sp)
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 val cid = prop.confirmationId
-                                val decide: (Boolean) -> Unit = { approve ->
-                                    toolBusy = true
+                                val decide: (Boolean) -> Unit = decide@{ approve ->
+                                    // One decision at a time, for any card -- and only for the
+                                    // card that is on screen at the moment of the tap.
+                                    if (toolInFlightFor != null || cid == null) return@decide
+                                    if (pendingTool?.confirmationId != cid) return@decide
+                                    toolInFlightFor = cid
+                                    toolCardError = null
+                                    toolDecisionSentFor = cid
+                                    // The decision belongs to the conversation that proposed it,
+                                    // even if the user switches away while it is in flight.
+                                    val ownerConv = convId
                                     scope.launch {
-                                        val r = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                ModelRigClient(store.baseUrl ?: "", store.token)
-                                                    .toolsConfirm(cid!!, approve)
-                                            }
-                                        }
-                                        toolBusy = false
-                                        val next = r.getOrNull()
-                                        // #2465: media the turn queued BEFORE the card rides on the card's
-                                        // turn; what it queued after the approval rides on the answer. The
-                                        // rig starts a new list per call, so the app keeps the union -- else
-                                        // a picture that is already rendering never gets its bubble.
-                                        val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
-                                            .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
-                                        if (next?.status == "confirmation_required") {
-                                            // Agent v2: an approved write may continue the
-                                            // chain, and the NEXT write comes back as its own
-                                            // confirmation card. Show it instead of ending the
-                                            // turn -- one approval never authorises the next write.
-                                            // What was queued between the two cards is saved and
-                                            // shown now: the next card may expire, or never be seen.
-                                            if (carried.isNotEmpty()) {
-                                                messages.add(Msg("assistant", "", mediaJobs = carried))
-                                                convId?.let { id ->
-                                                    withContext(Dispatchers.IO) { db.addMessage(id, "assistant", "", carried) }
+                                        try {
+                                            val r = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    ModelRigClient(store.baseUrl ?: "", store.token)
+                                                        .toolsConfirm(cid, approve)
                                                 }
                                             }
-                                            pendingTool = next?.copy(mediaJobs = emptyList())
-                                        } else {
-                                            pendingTool = null
-                                            val text = next?.answer
-                                                // 410 means the confirmation expired. A timeout is a
-                                                // denial, never an acceptance -- say so plainly.
-                                                ?: r.exceptionOrNull()?.let { e ->
-                                                    if (e.message?.contains("410") == true)
-                                                        "Bekræftelsen udløb. Handlingen blev ikke udført."
-                                                    else friendlyError(e)
-                                                } ?: ""
-                                            if (dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(text, carried)) {
-                                                messages.add(Msg("assistant", text, mediaJobs = carried))
-                                                // Persist it. What you approved, and what
-                                                // Kaliv did about it, belongs in the
-                                                // conversation -- not only in RAM until the
-                                                // next app restart.
-                                                convId?.let { id ->
-                                                    withContext(Dispatchers.IO) {
-                                                        db.addMessage(id, "assistant", text, carried)
+                                            val next = r.getOrNull()
+                                            // #2465: media the turn queued BEFORE the card rides on the card's
+                                            // turn; what it queued after the approval rides on the answer. The
+                                            // rig starts a new list per call, so the app keeps the union -- else
+                                            // a picture that is already rendering never gets its bubble.
+                                            val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
+                                                .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
+                                            // All screen changes re-check the current conversation and card
+                                            // and happen before the only suspension (persistence); see
+                                            // ToolConfirmationPolicy.apply.
+                                            dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
+                                                cid = cid, ownerConv = ownerConv, next = next,
+                                                error = r.exceptionOrNull(), carried = carried,
+                                                host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                                                    override fun currentConv() = convId
+                                                    override fun currentCardId() = pendingTool?.confirmationId
+                                                    override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
+                                                        messages.add(Msg("assistant", text, mediaJobs = media))
                                                     }
-                                                }
-                                            }
+                                                    override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) { pendingTool = card }
+                                                    override fun setCardError(text: String) { toolCardError = text }
+                                                    // Persist it. What you approved, and what Kaliv did about it,
+                                                    // belongs in the conversation that proposed it -- not only in
+                                                    // RAM until the next app restart.
+                                                    override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
+                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
+                                                    }
+                                                },
+                                            )
+                                        } finally {
+                                            // Released only after the transition and its persistence.
+                                            if (toolInFlightFor == cid) toolInFlightFor = null
                                         }
                                     }
                                 }
@@ -2995,7 +3023,7 @@ private fun ChatScreen(
                                 // not symmetry.
                                 TextButton(
                                     onClick = { decide(false) },
-                                    enabled = !toolBusy && cid != null,
+                                    enabled = toolInFlightFor == null && cid != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Afvis", color = KalivTheme.colors.textHigh, fontSize = 14.sp,
@@ -3003,7 +3031,7 @@ private fun ChatScreen(
                                 }
                                 TextButton(
                                     onClick = { decide(true) },
-                                    enabled = !toolBusy && cid != null,
+                                    enabled = toolInFlightFor == null && cid != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Godkend", color = KalivTheme.colors.signal, fontSize = 14.sp,
@@ -3101,7 +3129,8 @@ private fun ChatScreen(
                             onSend()
                         }
                     },
-                    sendEnabled = canSendNow && !busy,
+                    sendEnabled = canSendNow && !busy &&
+                        dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
                     onStop = { activeCall?.cancel() },
                     inputField = {

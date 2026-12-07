@@ -18,12 +18,15 @@ import java.util.concurrent.TimeUnit
  */
 sealed class ModelRigException(message: String) : RuntimeException(message) {
     companion object {
-        operator fun invoke(message: String): ModelRigException = ModelRigClientException(message)
+        operator fun invoke(message: String, status: Int? = null): ModelRigException = ModelRigClientException(message, status)
     }
 }
 
-/** Client-authored error text (operation + status, or client validation). */
-class ModelRigClientException internal constructor(message: String) : ModelRigException(message)
+/**
+ * Client-authored error text (operation + status, or client validation).
+ * [status] is the HTTP code where the caller branches on it (never shown).
+ */
+class ModelRigClientException internal constructor(message: String, val status: Int? = null) : ModelRigException(message)
 
 /**
  * Client for the ModelRig backend. Two calls for V1:
@@ -994,8 +997,10 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
      * Approve or deny a pending write. The rig executes exactly the arguments
      * it showed on the card, then phrases the answer.
      *
-     * 409 if the confirmation was already used, 410 if it expired. Both are
-     * refusals -- a timeout is never an acceptance.
+     * 410 if it expired (nothing ran); 409 if it is no longer active on the
+     * rig (already used, unknown, policy changed) -- the outcome of an earlier
+     * attempt is then unknown. The status rides on the exception so the UI
+     * classifies by code, never by message text (ToolConfirmationPolicy).
      */
     fun toolsConfirm(confirmationId: String, approve: Boolean): ToolTurn {
         val payload = JSONObject()
@@ -1006,7 +1011,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("confirm failed (${resp.code})")
+            if (!resp.isSuccessful) throw ModelRigException("confirm failed (${resp.code})", status = resp.code)
             return parseToolTurn(JSONObject(body))
         }
     }
