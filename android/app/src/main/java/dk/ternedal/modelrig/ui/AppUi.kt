@@ -1111,7 +1111,10 @@ private fun ChatScreen(
     // human decides -- nothing has run when this is non-null.
     var toolsMode by remember { mutableStateOf(store.toolsMode) }
     var pendingTool by remember { mutableStateOf<dk.ternedal.modelrig.net.ToolTurn?>(null) }
-    var toolBusy by remember { mutableStateOf(false) }
+    // The confirmation id whose decision is being sent AND applied. Held until
+    // the card's transition (incl. persistence) is done, so a second tap can
+    // never send another decision for the same card meanwhile.
+    var toolInFlightFor by remember { mutableStateOf<String?>(null) }
     // The card a decision was sent for: from then on only the rig may say what
     // happened (410/409 on a retry), never the local countdown.
     var toolDecisionSentFor by remember { mutableStateOf<String?>(null) }
@@ -2920,7 +2923,7 @@ private fun ChatScreen(
                                 if (pendingTool?.confirmationId == prop.confirmationId &&
                                     dk.ternedal.modelrig.logic.ToolConfirmationPolicy.localExpiryMayResolve(
                                         decisionSent = toolDecisionSentFor == prop.confirmationId,
-                                        inFlight = toolBusy,
+                                        inFlight = toolInFlightFor == prop.confirmationId,
                                     )
                                 ) {
                                     pendingTool = null
@@ -2957,82 +2960,79 @@ private fun ChatScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 val cid = prop.confirmationId
                                 val decide: (Boolean) -> Unit = decide@{ approve ->
-                                    if (toolBusy || cid == null) return@decide
-                                    toolBusy = true
+                                    // One decision at a time, for any card.
+                                    if (toolInFlightFor != null || cid == null) return@decide
+                                    toolInFlightFor = cid
                                     toolCardError = null
                                     toolDecisionSentFor = cid
                                     // The decision belongs to the conversation that proposed it,
                                     // even if the user switches away while it is in flight.
                                     val ownerConv = convId
                                     scope.launch {
-                                        val r = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                ModelRigClient(store.baseUrl ?: "", store.token)
-                                                    .toolsConfirm(cid, approve)
-                                            }
-                                        }
-                                        toolBusy = false
-                                        val next = r.getOrNull()
-                                        // #2465: media the turn queued BEFORE the card rides on the card's
-                                        // turn; what it queued after the approval rides on the answer. The
-                                        // rig starts a new list per call, so the app keeps the union -- else
-                                        // a picture that is already rendering never gets its bubble.
-                                        val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
-                                            .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
-                                        val failure = r.exceptionOrNull()?.let { dk.ternedal.modelrig.logic.ToolConfirmationPolicy.outcome(dk.ternedal.modelrig.logic.ToolConfirmationPolicy.classify(it)) }
-                                        val stillHere = convId == ownerConv && pendingTool?.confirmationId == cid
-                                        if (failure != null && failure.keepCard) {
-                                            // Transport/5xx/lost answer: nothing is known about the rig.
-                                            // Keep the card so the same decision can be sent again.
-                                            if (stillHere) toolCardError = failure.cardError
-                                            return@launch
-                                        }
-                                        if (!stillHere) {
-                                            // The card left the screen mid-flight (conversation switch,
-                                            // Tools off). Record the rig's answer in the conversation
-                                            // that proposed it; show it only if that is still open.
-                                            val text = next?.answer ?: failure?.assistantText
-                                            if (next?.status != "confirmation_required" &&
-                                                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(text.orEmpty(), carried)) {
-                                                if (convId == ownerConv) messages.add(Msg("assistant", text.orEmpty(), mediaJobs = carried))
-                                                ownerConv?.let { id ->
-                                                    withContext(Dispatchers.IO) { db.addMessage(id, "assistant", text.orEmpty(), carried) }
+                                        try {
+                                            val r = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    ModelRigClient(store.baseUrl ?: "", store.token)
+                                                        .toolsConfirm(cid, approve)
                                                 }
                                             }
-                                            return@launch
-                                        }
-                                        if (next?.status == "confirmation_required") {
-                                            // Agent v2: an approved write may continue the
-                                            // chain, and the NEXT write comes back as its own
-                                            // confirmation card. Show it instead of ending the
-                                            // turn -- one approval never authorises the next write.
-                                            // What was queued between the two cards is saved and
-                                            // shown now: the next card may expire, or never be seen.
-                                            if (carried.isNotEmpty()) {
-                                                messages.add(Msg("assistant", "", mediaJobs = carried))
-                                                ownerConv?.let { id ->
-                                                    withContext(Dispatchers.IO) { db.addMessage(id, "assistant", "", carried) }
+                                            val next = r.getOrNull()
+                                            // #2465: media the turn queued BEFORE the card rides on the card's
+                                            // turn; what it queued after the approval rides on the answer. The
+                                            // rig starts a new list per call, so the app keeps the union -- else
+                                            // a picture that is already rendering never gets its bubble.
+                                            val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
+                                                .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
+                                            // Only an answer for the card still on screen, in the conversation
+                                            // that proposed it, may change the card state. A stale answer
+                                            // never touches a newer card.
+                                            val cardStillShown = convId == ownerConv && pendingTool?.confirmationId == cid
+                                            val ownerOnScreen = convId == ownerConv
+                                            when (val res = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.result(
+                                                answer = next?.answer, status = next?.status,
+                                                error = r.exceptionOrNull(), cardStillShown = cardStillShown,
+                                            )) {
+                                                is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.Retry -> {
+                                                    // Transport/5xx/lost answer: nothing is known about the rig.
+                                                    // Keep the card so the same decision can be sent again.
+                                                    if (cardStillShown) toolCardError = res.cardError
                                                 }
-                                            }
-                                            pendingTool = next?.copy(mediaJobs = emptyList())
-                                        } else {
-                                            pendingTool = null
-                                            // 410: expired before the decision arrived, nothing ran.
-                                            // 409/400: no longer active, outcome unknown -- never
-                                            // "not executed" (ToolConfirmationPolicy).
-                                            val text = next?.answer ?: failure?.assistantText.orEmpty()
-                                            if (dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(text, carried)) {
-                                                messages.add(Msg("assistant", text, mediaJobs = carried))
-                                                // Persist it. What you approved, and what
-                                                // Kaliv did about it, belongs in the
-                                                // conversation -- not only in RAM until the
-                                                // next app restart.
-                                                ownerConv?.let { id ->
-                                                    withContext(Dispatchers.IO) {
-                                                        db.addMessage(id, "assistant", text, carried)
+                                                is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.NextCard -> {
+                                                    // Agent v2: an approved write may continue the chain, and the
+                                                    // NEXT write comes back as its own card -- one approval never
+                                                    // authorises the next write. Media queued in between is saved
+                                                    // to the proposing conversation whether or not that card can
+                                                    // be shown: the jobs already run on the rig.
+                                                    if (carried.isNotEmpty()) {
+                                                        if (ownerOnScreen) messages.add(Msg("assistant", "", mediaJobs = carried))
+                                                        ownerConv?.let { id ->
+                                                            withContext(Dispatchers.IO) { db.addMessage(id, "assistant", "", carried) }
+                                                        }
+                                                    }
+                                                    if (res.showCard) pendingTool = next?.copy(mediaJobs = emptyList())
+                                                }
+                                                is dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Result.Resolved -> {
+                                                    // 410: expired before the decision arrived, nothing ran.
+                                                    // 409/400: no longer active, outcome unknown -- never
+                                                    // "not executed" (ToolConfirmationPolicy).
+                                                    if (cardStillShown) pendingTool = null
+                                                    val text = res.text
+                                                    if (dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(text, carried)) {
+                                                        if (ownerOnScreen) messages.add(Msg("assistant", text, mediaJobs = carried))
+                                                        // Persist it. What you approved, and what Kaliv did
+                                                        // about it, belongs in the conversation that proposed
+                                                        // it -- not only in RAM until the next app restart.
+                                                        ownerConv?.let { id ->
+                                                            withContext(Dispatchers.IO) {
+                                                                db.addMessage(id, "assistant", text, carried)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
+                                        } finally {
+                                            // Released only after the transition and its persistence.
+                                            if (toolInFlightFor == cid) toolInFlightFor = null
                                         }
                                     }
                                 }
@@ -3046,7 +3046,7 @@ private fun ChatScreen(
                                 // not symmetry.
                                 TextButton(
                                     onClick = { decide(false) },
-                                    enabled = !toolBusy && cid != null,
+                                    enabled = toolInFlightFor == null && cid != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Afvis", color = KalivTheme.colors.textHigh, fontSize = 14.sp,
@@ -3054,7 +3054,7 @@ private fun ChatScreen(
                                 }
                                 TextButton(
                                     onClick = { decide(true) },
-                                    enabled = !toolBusy && cid != null,
+                                    enabled = toolInFlightFor == null && cid != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Godkend", color = KalivTheme.colors.signal, fontSize = 14.sp,

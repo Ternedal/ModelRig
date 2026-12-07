@@ -52,6 +52,29 @@ object ToolConfirmationPolicy {
      */
     fun localExpiryMayResolve(decisionSent: Boolean, inFlight: Boolean): Boolean = !decisionSent && !inFlight
 
+    /** What the card does with the rig's answer to a decision. */
+    sealed interface Result {
+        /** Nothing is known about the rig: keep the card for a retry. */
+        data class Retry(val cardError: String) : Result
+        /**
+         * The rig continued and parked the next write. Media it queued in between
+         * is ALWAYS saved to the proposing conversation; the next card is shown
+         * only if the first card is still on screen.
+         */
+        data class NextCard(val showCard: Boolean) : Result
+        /** The turn ended: [text] is the rig's answer or the outcome line. */
+        data class Resolved(val text: String) : Result
+    }
+
+    fun result(answer: String?, status: String?, error: Throwable?, cardStillShown: Boolean): Result {
+        if (error != null) {
+            val o = outcome(classify(error))
+            return if (o.keepCard) Result.Retry(o.cardError.orEmpty()) else Result.Resolved(o.assistantText.orEmpty())
+        }
+        if (status == "confirmation_required") return Result.NextCard(showCard = cardStillShown)
+        return Result.Resolved(answer.orEmpty())
+    }
+
     /**
      * A new turn may start only when no card is open. A second turn would
      * replace the card on screen while the rig still holds the first one.
