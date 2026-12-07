@@ -107,7 +107,7 @@ data class AuditEntry(
 @Serializable
 private data class AuditResponse(val entries: List<AuditEntry> = emptyList())
 
-class ToolsException(message: String) : RuntimeException(message)
+class ToolsException(message: String, val status: Int? = null) : RuntimeException(message)
 
 /**
  * Operator-facing ToolsClient errors carry operation + status only. Response
@@ -276,7 +276,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException(ToolsClientErrors.http("tools confirm", resp.statusCode()))
+            throw ToolsException(ToolsClientErrors.http("tools confirm", resp.statusCode()), resp.statusCode())
         return json.decodeFromString<ToolTurn>(resp.body())
     }
 

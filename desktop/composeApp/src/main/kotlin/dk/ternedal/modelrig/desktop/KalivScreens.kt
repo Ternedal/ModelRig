@@ -660,7 +660,8 @@ data class PlanStep(
     val resultSummary: String = "",
 )
 
-enum class StepStatus { DONE, ACTIVE, PENDING, CANCELLED }
+/** UNKNOWN: the rig gave no evidence either way (e.g. a lost confirm response). */
+enum class StepStatus { DONE, ACTIVE, PENDING, CANCELLED, UNKNOWN }
 
 /** Map a worker risk string / tool name to the badge level. */
 /**
@@ -757,10 +758,13 @@ fun KalivAgentCockpit(
 
     fun startTask() {
         val text = input.trim()
-        if (text.isEmpty() || busy) return
+        // An unresolved write confirmation stays authoritative on the worker;
+        // no new turn may overlap it (#933).
+        if (text.isEmpty() || !presentAgentConfirmation(pending != null, busy).newTurnEnabled) return
         turns.add("user" to text)
         input = ""
         busy = true
+        errorText = null
         taskStarted = true
         plan.clear()
         scope.launch {
@@ -772,13 +776,10 @@ fun KalivAgentCockpit(
         }
     }
 
-    fun decide(approve: Boolean) {
-        val card = pending ?: return
-        pending = null
-        busy = true
-        // Mark the active step's outcome.
+    /** Local plan bookkeeping for a rejection, applied only after the worker acknowledged it. */
+    fun markRejected() {
         val idx = plan.indexOfFirst { it.status == StepStatus.ACTIVE }
-        if (idx >= 0 && !approve) {
+        if (idx >= 0) {
             plan[idx] = plan[idx].copy(status = StepStatus.DONE, resultSummary = "Afvist \u2014 intet \u00e6ndret")
             // The prototype halts the whole run on a rejection (agentPhase
             // "stopped"), and that matches the project's posture: a declined
@@ -790,21 +791,53 @@ fun KalivAgentCockpit(
                 }
             }
         }
+    }
+
+    fun decide(approve: Boolean) {
+        // The card stays visible and authoritative until the worker acknowledges
+        // the decision; a second decision cannot be sent while one is in flight (#931).
+        val card = pending ?: return
+        if (!presentAgentConfirmation(hasPendingConfirmation = true, busy = busy).decisionEnabled) return
+        busy = true
+        errorText = null
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching { ToolsClient(baseUrl, bearer).toolsConfirm(card.confirmation_id, approve) }
             }
-            res.onSuccess { applyTurn(it) }.onFailure { errorText = ClientErrorCopy.boundedOrNeutral(it.message.orEmpty()) }
+            res.onSuccess {
+                if (!approve) markRejected()
+                applyTurn(it)
+            }.onFailure { err ->
+                val outcome = agentDecisionFailureOutcome(classifyAgentDecisionFailure(err))
+                if (outcome.keepPending) {
+                    // Unknown outcome: the worker may still hold the confirmation, so
+                    // the card stays for a retry (a consumed id answers 409 next time).
+                    errorText = ClientErrorCopy.boundedOrNeutral(err.message.orEmpty())
+                } else {
+                    // The rig no longer holds this confirmation; release the cockpit
+                    // without claiming the action ran.
+                    pending = null
+                    val next = applyAgentDecisionFailure(plan.toList(), outcome)
+                    plan.clear()
+                    plan.addAll(next)
+                    outcome.assistantText?.let { turns.add("assistant" to it) }
+                    refreshLog()
+                }
+            }
             busy = false
         }
     }
 
-    fun abortTask() {
+    /**
+     * Local view reset only. There is no worker cancellation contract, so this is
+     * offered solely in a terminal, error-free state with nothing pending or in
+     * flight, and never claims to cancel anything (#927).
+     */
+    fun clearView() {
+        if (!presentAgentClear(taskStarted, busy, pending != null, errorText != null).visible) return
         taskStarted = false
         plan.clear()
         turns.clear()
-        pending = null
-        busy = false
     }
 
     Row(modifier.fillMaxSize()) {
@@ -818,8 +851,9 @@ fun KalivAgentCockpit(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("Opgave", color = KalivTheme.colors.TextHigh, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                if (taskStarted) {
-                    OutlineChip("\u2715 Afbryd", onClick = { abortTask() })
+                val clear = presentAgentClear(taskStarted, busy, pending != null, errorText != null)
+                if (clear.visible && clear.label != null) {
+                    OutlineChip(clear.label, onClick = { clearView() })
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -834,7 +868,7 @@ fun KalivAgentCockpit(
             AgentComposer(
                 value = input,
                 onValue = { input = it },
-                enabled = !busy,
+                enabled = presentAgentConfirmation(pending != null, busy).newTurnEnabled,
                 placeholder = if (taskStarted) "F\u00f8lg op \u2026" else "Ny opgave \u2026",
                 onSend = { startTask() },
             )
@@ -888,6 +922,7 @@ fun KalivAgentCockpit(
                             step = step,
                             isLast = i == plan.lastIndex,
                             card = if (step.status == StepStatus.ACTIVE) pending else null,
+                            decisionEnabled = presentAgentConfirmation(pending != null, busy).decisionEnabled,
                             onApprove = { decide(true) },
                             onDeny = { decide(false) },
                         )
@@ -1029,6 +1064,7 @@ private fun PlanRow(
     step: PlanStep,
     isLast: Boolean,
     card: ToolTurn?,
+    decisionEnabled: Boolean,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
 ) {
@@ -1066,7 +1102,7 @@ private fun PlanRow(
             // Inline approval card for the active write step.
             if (card != null) {
                 Spacer(Modifier.height(10.dp))
-                ApprovalCard(card = card, onApprove = onApprove, onDeny = onDeny)
+                ApprovalCard(card = card, onApprove = onApprove, onDeny = onDeny, enabled = decisionEnabled)
             }
         }
     }
@@ -1108,6 +1144,12 @@ internal fun StatusCircle(index: Int, status: StepStatus) {
                 .border(1.dp, cancelledBorder, RoundedCornerShape(999.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("\u2715", color = cancelledInk, fontSize = 12.sp) }
+        StepStatus.UNKNOWN -> Box(
+            Modifier.size(size.dp).clip(RoundedCornerShape(999.dp))
+                .background(c.SurfaceHigh)
+                .border(1.dp, pendingBorder, RoundedCornerShape(999.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Text("?", color = c.TextMuted, fontSize = 12.sp) }
     }
 }
 
@@ -1117,7 +1159,7 @@ internal fun StatusCircle(index: Int, status: StepStatus) {
  * 50/50 Godkend/Afvis buttons. The gate is in the worker; this only renders.
  */
 @Composable
-internal fun ApprovalCard(card: ToolTurn, onApprove: () -> Unit, onDeny: () -> Unit) {
+internal fun ApprovalCard(card: ToolTurn, onApprove: () -> Unit, onDeny: () -> Unit, enabled: Boolean = true) {
     val c = KalivTheme.colors
     val shape = RoundedCornerShape(14.dp)
     val surface = if (c.isDark) {
@@ -1163,7 +1205,7 @@ internal fun ApprovalCard(card: ToolTurn, onApprove: () -> Unit, onDeny: () -> U
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                     .background(approveSurface)
-                    .clickable(onClick = onApprove)
+                    .clickable(enabled = enabled, onClick = onApprove)
                     .padding(vertical = 11.dp),
                 contentAlignment = Alignment.Center,
             ) { Text("Godkend", color = kalivPrimaryInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
@@ -1172,7 +1214,7 @@ internal fun ApprovalCard(card: ToolTurn, onApprove: () -> Unit, onDeny: () -> U
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                     .background(c.SurfaceHigh)
                     .border(1.dp, rejectBorder, RoundedCornerShape(10.dp))
-                    .clickable(onClick = onDeny)
+                    .clickable(enabled = enabled, onClick = onDeny)
                     .padding(vertical = 11.dp),
                 contentAlignment = Alignment.Center,
             ) { Text("Afvis", color = c.TextHigh, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
@@ -1445,6 +1487,11 @@ private fun StatusCircleSmall(index: Int, status: StepStatus) {
                 .border(1.dp, cancelledBorder, RoundedCornerShape(999.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("\u2715", color = cancelledInk, fontSize = 11.sp) }
+        StepStatus.UNKNOWN -> Box(
+            Modifier.size(22.dp).clip(RoundedCornerShape(999.dp)).background(c.SurfaceHigh)
+                .border(1.dp, pendingBorder, RoundedCornerShape(999.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Text("?", color = c.TextMuted, fontSize = 11.sp) }
     }
 }
 

@@ -37,6 +37,7 @@ class DesktopTrustedErrorSourceGuardTest {
         "Agent3ReadonlyTaskClient.kt: reasonCode",
         "Agent3ReadonlyTaskClient.kt: response.statusCode()",
         "ToolsClient.kt: ToolsClientErrors.INTERRUPTED",
+        "ToolsClient.kt: resp.statusCode()",
         "ToolsClient.kt: ToolsClientErrors.http(\"pair/claim\", claimResp.statusCode())",
         "ToolsClient.kt: ToolsClientErrors.http(\"pair/start\", resp.statusCode())",
         "ToolsClient.kt: ToolsClientErrors.http(\"pair/start\", startResp.statusCode())",
