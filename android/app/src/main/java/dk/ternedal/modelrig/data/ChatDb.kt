@@ -104,7 +104,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         return read()?.takeIf { isConversationRef(it) }
     }
 
-    private val restoreLock = Any()
+    private val persistLock = Any()
 
     /**
      * #2475: decide what [recent] adds to this conversation and save it, in one serialized
@@ -112,10 +112,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * still writing) can never save the same job twice. Returns what was saved.
      */
     fun addMissingMediaJobs(convId: Long, recent: List<dk.ternedal.modelrig.net.RecentMediaJob>): List<MediaJobRef> =
-        synchronized(restoreLock) {
+        synchronized(persistLock) {
             val ref = conversationRef(convId) ?: return emptyList()
             val missing = dk.ternedal.modelrig.logic.MediaJobReconcile.missing(recent, ref, mediaJobIds(convId))
-            if (missing.isNotEmpty()) addMessage(convId, "assistant", "", missing)
+            if (missing.isNotEmpty()) addMessageLocked(convId, "assistant", "", missing)
             missing
         }
 
@@ -164,7 +164,23 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * #2419: [mediaJobs] are the 32-hex ids of image jobs the turn queued; stored
      * comma-separated, only well-formed ids, so a restart redraws the bubbles.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef> = emptyList()) {
+    /**
+     * #2475 invariant: a media job appears at most once per conversation. Every write that
+     * carries media -- an ordinary turn, a card, a restore -- goes through [persistLock] and
+     * drops the jobs the conversation already shows, so a turn and a restore that overlap
+     * can never save the same job twice, whichever writes first. A message that would then
+     * carry neither text nor media is not written.
+     */
+    fun addMessage(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef> = emptyList()) =
+        synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs) }
+
+    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef>) {
+        val media = if (mediaJobs.isEmpty()) emptyList() else {
+            val known = mediaJobIds(convId)
+            val fresh = mediaJobs.filter { it.jobId !in known }
+            if (fresh.isEmpty() && content.isEmpty()) return
+            fresh
+        }
         val now = System.currentTimeMillis()
         val db = writableDatabase
         // If the conversation was deleted mid-send, skip rather than insert an
@@ -178,7 +194,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("role", role)
             put("content", content)
             put("created_at", now)
-            put("media_jobs", encodeMediaJobs(mediaJobs))
+            put("media_jobs", encodeMediaJobs(media))
         })
         db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
     }
