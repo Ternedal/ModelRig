@@ -34,15 +34,18 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import tools  # noqa: E402
 from app.image_generate_tool import IMAGE_GENERATE_CAPABILITY, _run_image_generate  # noqa: E402
+from app.toolhost import ProcessExecutor  # noqa: E402
+from app.video_generate_tool import VIDEO_GENERATE_CAPABILITY, _run_video_generate  # noqa: E402
 from app.image_job_store import ImageJobError, ImageJobStore, conversation_ref_of  # noqa: E402
 from app.media_generation_profiles import parse_profile  # noqa: E402
 from app.media_job_api import OWNER, MediaJobService, build_media_job_router  # noqa: E402
-from worker_media_generation_profiles import image_profile  # noqa: E402
+from worker_media_generation_profiles import image_profile, video_profile  # noqa: E402
 
 SECRET = "s" * 40
 HEADERS = {"X-Internal-Media-Secret": SECRET}
 REF = "3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b"
 PROFILE = parse_profile(image_profile(profile_id="sdxl-a"))
+VIDEO = parse_profile(video_profile(profile_id="wan-t2v"))
 
 
 def fresh_service() -> MediaJobService:
@@ -119,6 +122,120 @@ class ConversationRefTests(unittest.TestCase):
         self.assertEqual(jobs[placed]["conversation_ref"], REF)
         self.assertIsNone(jobs[unplaced]["conversation_ref"])
         self.assertEqual(client.get(f"/internal/media/jobs/{placed}", headers=HEADERS).json()["conversation_ref"], REF)
+
+
+class PropagationTests(unittest.TestCase):
+    """#2527 review: the ref reaches the tool on every production path, not only a direct _execute."""
+
+    def setUp(self):
+        self.gate = tools.ToolGate(audit=tools.AuditLog(os.path.join(tempfile.mkdtemp(), "audit.db")))
+        self.gate.enabled = True
+        self.saved_registry = dict(tools.REGISTRY)
+        self.saved_executor = tools.EXECUTOR
+
+    def tearDown(self):
+        tools.REGISTRY.clear()
+        tools.REGISTRY.update(self.saved_registry)
+        tools.EXECUTOR = self.saved_executor
+
+    def register(self, tool):
+        tools.REGISTRY[tool.name] = tool
+        return tool
+
+    def image_tool(self, service):
+        return self.register(dataclasses.replace(
+            IMAGE_GENERATE_CAPABILITY, run=lambda a: _run_image_generate(a, service_getter=lambda: service, env={})))
+
+    def test_media_tools_run_in_process(self):
+        # A ContextVar does not cross a process. ProcessExecutor delegates every tool that does
+        # not set isolate=True; if a media tool ever does, the ref must travel another way and
+        # this test is the reminder.
+        self.assertFalse(IMAGE_GENERATE_CAPABILITY.isolate)
+        self.assertFalse(VIDEO_GENERATE_CAPABILITY.isolate)
+
+    def test_both_production_executors_carry_the_ref(self):
+        for executor in (tools.InProcessExecutor(), ProcessExecutor(tools.InProcessExecutor())):
+            with self.subTest(executor=type(executor).__name__):
+                tools.EXECUTOR = executor
+                service = fresh_service()
+                self.image_tool(service)
+                out = self.gate.propose(IMAGE_GENERATE_CAPABILITY.name, {"prompt": "en rød cykel"}, REF)
+                job = job_id_of(out["result"].split("\n", 1)[1])
+                self.assertEqual(service.store.get(job, OWNER)["conversation_ref"], REF)
+
+    def test_video_goes_through_the_same_submit_path(self):
+        service = MediaJobService(ImageJobStore(str(Path(tempfile.mkdtemp()) / "jobs.sqlite3")),
+                                  {VIDEO.profile_id: VIDEO}, SECRET, video_enabled=True)
+        self.register(dataclasses.replace(
+            VIDEO_GENERATE_CAPABILITY, run=lambda a: _run_video_generate(a, service_getter=lambda: service, env={})))
+        out = self.gate.propose(VIDEO_GENERATE_CAPABILITY.name, {"prompt": "en rød cykel", "frames": 33}, REF)
+        job = job_id_of(out["result"].split("\n", 1)[1])
+        self.assertEqual(service.store.get(job, OWNER)["conversation_ref"], REF)
+
+    def test_confirmed_write_in_another_thread_then_continuation_carries_the_ref(self):
+        """The /tools/confirm path: propose parks a write; confirm runs later on a worker thread
+        (asyncio.to_thread in production); the continuation's media call uses the conversation
+        the confirm returns."""
+        import asyncio
+        seen = []
+        write = self.register(tools.Tool(
+            name="ref_probe_write", description="probe", risk="write",
+            run=lambda a: seen.append(tools.current_conversation_id()) or "ok"))
+        parked = self.gate.propose(write.name, {}, REF)
+        self.assertEqual(parked["status"], "confirmation_required")
+        self.assertIsNone(tools.current_conversation_id())
+        service = fresh_service()
+        self.image_tool(service)
+
+        async def confirm_then_continue():
+            res = await asyncio.to_thread(self.gate.confirm, parked["confirmation_id"], "approve")
+            # main_impl.tools_confirm_chat passes res["conversation_id"] to _run_tool_loop, which
+            # proposes the next call with it -- also on a worker thread.
+            nxt = await asyncio.to_thread(self.gate.propose, IMAGE_GENERATE_CAPABILITY.name,
+                                          {"prompt": "en rød cykel"}, res["conversation_id"])
+            return res, nxt
+
+        res, nxt = asyncio.run(confirm_then_continue())
+        self.assertEqual(seen, [REF], "the approved write ran with the parked conversation")
+        self.assertEqual(res["conversation_id"], REF)
+        job = job_id_of(nxt["result"].split("\n", 1)[1])
+        self.assertEqual(service.store.get(job, OWNER)["conversation_ref"], REF)
+
+    def test_concurrent_calls_keep_their_own_ref(self):
+        import random
+        import threading
+        import time as _time
+        import uuid
+        from concurrent.futures import ThreadPoolExecutor
+        seen: dict[str, list] = {}
+        lock = threading.Lock()
+
+        def probe(args):
+            mine = tools.current_conversation_id()
+            _time.sleep(random.random() / 200)  # interleave
+            after = tools.current_conversation_id()
+            with lock:
+                seen.setdefault(args["ref"], []).append((mine, after))
+            return "ok"
+
+        self.register(tools.Tool(name="ref_probe_read", description="probe", risk="read", run=probe))
+        refs = [str(uuid.uuid4()) for _ in range(32)]
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            list(pool.map(lambda r: self.gate.propose("ref_probe_read", {"ref": r}, r), refs * 3))
+        self.assertEqual(set(seen), set(refs))
+        for ref, observed in seen.items():
+            self.assertEqual(observed, [(ref, ref)] * 3, "each call sees its own ref, before and after a switch")
+        # And real jobs: one store per thread (the owner may hold three active jobs).
+        def submit(ref):
+            service = fresh_service()
+            self.gate._execute(dataclasses.replace(IMAGE_GENERATE_CAPABILITY,
+                               run=lambda a: _run_image_generate(a, service_getter=lambda: service, env={})),
+                               {"prompt": "p"}, ref, None)
+            jobs = service.store.recent_for(OWNER, 20)
+            return ref, [j["conversation_ref"] for j in jobs]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for ref, stored in pool.map(submit, refs[:16]):
+                self.assertEqual(stored, [ref])
 
 
 class MigrationTests(unittest.TestCase):
