@@ -415,6 +415,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_generation_runner.py`
 - `tests/worker_media_image_env.py`
 - `tests/worker_media_job_api.py`
+- `tests/worker_media_job_conversation_ref.py`
 - `tests/worker_media_job_to_gallery.py`
 - `tests/worker_media_preflight.py`
 - `tests/worker_media_prompt_translation.py`
