@@ -109,7 +109,7 @@ class KalivTimersTest {
     fun `after a reboot ahead is re-armed and expired is reported without ringing`() {
         KalivTimers.set(context, TimerAction(id, 600, ""), nowMs = 1_000_000)
         KalivTimers.set(context, TimerAction(other, 60, ""), nowMs = 1_000_000)
-        shadowOf(am).scheduledAlarms.toList().forEach { am.cancel(it.operation) }  // a reboot drops alarms
+        shadowOf(am).scheduledAlarms.toList().forEach { a -> a.operation?.let { am.cancel(it) } }  // a reboot drops alarms
         KalivTimers.restore(context, nowMs = 1_100_000)
         assertEquals(listOf(id), KalivTimers.active(context).map { it.actionId })
         assertEquals(1, shadowOf(am).scheduledAlarms.size)
