@@ -2927,6 +2927,45 @@ private fun ChatScreen(
                     )
                 }
 
+                // #2166 A: running timers with time left and a cancel each. Cancelling never
+                // depends on a notification channel being on.
+                val runningTimers by dk.ternedal.modelrig.timer.KalivTimers.activeFlow.collectAsState()
+                LaunchedEffect(Unit) {
+                    // App start: re-arm a timer whose alarm a crash or force-stop lost.
+                    withContext(Dispatchers.IO) { dk.ternedal.modelrig.timer.KalivTimers.recover(context) }
+                }
+                if (runningTimers.isNotEmpty()) {
+                    var tick by remember { mutableStateOf(0L) }
+                    LaunchedEffect(runningTimers) { while (true) { tick = android.os.SystemClock.elapsedRealtime(); delay(1000) } }
+                    Surface(
+                        color = KalivTheme.colors.surfaceHigh,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            runningTimers.forEach { t ->
+                                val now = remember(tick) { dk.ternedal.modelrig.timer.KalivTimers.now(context) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "⏱ " + dk.ternedal.modelrig.timer.KalivTimers.title(t) + " · " +
+                                            dk.ternedal.modelrig.logic.TimerPlan.clock(
+                                                dk.ternedal.modelrig.logic.TimerPlan.remainingMs(t, now),
+                                            ),
+                                        color = KalivTheme.colors.textHigh, fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            dk.ternedal.modelrig.timer.KalivTimers.cancel(context, t.actionId)
+                                        }
+                                    }) {
+                                        Text("Annullér", color = KalivTheme.colors.signal, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 pendingTool?.let { prop ->
                     Surface(
                         color = KalivTheme.colors.surfaceHigh,
