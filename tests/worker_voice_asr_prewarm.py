@@ -2,10 +2,12 @@
 """#2165: opt-in ASR startup prewarm. CPU-only; faster-whisper is faked.
 
 Covers: off by default; the model is built once even when a request races the
-prewarm; a request during the warm-up never runs a second inference beside it;
+prewarm; a request during the warm-up -- even one that arrives before the
+prewarm thread has run -- never runs a second inference beside it; the wait is
+bounded and fails closed;
 a failed load reports failed, publishes no partial model and keeps the
-configured device; the worker's startup is not blocked and /health answers
-while the model loads; status and logs never carry audio or text.
+configured device; the documented production entrypoint (app.entrypoint)
+starts it without blocking startup and keeps the scheduler as inner owner; status and logs never carry audio or text.
 
 Run: PYTHONPATH=worker python3 tests/worker_voice_asr_prewarm.py
 """
@@ -32,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 import numpy  # noqa: E402,F401  (imported before patch.dict(sys.modules) snapshots, or its restore unloads numpy)
 from app import voice_asr  # noqa: E402
 from app import main as _main  # noqa: E402,F401  (same reason: loaded outside the per-test module snapshot)
+from app import entrypoint as _entrypoint  # noqa: E402,F401  (same reason; module identity of scheduler_lifespan)
 
 SECRET = "PRIVAT TALE MÅ ALDRIG LOGGES"
 
@@ -82,6 +85,7 @@ def reset(*, ctor_delay=0.0, infer_delay=0.0, ctor_error=None):
     voice_asr._model = None
     voice_asr._load_error = None
     voice_asr._prewarm.update(state="off", load_seconds=None, warmup_seconds=None, error_type=None)
+    voice_asr._prewarm_done.set()
 
 
 def wait_for(state_set, timeout=5.0):
@@ -106,12 +110,16 @@ class PrewarmTests(unittest.TestCase):
         for p in self.patches:
             p.start()
         os.environ.pop("KALIV_ASR_PREWARM", None)
+        os.environ.pop("KALIV_ASR_PREWARM_WAIT_S", None)
         reset()
 
     def tearDown(self):
+        wait_for({"ready", "failed", "off", "unavailable"})
+        voice_asr._prewarm_done.wait(5)
         for p in self.patches:
             p.stop()
         os.environ.pop("KALIV_ASR_PREWARM", None)
+        os.environ.pop("KALIV_ASR_PREWARM_WAIT_S", None)
         reset()
 
     def test_off_by_default(self):
@@ -181,22 +189,104 @@ class PrewarmTests(unittest.TestCase):
         self.assertNotIn(SECRET, joined)
         self.assertIn("asr prewarm ready", joined)
 
-    def test_worker_startup_is_not_blocked_and_health_answers_while_loading(self):
-        from fastapi.testclient import TestClient
-        from app import main
+    def test_request_before_the_thread_runs_still_waits(self):
+        """P2 regression: the request arrives before the prewarm thread has run a
+        single line. Without the pre-cleared gate it would build the model and run
+        its inference first, beside the warm-up."""
+        os.environ["KALIV_ASR_PREWARM"] = "1"
+        reset(infer_delay=0.2)
+        real = voice_asr._run_prewarm
 
+        def late_start():
+            time.sleep(0.3)  # the request below is already inside transcribe_wav
+            real()
+
+        with patch.object(voice_asr, "_run_prewarm", late_start):
+            self.assertTrue(voice_asr.start_prewarm())
+            voice_asr.transcribe_wav(object())
+        self.assertEqual(FakeModel.calls, ["warmup", "request"])
+        self.assertEqual(FakeModel.max_active, 1)
+        self.assertEqual(FakeModel.constructed, 1)
+
+    def test_many_concurrent_requests_never_overlap_the_warmup(self):
+        os.environ["KALIV_ASR_PREWARM"] = "1"
+        reset(infer_delay=0.15)
+        voice_asr.start_prewarm()
+        seen = []
+        threads = [threading.Thread(target=lambda: seen.append(voice_asr.transcribe_wav(object())))
+                   for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(FakeModel.calls[0], "warmup", "no request inference before the warm-up")
+        self.assertEqual(FakeModel.calls.count("warmup"), 1)
+
+    def test_wait_is_bounded_and_fails_closed(self):
+        os.environ["KALIV_ASR_PREWARM"] = "1"
+        os.environ["KALIV_ASR_PREWARM_WAIT_S"] = "0.1"
+        reset(infer_delay=0.6)
+        voice_asr.start_prewarm()
+        self.assertEqual(wait_for({"warming"}), "warming")
+        with self.assertRaisesRegex(RuntimeError, "warm-up still running"):
+            voice_asr.transcribe_wav(object())
+        self.assertEqual(FakeModel.calls, ["warmup"], "a timed-out request never runs beside it")
+        self.assertEqual(wait_for({"ready", "failed"}), "ready")
+        self.assertEqual(voice_asr.transcribe_wav(object())["text"], SECRET)
+
+    def test_failed_thread_start_never_leaves_requests_gated(self):
+        os.environ["KALIV_ASR_PREWARM"] = "1"
+        with patch.object(voice_asr.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertFalse(voice_asr.start_prewarm())
+        self.assertEqual(voice_asr.prewarm_status()["state"], "failed")
+        self.assertTrue(voice_asr._prewarm_done.is_set())
+
+    def test_production_entrypoint_starts_prewarm_without_blocking(self):
+        """P1 regression: drive the documented production lifespan (app.entrypoint)."""
+        import asyncio
+        from fastapi.testclient import TestClient
+        from app import entrypoint
+        from app.schedule_runtime import scheduler_lifespan
+
+        lifespan = entrypoint.fastapi_app.router.lifespan_context
+        self.assertIs(getattr(lifespan, "__wrapped__", None), scheduler_lifespan,
+                      "scheduler remains the inner lifespan owner")
         os.environ["KALIV_ASR_PREWARM"] = "1"
         reset(ctor_delay=1.0)
-        t0 = time.perf_counter()
-        with TestClient(main.app) as client:  # runs the startup handlers
-            started = time.perf_counter() - t0
-            self.assertLess(started, 0.8, f"startup waited for the model ({started:.2f}s)")
-            self.assertIn(voice_asr.prewarm_status()["state"], {"pending", "loading"})
-            r = client.get("/voice/asr/status")
-            self.assertEqual(r.status_code, 200)
-            self.assertIn(r.json()["prewarm"]["state"], {"pending", "loading"})
-            self.assertEqual(wait_for({"ready", "failed"}), "ready")
-            self.assertEqual(client.get("/voice/asr/status").json()["prewarm"]["state"], "ready")
+        old_sched = os.environ.pop("KALIV_SCHEDULER", None)
+        try:
+            async def run():
+                t0 = time.perf_counter()
+                async with lifespan(entrypoint.fastapi_app):
+                    started = time.perf_counter() - t0
+                    self.assertLess(started, 0.8, f"startup waited for the model ({started:.2f}s)")
+                    self.assertIn(voice_asr.prewarm_status()["state"], {"pending", "loading"})
+                    await asyncio.to_thread(wait_for, {"ready", "failed"})
+            asyncio.run(run())
+            self.assertEqual(voice_asr.prewarm_status()["state"], "ready")
+            self.assertEqual(FakeModel.calls, ["warmup"])
+
+            reset(ctor_delay=1.0)
+            with TestClient(entrypoint.app) as client:
+                r = client.get("/voice/asr/status")
+                self.assertEqual(r.status_code, 200)
+                self.assertIn(r.json()["prewarm"]["state"], {"pending", "loading"})
+                self.assertEqual(wait_for({"ready", "failed"}), "ready")
+        finally:
+            if old_sched is not None:
+                os.environ["KALIV_SCHEDULER"] = old_sched
+
+    def test_prewarm_off_production_lifespan_starts_nothing(self):
+        import asyncio
+        from app import entrypoint
+
+        async def run():
+            async with entrypoint.fastapi_app.router.lifespan_context(entrypoint.fastapi_app):
+                pass
+        asyncio.run(run())
+        self.assertEqual(voice_asr.prewarm_status()["state"], "off")
+        self.assertEqual(FakeModel.constructed, 0)
 
 
 if __name__ == "__main__":

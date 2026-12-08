@@ -40,29 +40,9 @@ VERSION = "1.58.143"
 app = FastAPI(title="ModelRig Worker", version=VERSION)
 
 
-def _start_asr_prewarm() -> None:
-    """#2165: opt-in (KALIV_ASR_PREWARM=1) background ASR load + warm-up; never blocks startup."""
-    try:
-        from . import voice_asr
-        voice_asr.start_prewarm()
-    except Exception:  # an optional subsystem must never stop the worker from starting
-        pylog.getLogger(__name__).warning("asr prewarm could not be started")
-
-
-def _wrap_lifespan_with_prewarm() -> None:
-    import contextlib
-    inner = app.router.lifespan_context
-
-    @contextlib.asynccontextmanager
-    async def lifespan(application):
-        _start_asr_prewarm()  # starts a daemon thread and returns at once
-        async with inner(application) as state:
-            yield state
-
-    app.router.lifespan_context = lifespan
-
-
-_wrap_lifespan_with_prewarm()
+# #2165: the ASR prewarm is started by the production lifespan in
+# app/entrypoint.py (voice_asr.compose_asr_prewarm_lifespan), never here: the
+# entrypoint replaces this app's lifespan_context, so a hook here is overwritten.
 
 
 # The bind guard and the request guard ask different questions -- "may we

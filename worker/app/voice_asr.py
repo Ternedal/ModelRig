@@ -43,7 +43,11 @@ _registered_dll_dirs: list[str] = []
 # prewarm loads the model and runs one tiny warm-up inference in a daemon
 # thread, so health answers at once and nothing blocks the worker's start.
 _prewarm_lock = threading.Lock()   # guards the _prewarm dict
-_warmup_lock = threading.Lock()    # held while the warm-up inference runs
+# Cleared under _prewarm_lock in start_prewarm() BEFORE the thread exists and set
+# only when the prewarm has ended (ready or failed). A request therefore cannot
+# slip in between "prewarm started" and "warm-up thread holds a lock".
+_prewarm_done = threading.Event()
+_prewarm_done.set()
 _prewarm: dict = {"state": "off", "load_seconds": None, "warmup_seconds": None, "error_type": None}
 # Limit repeated optional-backend warnings from health/capability probes.
 _import_warning_lock = threading.Lock()
@@ -268,12 +272,11 @@ def _run_prewarm() -> None:
         # silence is dropped before the model runs and nothing is warmed.
         import numpy as np
         t1 = time.perf_counter()
-        with _warmup_lock:
-            segments, _info = model.transcribe(
-                np.zeros(8000, dtype="float32"), language="da", beam_size=1, vad_filter=False,
-            )
-            for _ in segments:
-                pass
+        segments, _info = model.transcribe(
+            np.zeros(8000, dtype="float32"), language="da", beam_size=1, vad_filter=False,
+        )
+        for _ in segments:
+            pass
         _set_prewarm(state="ready", warmup_seconds=round(time.perf_counter() - t1, 3))
         logging.getLogger(__name__).info(
             "asr prewarm ready device=%s model=%s load_s=%s warmup_s=%s",
@@ -282,6 +285,8 @@ def _run_prewarm() -> None:
     except Exception as exc:  # never crashes the worker; the request path reports its own error
         _set_prewarm(state="failed", error_type=type(exc).__name__)
         logging.getLogger(__name__).warning("asr prewarm failed: %s", type(exc).__name__)
+    finally:
+        _prewarm_done.set()  # requests may run now, whatever the outcome
 
 
 def start_prewarm() -> bool:
@@ -300,8 +305,65 @@ def start_prewarm() -> bool:
             _prewarm.update(state="unavailable")
             return False
         _prewarm.update(state="pending", load_seconds=None, warmup_seconds=None, error_type=None)
-    threading.Thread(target=_run_prewarm, name="asr-prewarm", daemon=True).start()
+        _prewarm_done.clear()  # before the thread exists: no request can pass first
+    try:
+        threading.Thread(target=_run_prewarm, name="asr-prewarm", daemon=True).start()
+    except Exception as exc:  # e.g. thread limit: never leave requests gated
+        _set_prewarm(state="failed", error_type=type(exc).__name__)
+        _prewarm_done.set()
+        return False
     return True
+
+
+def _prewarm_wait_seconds() -> float:
+    try:
+        v = float(env("ASR_PREWARM_WAIT_S", "120"))
+    except ValueError:
+        return 120.0
+    return v if v > 0 and v == v and v != float("inf") else 120.0
+
+
+def _await_prewarm() -> None:
+    """Block a request until the prewarm has ended; fail closed on timeout.
+
+    On timeout the request is refused (RuntimeError -> 503 at the route) rather
+    than run a second GPU inference beside a warm-up that is still going.
+    """
+    if _prewarm_done.is_set():
+        return
+    if not _prewarm_done.wait(_prewarm_wait_seconds()):
+        raise RuntimeError("ASR warm-up still running; try again shortly")
+
+
+def compose_asr_prewarm_lifespan(inner_lifespan):
+    """Production lifespan hook (#2165): start the prewarm after inner startup.
+
+    Composed in app/entrypoint.py, the only lifespan the worker runs in
+    production. Startup is never blocked (a daemon thread is started and the
+    call returns) and a failure to start never stops the worker. ``__wrapped__``
+    keeps pointing at the innermost owner so the entrypoint ownership contract
+    (scheduler as the inner lifespan) still holds. Shutdown does not wait for
+    the thread: it is a daemon and holds no resource beyond the process.
+    """
+    import contextlib
+    import functools
+
+    if not callable(inner_lifespan):
+        raise TypeError("inner lifespan must be callable")
+    owner = getattr(inner_lifespan, "__wrapped__", inner_lifespan)
+
+    @functools.wraps(inner_lifespan)
+    @contextlib.asynccontextmanager
+    async def composed(app):
+        async with inner_lifespan(app) as state:
+            try:
+                start_prewarm()
+            except Exception:
+                logging.getLogger(__name__).warning("asr prewarm could not be started")
+            yield state
+
+    composed.__wrapped__ = owner
+    return composed
 
 
 def transcribe_wav(path: str, language: str = "da") -> dict:
@@ -327,11 +389,11 @@ def transcribe_wav(path: str, language: str = "da") -> dict:
     of a path. If soundfile isn't available or the input is already an array, we
     fall back to passing it straight through.
     """
+    # A request that arrives while the prewarm runs waits for it to end instead
+    # of running a second inference beside the warm-up on the same GPU;
+    # afterwards (or with prewarm off) this is a single Event check.
+    _await_prewarm()
     model = _get_model()
-    # A request that arrives during the warm-up waits for it instead of running
-    # a second inference beside it on the same GPU; afterwards this is free.
-    with _warmup_lock:
-        pass
     audio_input = path
     if isinstance(path, str):
         try:
