@@ -32,12 +32,18 @@ import org.json.JSONObject
  * reads, decides, talks to the OS and writes under one lock: a cancel can never
  * race a restore into re-arming a cancelled timer.
  *
- * Order for [set]: admit (not active, not seen within the replay horizon, under the
- * caps) -> notifications can show -> commit {active + timer, seen + id} -> the OS
- * accepts the alarm -> "sat". If the OS refuses, the previous state is committed
- * back. A crash between the commit and the alarm leaves the timer active and its id
- * seen: a replay is a Duplicate, and [recover] (app start, boot, update, clock change)
- * arms it at its stored deadline -- never a reset.
+ * Every write's result is checked (#2536 review). Order for [set]: admit (not active,
+ * not seen, under the caps) -> notifications can show -> the OS accepts the alarm ->
+ * commit {active + timer, seen + id} -> "sat". If the commit fails the alarm is
+ * cancelled again and the outcome is "IKKE sat": there is no rollback write that could
+ * itself fail. A crash after the alarm but before the commit leaves an alarm with no
+ * state; when it fires, [fired] finds nothing and nothing rings -- and "sat" was never
+ * said. A crash after the commit is the normal case: [recover] arms it at its stored
+ * deadline, never a reset.
+ *
+ * [cancel] commits the removal FIRST and only then cancels the alarm; if the commit
+ * fails it returns false and the timer stays armed, so a restart can never resurrect
+ * a timer the app reported as cancelled.
  *
  * Time: the deadline is monotonic (see [TimerPlan]). AlarmManager.setAlarmClock (the
  * most reliable alarm, through Doze) takes a wall-clock time, so the wall trigger is
@@ -62,6 +68,17 @@ object KalivTimers {
     private const val KEY_STATE = "state_v2"
     private val lock = Any()
 
+    /** Where the one state value lives. Replaced in tests to force a failed commit. */
+    interface Store {
+        fun read(app: Context): String?
+        fun write(app: Context, value: String): Boolean
+    }
+
+    internal var store: Store = object : Store {
+        override fun read(app: Context): String? = prefs(app).getString(KEY_STATE, null)
+        override fun write(app: Context, value: String): Boolean = prefs(app).edit().putString(KEY_STATE, value).commit()
+    }
+
     private data class State(val active: List<TimerPlan.Active>, val seen: List<TimerPlan.Seen>)
 
     private val _active = MutableStateFlow<List<TimerPlan.Active>>(emptyList())
@@ -77,55 +94,69 @@ object KalivTimers {
     fun set(context: Context, action: TimerAction, now: TimerPlan.Now = now(context)): TimerPlan.Outcome {
         val app = context.applicationContext
         synchronized(lock) {
-            val before = read(app)
-            val state = before.copy(seen = TimerPlan.prune(before.seen, now.wallMs))
+            val read = read(app)
+            val state = read.copy(seen = TimerPlan.prune(read.seen, now))
             TimerPlan.admit(action.actionId, state.seen, state.active)?.let { return it }
             ensureChannels(app)
             val audio = audio(app)
             if (audio == TimerPlan.Audio.BLOCKED) return TimerPlan.Outcome.NotificationsOff
             val timer = TimerPlan.newTimer(action.actionId, action.label, action.durationS, now)
-            val next = State(state.active + timer, state.seen + TimerPlan.Seen(timer.actionId, now.wallMs))
-            if (!write(app, next)) return TimerPlan.Outcome.Failed("storage")
             val exact = try {
                 arm(app, timer, now)
             } catch (e: Exception) {
-                write(app, before)
                 return TimerPlan.Outcome.Failed(e.javaClass.simpleName.ifEmpty { "Exception" })
+            }
+            if (!write(app, State(state.active + timer, state.seen + TimerPlan.seen(timer.actionId, now)))) {
+                alarms(app).cancel(firePending(app, timer.actionId))
+                return TimerPlan.Outcome.Failed("storage")
             }
             val shown = postCountdown(app, timer, now, audio == TimerPlan.Audio.AUDIBLE)
             return TimerPlan.Outcome.Set(timer, exact, audio == TimerPlan.Audio.AUDIBLE, shown)
         }
     }
 
-    /** Cancel before it rings. False if it was not active (already rung or cancelled). The id stays seen. */
+    /**
+     * Cancel before it rings. True only when the removal is saved and the alarm cancelled;
+     * false if it was not active, or if the removal could not be saved -- then it stays armed
+     * and listed, and nothing about it changed.
+     */
     fun cancel(context: Context, actionId: String): Boolean {
         val app = context.applicationContext
         synchronized(lock) {
             val state = read(app)
             val hit = state.active.firstOrNull { it.actionId == actionId } ?: return false
+            if (!write(app, state.copy(active = state.active - hit))) return false
             alarms(app).cancel(firePending(app, actionId))
-            write(app, state.copy(active = state.active - hit))
             notifications(app).cancel(actionId, NOTIFICATION_ID)
             return true
         }
     }
 
-    /** The alarm went off. Early (clock jumped forward): re-armed. Otherwise it rings until stopped. */
+    /**
+     * The alarm went off. Early (the wall clock jumped forward): re-armed; if that fails the
+     * timer is reported as not kept -- it never rings early. On time: it rings until stopped,
+     * whether or not its removal could be saved (a later recover then shows it as expired).
+     */
     fun fired(context: Context, actionId: String, now: TimerPlan.Now = now(context)) {
         val app = context.applicationContext
         synchronized(lock) {
             val state = read(app)
             val hit = state.active.firstOrNull { it.actionId == actionId } ?: return
+            ensureChannels(app)
             if (TimerPlan.firedEarly(hit, now)) {
-                try {
+                val rearmed = try {
                     arm(app, hit, now)
-                    return
+                    true
                 } catch (_: Exception) {
-                    // Cannot wait any longer: ring now rather than never.
+                    false
                 }
+                if (rearmed) return
+                if (write(app, state.copy(active = state.active - hit))) {
+                    notifications(app).notify(actionId, NOTIFICATION_ID, ringing(app, hit, Ring.LOST))
+                }
+                return
             }
             write(app, state.copy(active = state.active - hit))
-            ensureChannels(app)
             notifications(app).notify(actionId, NOTIFICATION_ID, ringing(app, hit, Ring.NOW))
         }
     }
@@ -133,26 +164,31 @@ object KalivTimers {
     /**
      * App start, BOOT_COMPLETED, MY_PACKAGE_REPLACED, TIME_SET: re-arm what is ahead at its
      * stored deadline, report what ran out while off, and report -- as a failure, never as
-     * "expired" -- a timer the OS would not take back.
+     * "expired" -- a timer the OS would not take back. Idempotent: if the final commit fails,
+     * nothing was lost and the next recover does the same again. Returns whether it was saved.
      */
-    fun recover(context: Context, now: TimerPlan.Now = now(context)) {
+    fun recover(context: Context, now: TimerPlan.Now = now(context)): Boolean {
         val app = context.applicationContext
         synchronized(lock) {
             val state = read(app)
             val (ahead, expired) = TimerPlan.restore(state.active, now)
             ensureChannels(app)
             val kept = mutableListOf<TimerPlan.Active>()
+            val lost = mutableListOf<TimerPlan.Active>()
             for (t in ahead) {
                 try {
                     arm(app, t, now)
                     kept += t
-                    postCountdown(app, t, now, audio(app) == TimerPlan.Audio.AUDIBLE)
                 } catch (_: Exception) {
-                    notifications(app).notify(t.actionId, NOTIFICATION_ID, ringing(app, t, Ring.LOST))
+                    lost += t
                 }
             }
-            for (t in expired) notifications(app).notify(t.actionId, NOTIFICATION_ID, ringing(app, t, Ring.MISSED))
-            write(app, state.copy(active = kept, seen = TimerPlan.prune(state.seen, now.wallMs)))
+            if (!write(app, state.copy(active = kept, seen = TimerPlan.prune(state.seen, now)))) return false
+            val audible = audio(app) == TimerPlan.Audio.AUDIBLE
+            kept.forEach { postCountdown(app, it, now, audible) }
+            lost.forEach { notifications(app).notify(it.actionId, NOTIFICATION_ID, ringing(app, it, Ring.LOST)) }
+            expired.forEach { notifications(app).notify(it.actionId, NOTIFICATION_ID, ringing(app, it, Ring.MISSED)) }
+            return true
         }
     }
 
@@ -163,8 +199,12 @@ object KalivTimers {
 
     // --- OS ---------------------------------------------------------------------------
 
+    /** Tests only: makes [arm] throw as an OS refusal would. */
+    internal var armFailureForTest = false
+
     /** True when the alarm is exact. Throws when the OS refuses: the caller reports it. */
     private fun arm(app: Context, t: TimerPlan.Active, now: TimerPlan.Now): Boolean {
+        if (armFailureForTest) throw SecurityException("arm refused (test)")
         val am = alarms(app)
         val pi = firePending(app, t.actionId)
         val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
@@ -291,7 +331,7 @@ object KalivTimers {
     fun active(context: Context): List<TimerPlan.Active> = synchronized(lock) { read(context.applicationContext).active }
 
     private fun read(app: Context): State {
-        val raw = prefs(app).getString(KEY_STATE, null) ?: return State(emptyList(), emptyList()).also { _active.value = it.active }
+        val raw = store.read(app) ?: return State(emptyList(), emptyList()).also { _active.value = it.active }
         val state = try {
             val o = JSONObject(raw)
             val a = o.optJSONArray("active") ?: JSONArray()
@@ -311,7 +351,8 @@ object KalivTimers {
                 (0 until s.length()).mapNotNull { i ->
                     val e = s.optJSONObject(i) ?: return@mapNotNull null
                     val id = e.optString("id")
-                    if (!ClientActionContract.isActionId(id)) null else TimerPlan.Seen(id, e.optLong("at_wall_ms"))
+                    if (!ClientActionContract.isActionId(id)) null
+                    else TimerPlan.Seen(id, e.optLong("at_elapsed_ms"), e.optInt("boot", -1))
                 },
             )
         } catch (_: Exception) {
@@ -328,8 +369,14 @@ object KalivTimers {
                 .put("fire_at_elapsed_ms", it.fireAtElapsedMs).put("fire_at_wall_ms", it.fireAtWallMs).put("boot", it.boot))
         }
         val s = JSONArray()
-        state.seen.forEach { s.put(JSONObject().put("id", it.actionId).put("at_wall_ms", it.atWallMs)) }
-        val ok = prefs(app).edit().putString(KEY_STATE, JSONObject().put("active", a).put("seen", s).toString()).commit()
+        state.seen.forEach {
+            s.put(JSONObject().put("id", it.actionId).put("at_elapsed_ms", it.atElapsedMs).put("boot", it.boot))
+        }
+        val ok = try {
+            store.write(app, JSONObject().put("active", a).put("seen", s).toString())
+        } catch (_: Exception) {
+            false
+        }
         if (ok) _active.value = state.active
         return ok
     }

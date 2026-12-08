@@ -15,19 +15,34 @@ class TimerPlanTest {
     @Test
     fun `never an active or seen id, never past the caps`() {
         assertEquals(TimerPlan.Outcome.Duplicate, TimerPlan.admit(t.actionId, emptyList(), listOf(t)))
-        assertEquals(TimerPlan.Outcome.Duplicate, TimerPlan.admit("x", listOf(TimerPlan.Seen("x", 0)), emptyList()))
+        assertEquals(TimerPlan.Outcome.Duplicate, TimerPlan.admit("x", listOf(TimerPlan.Seen("x", 0, 7)), emptyList()))
         assertTrue(TimerPlan.admit("y", emptyList(), List(TimerPlan.MAX_ACTIVE) { t.copy(actionId = "$it") })
             is TimerPlan.Outcome.Failed)
-        assertTrue(TimerPlan.admit("y", List(TimerPlan.MAX_SEEN) { TimerPlan.Seen("$it", 0) }, emptyList())
+        assertTrue(TimerPlan.admit("y", List(TimerPlan.MAX_SEEN) { TimerPlan.Seen("$it", 0, 7) }, emptyList())
             is TimerPlan.Outcome.Failed)
         assertNull(TimerPlan.admit("y", emptyList(), emptyList()))
     }
 
     @Test
-    fun `replay horizon is explicit and survives a clock set back`() {
-        val seen = listOf(TimerPlan.Seen("old", 0), TimerPlan.Seen("recent", 999_000), TimerPlan.Seen("future", 9_000_000))
-        val kept = TimerPlan.prune(seen, nowWallMs = TimerPlan.SEEN_HORIZON_MS + 500_000).map { it.actionId }
-        assertEquals(listOf("recent", "future"), kept)
+    fun `replay guard ages on the monotonic clock only`() {
+        val seen = listOf(TimerPlan.seen("x", now))
+        val wallJump = now.copy(wallMs = now.wallMs + 10 * TimerPlan.SEEN_HORIZON_MS)
+        assertEquals("a wall clock set forward never ages an id", listOf("x"), TimerPlan.prune(seen, wallJump).map { it.actionId })
+        val aged = now.copy(elapsedMs = now.elapsedMs + TimerPlan.SEEN_HORIZON_MS)
+        assertTrue(TimerPlan.prune(seen, aged).isEmpty())
+        assertEquals(listOf("x"), TimerPlan.prune(seen, now.copy(elapsedMs = now.elapsedMs + TimerPlan.SEEN_HORIZON_MS - 1))
+            .map { it.actionId })
+    }
+
+    @Test
+    fun `ids from an earlier boot are kept by count, never by a clock, and never block`() {
+        val old = List(TimerPlan.MAX_SEEN) { TimerPlan.Seen("old$it", 0, boot = 1) }
+        val rebooted = TimerPlan.Now(wallMs = Long.MAX_VALUE / 2, elapsedMs = 10, boot = 2)
+        val pruned = TimerPlan.prune(old + TimerPlan.seen("new", rebooted), rebooted)
+        assertEquals(TimerPlan.MAX_SEEN - 1, pruned.size)
+        assertEquals("new", pruned.last().actionId)
+        assertEquals("the newest earlier ids survive", "old${TimerPlan.MAX_SEEN - 1}", pruned[pruned.size - 2].actionId)
+        assertNull("a full guard of old ids still admits", TimerPlan.admit("y", pruned, emptyList()))
     }
 
     @Test

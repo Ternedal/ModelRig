@@ -28,8 +28,12 @@ object TimerPlan {
         val boot: Int,
     )
 
-    /** An action id already acted on, and when: the replay guard. */
-    data class Seen(val actionId: String, val atWallMs: Long)
+    /**
+     * An action id already acted on, and when -- on the MONOTONIC clock of the boot it was
+     * seen in. The replay guard never reads the wall clock (#2536 review): a clock set
+     * forward cannot age an id out.
+     */
+    data class Seen(val actionId: String, val atElapsedMs: Long, val boot: Int)
 
     enum class Audio { AUDIBLE, SILENT, BLOCKED }
 
@@ -79,9 +83,25 @@ object TimerPlan {
         else -> null
     }
 
-    /** Seen ids inside the horizon. One stamped in the future (the clock went back) is kept. */
-    fun prune(seen: List<Seen>, nowWallMs: Long): List<Seen> =
-        seen.filter { it.atWallMs > nowWallMs - SEEN_HORIZON_MS }
+    /**
+     * The replay guard after aging, without the wall clock:
+     * - seen in THIS boot: kept until [SEEN_HORIZON_MS] of monotonic time has passed;
+     * - seen in an earlier boot (its monotonic clock is gone): kept by count only, the
+     *   oldest dropped first, and only to make room -- an id from before a reboot is
+     *   never aged out by a clock.
+     * Earlier-boot ids leave one slot free, so only current-boot ids inside the horizon can
+     * fill the guard -- and those are never dropped (admit() refuses with too_many_recent).
+     */
+    fun prune(seen: List<Seen>, now: Now): List<Seen> {
+        val current = seen.filter { now.boot >= 0 && it.boot == now.boot }
+            .filter { now.elapsedMs - it.atElapsedMs < SEEN_HORIZON_MS }
+        val earlier = seen.filter { !(now.boot >= 0 && it.boot == now.boot) }
+        // One slot is always left for the next id: old ids make room, they never block.
+        val room = (MAX_SEEN - 1 - current.size).coerceAtLeast(0)
+        return earlier.takeLast(room) + current
+    }
+
+    fun seen(actionId: String, now: Now): Seen = Seen(actionId, now.elapsedMs, now.boot)
 
     fun newTimer(actionId: String, label: String, durationS: Int, now: Now): Active =
         Active(actionId, label, durationS, now.elapsedMs + durationS * 1000L, now.wallMs + durationS * 1000L, now.boot)

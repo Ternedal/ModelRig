@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,10 +30,29 @@ class KalivTimersTest {
     private val other = "fedcba9876543210fedcba9876543210"
     private val t0 = TimerPlan.Now(wallMs = 1_000_000, elapsedMs = 50_000, boot = 3)
 
+    private val realStore = KalivTimers.store
+
     @Before
     fun exactAllowed() {
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
     }
+
+    @After
+    fun realStorage() {
+        KalivTimers.store = realStore
+        KalivTimers.armFailureForTest = false
+    }
+
+    /** From now on every commit fails (reads still see the last saved state). */
+    private fun failWrites() {
+        val inner = realStore
+        KalivTimers.store = object : KalivTimers.Store {
+            override fun read(app: Context) = inner.read(app)
+            override fun write(app: Context, value: String) = false
+        }
+    }
+
+    private fun armed(): Int = shadowOf(am).scheduledAlarms.size
 
     private fun notif(actionId: String): Notification? =
         nm.activeNotifications.firstOrNull { it.tag == actionId && it.id == KalivTimers.NOTIFICATION_ID }?.notification
@@ -71,6 +91,89 @@ class KalivTimersTest {
         KalivTimers.fired(context, other, later(60_000))
         assertEquals(TimerPlan.Outcome.Duplicate, KalivTimers.set(context, TimerAction(other, 60, ""), later(61_000)))
         assertTrue(KalivTimers.active(context).isEmpty())
+    }
+
+    @Test
+    fun `a failed commit on set is not set and leaves no alarm`() {
+        failWrites()
+        assertEquals(TimerPlan.Outcome.Failed("storage"), KalivTimers.set(context, TimerAction(id, 300, ""), t0))
+        assertEquals(0, armed())
+        assertNull(am.nextAlarmClock)
+        KalivTimers.store = realStore
+        assertTrue("the id is not burned", KalivTimers.set(context, TimerAction(id, 300, ""), t0) is TimerPlan.Outcome.Set)
+    }
+
+    @Test
+    fun `a failed commit on cancel reports failure and keeps it armed - a restart cannot resurrect it`() {
+        KalivTimers.set(context, TimerAction(id, 300, ""), t0)
+        failWrites()
+        assertFalse(KalivTimers.cancel(context, id))
+        assertEquals(1, armed())
+        assertEquals(listOf(id), KalivTimers.active(context).map { it.actionId })
+        KalivTimers.store = realStore
+        assertTrue(KalivTimers.cancel(context, id))
+        KalivTimers.recover(context, later(1_000))
+        assertEquals("a saved cancel is never re-armed", 0, armed())
+    }
+
+    @Test
+    fun `a failed commit on fire still rings, and recover then reports it once as expired`() {
+        KalivTimers.set(context, TimerAction(id, 60, ""), t0)
+        failWrites()
+        KalivTimers.fired(context, id, later(60_000))
+        assertEquals(KalivTimers.CHANNEL_RING, notif(id)?.channelId)
+        KalivTimers.stop(context, id)
+        KalivTimers.store = realStore
+        assertTrue(KalivTimers.recover(context, later(61_000)))
+        assertTrue(KalivTimers.active(context).isEmpty())
+        assertEquals(0, armed())
+    }
+
+    @Test
+    fun `a failed commit on recover changes nothing and the next recover does the same again`() {
+        KalivTimers.set(context, TimerAction(id, 600, ""), t0)
+        failWrites()
+        assertFalse(KalivTimers.recover(context, later(1_000)))
+        assertEquals(listOf(id), KalivTimers.active(context).map { it.actionId })
+        KalivTimers.store = realStore
+        assertTrue(KalivTimers.recover(context, later(2_000)))
+        assertEquals(later(2_000).wallMs + 598_000, am.nextAlarmClock?.triggerTime)
+    }
+
+    @Test
+    fun `a forward wall clock jump of days never lets a used id set a second timer`() {
+        KalivTimers.set(context, TimerAction(id, 60, ""), t0)
+        KalivTimers.cancel(context, id)
+        val days = t0.copy(wallMs = t0.wallMs + 10 * TimerPlan.SEEN_HORIZON_MS, elapsedMs = t0.elapsedMs + 5_000)
+        assertEquals(TimerPlan.Outcome.Duplicate, KalivTimers.set(context, TimerAction(id, 60, ""), days))
+    }
+
+    @Test
+    fun `an early fire that cannot be re-armed is reported as not kept, never rung early`() {
+        KalivTimers.set(context, TimerAction(id, 300, ""), t0)
+        val jumped = later(10_000, wallJump = 290_000)
+        KalivTimers.armFailureForTest = true  // the re-arm is refused
+        try {
+            KalivTimers.fired(context, id, jumped)
+        } finally {
+            KalivTimers.armFailureForTest = false
+        }
+        val n = notif(id)
+        assertTrue("a notice, not an insistent ring", n != null && n.flags and Notification.FLAG_INSISTENT == 0)
+        assertTrue(n!!.extras.getCharSequence(Notification.EXTRA_TITLE).toString().contains("ringer ikke"))
+        assertTrue(KalivTimers.active(context).isEmpty())
+    }
+
+    @Test
+    fun `an OS refusal on set is not set and burns nothing`() {
+        KalivTimers.armFailureForTest = true
+        try {
+            assertTrue(KalivTimers.set(context, TimerAction(id, 300, ""), t0) is TimerPlan.Outcome.Failed)
+        } finally {
+            KalivTimers.armFailureForTest = false
+        }
+        assertTrue(KalivTimers.active(context).isEmpty())
+        assertTrue(KalivTimers.set(context, TimerAction(id, 300, ""), t0) is TimerPlan.Outcome.Set)
     }
 
     @Test
