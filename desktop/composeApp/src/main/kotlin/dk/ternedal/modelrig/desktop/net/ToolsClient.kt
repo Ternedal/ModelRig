@@ -230,6 +230,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
         history: List<Pair<String, String>>,
         system: String?,
         conversationImageJobs: List<String>? = null,
+        conversationId: String? = null,
         onPhase: (String) -> Unit = {},
     ): ToolTurn {
         val body = json.encodeToString(
@@ -238,6 +239,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
                 model = model,
                 history = history.map { ToolMsg(it.first, it.second) },
                 system = system?.takeIf { it.isNotBlank() },
+                conversation_id = conversationId,
                 conversation_image_jobs = conversationImageJobs,
             ),
         )
