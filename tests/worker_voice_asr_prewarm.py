@@ -31,7 +31,14 @@ os.environ.setdefault("KALIV_AUDIT_DB", os.path.join(_tmp, "audit.db"))
 os.makedirs(os.environ["KALIV_TOOLS_DIR"], exist_ok=True)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
-import numpy  # noqa: E402,F401  (imported before patch.dict(sys.modules) snapshots, or its restore unloads numpy)
+# numpy comes with faster-whisper in production but is not installed in CI. The
+# warm-up only needs np.zeros, which the fake model ignores, so a stub stands in
+# when it is missing. Either way it is in sys.modules before any
+# patch.dict(sys.modules) snapshot, so a snapshot restore never unloads it.
+try:
+    import numpy  # noqa: E402,F401
+except ModuleNotFoundError:
+    sys.modules["numpy"] = types.SimpleNamespace(zeros=lambda n, dtype=None: [0.0] * n)
 from app import voice_asr  # noqa: E402
 from app import main as _main  # noqa: E402,F401  (same reason: loaded outside the per-test module snapshot)
 from app import entrypoint as _entrypoint  # noqa: E402,F401  (same reason; module identity of scheduler_lifespan)
