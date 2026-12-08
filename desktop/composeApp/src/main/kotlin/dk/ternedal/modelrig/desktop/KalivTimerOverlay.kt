@@ -9,6 +9,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,9 +40,10 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
     val active by timers.active.collectAsState()
     if (active.isNotEmpty()) {
         // Running timers with their time left and a cancel each: the desktop's list, bottom right.
-        var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        var tick by remember { mutableLongStateOf(0L) }
+        var cancelError by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(active) {
-            while (true) { now = System.currentTimeMillis(); delay(1000) }
+            while (true) { tick += 1; delay(1000) }
         }
         Popup(alignment = Alignment.BottomEnd) {
             Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 4.dp, shadowElevation = 4.dp,
@@ -49,10 +51,15 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     active.forEach { t ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("⏱ " + DesktopTimers.title(t) + " · " + remaining(t.fireAtMs - now))
-                            TextButton(onClick = { timers.cancel(t.id) }) { Text("Annullér") }
+                            val left = remember(tick, t) { remaining(timers.remainingMs(t)) } // re-read every second
+                            Text("⏱ " + DesktopTimers.title(t) + " · " + left)
+                            TextButton(onClick = {
+                                cancelError = if (timers.cancel(t.id)) null
+                                else "Kunne ikke annulleres (kunne ikke gemmes) — den kører stadig."
+                            }) { Text("Annullér") }
                         }
                     }
+                    cancelError?.let { Text(it) }
                 }
             }
         }

@@ -969,6 +969,8 @@ fun App() {
                 }
                 pendingCardError = null
                 busy = true
+                // The conversation this decision belongs to, captured before the request.
+                val ownerConv = convId
                 scope.launch {
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
@@ -983,7 +985,8 @@ fun App() {
                         // the same rig endpoint captured for the originating turn.
                         lastSource = ChatResult.Source.LOCAL
                         // #2166 A: an approved timer is set here, on this pc, before anything else;
-                        // the chat says "sat" only for a timer that is armed and saved.
+                        // the chat says "sat" only for a timer that is armed and saved. The line
+                        // belongs to the conversation that proposed the card (#2537 review).
                         val timerActions = next.clientActions()
                         if (timerActions.isNotEmpty()) {
                             val line = withContext(Dispatchers.IO) {
@@ -991,11 +994,11 @@ fun App() {
                                     DesktopTimers.text(DesktopTimersHost.shared.set(a), a)
                                 }
                             }
-                            messages.add(UiMessage("assistant", line, source = toolsReplySource()))
-                            val cidTimer = convId
-                            if (cidTimer != null) withContext(Dispatchers.IO) {
-                                db.addMessage(cidTimer, "assistant", line)
-                            }
+                            TimerConfirmLine.deliver(
+                                line, ownerConv, currentConv = { convId },
+                                show = { messages.add(UiMessage("assistant", it, source = toolsReplySource())) },
+                                persist = { conv, text -> withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text) } },
+                            )
                         }
                         if (next.status == "confirmation_required") {
                             // A chained write gets its own authoritative card. One

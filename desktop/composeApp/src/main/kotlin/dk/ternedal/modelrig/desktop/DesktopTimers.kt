@@ -8,8 +8,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -17,19 +22,47 @@ import java.util.concurrent.TimeUnit
 /**
  * #2166 (option A) on the desktop: an approved timer rings in Kaliv on THIS pc.
  *
- * There is no OS alarm behind it: the app schedules it, so it rings only while
- * Kaliv is open, and every "sat" line says so. Active timers are kept in
- * `~/.modelrig/timers.json` so a restart re-arms what is still ahead and reports
- * what ran out while Kaliv was closed. A replayed action id never sets a second
- * timer within the 48 h replay horizon. The label is the user's text and is never logged.
+ * There is no OS alarm behind it: the app schedules it, so it rings only while Kaliv
+ * is open, and every "sat" line says so.
+ *
+ * Same rules as the Android client (#2536/#2537 reviews):
+ * - Time is MONOTONIC while the process runs: a deadline and a seen-id age on
+ *   [Clock.monoMs], tagged with the process [Clock.epoch]. A wall-clock change never
+ *   stretches a countdown or ages an id. Across a restart the monotonic clock is gone:
+ *   a deadline then falls back to the wall clock, and earlier ids are kept by count only.
+ * - Duplicate check against everything stored, BEFORE any eviction.
+ * - [set]: schedule first, then save; if the save fails the schedule is cancelled and the
+ *   outcome is "IKKE sat". If scheduling throws, nothing was saved.
+ * - [cancel]: the removal is saved FIRST; if that fails it returns false and the timer
+ *   stays armed and listed -- a restart cannot resurrect a cancelled timer.
+ * - The file: temp write + fsync, atomic rename, directory fsync where the OS allows it
+ *   (Linux/macOS; Windows refuses a directory handle -- there the rename is atomic but
+ *   its durability across a power loss rests on NTFS, recorded in [lastDirSyncFailed]).
+ * - A timer that ran out while Kaliv was closed is shown once per start; if removing it
+ *   cannot be saved it is shown again at the next start (at least once, never lost).
+ *
+ * The label is the user's text and is never logged.
  */
 class DesktopTimers(
     private val file: File?,
     private val notifier: Notifier,
-    private val now: () -> Long = System::currentTimeMillis,
+    private val clock: Clock = Clock.System,
     private val schedule: (delayMs: Long, run: () -> Unit) -> Cancel = executorSchedule(),
 ) {
     fun interface Cancel { fun cancel() }
+
+    /** Wall clock, monotonic clock, and which process the monotonic values belong to. */
+    interface Clock {
+        fun wallMs(): Long
+        fun monoMs(): Long
+        val epoch: String
+
+        object System : Clock {
+            override fun wallMs() = java.lang.System.currentTimeMillis()
+            override fun monoMs() = java.lang.System.nanoTime() / 1_000_000
+            override val epoch: String = UUID.randomUUID().toString()
+        }
+    }
 
     /** The pc's way to get attention. [available] false: only the in-window alert exists. */
     interface Notifier {
@@ -38,11 +71,18 @@ class DesktopTimers(
     }
 
     @Serializable
-    data class Timer(val id: String, val label: String, val durationS: Int, val fireAtMs: Long)
+    data class Timer(
+        val id: String,
+        val label: String,
+        val durationS: Int,
+        val fireAtWallMs: Long,
+        val fireAtMonoMs: Long,
+        val epoch: String,
+    )
 
-    /** An action id already acted on, and when (wall clock): the replay guard. */
+    /** An action id already acted on, and when -- on the monotonic clock of its process. */
     @Serializable
-    data class Seen(val id: String, val atMs: Long)
+    data class Seen(val id: String, val atMonoMs: Long, val epoch: String)
 
     @Serializable
     private data class Saved(val active: List<Timer> = emptyList(), val seen: List<Seen> = emptyList())
@@ -61,51 +101,82 @@ class DesktopTimers(
     private val _missed = MutableStateFlow<List<Timer>>(emptyList())
     val active: StateFlow<List<Timer>> = _active
     val ringing: StateFlow<List<Timer>> = _ringing
-    /** Timers that ran out while Kaliv was closed: shown once, never rung. */
+    /** Timers that ran out while Kaliv was closed: shown, never rung. */
     val missed: StateFlow<List<Timer>> = _missed
+
+    /** Tests only: make every save fail after the temp file, before the rename. */
+    internal var failSavesForTest = false
+
+    /** True when the last successful save could not fsync the directory. */
+    @Volatile
+    var lastDirSyncFailed = false
+        private set
 
     init {
         val saved = load()
-        val t = now()
-        val (ahead, expired) = saved.active.partition { it.fireAtMs > t }
         synchronized(lock) {
-            seen = prune(saved.seen.filter { DesktopClientActions.isActionId(it.id) }, t)
-            _active.value = ahead
+            val (ahead, expired) = saved.active.partition { remainingMs(it) > 0 }
+            val rebased = ahead.map { rebase(it) }
+            seen = prune(saved.seen.filter { DesktopClientActions.isActionId(it.id) })
             _missed.value = expired
-            ahead.forEach { arm(it) }
-            if (expired.isNotEmpty()) save()
+            val armedOk = rebased.filter { t -> runCatching { arm(t) }.isSuccess }
+            _active.value = armedOk
+            if (expired.isNotEmpty() || rebased.isNotEmpty()) save(armedOk, seen)
         }
+    }
+
+    fun remainingMs(t: Timer): Long =
+        if (t.epoch == clock.epoch) t.fireAtMonoMs - clock.monoMs() else t.fireAtWallMs - clock.wallMs()
+
+    private fun rebase(t: Timer): Timer {
+        val left = remainingMs(t)
+        return t.copy(fireAtWallMs = clock.wallMs() + left, fireAtMonoMs = clock.monoMs() + left, epoch = clock.epoch)
+    }
+
+    /** Current-process ids age on the monotonic clock; earlier ones are kept by count, leaving a slot. */
+    private fun prune(list: List<Seen>): List<Seen> {
+        val mono = clock.monoMs()
+        val current = list.filter { it.epoch == clock.epoch && mono - it.atMonoMs < SEEN_HORIZON_MS }
+        val earlier = list.filter { it.epoch != clock.epoch }
+        return earlier.takeLast((MAX_SEEN - 1 - current.size).coerceAtLeast(0)) + current
     }
 
     fun set(action: DesktopTimerAction): Outcome {
         synchronized(lock) {
-            seen = prune(seen, now())
             if (seen.any { it.id == action.actionId } || _active.value.any { it.id == action.actionId }) {
                 return Outcome.Duplicate
             }
+            val pruned = prune(seen)
             if (_active.value.size >= MAX_ACTIVE) return Outcome.Failed("too_many_timers")
-            if (seen.size >= MAX_SEEN) return Outcome.Failed("too_many_recent")
-            val timer = Timer(action.actionId, action.label, action.durationS, now() + action.durationS * 1000L)
-            val before = _active.value
-            val beforeSeen = seen
-            _active.value = before + timer
-            seen = seen + Seen(timer.id, now())
-            if (!save()) {
-                _active.value = before
-                seen = beforeSeen
+            if (pruned.size >= MAX_SEEN) return Outcome.Failed("too_many_recent")
+            val left = action.durationS * 1000L
+            val timer = Timer(action.actionId, action.label, action.durationS,
+                clock.wallMs() + left, clock.monoMs() + left, clock.epoch)
+            try {
+                arm(timer)
+            } catch (e: Exception) {
+                return Outcome.Failed(e.javaClass.simpleName.ifEmpty { "Exception" })
+            }
+            val nextActive = _active.value + timer
+            val nextSeen = pruned + Seen(timer.id, clock.monoMs(), clock.epoch)
+            if (!save(nextActive, nextSeen)) {
+                armed.remove(timer.id)?.cancel()
                 return Outcome.Failed("storage")
             }
-            arm(timer)
+            _active.value = nextActive
+            seen = nextSeen
             return Outcome.Set(timer, notifier.available)
         }
     }
 
+    /** True only when the removal is saved; false leaves it armed and listed, unchanged. */
     fun cancel(id: String): Boolean {
         synchronized(lock) {
             val hit = _active.value.firstOrNull { it.id == id } ?: return false
+            val next = _active.value - hit
+            if (!save(next, seen)) return false
             armed.remove(id)?.cancel()
-            _active.value = _active.value - hit
-            save()
+            _active.value = next
             return true
         }
     }
@@ -114,21 +185,24 @@ class DesktopTimers(
         synchronized(lock) { _ringing.value = _ringing.value.filter { it.id != id } }
     }
 
+    /** Dismiss the missed notice. Removal was saved at start; if not, it shows again next start. */
     fun dismissMissed() {
         synchronized(lock) { _missed.value = emptyList() }
     }
 
     private fun arm(t: Timer) {
-        armed[t.id] = schedule((t.fireAtMs - now()).coerceAtLeast(0)) { fire(t.id) }
+        armed[t.id] = schedule(remainingMs(t).coerceAtLeast(0)) { fire(t.id) }
     }
 
     internal fun fire(id: String) {
         val timer = synchronized(lock) {
             armed.remove(id)
             val hit = _active.value.firstOrNull { it.id == id } ?: return
-            _active.value = _active.value - hit
+            val next = _active.value - hit
+            // Rings whether or not the removal is saved; unsaved, the next start shows it as missed.
+            save(next, seen)
+            _active.value = next
             _ringing.value = _ringing.value + hit
-            save()
             hit
         }
         runCatching { notifier.notify("Tiden er gået", title(timer)) }
@@ -137,29 +211,39 @@ class DesktopTimers(
     private fun load(): Saved {
         val f = file ?: return Saved()
         return runCatching { json.decodeFromString<Saved>(f.readText()) }.getOrElse { Saved() }
-            .let { s -> s.copy(active = s.active.filter(::sane)) }
+            .let { s -> s.copy(active = s.active.filter(::sane).distinctBy { it.id }) }
     }
 
     private fun sane(t: Timer) = DesktopClientActions.isActionId(t.id) && DesktopClientActions.validLabel(t.label) &&
         t.durationS in DesktopClientActions.MIN_SECONDS..DesktopClientActions.MAX_SECONDS
 
-    private fun save(): Boolean {
-        val f = file ?: return true
-        return runCatching {
-            f.parentFile?.mkdirs()
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(json.encodeToString(Saved(_active.value, seen)))
+    private fun save(active: List<Timer>, seenList: List<Seen>): Boolean {
+        val f = file ?: return !failSavesForTest
+        val dir = f.absoluteFile.parentFile
+        val tmp = File(dir, f.name + ".tmp")
+        return try {
+            dir.mkdirs()
+            FileOutputStream(tmp).use { out ->
+                out.write(json.encodeToString(Saved(active, seenList)).toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (failSavesForTest) throw IOException("injected disk failure")
             Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        }.isSuccess
+            lastDirSyncFailed = !runCatching {
+                FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+            }.isSuccess
+            true
+        } catch (_: Exception) {
+            tmp.delete()
+            false
+        }
     }
 
     companion object {
         const val MAX_ACTIVE = 20
         const val MAX_SEEN = 500
-        /** An acted-on id is remembered this long (twice the longest timer); kept if stamped in the future. */
+        /** An acted-on id is remembered this long on the monotonic clock (twice the longest timer). */
         const val SEEN_HORIZON_MS = 48L * 60 * 60 * 1000
-
-        fun prune(seen: List<Seen>, nowMs: Long): List<Seen> = seen.filter { it.atMs > nowMs - SEEN_HORIZON_MS }
         private val json = Json { ignoreUnknownKeys = true }
 
         fun defaultFile(): File = File(File(System.getProperty("user.home"), ".modelrig"), "timers.json")
@@ -169,6 +253,7 @@ class DesktopTimers(
                 Thread(r, "kaliv-timers").apply { isDaemon = true }
             },
         ): (Long, () -> Unit) -> Cancel = { delay, run ->
+            // ScheduledExecutorService measures delays on System.nanoTime: monotonic.
             val f = executor.schedule(run, delay, TimeUnit.MILLISECONDS)
             Cancel { f.cancel(false) }
         }
@@ -194,15 +279,37 @@ class DesktopTimers(
                 is Outcome.Set ->
                     "⏱ Timer sat i Kaliv på denne pc: ${duration(action.durationS)}$named. Den ringer kun, mens Kaliv er åben." +
                         if (outcome.notifies) "" else " Windows-notifikationer er ikke tilgængelige, så den vises kun her i vinduet."
-                Outcome.Duplicate -> "⏱ Den timer er allerede sat på denne pc — der blev ikke sat en til."
+                Outcome.Duplicate ->
+                    "⏱ Den godkendelse er allerede behandlet på denne pc — der blev ikke sat en ny timer. " +
+                        "Se de kørende timere nederst til højre."
                 is Outcome.Failed ->
                     when (outcome.reason) {
                         "too_many_timers" -> "⏱ Timeren blev IKKE sat: der kører allerede $MAX_ACTIVE timere."
-                        "too_many_recent" -> "⏱ Timeren blev IKKE sat: der er sat for mange timere det seneste døgn."
-                        else -> "⏱ Timeren blev IKKE sat: den kunne ikke gemmes på denne pc (${outcome.reason})."
+                        "too_many_recent" -> "⏱ Timeren blev IKKE sat: der er sat for mange timere de seneste 48 timer."
+                        "storage" -> "⏱ Timeren blev IKKE sat: den kunne ikke gemmes på denne pc."
+                        else -> "⏱ Timeren blev IKKE sat: den kunne ikke planlægges (${outcome.reason})."
                     }
             }
         }
+    }
+}
+
+/**
+ * Where a confirm answer's timer line goes (#2537 review): the timers themselves are set
+ * whatever is on screen (the human approved them), but the line belongs to the
+ * conversation that proposed the card. Saved there; shown only if it is still on screen.
+ */
+object TimerConfirmLine {
+    suspend fun deliver(
+        line: String,
+        ownerConv: Long?,
+        currentConv: () -> Long?,
+        show: (String) -> Unit,
+        persist: suspend (Long, String) -> Unit,
+    ) {
+        if (line.isBlank()) return
+        if (ownerConv != null && currentConv() == ownerConv) show(line)
+        if (ownerConv != null) persist(ownerConv, line)
     }
 }
 

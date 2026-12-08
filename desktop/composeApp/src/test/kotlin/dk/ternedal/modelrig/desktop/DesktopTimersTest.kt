@@ -1,6 +1,7 @@
 package dk.ternedal.modelrig.desktop
 
 import dk.ternedal.modelrig.desktop.net.DesktopTimerAction
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -8,12 +9,21 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** #2166 A on the desktop: set only when armed and saved; rings in Kaliv; survives a restart honestly. */
+/** #2166 A on the desktop: set only when scheduled and saved; monotonic; a cancel is never undone. */
 class DesktopTimersTest {
     private val id = "0123456789abcdef0123456789abcdef"
     private val other = "fedcba9876543210fedcba9876543210"
-    private var clock = 1_000_000L
+
+    private inner class FakeClock(var wall: Long = 1_000_000, var mono: Long = 50_000, override var epoch: String = "p1") :
+        DesktopTimers.Clock {
+        override fun wallMs() = wall
+        override fun monoMs() = mono
+    }
+
+    private val clock = FakeClock()
+    // Scheduled callbacks keyed by their monotonic due time (the executor is monotonic too).
     private val scheduled = mutableMapOf<Long, MutableList<() -> Unit>>()
+    private var scheduleFails = false
     private val notified = mutableListOf<String>()
 
     private val notifier = object : DesktopTimers.Notifier {
@@ -21,116 +31,196 @@ class DesktopTimersTest {
         override fun notify(title: String, text: String) { notified += "$title|$text" }
     }
 
-    private fun timers(file: File?, n: DesktopTimers.Notifier = notifier) =
-        DesktopTimers(file, n, now = { clock }) { delay, run ->
-            val at = clock + delay
+    private fun timers(file: File?) =
+        DesktopTimers(file, notifier, clock) { delay, run ->
+            if (scheduleFails) throw java.util.concurrent.RejectedExecutionException("refused")
+            val at = clock.mono + delay
             scheduled.getOrPut(at) { mutableListOf() }.add(run)
             DesktopTimers.Cancel { scheduled[at]?.remove(run) }
         }
 
-    private fun advanceTo(t: Long) {
-        clock = t
-        scheduled.keys.filter { it <= t }.sorted().forEach { k -> scheduled.remove(k)?.toList()?.forEach { it() } }
+    /** Monotonic time passes; [wallJump] moves the wall clock on top of that. */
+    private fun advance(ms: Long, wallJump: Long = 0) {
+        clock.mono += ms
+        clock.wall += ms + wallJump
+        scheduled.keys.filter { it <= clock.mono }.sorted().forEach { k -> scheduled.remove(k)?.toList()?.forEach { it() } }
+    }
+
+    private fun armedCount() = scheduled.values.sumOf { it.size }
+
+    private fun restart() {
+        scheduled.clear()
+        clock.epoch = clock.epoch + "'"
+        clock.mono = 7 // a new process: a new monotonic origin
     }
 
     private fun tmp(): File = Files.createTempDirectory("kaliv-timers").toFile().resolve("timers.json")
 
     @Test
-    fun setArmsSavesAndRingsAtTheTime() {
+    fun setSchedulesSavesAndRingsAtTheMonotonicTime() {
         val f = tmp()
         val t = timers(f)
         val out = t.set(DesktopTimerAction(id, 300, "pasta"))
         assertTrue(out is DesktopTimers.Outcome.Set && out.notifies)
         assertTrue(f.readText().contains(id))
-        assertEquals(listOf(id), t.active.value.map { it.id })
-        advanceTo(1_299_999)
+        advance(299_999)
         assertTrue(t.ringing.value.isEmpty())
-        advanceTo(1_300_000)
+        advance(1)
         assertEquals(listOf(id), t.ringing.value.map { it.id })
         assertTrue(t.active.value.isEmpty())
-        assertEquals(1, notified.size)
         assertTrue(notified.single().contains("5 minutter") && notified.single().contains("pasta"))
         t.stop(id)
         assertTrue(t.ringing.value.isEmpty())
     }
 
     @Test
-    fun replayedActionSetsNothingNewEvenAfterRestart() {
+    fun wallClockJumpsNeverChangeTheCountdown() {
+        val t = timers(tmp())
+        t.set(DesktopTimerAction(id, 300, ""))
+        advance(60_000, wallJump = 3_600_000)
+        assertEquals(240_000, t.remainingMs(t.active.value.single()))
+        advance(60_000, wallJump = -7_200_000)
+        assertEquals(180_000, t.remainingMs(t.active.value.single()))
+        assertTrue(t.ringing.value.isEmpty())
+    }
+
+    @Test
+    fun aWallClockSetDaysForwardNeverLetsAUsedIdSetASecondTimer() {
+        val t = timers(tmp())
+        t.set(DesktopTimerAction(id, 60, ""))
+        assertTrue(t.cancel(id))
+        advance(1_000, wallJump = 10 * DesktopTimers.SEEN_HORIZON_MS)
+        assertEquals(DesktopTimers.Outcome.Duplicate, t.set(DesktopTimerAction(id, 60, "")))
+    }
+
+    @Test
+    fun replayIsADuplicateAfterCancelAfterFireAndAcrossARestart() {
         val f = tmp()
-        timers(f).set(DesktopTimerAction(id, 300, ""))
+        val t = timers(f)
+        t.set(DesktopTimerAction(id, 300, ""))
+        t.set(DesktopTimerAction(other, 60, ""))
+        assertTrue(t.cancel(id))
+        advance(60_000)
+        assertEquals(DesktopTimers.Outcome.Duplicate, t.set(DesktopTimerAction(id, 300, "")))
+        assertEquals(DesktopTimers.Outcome.Duplicate, t.set(DesktopTimerAction(other, 60, "")))
+        restart()
         assertEquals(DesktopTimers.Outcome.Duplicate, timers(f).set(DesktopTimerAction(id, 300, "")))
     }
 
     @Test
-    fun replayHorizonIsExplicit() {
+    fun aFailedSaveOnSetIsNotSetAndLeavesNothingScheduled() {
         val f = tmp()
-        timers(f).set(DesktopTimerAction(id, 60, ""))
-        clock += DesktopTimers.SEEN_HORIZON_MS - 1
-        assertEquals(DesktopTimers.Outcome.Duplicate, timers(f).set(DesktopTimerAction(id, 60, "")), "inside the horizon")
-        clock += 2
-        assertTrue(timers(f).set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set, "after it, a new timer")
+        val t = timers(f)
+        t.failSavesForTest = true
+        assertEquals(DesktopTimers.Outcome.Failed("storage"), t.set(DesktopTimerAction(id, 60, "")))
+        assertEquals(0, armedCount())
+        assertTrue(t.active.value.isEmpty())
+        assertFalse(f.exists())
+        assertFalse(File(f.parentFile, "timers.json.tmp").exists())
+        t.failSavesForTest = false
+        assertTrue(t.set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set, "the id is not burned")
     }
 
     @Test
-    fun cancelRemovesItAndItNeverRings() {
-        val t = timers(tmp())
-        t.set(DesktopTimerAction(id, 60, ""))
-        assertTrue(t.cancel(id))
+    fun aSchedulingFailureSavesNothing() {
+        val f = tmp()
+        val t = timers(f)
+        scheduleFails = true
+        val out = t.set(DesktopTimerAction(id, 60, ""))
+        assertTrue(out is DesktopTimers.Outcome.Failed)
+        assertTrue(DesktopTimers.text(out, DesktopTimerAction(id, 60, "")).contains("IKKE sat"))
+        assertFalse(f.exists(), "nothing was written")
+        scheduleFails = false
+        assertTrue(t.set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set)
+    }
+
+    @Test
+    fun aFailedSaveOnCancelKeepsItArmedAndARestartCannotResurrectACancel() {
+        val f = tmp()
+        val t = timers(f)
+        t.set(DesktopTimerAction(id, 300, ""))
+        t.failSavesForTest = true
         assertFalse(t.cancel(id))
-        advanceTo(2_000_000)
-        assertTrue(t.ringing.value.isEmpty())
-        assertTrue(notified.isEmpty())
+        assertEquals(1, armedCount(), "still armed")
+        assertEquals(listOf(id), t.active.value.map { it.id }, "still listed")
+        t.failSavesForTest = false
+        assertTrue(t.cancel(id))
+        restart()
+        val again = timers(f)
+        assertTrue(again.active.value.isEmpty(), "a saved cancel stays cancelled after a restart")
+        assertEquals(0, armedCount())
     }
 
     @Test
-    fun restartReArmsAheadAndReportsMissedWithoutRinging() {
+    fun aRestartReArmsAheadByWallTimeAndReportsMissedWithoutRinging() {
         val f = tmp()
         val first = timers(f)
         first.set(DesktopTimerAction(id, 600, ""))
         first.set(DesktopTimerAction(other, 60, ""))
-        scheduled.clear() // the process ended
-        clock = 1_100_000
+        restart()
+        clock.wall += 100_000
         val second = timers(f)
         assertEquals(listOf(id), second.active.value.map { it.id })
+        assertEquals(500_000, second.remainingMs(second.active.value.single()))
         assertEquals(listOf(other), second.missed.value.map { it.id })
         assertTrue(second.ringing.value.isEmpty())
-        advanceTo(1_600_000)
+        advance(500_000)
         assertEquals(listOf(id), second.ringing.value.map { it.id })
         second.dismissMissed()
         assertTrue(second.missed.value.isEmpty())
+        restart()
+        assertTrue(timers(f).missed.value.isEmpty(), "a missed timer is reported once when its removal was saved")
     }
 
     @Test
-    fun unsavableIsNotSet() {
-        val dir = Files.createTempDirectory("kaliv-timers-ro").toFile()
-        val f = dir.resolve("timers.json")
-        f.mkdirs() // a directory where the file should be: the save fails
+    fun theOldestIdFromAnEarlierProcessIsStillADuplicateWhenTheGuardIsFull() {
+        val f = tmp()
         val t = timers(f)
-        val out = t.set(DesktopTimerAction(id, 60, ""))
-        assertTrue(out is DesktopTimers.Outcome.Failed)
-        assertTrue(t.active.value.isEmpty())
-        assertTrue(scheduled.isEmpty())
-        assertTrue(DesktopTimers.text(out, DesktopTimerAction(id, 60, "")).contains("IKKE sat"))
+        for (i in 0 until DesktopTimers.MAX_SEEN - 1) {
+            val aid = "%032x".format(i)
+            assertTrue(t.set(DesktopTimerAction(aid, 60, "")) is DesktopTimers.Outcome.Set)
+            assertTrue(t.cancel(aid))
+        }
+        restart()
+        assertEquals(DesktopTimers.Outcome.Duplicate, timers(f).set(DesktopTimerAction("%032x".format(0), 60, "")))
     }
 
     @Test
     fun corruptOrHostileFileIsIgnored() {
         val f = tmp()
         f.parentFile.mkdirs()
-        f.writeText("""{"active":[{"id":"../x","label":"a","durationS":60,"fireAtMs":2000000}],"seen":["zz"]}""")
+        f.writeText("""{"active":[{"id":"../x","label":"a","durationS":60,"fireAtWallMs":2000000,"fireAtMonoMs":0,"epoch":"x"}],"seen":[]}""")
         assertTrue(timers(f).active.value.isEmpty())
         f.writeText("not json")
         assertTrue(timers(f).active.value.isEmpty())
     }
 
     @Test
-    fun onlyASetTimerIsCalledSetAndItSaysKalivMustBeOpen() {
+    fun theTimerLineBelongsToTheConversationThatProposedTheCard() = runBlocking {
+        val shown = mutableListOf<String>()
+        val saved = mutableListOf<Pair<Long, String>>()
+        var current: Long? = 1L
+        TimerConfirmLine.deliver("⏱ Timer sat", 1L, { current }, { shown += it }, { c, t -> saved += c to t })
+        assertEquals(listOf("⏱ Timer sat"), shown)
+        assertEquals(listOf(1L to "⏱ Timer sat"), saved)
+        // The user switched conversation while the confirm was in flight.
+        current = 2L
+        TimerConfirmLine.deliver("⏱ Timer sat", 1L, { current }, { shown += it }, { c, t -> saved += c to t })
+        assertEquals(1, shown.size, "never shown in another conversation")
+        assertEquals(listOf(1L, 1L), saved.map { it.first }, "always saved to the proposing conversation")
+    }
+
+    @Test
+    fun onlyASetTimerIsCalledSetAndTheDuplicateIsHonest() {
         val a = DesktopTimerAction(id, 3905, "æg")
-        val timer = DesktopTimers.Timer(id, "æg", 3905, 0)
+        val timer = DesktopTimers.Timer(id, "æg", 3905, 0, 0, "p")
         val set = DesktopTimers.text(DesktopTimers.Outcome.Set(timer, notifies = true), a)
         assertTrue(set.contains("Timer sat") && set.contains("1 time 5 minutter 5 sekunder") && set.contains("kun, mens Kaliv er åben"))
         assertTrue(DesktopTimers.text(DesktopTimers.Outcome.Set(timer, notifies = false), a).contains("kun her i vinduet"))
-        for (o in listOf(DesktopTimers.Outcome.Failed("storage"), DesktopTimers.Outcome.Failed("too_many_timers"))) {
+        val dup = DesktopTimers.text(DesktopTimers.Outcome.Duplicate, a)
+        assertTrue(dup.contains("allerede behandlet") && !dup.contains("allerede sat"))
+        for (o in listOf(DesktopTimers.Outcome.Failed("storage"), DesktopTimers.Outcome.Failed("too_many_timers"),
+                         DesktopTimers.Outcome.Failed("RejectedExecutionException"))) {
             val s = DesktopTimers.text(o, a)
             assertTrue(s.contains("IKKE sat") && !s.contains("Timer sat"), s)
         }
