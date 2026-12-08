@@ -25,8 +25,15 @@ object DesktopClientActions {
 
     fun isActionId(s: String): Boolean = ACTION_ID.matches(s)
 
+    private val BAD_TYPES = setOf(
+        Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(),
+        Character.PARAGRAPH_SEPARATOR.toInt(), Character.SURROGATE.toInt(), Character.PRIVATE_USE.toInt(),
+        Character.UNASSIGNED.toInt(),
+    )
+
+    /** Same rule as the rig (#2535 review): no control, bidi/zero-width format, separator, private or unassigned. */
     fun validLabel(s: String): Boolean =
-        s.length <= MAX_LABEL && s.none { it.code < 32 || it.code in 0x7F..0x9F } && s == s.trim()
+        s.length <= MAX_LABEL && s == s.trim() && s.codePoints().allMatch { Character.getType(it) !in BAD_TYPES }
 
     private fun str(o: JsonObject, key: String): String? =
         (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
