@@ -109,8 +109,15 @@ try:
     with client.stream("POST", "/tools/chat/stream", json={"message": "lav et billede", "model": "qwen3:14b",
                                                            "conversation_id": REF}) as r:
         lines = [json.loads(line) for line in r.iter_lines() if line]
-    check(len(lines) > 0, f"stream delivered {len(lines)} lines")
+    final = lines[-1].get("result") if lines else None
+    check(isinstance(final, dict) and final.get("status") == "answered",
+          f"stream ends with the result line, answered (got {lines[-1] if lines else None!r})")
+    stream_jobs = (final or {}).get("media_jobs") or []
+    check(len(stream_jobs) == 1, f"the result line carries exactly one media job (got {stream_jobs!r})")
     check(stored_refs(service) == [REF], f"stream: job stored with the turn's ref (got {stored_refs(service)})")
+    stored_id = (service.store.recent_for(OWNER, 1) or [{}])[0].get("id")
+    check(bool(stream_jobs) and stream_jobs[0].get("job_id") == stored_id,
+          "the result line's job is the stored job that carries the ref")
 
     print("== 2. parked write -> /tools/confirm/chat -> continuation ==")
     service = fresh_service()
