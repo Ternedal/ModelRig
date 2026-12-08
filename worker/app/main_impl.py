@@ -808,7 +808,8 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                          conversation_id: "str | None", origin: str,
                          sources: list, tools_used: list,
                          on_phase=None, context: "list | None" = None,
-                         actor: "str | None" = None) -> dict:
+                         actor: "str | None" = None,
+                         initial_client_actions: "list | None" = None) -> dict:
     """One agent turn's tool loop. The model may chain READ tools -- each result
     fed back -- until it answers or the step budget runs out. A WRITE stops the
     loop and returns a confirmation card; the invariant never moves. Reused by
@@ -821,6 +822,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     from .image_generate_tool import (TOOL_NAME as _IMAGE_TOOL, parse_job_reference as _image_job_ref,
                                       parse_refusal as _media_refusal)
     from .video_generate_tool import TOOL_NAME as _VIDEO_TOOL
+    from .timer_tool import TOOL_NAME as _TIMER_TOOL, parse_client_action as _client_action
     _MEDIA_TOOLS = {_IMAGE_TOOL, _VIDEO_TOOL}
     _schema = t.ollama_tool_schema(t.GATE)
     last_result = None
@@ -833,6 +835,9 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     # queued nothing is listed here with its code -- the tool's name and a code, never an
     # argument. Additive, like media_jobs; empty when nothing was refused.
     media_refusals: list[dict] = []
+    # #2166: actions the client's own device carries out (a timer). Additive wire field,
+    # always present on an answered turn; empty unless a set_timer ran in this loop.
+    client_actions: list[dict] = list(initial_client_actions or [])
 
     def _keep_queued(reason: str) -> "dict | None":
         """An answered turn built from what is already queued, or None if nothing is.
@@ -842,19 +847,22 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         reference away: no bubble, and a retry of the turn queued a second render. The turn now
         ends answered with the references and a fixed sentence; ``answer_fallback`` names why the
         model's own words are missing (a code, never an exception text)."""
-        if not media_jobs:
+        if not media_jobs and not client_actions:
             return None
         kinds = {job.get("kind") for job in media_jobs}
-        if len(media_jobs) == 1 and kinds == {"image"}:
+        if not media_jobs:
+            text = "Jeg har bedt din enhed om at sætte timeren — den viser selv, om det lykkedes."
+        elif len(media_jobs) == 1 and kinds == {"image"}:
             text = "Billedet er på vej — det vises her, når det er færdigt."
         elif len(media_jobs) == 1 and kinds == {"video"}:
             text = "Klippet er på vej — det vises her, når det er færdigt. Det tager et par minutter."
         else:
             text = "Det er på vej — det vises her, når det er færdigt."
-        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d", reason, len(media_jobs))
+        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d actions=%d", reason,
+                        len(media_jobs), len(client_actions))
         return {"status": "answered", "answer": text, "answer_fallback": reason,
                 "tool": tools_used[-1] if tools_used else None, "tools_used": tools_used,
-                "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals,
+                "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
                 "context": context or [], "origin": origin}
 
     _BODY_STATES = {"generating": "thinking", "tool_run": "waiting_for_tool"}
@@ -890,7 +898,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             return {"status": "answered", "answer": msg.get("content", ""),
                     "tool": tools_used[-1] if tools_used else None,
                     "tools_used": tools_used, "sources": sources,
-                    "media_jobs": media_jobs, "media_refusals": media_refusals,
+                    "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
                     # De udsnit der FAKTISK laa i konteksten. "sources" er
                     # navnene; dette er hvad der blev laest. Vi paastaar IKKE
                     # hvilken saetning i svaret der brugte hvilket udsnit --
@@ -939,7 +947,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             # and without its reference here the client could never show its bubble.
             return {**result, "extra_tool_calls_ignored": len(calls) - 1,
                     "tools_used": tools_used, "sources": sources,
-                    "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals}
+                    "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
         tools_used.append(name)
         last_result = result["result"]
         if name in _MEDIA_TOOLS:
@@ -950,6 +958,10 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                 code = _media_refusal(result["result"])
                 if code is not None and len(media_refusals) < TOOL_MAX_STEPS:
                     media_refusals.append({"tool": name, "code": code})
+        if name == _TIMER_TOOL:
+            action = _client_action(result["result"])
+            if action is not None:
+                client_actions.append(action)
         messages.append({"role": "tool", "content": result["result"]})
     try:
         answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
@@ -961,7 +973,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
             "tools_used": tools_used, "answer": answer, "origin": origin,
             "tool_result": last_result, "steps_exhausted": True,
-            "media_jobs": media_jobs, "media_refusals": media_refusals}
+            "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
 
 
 async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" = None) -> dict:
@@ -1001,7 +1013,8 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
     # #2419 slice C: one more line per media tool, only while it is registered.
     from .image_generate_tool import system_rule_if_registered as _image_rule
     from .video_generate_tool import system_rule_if_registered as _video_rule
-    for _rule in (_image_rule(), _video_rule()):
+    from .timer_tool import system_rule_if_registered as _timer_rule
+    for _rule in (_image_rule(), _video_rule(), _timer_rule()):
         if _rule:
             messages.append({"role": "system", "content": _rule})
     # Person Profile binding (#752): a selected person's active personality
@@ -1223,7 +1236,16 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
 
     if res["status"] == "denied":
         return {"status": "denied", "answer": "Handlingen blev afvist.",
-                "tool": res["tool"]}
+                "tool": res["tool"], "client_actions": []}
+
+    # #2166: the approved write may itself be a client action (set_timer). It ran in
+    # GATE.confirm, outside the loop below, so it is lifted here and seeds the loop's list.
+    from .timer_tool import TOOL_NAME as _TIMER_TOOL, parse_client_action as _client_action
+    approved_actions: list[dict] = []
+    if res.get("tool") == _TIMER_TOOL:
+        _action = _client_action(res.get("result"))
+        if _action is not None:
+            approved_actions.append(_action)
 
     messages = list(res.get("messages") or [])
     messages.append({"role": "tool", "content": res["result"]})
@@ -1240,6 +1262,7 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
         res.get("conversation_id"), orig_origin, [], [res["tool"]],
         # A further write proposed here belongs to whoever approved this one.
         actor=_tool_actor_of(request),
+        initial_client_actions=approved_actions,
     )
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}

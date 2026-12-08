@@ -123,6 +123,14 @@ if _os.getenv("KALIV_VIDEO_TOOL_ENABLED", "0").strip() == "1":
 
     _register_video_generate_tool()
 
+# #2166 (option A): `set_timer` behind its own literal switch. A WRITE with a card; once
+# approved it returns a client action the device executes with its own OS alarm. The rig
+# schedules nothing and the dormant KALIV_SCHEDULER is not involved.
+if _os.getenv("KALIV_TIMER_TOOL_ENABLED", "0").strip() == "1":
+    from .timer_tool import register_timer_tool as _register_timer_tool
+
+    _register_timer_tool()
+
 # Return the implementation module for every import of app.main. This preserves
 # module-global monkeypatching and private helper access instead of copying names
 # into a wrapper namespace whose functions would still close over main_impl.
