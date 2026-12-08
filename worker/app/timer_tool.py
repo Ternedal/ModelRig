@@ -23,6 +23,21 @@ refuses an ``action_id`` it has already acted on.
 
 Gate: ``KALIV_TIMER_TOOL_ENABLED=1`` (literal). Default off: no tool, no
 system rule, nothing in the turn.
+
+The answer text is not the model's (#2535 review P2.1): whenever a turn carries
+a timer action, ``main_impl`` replaces the model's prose with
+:func:`honest_answer`, which never says the timer is set. A prompt rule alone
+is not enforcement.
+
+Where the label goes: the process log never carries it (only the duration).
+The ToolGate **audit database** records every proposal with its arguments, so
+the label is stored there, like any other tool argument, under the audit DB's
+own retention and access rules.
+
+Label rules: at most 60 characters after whitespace is collapsed; no control,
+format (bidi overrides such as U+202E, zero-width characters), line/paragraph
+separator, surrogate, private-use or unassigned code points -- the card must
+read the same as what is stored.
 """
 from __future__ import annotations
 
@@ -31,6 +46,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import uuid
 from typing import Any
 
@@ -55,6 +71,14 @@ def timer_tool_enabled() -> bool:
 
 class TimerArgsInvalid(ValueError):
     """The model's arguments are not a valid timer. Carries argument names only."""
+
+
+_BAD_CATEGORIES = {"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"}
+
+
+def label_chars_ok(label: str) -> bool:
+    """No control, format (bidi/zero-width), separator, surrogate, private or unassigned code point."""
+    return all(unicodedata.category(c) not in _BAD_CATEGORIES for c in label)
 
 
 def validate_args(args: object) -> dict:
@@ -84,12 +108,23 @@ def validate_args(args: object) -> dict:
         label = ""
     if not isinstance(label, str):
         raise TimerArgsInvalid("label skal være tekst")
-    label = " ".join(label.split())  # collapses newlines/tabs; no control characters survive
-    if any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in label):
-        raise TimerArgsInvalid("label indeholder kontroltegn")
+    label = " ".join(label.split())  # collapses newlines/tabs and Unicode spaces
+    if not label_chars_ok(label):
+        raise TimerArgsInvalid("label indeholder styre- eller formattegn")
     if len(label) > MAX_LABEL:
         raise TimerArgsInvalid(f"label må højst være {MAX_LABEL} tegn")
     return {"duration_s": int(raw), "label": label}
+
+
+def honest_answer(actions: list[dict]) -> str:
+    """The turn's answer when it carries timer actions: fixed, and never "sat"."""
+    if len(actions) == 1:
+        a = actions[0]
+        label = f" («{a['label']}»)" if a.get("label") else ""
+        return (f"Jeg har bedt din enhed sætte en timer på {human_duration(a['duration_s'])}{label}. "
+                "Enheden viser selv, om den blev sat.")
+    return (f"Jeg har bedt din enhed sætte {len(actions)} timere. "
+            "Enheden viser selv, om de blev sat.")
 
 
 def human_duration(seconds: int) -> str:
@@ -217,8 +252,11 @@ def parse_client_action(result: Any) -> dict | None:
     action_id = data.get("action_id")
     if not isinstance(action_id, str) or not _ACTION_ID.fullmatch(action_id):
         return None
+    duration = data.get("duration_s")
+    if type(duration) is not int:  # the wire carries a JSON integer: no float, no bool
+        return None
     try:
-        clean = validate_args({"duration_seconds": data.get("duration_s"), "label": data.get("label")})
+        clean = validate_args({"duration_seconds": duration, "label": data.get("label")})
     except TimerArgsInvalid:
         return None
     if clean["label"] != data.get("label"):

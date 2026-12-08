@@ -9,11 +9,14 @@
    exactly; nothing is minted before approval.
 4. Approve -> ``client_actions`` carries exactly one action with a fresh
    ``action_id``; deny -> none; replaying the confirm -> 409 and no second action.
+   The answer is the rig's fixed text even when the model claims the timer is set.
 5. A model failure after approval still delivers the approved action (no 502 that
    would lose a timer the human already approved).
 6. Invalid arguments: the card says it will be refused, approval mints nothing.
 7. ``parse_client_action`` re-validates: tampered/extra fields lift nothing.
 8. No answered turn lacks ``client_actions``; the label never reaches a log line.
+9. A chained card carries the approved timer once; the stream route mints nothing;
+   the production entrypoint registers the tool only with the literal switch.
 
 Run: PYTHONPATH=worker python3 tests/worker_timer_tool.py
 """
@@ -22,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -139,6 +143,11 @@ for bad, why in [({"duration_seconds": 0}, "zero"), ({"duration_seconds": 86401}
                  ({}, "missing"), ({"duration_seconds": 60, "label": 5}, "label not text"),
                  ({"duration_seconds": 60, "label": "x" * 61}, "label too long"),
                  ({"duration_seconds": 60, "label": "a\x7fb"}, "control character"),
+                 ({"duration_seconds": 60, "label": "pasta\u202eatsap"}, "bidi override U+202E"),
+                 ({"duration_seconds": 60, "label": "pa\u200bsta"}, "zero-width space"),
+                 ({"duration_seconds": 60, "label": "a\u2066b"}, "bidi isolate U+2066"),
+                 ({"duration_seconds": 60, "label": "a\ue000b"}, "private use"),
+                 ({"duration_seconds": 60, "label": "a\u0378b"}, "unassigned"),
                  ({"duration_seconds": 60, "when": "nu"}, "unknown argument"), ([], "not an object")]:
     try:
         tt.validate_args(bad)
@@ -147,6 +156,9 @@ for bad, why in [({"duration_seconds": 0}, "zero"), ({"duration_seconds": 86401}
         check(True, f"refuses {why}")
         if why == "unknown argument":
             check("when" in str(e) and "nu" not in str(e), "names the argument, never its value")
+check(tt.validate_args({"duration_seconds": 60, "label": "æg 🍝"})["label"] == "æg 🍝", "Danish letters and emoji are fine")
+check(tt.validate_args({"duration_seconds": 60, "label": "a\u2028b"})["label"] == "a b",
+      "a Unicode line separator is collapsed like any whitespace")
 check(tt.human_duration(3905) == "1 time 5 minutter 5 sekunder", "exact Danish duration")
 check(tt.human_duration(60) == "1 minut", "singular")
 
@@ -173,7 +185,7 @@ class _Cap(logging.Handler):
 
 cap = _Cap()
 with_logs.addHandler(cap)
-script([answer("Jeg har bedt din telefon sætte en timer på 5 minutter.")])
+script([answer("Færdig! Timeren er sat og ringer om 5 minutter.")])  # the model lies
 r = confirm(cid)
 with_logs.removeHandler(cap)
 out = r.json()
@@ -182,6 +194,11 @@ acts = out.get("client_actions") or []
 check(len(acts) == 1, "exactly one client action")
 a = acts[0] if acts else {}
 check(a.get("schema") == tt.SCHEMA and a.get("kind") == "timer", "schema and kind")
+check("er sat" not in out["answer"] and "ringer om" not in out["answer"],
+      "P2.1: the model's false 'sat' never reaches the client")
+check(out["answer"] == tt.honest_answer(acts) and out.get("answer_source") == "client_action",
+      "P2.1: the answer is the rig's fixed text, and says so")
+check("Enheden viser selv" in out["answer"] and LABEL in out["answer"], "fixed text names duration/label, defers to the device")
 check(a.get("duration_s") == 300 and a.get("label") == LABEL, "duration and label carried")
 check(isinstance(a.get("action_id"), str) and len(a["action_id"]) == 32, "a 32-hex action_id")
 tool_msgs = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
@@ -233,13 +250,54 @@ print("== parse")
 good = {"schema": tt.SCHEMA, "kind": "timer", "action_id": "a" * 32, "duration_s": 300, "label": "x"}
 check(tt.parse_client_action(json.dumps(good) + "\ntext") == good, "the contract lifts")
 check(tt.parse_client_action("<data>\n" + json.dumps(good) + "\n</data>") == good, "inside the data envelope")
-for name, tamper in [("extra field", {**good, "at": "03:00"}), ("bad id", {**good, "action_id": "A" * 32}),
+for name, tamper in [("float duration", {**good, "duration_s": 300.0}), ("bool duration", {**good, "duration_s": True}),
+                     ("bidi label", {**good, "label": "x\u202e"}),
+                     ("extra field", {**good, "at": "03:00"}), ("bad id", {**good, "action_id": "A" * 32}),
                      ("short id", {**good, "action_id": "a" * 31}), ("zero", {**good, "duration_s": 0}),
                      ("string duration", {**good, "duration_s": "300"}), ("other schema", {**good, "schema": "x"}),
                      ("other kind", {**good, "kind": "alarm"}), ("label newline", {**good, "label": "a\nb"})]:
     check(tt.parse_client_action(json.dumps(tamper)) is None, f"refuses {name}")
 check(tt.parse_client_action("Riggen afviste kaldet") is None, "a refusal text lifts nothing")
 check(tt.parse_client_action(None) is None, "None lifts nothing")
+
+# --- chained card, streaming, production entrypoint (P2.3) -------------------------------
+print("== chained card")
+check("note_append" in tools.REGISTRY, "note_append is registered (the chained write)")
+script([call("set_timer", {"duration_seconds": 90})])
+cid5 = chat().json()["confirmation_id"]
+script([call("note_append", {"text": "kogt pasta"})])
+r = confirm(cid5)
+out = r.json()
+check(r.status_code == 200 and out["status"] == "confirmation_required", "a write after the timer gets its own card")
+check(out.get("executed_write") == "set_timer", "the card says the timer approval ran")
+check([x["duration_s"] for x in out.get("client_actions") or []] == [90],
+      "the approved timer rides on the chained card's answer, once")
+script([answer("Noten er gemt.")])
+out2 = confirm(out["confirmation_id"]).json()
+check(out2.get("client_actions") == [], "approving the next card does not carry the timer again")
+check(out2.get("answer") == "Noten er gemt.", "a turn without a timer keeps the model's words")
+
+print("== streaming")
+script([call("set_timer", {"duration_seconds": 30})])
+with client.stream("POST", "/tools/chat/stream", json={"message": "sæt en timer", "model": "qwen3:14b"}) as resp:
+    lines = [json.loads(x) for x in resp.iter_lines() if x]
+final = next((x["result"] for x in lines if "result" in x), {})
+check(final.get("status") == "confirmation_required" and final.get("client_actions") == [],
+      "stream: a timer is a card, nothing minted on the stream")
+check(not any("action_id" in json.dumps(x) for x in lines), "stream: no action id anywhere before approval")
+
+print("== production entrypoint")
+probe = ("import os,sys; sys.path.insert(0, 'worker'); from app import entrypoint; "
+         "from app import tools; print('set_timer' in tools.REGISTRY)")
+env = {k: v for k, v in os.environ.items() if k != tt.TIMER_TOOL_FLAG}
+for flag, want in ((None, "False"), ("1", "True"), ("true", "False")):
+    e = dict(env)
+    if flag is not None:
+        e[tt.TIMER_TOOL_FLAG] = flag
+    pr = subprocess.run([sys.executable, "-c", probe], cwd=str(ROOT), env=e, capture_output=True, text=True,
+                        timeout=180)
+    check(pr.returncode == 0 and pr.stdout.strip().splitlines()[-1:] == [want],
+          f"app.entrypoint with {tt.TIMER_TOOL_FLAG}={flag!r}: registered={want}")
 
 print(f"\n===== TIMER TOOL: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

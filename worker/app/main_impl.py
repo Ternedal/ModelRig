@@ -851,7 +851,8 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             return None
         kinds = {job.get("kind") for job in media_jobs}
         if not media_jobs:
-            text = "Jeg har bedt din enhed om at sætte timeren — den viser selv, om det lykkedes."
+            from .timer_tool import honest_answer as _timer_answer
+            text = _timer_answer(client_actions)
         elif len(media_jobs) == 1 and kinds == {"image"}:
             text = "Billedet er på vej — det vises her, når det er færdigt."
         elif len(media_jobs) == 1 and kinds == {"video"}:
@@ -1266,6 +1267,12 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
     )
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
+    # #2535 review P2.1: the rig has no receipt from the device, so the model's prose
+    # may not claim the timer is set. With a timer action in the turn the answer is
+    # fixed text; answer_source says why the model's words are not shown.
+    if out.get("client_actions"):
+        from .timer_tool import honest_answer as _timer_answer
+        out = {**out, "answer": _timer_answer(out["client_actions"]), "answer_source": "client_action"}
     # Ended in an answer: keep the "executed" status the app expects from a
     # confirm, and surface what actually ran.
     return {**out, "status": "executed", "executed_write": res["tool"]}
