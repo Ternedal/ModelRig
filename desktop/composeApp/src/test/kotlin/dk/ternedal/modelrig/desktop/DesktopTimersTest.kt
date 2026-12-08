@@ -62,6 +62,16 @@ class DesktopTimersTest {
     }
 
     @Test
+    fun replayHorizonIsExplicit() {
+        val f = tmp()
+        timers(f).set(DesktopTimerAction(id, 60, ""))
+        clock += DesktopTimers.SEEN_HORIZON_MS - 1
+        assertEquals(DesktopTimers.Outcome.Duplicate, timers(f).set(DesktopTimerAction(id, 60, "")), "inside the horizon")
+        clock += 2
+        assertTrue(timers(f).set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set, "after it, a new timer")
+    }
+
+    @Test
     fun cancelRemovesItAndItNeverRings() {
         val t = timers(tmp())
         t.set(DesktopTimerAction(id, 60, ""))

@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  * Kaliv is open, and every "sat" line says so. Active timers are kept in
  * `~/.modelrig/timers.json` so a restart re-arms what is still ahead and reports
  * what ran out while Kaliv was closed. A replayed action id never sets a second
- * timer. The label is the user's text and is never logged.
+ * timer within the 48 h replay horizon. The label is the user's text and is never logged.
  */
 class DesktopTimers(
     private val file: File?,
@@ -40,8 +40,12 @@ class DesktopTimers(
     @Serializable
     data class Timer(val id: String, val label: String, val durationS: Int, val fireAtMs: Long)
 
+    /** An action id already acted on, and when (wall clock): the replay guard. */
     @Serializable
-    private data class Saved(val active: List<Timer> = emptyList(), val seen: List<String> = emptyList())
+    data class Seen(val id: String, val atMs: Long)
+
+    @Serializable
+    private data class Saved(val active: List<Timer> = emptyList(), val seen: List<Seen> = emptyList())
 
     sealed interface Outcome {
         data class Set(val timer: Timer, val notifies: Boolean) : Outcome
@@ -51,7 +55,7 @@ class DesktopTimers(
 
     private val lock = Any()
     private val armed = mutableMapOf<String, Cancel>()
-    private var seen: List<String> = emptyList()
+    private var seen: List<Seen> = emptyList()
     private val _active = MutableStateFlow<List<Timer>>(emptyList())
     private val _ringing = MutableStateFlow<List<Timer>>(emptyList())
     private val _missed = MutableStateFlow<List<Timer>>(emptyList())
@@ -65,7 +69,7 @@ class DesktopTimers(
         val t = now()
         val (ahead, expired) = saved.active.partition { it.fireAtMs > t }
         synchronized(lock) {
-            seen = saved.seen.filter(DesktopClientActions::isActionId).takeLast(MAX_SEEN)
+            seen = prune(saved.seen.filter { DesktopClientActions.isActionId(it.id) }, t)
             _active.value = ahead
             _missed.value = expired
             ahead.forEach { arm(it) }
@@ -75,13 +79,17 @@ class DesktopTimers(
 
     fun set(action: DesktopTimerAction): Outcome {
         synchronized(lock) {
-            if (action.actionId in seen) return Outcome.Duplicate
+            seen = prune(seen, now())
+            if (seen.any { it.id == action.actionId } || _active.value.any { it.id == action.actionId }) {
+                return Outcome.Duplicate
+            }
             if (_active.value.size >= MAX_ACTIVE) return Outcome.Failed("too_many_timers")
+            if (seen.size >= MAX_SEEN) return Outcome.Failed("too_many_recent")
             val timer = Timer(action.actionId, action.label, action.durationS, now() + action.durationS * 1000L)
             val before = _active.value
             val beforeSeen = seen
             _active.value = before + timer
-            seen = (seen.filter { it != timer.id } + timer.id).takeLast(MAX_SEEN)
+            seen = seen + Seen(timer.id, now())
             if (!save()) {
                 _active.value = before
                 seen = beforeSeen
@@ -147,7 +155,11 @@ class DesktopTimers(
 
     companion object {
         const val MAX_ACTIVE = 20
-        const val MAX_SEEN = 200
+        const val MAX_SEEN = 500
+        /** An acted-on id is remembered this long (twice the longest timer); kept if stamped in the future. */
+        const val SEEN_HORIZON_MS = 48L * 60 * 60 * 1000
+
+        fun prune(seen: List<Seen>, nowMs: Long): List<Seen> = seen.filter { it.atMs > nowMs - SEEN_HORIZON_MS }
         private val json = Json { ignoreUnknownKeys = true }
 
         fun defaultFile(): File = File(File(System.getProperty("user.home"), ".modelrig"), "timers.json")
@@ -184,8 +196,11 @@ class DesktopTimers(
                         if (outcome.notifies) "" else " Windows-notifikationer er ikke tilgængelige, så den vises kun her i vinduet."
                 Outcome.Duplicate -> "⏱ Den timer er allerede sat på denne pc — der blev ikke sat en til."
                 is Outcome.Failed ->
-                    if (outcome.reason == "too_many_timers") "⏱ Timeren blev IKKE sat: der kører allerede $MAX_ACTIVE timere."
-                    else "⏱ Timeren blev IKKE sat: den kunne ikke gemmes på denne pc (${outcome.reason})."
+                    when (outcome.reason) {
+                        "too_many_timers" -> "⏱ Timeren blev IKKE sat: der kører allerede $MAX_ACTIVE timere."
+                        "too_many_recent" -> "⏱ Timeren blev IKKE sat: der er sat for mange timere det seneste døgn."
+                        else -> "⏱ Timeren blev IKKE sat: den kunne ikke gemmes på denne pc (${outcome.reason})."
+                    }
             }
         }
     }
