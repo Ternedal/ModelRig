@@ -107,6 +107,8 @@ class TimerPlanTest {
             assertTrue(s, s.contains("IKKE sat"))
             assertFalse(s, s.contains("Timer sat"))
         }
-        assertTrue(TimerPlan.text(TimerPlan.Outcome.Duplicate, 300, "").contains("allerede sat"))
+        val dup = TimerPlan.text(TimerPlan.Outcome.Duplicate, 300, "")
+        assertTrue(dup.contains("allerede behandlet") && !dup.contains("allerede sat"))
+        assertTrue(TimerPlan.text(TimerPlan.Outcome.Failed("too_many_recent"), 300, "").contains("48 timer"))
     }
 }

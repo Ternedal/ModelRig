@@ -194,6 +194,34 @@ class KalivTimersTest {
     }
 
     @Test
+    fun `early fire with a refused re-arm AND a failed removal says to retry, and recover then re-arms`() {
+        KalivTimers.set(context, TimerAction(id, 300, ""), t0)
+        val jumped = later(10_000, wallJump = 290_000)
+        KalivTimers.armFailureForTest = true
+        failWrites()
+        try {
+            KalivTimers.fired(context, id, jumped)
+        } finally {
+            KalivTimers.armFailureForTest = false
+            healWrites()
+        }
+        val n = notif(id)!!
+        assertTrue("never silent", n.extras.getCharSequence(Notification.EXTRA_TITLE).toString().contains("prøve igen"))
+        assertTrue("never an early ring", n.flags and Notification.FLAG_INSISTENT == 0)
+        assertEquals("still on disk for the retry", listOf(id), KalivTimers.active(context).map { it.actionId })
+        assertTrue(KalivTimers.recover(context, later(20_000)))
+        assertEquals(later(20_000).wallMs + 280_000, am.nextAlarmClock?.triggerTime)
+        assertEquals("the countdown replaced the notice", KalivTimers.CHANNEL_COUNTDOWN, notif(id)?.channelId)
+    }
+
+    @Test
+    fun `a written state survives as a directory entry - the directory is synced`() {
+        KalivTimers.set(context, TimerAction(id, 300, ""), t0)
+        assertFalse("directory fsync succeeded on this filesystem", (realStore as TimerFileStore).lastDirSyncFailed)
+        assertTrue(java.io.File(context.filesDir, "kaliv_timers.json").isFile)
+    }
+
+    @Test
     fun `an OS refusal on set is not set and burns nothing`() {
         KalivTimers.armFailureForTest = true
         try {

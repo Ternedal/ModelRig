@@ -168,13 +168,15 @@ object TimerPlan {
             if (!outcome.exact) append(" Android tillader ikke præcise alarmer lige nu, så den kan ringe lidt for sent.")
             if (!outcome.countdownShown) append(" Nedtællingen vises ikke som notifikation; annullér den i Kaliv.")
         }
-        Outcome.Duplicate -> "⏱ Den timer er allerede sat på denne telefon — der blev ikke sat en til."
+        Outcome.Duplicate ->
+            "⏱ Den godkendelse er allerede behandlet på denne telefon — der blev ikke sat en ny timer. " +
+                "Se de kørende timere i Kaliv."
         Outcome.NotificationsOff ->
             "⏱ Timeren blev IKKE sat: notifikationer er slået fra for Kaliv, så den ville hverken kunne vises eller ringe. " +
                 "Slå dem til og bed om timeren igen."
         is Outcome.Failed -> when (outcome.reason) {
             "too_many_timers" -> "⏱ Timeren blev IKKE sat: der kører allerede $MAX_ACTIVE timere."
-            "too_many_recent" -> "⏱ Timeren blev IKKE sat: der er sat for mange timere det seneste døgn."
+            "too_many_recent" -> "⏱ Timeren blev IKKE sat: der er sat for mange timere de seneste 48 timer."
             "storage" -> "⏱ Timeren blev IKKE sat: den kunne ikke gemmes på telefonen."
             else -> "⏱ Timeren blev IKKE sat: telefonen afviste alarmen (${outcome.reason})."
         }

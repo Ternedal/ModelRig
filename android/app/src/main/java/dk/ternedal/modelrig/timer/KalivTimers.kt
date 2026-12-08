@@ -151,9 +151,13 @@ object KalivTimers {
                     false
                 }
                 if (rearmed) return
-                if (write(app, state.copy(active = state.active - hit))) {
-                    notifications(app).notify(actionId, NOTIFICATION_ID, ringing(app, hit, Ring.LOST))
-                }
+                // Re-arm refused. Saved removal: it is gone, say so. Removal not saved either:
+                // it stays on disk and the next recover (app start, boot, clock change) tries
+                // again -- the notice says exactly that, and a successful recover replaces it
+                // with the countdown (same tag). Never silent, never an early ring.
+                val removed = write(app, state.copy(active = state.active - hit))
+                notifications(app).notify(actionId, NOTIFICATION_ID,
+                    ringing(app, hit, if (removed) Ring.LOST else Ring.RETRY))
                 return
             }
             write(app, state.copy(active = state.active - hit))
@@ -277,7 +281,7 @@ object KalivTimers {
         return true
     }
 
-    private enum class Ring { NOW, MISSED, LOST }
+    private enum class Ring { NOW, MISSED, LOST, RETRY }
 
     private fun ringing(app: Context, t: TimerPlan.Active, kind: Ring): Notification {
         val b = Notification.Builder(app, CHANNEL_RING)
@@ -287,6 +291,7 @@ object KalivTimers {
                     Ring.NOW -> "Tiden er gået"
                     Ring.MISSED -> "Timeren udløb, mens telefonen var slukket"
                     Ring.LOST -> "Timeren kunne ikke genoptages — den ringer ikke"
+                    Ring.RETRY -> "Timeren kunne ikke genindstilles — åbn Kaliv for at prøve igen"
                 },
             )
             .setContentText(title(t))
