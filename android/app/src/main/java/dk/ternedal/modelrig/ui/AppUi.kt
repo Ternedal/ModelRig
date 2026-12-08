@@ -1165,6 +1165,11 @@ private fun ChatScreen(
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED,
         )
     }
+    // #2166 A: a timer can only ring through a notification. Asked for the first time a timer
+    // could not be set because of it; the outcome line already told the user to ask again.
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -3004,6 +3009,20 @@ private fun ChatScreen(
                                                 }
                                             }
                                             val next = r.getOrNull()
+                                            // #2166 A: an approved timer is set on THIS phone right away,
+                                            // whichever conversation is on screen -- the human approved it.
+                                            // The chat says "sat" only after the OS accepted the alarm.
+                                            val timerLines = next?.clientActions.orEmpty().map { action ->
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    dk.ternedal.modelrig.timer.KalivTimers.set(context, action)
+                                                }
+                                                if (outcome is dk.ternedal.modelrig.logic.TimerPlan.Outcome.NotificationsOff &&
+                                                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                                                ) {
+                                                    notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                }
+                                                dk.ternedal.modelrig.logic.TimerPlan.text(outcome, action.durationS, action.label)
+                                            }
                                             // #2465: media the turn queued BEFORE the card rides on the card's
                                             // turn; what it queued after the approval rides on the answer. The
                                             // rig starts a new list per call, so the app keeps the union -- else
@@ -3032,6 +3051,13 @@ private fun ChatScreen(
                                                     }
                                                 },
                                             )
+                                            if (timerLines.isNotEmpty()) {
+                                                val line = timerLines.joinToString("\n")
+                                                if (convId == ownerConv) messages.add(Msg("assistant", line))
+                                                ownerConv?.let { conv ->
+                                                    withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", line, emptyList()) }
+                                                }
+                                            }
                                         } finally {
                                             // Released only after the transition and its persistence.
                                             if (toolInFlightFor == cid) toolInFlightFor = null
