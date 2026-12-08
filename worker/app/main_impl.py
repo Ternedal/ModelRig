@@ -40,6 +40,11 @@ VERSION = "1.58.143"
 app = FastAPI(title="ModelRig Worker", version=VERSION)
 
 
+# #2165: the ASR prewarm is started by the production lifespan in
+# app/entrypoint.py (voice_asr.compose_asr_prewarm_lifespan), never here: the
+# entrypoint replaces this app's lifespan_context, so a hook here is overwritten.
+
+
 # The bind guard and the request guard ask different questions -- "may we
 # listen here" vs "may this peer talk to us" -- but they share one predicate,
 # and two copies of a safety check are a race to see which gets the next fix.
@@ -1585,6 +1590,8 @@ def voice_asr_status() -> dict:
         # Populated once the model has been loaded on a cuda device. Empty
         # before first use, or if the nvidia-* pip packages aren't installed.
         "cuda_dll_dirs": voice_asr.registered_dll_dirs(),
+        # #2165: startup prewarm readiness and timings (never audio or text).
+        "prewarm": voice_asr.prewarm_status(),
         # Old ALVA_* names still honoured after the Kaliv rename. Listed so a
         # pending migration is visible instead of silent.
         "legacy_env": legacy_names_in_use(),
