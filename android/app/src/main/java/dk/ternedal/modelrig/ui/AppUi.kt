@@ -1165,6 +1165,11 @@ private fun ChatScreen(
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED,
         )
     }
+    // #2166 A: a timer can only ring through a notification. Asked for the first time a timer
+    // could not be set because of it; the outcome line already told the user to ask again.
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -2922,6 +2927,45 @@ private fun ChatScreen(
                     )
                 }
 
+                // #2166 A: running timers with time left and a cancel each. Cancelling never
+                // depends on a notification channel being on.
+                val runningTimers by dk.ternedal.modelrig.timer.KalivTimers.activeFlow.collectAsState()
+                LaunchedEffect(Unit) {
+                    // App start: re-arm a timer whose alarm a crash or force-stop lost.
+                    withContext(Dispatchers.IO) { dk.ternedal.modelrig.timer.KalivTimers.recover(context) }
+                }
+                if (runningTimers.isNotEmpty()) {
+                    var tick by remember { mutableStateOf(0L) }
+                    LaunchedEffect(runningTimers) { while (true) { tick = android.os.SystemClock.elapsedRealtime(); delay(1000) } }
+                    Surface(
+                        color = KalivTheme.colors.surfaceHigh,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            runningTimers.forEach { t ->
+                                val now = remember(tick) { dk.ternedal.modelrig.timer.KalivTimers.now(context) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "⏱ " + dk.ternedal.modelrig.timer.KalivTimers.title(t) + " · " +
+                                            dk.ternedal.modelrig.logic.TimerPlan.clock(
+                                                dk.ternedal.modelrig.logic.TimerPlan.remainingMs(t, now),
+                                            ),
+                                        color = KalivTheme.colors.textHigh, fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            dk.ternedal.modelrig.timer.KalivTimers.cancel(context, t.actionId)
+                                        }
+                                    }) {
+                                        Text("Annullér", color = KalivTheme.colors.signal, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 pendingTool?.let { prop ->
                     Surface(
                         color = KalivTheme.colors.surfaceHigh,
@@ -3004,6 +3048,20 @@ private fun ChatScreen(
                                                 }
                                             }
                                             val next = r.getOrNull()
+                                            // #2166 A: an approved timer is set on THIS phone right away,
+                                            // whichever conversation is on screen -- the human approved it.
+                                            // The chat says "sat" only after the OS accepted the alarm.
+                                            val timerLines = next?.clientActions.orEmpty().map { action ->
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    dk.ternedal.modelrig.timer.KalivTimers.set(context, action)
+                                                }
+                                                if (outcome is dk.ternedal.modelrig.logic.TimerPlan.Outcome.NotificationsOff &&
+                                                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                                                ) {
+                                                    notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                }
+                                                dk.ternedal.modelrig.logic.TimerPlan.text(outcome, action.durationS, action.label)
+                                            }
                                             // #2465: media the turn queued BEFORE the card rides on the card's
                                             // turn; what it queued after the approval rides on the answer. The
                                             // rig starts a new list per call, so the app keeps the union -- else
@@ -3016,6 +3074,7 @@ private fun ChatScreen(
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
+                                                notices = timerLines,
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId

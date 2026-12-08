@@ -1126,6 +1126,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         personRevision = o.optJSONObject("person")?.optString("person_revision")?.takeIf { it.isNotBlank() },
         mediaJobs = parseMediaJobs(o.optJSONArray("media_jobs")),
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
+        clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
     )
 
     /**
@@ -1360,6 +1361,11 @@ data class ToolTurn(
      * older rigs and when nothing was refused.
      */
     val mediaRefusals: List<MediaRefusal> = emptyList(),
+    /**
+     * #2166 (option A): what the human approved for THIS device to do -- today a countdown
+     * timer the phone's own alarm rings. Arrives on the confirm answer; empty on older rigs.
+     */
+    val clientActions: List<TimerAction> = emptyList(),
 )
 
 /** One refused media tool call: what was asked for and the rig's code for why not. */

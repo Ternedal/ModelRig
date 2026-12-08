@@ -104,6 +104,10 @@ object ToolConfirmationPolicy {
         error: Throwable?,
         carried: List<MediaJobRef>,
         host: Host,
+        // #2166 A: what this device itself did about the answer (a timer set or not), already
+        // decided before this call. Shown under the rig's answer and saved with the proposing
+        // conversation, by the same rules: on screen only if that conversation is.
+        notices: List<String> = emptyList(),
     ) {
         fun ownerOnScreen() = host.currentConv() == ownerConv
         fun cardOnScreen() = ownerOnScreen() && host.currentCardId() == cid
@@ -129,8 +133,11 @@ object ToolConfirmationPolicy {
                 } else null
             }
         }
-        // Last and only suspension. No screen change follows it.
+        val notice = notices.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotEmpty() }
+        if (notice != null && ownerOnScreen()) host.show(notice, emptyList())
+        // The only suspensions. No screen change follows them.
         if (save != null && ownerConv != null) host.persist(ownerConv, save.first, save.second)
+        if (notice != null && ownerConv != null) host.persist(ownerConv, notice, emptyList())
     }
 
     /**
