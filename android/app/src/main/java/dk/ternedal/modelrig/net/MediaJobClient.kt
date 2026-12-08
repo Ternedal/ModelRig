@@ -88,6 +88,9 @@ class MediaJobClient(
 
     private enum class Route { COLLECTION, JOB }
 
+    /** #2475: the rig's newest jobs with their conversation. Older rigs: UNAVAILABLE. */
+    fun recent(): List<RecentMediaJob> = MediaJobContract.parseRecent(call(get(MediaJobContract.RECENT_PATH), Route.COLLECTION))
+
     private fun url(path: String): HttpUrl = origin.newBuilder().encodedPath(path).build()
 
     private fun get(path: String): Request = Request.Builder().url(url(path)).get().build()
