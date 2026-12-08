@@ -952,6 +952,9 @@ fun App() {
         } // end Row (three columns)
         } // end Column (title bar + columns)
 
+        // #2166 A: a ringing timer or one that ran out while Kaliv was closed.
+        KalivTimerOverlay(DesktopTimersHost.shared)
+
         // The confirmation card -- V5's core promise, now on the desktop.
         // Rendering only: the gate lives in the worker, so a modified client
         // cannot skip it. Deny is a first-class action, not a dismiss.
@@ -979,6 +982,21 @@ fun App() {
                         // Approve/deny and chained confirmations are served by
                         // the same rig endpoint captured for the originating turn.
                         lastSource = ChatResult.Source.LOCAL
+                        // #2166 A: an approved timer is set here, on this pc, before anything else;
+                        // the chat says "sat" only for a timer that is armed and saved.
+                        val timerActions = next.clientActions()
+                        if (timerActions.isNotEmpty()) {
+                            val line = withContext(Dispatchers.IO) {
+                                timerActions.joinToString("\n") { a ->
+                                    DesktopTimers.text(DesktopTimersHost.shared.set(a), a)
+                                }
+                            }
+                            messages.add(UiMessage("assistant", line, source = toolsReplySource()))
+                            val cidTimer = convId
+                            if (cidTimer != null) withContext(Dispatchers.IO) {
+                                db.addMessage(cidTimer, "assistant", line)
+                            }
+                        }
                         if (next.status == "confirmation_required") {
                             // A chained write gets its own authoritative card. One
                             // approval never authorises the next write.
