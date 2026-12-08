@@ -112,15 +112,25 @@ class DesktopTimers(
     var lastDirSyncFailed = false
         private set
 
+    /**
+     * Timers the scheduler refused at start (#2537 review): kept on disk, never dropped, and
+     * retried at the next start; shown in the window until then.
+     */
+    private val _unarmed = MutableStateFlow<List<Timer>>(emptyList())
+    val unarmed: StateFlow<List<Timer>> = _unarmed
+
     init {
         val saved = load()
         synchronized(lock) {
             val (ahead, expired) = saved.active.partition { remainingMs(it) > 0 }
             val rebased = ahead.map { rebase(it) }
-            seen = prune(saved.seen.filter { DesktopClientActions.isActionId(it.id) })
+            // Every valid stored id is kept as loaded: the duplicate check in set() runs on the
+            // full list, and only then does prune() make room (#2537 review).
+            seen = saved.seen.filter { DesktopClientActions.isActionId(it.id) }.distinctBy { it.id }
             _missed.value = expired
-            val armedOk = rebased.filter { t -> runCatching { arm(t) }.isSuccess }
+            val (armedOk, refused) = rebased.partition { t -> runCatching { arm(t) }.isSuccess }
             _active.value = armedOk
+            _unarmed.value = refused
             if (expired.isNotEmpty() || rebased.isNotEmpty()) save(armedOk, seen)
         }
     }
@@ -143,7 +153,9 @@ class DesktopTimers(
 
     fun set(action: DesktopTimerAction): Outcome {
         synchronized(lock) {
-            if (seen.any { it.id == action.actionId } || _active.value.any { it.id == action.actionId }) {
+            if (seen.any { it.id == action.actionId } || _active.value.any { it.id == action.actionId } ||
+                _unarmed.value.any { it.id == action.actionId }
+            ) {
                 return Outcome.Duplicate
             }
             val pruned = prune(seen)
@@ -219,12 +231,14 @@ class DesktopTimers(
 
     private fun save(active: List<Timer>, seenList: List<Seen>): Boolean {
         val f = file ?: return !failSavesForTest
+        // A timer the scheduler refused at start stays on disk for the next start's retry.
+        val onDisk = active + _unarmed.value.filter { u -> active.none { it.id == u.id } }
         val dir = f.absoluteFile.parentFile
         val tmp = File(dir, f.name + ".tmp")
         return try {
             dir.mkdirs()
             FileOutputStream(tmp).use { out ->
-                out.write(json.encodeToString(Saved(active, seenList)).toByteArray(Charsets.UTF_8))
+                out.write(json.encodeToString(Saved(onDisk, seenList)).toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             if (failSavesForTest) throw IOException("injected disk failure")

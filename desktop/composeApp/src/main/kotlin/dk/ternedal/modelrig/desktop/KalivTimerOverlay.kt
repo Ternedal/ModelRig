@@ -64,6 +64,8 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
             }
         }
     }
+    val unarmed by timers.unarmed.collectAsState()
+    var unarmedSeen by remember { mutableStateOf(false) }
     val first = ringing.firstOrNull()
     if (first != null) {
         AlertDialog(
@@ -71,6 +73,19 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
             title = { Text("Tiden er gået", fontWeight = FontWeight.SemiBold) },
             text = { Text(DesktopTimers.title(first)) },
             confirmButton = { Button(onClick = { timers.stop(first.id) }) { Text("Stop") } },
+        )
+    } else if (unarmed.isNotEmpty() && !unarmedSeen) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Timer kunne ikke genoptages", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    unarmed.forEach { Text(DesktopTimers.title(it)) }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Den ringer ikke nu. Den er gemt og prøves igen, næste gang Kaliv starter.")
+                }
+            },
+            confirmButton = { Button(onClick = { unarmedSeen = true }) { Text("OK") } },
         )
     } else if (missed.isNotEmpty()) {
         AlertDialog(

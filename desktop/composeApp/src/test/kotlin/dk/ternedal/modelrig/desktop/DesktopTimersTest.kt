@@ -186,6 +186,39 @@ class DesktopTimersTest {
     }
 
     @Test
+    fun aTimerTheSchedulerRefusesAtStartIsKeptShownAndRetried() {
+        val f = tmp()
+        timers(f).set(DesktopTimerAction(id, 600, ""))
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        assertTrue(refused.active.value.isEmpty())
+        assertEquals(listOf(id), refused.unarmed.value.map { it.id }, "shown, not dropped")
+        assertTrue(f.readText().contains(id), "still on disk")
+        assertEquals(DesktopTimers.Outcome.Duplicate, refused.set(DesktopTimerAction(id, 600, "")))
+        scheduleFails = false
+        assertTrue(refused.set(DesktopTimerAction(other, 60, "")) is DesktopTimers.Outcome.Set)
+        assertTrue(f.readText().contains(id), "a later save keeps the unarmed timer on disk")
+        restart()
+        val retried = timers(f)
+        assertEquals(setOf(id, other), retried.active.value.map { it.id }.toSet(), "retried at the next start")
+        assertTrue(retried.unarmed.value.isEmpty())
+    }
+
+    @Test
+    fun fiveHundredPersistedIdsFromAnEarlierProcessAllStayDuplicates() {
+        val f = tmp()
+        f.parentFile.mkdirs()
+        val ids = (0 until DesktopTimers.MAX_SEEN).map { "%032x".format(it) }
+        val seenJson = ids.joinToString(",") { """{"id":"$it","atMonoMs":1,"epoch":"old"}""" }
+        f.writeText("""{"active":[],"seen":[$seenJson]}""")
+        val t = timers(f)
+        assertEquals(DesktopTimers.Outcome.Duplicate, t.set(DesktopTimerAction(ids.first(), 60, "")), "the oldest")
+        assertEquals(DesktopTimers.Outcome.Duplicate, t.set(DesktopTimerAction(ids.last(), 60, "")), "the newest")
+        assertTrue(t.set(DesktopTimerAction(other, 60, "")) is DesktopTimers.Outcome.Set, "a new id still fits")
+    }
+
+    @Test
     fun corruptOrHostileFileIsIgnored() {
         val f = tmp()
         f.parentFile.mkdirs()
