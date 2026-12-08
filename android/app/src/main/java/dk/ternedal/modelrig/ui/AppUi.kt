@@ -3035,6 +3035,7 @@ private fun ChatScreen(
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
+                                                notices = timerLines,
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
@@ -3051,13 +3052,6 @@ private fun ChatScreen(
                                                     }
                                                 },
                                             )
-                                            if (timerLines.isNotEmpty()) {
-                                                val line = timerLines.joinToString("\n")
-                                                if (convId == ownerConv) messages.add(Msg("assistant", line))
-                                                ownerConv?.let { conv ->
-                                                    withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", line, emptyList()) }
-                                                }
-                                            }
                                         } finally {
                                             // Released only after the transition and its persistence.
                                             if (toolInFlightFor == cid) toolInFlightFor = null

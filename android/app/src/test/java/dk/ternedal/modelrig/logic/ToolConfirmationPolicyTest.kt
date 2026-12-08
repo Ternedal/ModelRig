@@ -227,6 +227,26 @@ class ToolConfirmationPolicyTest {
         assertEquals(listOf(1L to ToolConfirmationPolicy.NO_LONGER_ACTIVE_TEXT), host.shown)
     }
 
+    /** #2166 A: the device's own notice (a timer) is shown under the answer and saved, after it. */
+    @Test
+    fun deviceNoticeShownAndSavedUnderTheAnswer() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 1L, shownCard = first)
+        val done = ToolTurn("executed", "Jeg har bedt telefonen.", "set_timer", null, null, 0)
+        ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), host, notices = listOf("⏱ Timer sat"))
+        assertEquals(listOf(1L to "Jeg har bedt telefonen.", 1L to "⏱ Timer sat"), host.shown)
+        assertEquals(listOf("Jeg har bedt telefonen.", "⏱ Timer sat"), host.persisted.map { it.second })
+    }
+
+    /** Switched away while the timer was being set: saved with its own conversation, never shown in another. */
+    @Test
+    fun deviceNoticeFollowsItsConversation() = kotlinx.coroutines.runBlocking {
+        val host = FakeHost(conv = 2L, shownCard = null)
+        val done = ToolTurn("executed", "ok", "set_timer", null, null, 0)
+        ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), host, notices = listOf("⏱ Timer sat"))
+        assertTrue(host.shown.isEmpty())
+        assertEquals(listOf(1L to "ok", 1L to "⏱ Timer sat"), host.persisted.map { it.first to it.second })
+    }
+
     /** AppUi: per-card lock held through apply(), tap re-checks the card, no ad-hoc state changes. */
     @Test
     fun decisionLockHeldThroughTransition() {
