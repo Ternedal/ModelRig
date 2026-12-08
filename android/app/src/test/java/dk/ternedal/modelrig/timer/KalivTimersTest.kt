@@ -119,6 +119,7 @@ class KalivTimersTest {
     @Test
     fun `a failed commit on fire still rings, and recover then reports it once as expired`() {
         KalivTimers.set(context, TimerAction(id, 60, ""), t0)
+        shadowOf(am).scheduledAlarms.toList().forEach { a -> a.operation?.let { am.cancel(it) } } // it went off
         failWrites()
         KalivTimers.fired(context, id, later(60_000))
         assertEquals(KalivTimers.CHANNEL_RING, notif(id)?.channelId)
@@ -126,7 +127,9 @@ class KalivTimersTest {
         KalivTimers.store = realStore
         assertTrue(KalivTimers.recover(context, later(61_000)))
         assertTrue(KalivTimers.active(context).isEmpty())
-        assertEquals(0, armed())
+        assertEquals("never re-armed", 0, armed())
+        val notice = notif(id)!!
+        assertTrue("reported as expired, not rung again", notice.flags and Notification.FLAG_INSISTENT == 0)
     }
 
     @Test
