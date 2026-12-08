@@ -26,9 +26,10 @@ import org.json.JSONObject
 /**
  * #2166 (option A): countdown timers on THIS phone, rung by its own AlarmManager.
  *
- * State is ONE SharedPreferences value -- the active timers and the acted-on ids
- * together -- written with a single synchronous commit, so a crash can never leave
- * one updated without the other. Every transition (set, cancel, fire, recover)
+ * State is ONE value -- the active timers and the acted-on ids together -- written
+ * by [TimerFileStore] as a single fsync'd atomic rename, and always read back from
+ * disk, so a crash or a failed write can never leave one updated without the other
+ * or memory disagreeing with the disk. Every transition (set, cancel, fire, recover)
  * reads, decides, talks to the OS and writes under one lock: a cancel can never
  * race a restore into re-arming a cancelled timer.
  *
@@ -64,8 +65,6 @@ object KalivTimers {
     const val EXTRA_ID = "action_id"
     /** Fixed notification id; the action id is the tag. */
     const val NOTIFICATION_ID = 0x7166
-    private const val PREFS = "kaliv_timers"
-    private const val KEY_STATE = "state_v2"
     private val lock = Any()
 
     /** Where the one state value lives. Replaced in tests to force a failed commit. */
@@ -74,10 +73,8 @@ object KalivTimers {
         fun write(app: Context, value: String): Boolean
     }
 
-    internal var store: Store = object : Store {
-        override fun read(app: Context): String? = prefs(app).getString(KEY_STATE, null)
-        override fun write(app: Context, value: String): Boolean = prefs(app).edit().putString(KEY_STATE, value).commit()
-    }
+    /** The one state value, on disk with transaction semantics ([TimerFileStore]). */
+    internal var store: Store = TimerFileStore()
 
     private data class State(val active: List<TimerPlan.Active>, val seen: List<TimerPlan.Seen>)
 
@@ -95,6 +92,9 @@ object KalivTimers {
         val app = context.applicationContext
         synchronized(lock) {
             val read = read(app)
+            // Duplicate check against EVERYTHING stored, before any aging or eviction
+            // (#2536 review): pruning must never forget the very id being checked.
+            if (TimerPlan.isDuplicate(action.actionId, read.seen, read.active)) return TimerPlan.Outcome.Duplicate
             val state = read.copy(seen = TimerPlan.prune(read.seen, now))
             TimerPlan.admit(action.actionId, state.seen, state.active)?.let { return it }
             ensureChannels(app)
@@ -325,8 +325,6 @@ object KalivTimers {
         )
 
     // --- storage: one value, one commit ------------------------------------------------
-
-    private fun prefs(app: Context) = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun active(context: Context): List<TimerPlan.Active> = synchronized(lock) { read(context.applicationContext).active }
 

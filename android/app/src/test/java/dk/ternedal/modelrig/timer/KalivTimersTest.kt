@@ -39,17 +39,17 @@ class KalivTimersTest {
 
     @After
     fun realStorage() {
-        KalivTimers.store = realStore
+        healWrites()
         KalivTimers.armFailureForTest = false
     }
 
-    /** From now on every commit fails (reads still see the last saved state). */
+    /** From now on every write fails on disk, after the temp file, before the rename. */
     private fun failWrites() {
-        val inner = realStore
-        KalivTimers.store = object : KalivTimers.Store {
-            override fun read(app: Context) = inner.read(app)
-            override fun write(app: Context, value: String) = false
-        }
+        (realStore as TimerFileStore).failBeforeRename = true
+    }
+
+    private fun healWrites() {
+        (realStore as TimerFileStore).failBeforeRename = false
     }
 
     private fun armed(): Int = shadowOf(am).scheduledAlarms.size
@@ -94,12 +94,38 @@ class KalivTimersTest {
     }
 
     @Test
+    fun `a failed disk write leaves the old state on disk - what a restart reads`() {
+        KalivTimers.set(context, TimerAction(id, 300, ""), t0)
+        val before = TimerFileStore().read(context)
+        failWrites()
+        assertFalse(KalivTimers.cancel(context, id))
+        assertEquals("a fresh store (a restarted process) reads the old value", before, TimerFileStore().read(context))
+        assertFalse("no temp file left behind", java.io.File(context.filesDir, "kaliv_timers.json.tmp").exists())
+        healWrites()
+        KalivTimers.recover(context, later(1_000))
+        assertEquals("still armed after the 'restart'", 1, armed())
+    }
+
+    @Test
+    fun `the oldest id from an earlier boot is still a duplicate when the guard is full`() {
+        val boot1 = t0.copy(boot = 1)
+        val first = "%032x".format(0)
+        for (i in 0 until TimerPlan.MAX_SEEN - 1) {
+            val aid = "%032x".format(i)
+            assertTrue(KalivTimers.set(context, TimerAction(aid, 60, ""), boot1) is TimerPlan.Outcome.Set)
+            assertTrue(KalivTimers.cancel(context, aid))
+        }
+        val boot2 = TimerPlan.Now(wallMs = t0.wallMs + 1_000_000, elapsedMs = 100, boot = 2)
+        assertEquals(TimerPlan.Outcome.Duplicate, KalivTimers.set(context, TimerAction(first, 60, ""), boot2))
+    }
+
+    @Test
     fun `a failed commit on set is not set and leaves no alarm`() {
         failWrites()
         assertEquals(TimerPlan.Outcome.Failed("storage"), KalivTimers.set(context, TimerAction(id, 300, ""), t0))
         assertEquals(0, armed())
         assertNull(am.nextAlarmClock)
-        KalivTimers.store = realStore
+        healWrites()
         assertTrue("the id is not burned", KalivTimers.set(context, TimerAction(id, 300, ""), t0) is TimerPlan.Outcome.Set)
     }
 
@@ -110,7 +136,7 @@ class KalivTimersTest {
         assertFalse(KalivTimers.cancel(context, id))
         assertEquals(1, armed())
         assertEquals(listOf(id), KalivTimers.active(context).map { it.actionId })
-        KalivTimers.store = realStore
+        healWrites()
         assertTrue(KalivTimers.cancel(context, id))
         KalivTimers.recover(context, later(1_000))
         assertEquals("a saved cancel is never re-armed", 0, armed())
@@ -124,7 +150,7 @@ class KalivTimersTest {
         KalivTimers.fired(context, id, later(60_000))
         assertEquals(KalivTimers.CHANNEL_RING, notif(id)?.channelId)
         KalivTimers.stop(context, id)
-        KalivTimers.store = realStore
+        healWrites()
         assertTrue(KalivTimers.recover(context, later(61_000)))
         assertTrue(KalivTimers.active(context).isEmpty())
         assertEquals("never re-armed", 0, armed())
@@ -138,7 +164,7 @@ class KalivTimersTest {
         failWrites()
         assertFalse(KalivTimers.recover(context, later(1_000)))
         assertEquals(listOf(id), KalivTimers.active(context).map { it.actionId })
-        KalivTimers.store = realStore
+        healWrites()
         assertTrue(KalivTimers.recover(context, later(2_000)))
         assertEquals(later(2_000).wallMs + 598_000, am.nextAlarmClock?.triggerTime)
     }

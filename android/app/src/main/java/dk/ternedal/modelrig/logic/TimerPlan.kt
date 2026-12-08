@@ -75,6 +75,10 @@ object TimerPlan {
      */
     const val SEEN_HORIZON_MS = 48L * 60 * 60 * 1000
 
+    /** Already active or already acted on: checked against the full stored list, BEFORE [prune]. */
+    fun isDuplicate(actionId: String, seen: List<Seen>, active: List<Active>): Boolean =
+        active.any { it.actionId == actionId } || seen.any { it.actionId == actionId }
+
     /** Whether to act on [actionId] at all: never if it is active or was seen, never past the caps. */
     fun admit(actionId: String, seen: List<Seen>, active: List<Active>): Outcome? = when {
         active.any { it.actionId == actionId } || seen.any { it.actionId == actionId } -> Outcome.Duplicate
