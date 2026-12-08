@@ -104,7 +104,16 @@ def run_contract() -> None:
     # may move only through the separately pinned successor observer handoff.
     cc_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "control-center-runtime-error-transition.json"
     if cc_transition_path.is_file():
-        cc = json.loads(cc_transition_path.read_text(encoding="utf-8"))["tracked_source_transition"]
+        record = json.loads(cc_transition_path.read_text(encoding="utf-8"))
+        # Validated here too, not only in the inventory contract.
+        assert record["schema"] == "kaliv-control-center-source-transition/v1"
+        assert record["scope"] == "control-center-runtime-error-presentation-only"
+        assert record["authorization"]["issue"] == 1344
+        assert record["authorization"]["authorized_by"] == "Ternedal"
+        assert record["implementation_choice"]["presentation_only"] is True
+        assert record["implementation_choice"]["production_activation"] is False
+        cc = record["tracked_source_transition"]
+        assert cc["path"] == "android/app/src/main/java/dk/ternedal/modelrig/ui/ControlCenterScreen.kt"
         assert cc["from_git_blob_sha"] == "82643d7cefe9a9c249e8e7cc8b480d9989b38606"
         assert _git_blob_sha(ANDROID) == cc["to_git_blob_sha"]
     else:

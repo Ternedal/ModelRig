@@ -160,12 +160,38 @@ class ControlCenterScreenTest {
         assertNull(controlCenterRuntimeErrorLine(runtimeWithError("  ")))
     }
 
-    /** The sealed screen renders the runtime error only through the bounded helper. */
+    /**
+     * The sealed screen renders the runtime error only through the bounded helper: no
+     * `lastError?.let`, and no interpolation of `lastError` anywhere in the file.
+     */
     @Test
     fun controlCenterScreenSourceHasNoRawLastErrorRendering() {
         val src = java.io.File("src/main/java/dk/ternedal/modelrig/ui/ControlCenterScreen.kt").readText()
         assertTrue(src.contains("controlCenterRuntimeErrorLine(runtime)"))
-        assertTrue("no direct lastError rendering", !Regex("""lastError\?\.let""").containsMatchIn(src))
-        assertTrue(!src.contains("\"Runtime-fejl: \$it\""))
+        assertTrue("raw lastError rendering in ControlCenterScreen.kt", !rendersRawLastError(src))
     }
+
+    /** Mutation check: the guard above catches the original unsafe rendering, and only that. */
+    @Test
+    fun rawLastErrorGuardCatchesTheOriginalRendering() {
+        val original = """
+            runtime.lastError?.let {
+                Text("Runtime-fejl: ${'$'}it", color = KalivTheme.colors.danger, fontSize = 11.sp)
+            }
+        """
+        assertTrue(rendersRawLastError(original))
+        assertTrue(rendersRawLastError("Text(\"Fejl: ${'$'}{runtime.lastError}\")"))
+        assertTrue(rendersRawLastError("Text(runtime.lastError ?: \"\")"))
+        val safe = """
+            controlCenterRuntimeErrorLine(runtime)?.let { Text(it) }
+            internal fun controlCenterRuntimeErrorLine(runtime: ControlCenterScheduleRuntime): String? =
+                schedulerLastErrorLabel(runtime.lastError)?.let { "Runtime-fejl: ${'$'}it" }
+        """
+        assertTrue(!rendersRawLastError(safe))
+    }
+
+    private fun rendersRawLastError(src: String): Boolean =
+        Regex("""lastError\s*\?\.\s*let""").containsMatchIn(src) ||
+            Regex("""\$\{?\s*runtime\.lastError""").containsMatchIn(src) ||
+            Regex("""Text\(\s*runtime\.lastError""").containsMatchIn(src)
 }
