@@ -1,0 +1,23 @@
+{
+  "schema": "kaliv-control-center-source-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "control-center-runtime-error-presentation-only",
+  "authorization": {
+    "issue": 1344,
+    "authorized_by": "Ternedal",
+    "authorized_at": "2026-12-08",
+    "decision": "Registered DC-L16 source transition for ControlCenterScreen.kt: raw scheduler runtime.lastError replaced by the bounded schedulerLastErrorLabel presentation. Only that change."
+  },
+  "implementation_choice": {
+    "presentation_only": true,
+    "raw_last_error_rendered": false,
+    "http_client_changed": false,
+    "scheduler_semantics_changed": false,
+    "production_activation": false
+  },
+  "tracked_source_transition": {
+    "path": "android/app/src/main/java/dk/ternedal/modelrig/ui/ControlCenterScreen.kt",
+    "from_git_blob_sha": "82643d7cefe9a9c249e8e7cc8b480d9989b38606",
+    "to_git_blob_sha": "6f5243af7354ec10b6ebf1607c325fa4aca56914"
+  }
+}

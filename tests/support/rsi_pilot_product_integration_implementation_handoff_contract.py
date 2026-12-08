@@ -99,9 +99,16 @@ def run_contract() -> None:
     assert _git_blob_sha(PILOT) == new_files[0]["git_blob_sha"]
     assert _git_blob_sha(PILOT_TEST) == new_files[1]["git_blob_sha"]
 
-    # Android remains untouched at ADR-DC-018. Desktop may move only through
-    # the separately pinned successor observer handoff.
-    assert _git_blob_sha(ANDROID) == "82643d7cefe9a9c249e8e7cc8b480d9989b38606"
+    # Android remained untouched at ADR-DC-018 and may move only through the
+    # registered #1344 presentation-only transition (Anders, 2026-12-08). Desktop
+    # may move only through the separately pinned successor observer handoff.
+    cc_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "control-center-runtime-error-transition.json"
+    if cc_transition_path.is_file():
+        cc = json.loads(cc_transition_path.read_text(encoding="utf-8"))["tracked_source_transition"]
+        assert cc["from_git_blob_sha"] == "82643d7cefe9a9c249e8e7cc8b480d9989b38606"
+        assert _git_blob_sha(ANDROID) == cc["to_git_blob_sha"]
+    else:
+        assert _git_blob_sha(ANDROID) == "82643d7cefe9a9c249e8e7cc8b480d9989b38606"
     if ui_handoff is None:
         assert _git_blob_sha(DESKTOP) == "0a9498ac0fe61ea742a47c1d6be1cf7886992321"
     else:

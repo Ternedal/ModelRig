@@ -258,6 +258,30 @@ def run_contract() -> None:
         assert transition["from_git_blob_sha"] == "150ae8bec0a45fc8f40a353e889a109e1482eb36"
         transitions.setdefault(transition["path"], []).append(transition)
 
+    # #1344: Anders' registered transition for the sealed Android Control Center
+    # (presentation of the scheduler's raw last_error only). Exact, never relaxed.
+    cc_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "control-center-runtime-error-transition.json"
+    if cc_transition_path.is_file():
+        cc = _load(cc_transition_path)
+        assert cc["schema"] == "kaliv-control-center-source-transition/v1"
+        assert cc["repository"] == "Ternedal/ModelRig"
+        assert cc["scope"] == "control-center-runtime-error-presentation-only"
+        assert cc["authorization"]["issue"] == 1344
+        assert cc["authorization"]["authorized_by"] == "Ternedal"
+        assert cc["implementation_choice"] == {
+            "presentation_only": True,
+            "raw_last_error_rendered": False,
+            "http_client_changed": False,
+            "scheduler_semantics_changed": False,
+            "production_activation": False,
+        }
+        assert cc["tracked_source_transition"] == {
+            "path": "android/app/src/main/java/dk/ternedal/modelrig/ui/ControlCenterScreen.kt",
+            "from_git_blob_sha": "82643d7cefe9a9c249e8e7cc8b480d9989b38606",
+            "to_git_blob_sha": "6f5243af7354ec10b6ebf1607c325fa4aca56914",
+        }
+        transitions.setdefault(cc["tracked_source_transition"]["path"], []).append(cc["tracked_source_transition"])
+
     candidates = inventory["candidate_surfaces"]
     assert len(candidates) == len(EXPECTED) == 3
     for item, (candidate_id, relative_path, expected_sha) in zip(candidates, EXPECTED, strict=True):

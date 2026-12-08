@@ -532,11 +532,19 @@ private fun SchedulerRuntimeCard(runtime: ControlCenterScheduleRuntime, schedule
             color = KalivTheme.colors.textMuted,
             fontSize = 11.sp,
         )
-        runtime.lastError?.let {
-            Text("Runtime-fejl: $it", color = KalivTheme.colors.danger, fontSize = 11.sp)
+        controlCenterRuntimeErrorLine(runtime)?.let {
+            Text(it, color = KalivTheme.colors.danger, fontSize = 11.sp)
         }
     }
 }
+
+/**
+ * #1344: the worker's `last_error` is `"{type}: {exc}"` and can carry paths or secrets. The
+ * Control Center shows only THAT an error was recorded, never its text (same rule as the
+ * schedule screen's [schedulerLastErrorLabel]).
+ */
+internal fun controlCenterRuntimeErrorLine(runtime: ControlCenterScheduleRuntime): String? =
+    schedulerLastErrorLabel(runtime.lastError)?.let { "Runtime-fejl: $it" }
 
 @Composable
 private fun ScheduleGrantCard(grant: ControlCenterScheduleGrant) {

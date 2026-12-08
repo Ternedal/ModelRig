@@ -4,6 +4,7 @@ import dk.ternedal.modelrig.net.ControlCenterScheduleGrant
 import dk.ternedal.modelrig.net.ControlCenterScheduleRuntime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ControlCenterScreenTest {
@@ -85,6 +86,8 @@ class ControlCenterScreenTest {
         assertEquals("Blokeret", controlCenterScheduleGrantLabel(grant(eligible = false)))
     }
 
+    private fun runtimeWithError(raw: String?) = runtime(configured = true, running = true).copy(lastError = raw)
+
     private fun runtime(
         configured: Boolean,
         running: Boolean,
@@ -135,5 +138,34 @@ class ControlCenterScreenTest {
             "Scheduleren har registreret en fejl (detaljer vises ikke her).",
             schedulerLastErrorLabel("PermissionError: [Errno 13] /srv/rig/secret.db"),
         )
+    }
+
+    /** #1344: the Control Center runtime card never echoes the worker's raw last_error. */
+    @Test
+    fun controlCenterRuntimeErrorNeverEchoesRawText() {
+        val hostile = listOf(
+            "PermissionError: [Errno 13] Permission denied: '/home/anders/.modelrig/token.json'",
+            "ConnectionError: https://rig.local:8443/api?token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "RuntimeError: C:\\Users\\anders\\AppData\\secret.db",
+            "Traceback (most recent call last): File \"/srv/worker/app/tools.py\", line 1",
+        )
+        for (raw in hostile) {
+            val line = controlCenterRuntimeErrorLine(runtimeWithError(raw))!!
+            assertEquals("Runtime-fejl: Scheduleren har registreret en fejl (detaljer vises ikke her).", line)
+            for (fragment in listOf("Error", "/home", "token", "ghp_", "C:", "Traceback", "tools.py", "8443")) {
+                assertTrue("leaked '$fragment' from '$raw'", !line.contains(fragment))
+            }
+        }
+        assertNull(controlCenterRuntimeErrorLine(runtimeWithError(null)))
+        assertNull(controlCenterRuntimeErrorLine(runtimeWithError("  ")))
+    }
+
+    /** The sealed screen renders the runtime error only through the bounded helper. */
+    @Test
+    fun controlCenterScreenSourceHasNoRawLastErrorRendering() {
+        val src = java.io.File("src/main/java/dk/ternedal/modelrig/ui/ControlCenterScreen.kt").readText()
+        assertTrue(src.contains("controlCenterRuntimeErrorLine(runtime)"))
+        assertTrue("no direct lastError rendering", !Regex("""lastError\?\.let""").containsMatchIn(src))
+        assertTrue(!src.contains("\"Runtime-fejl: \$it\""))
     }
 }
