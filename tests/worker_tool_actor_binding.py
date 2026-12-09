@@ -331,7 +331,10 @@ good_report = {
     "backend_mode": "bound", "worker_mode": "bound", "secret_fingerprints_match": True,
     "probes": {"direct_propose_status": 403, "direct_confirm_status": 403,
                "grantless_confirm_chat_status": 403, "granted_confirm_chat_status": 200,
-               "replayed_grant_status": 403},
+               "replayed_grant_status": 403, "local_grant_first_use_status": 409},
+    "probe_reasons": {"replayed_grant": "replayed", "local_grant_first_use": "unknown_confirmation"},
+    "backend_version": "9.9.9", "worker_commit_sha": "a" * 40, "checkout_commit_sha": "a" * 40,
+    "backend_routes_to_probed_worker": True, "model_probe_executed_tools": [], "model_probe_other_audit": [],
     "security_review": "https://example.invalid/review", "owner_go": "Anders 2026-12-03",
 }
 check(TA.assess_activation(good_report, current_version="9.9.9")["ready"] is True,
@@ -342,7 +345,9 @@ check(TA.assess_activation(None, current_version="9.9.9")["ready"] is False, "no
 def variant(**changes):
     r = json.loads(json.dumps(good_report))
     for key, value in changes.items():
-        if key.startswith("probe_"):
+        if key == "probe_reasons":
+            r[key] = value
+        elif key.startswith("probe_"):
             r["probes"][key[6:]] = value
         elif value is None:
             r.pop(key)
@@ -363,6 +368,19 @@ for label, changes in [
     ("granted chat broken", {"probe_granted_confirm_chat_status": 403}),
     ("replay accepted", {"probe_replayed_grant_status": 200}),
     ("probe as boolean", {"probe_direct_propose_status": True}),
+    ("first use of the local grant not 409", {"probe_local_grant_first_use_status": 500}),
+    ("first use missing", {"probe_local_grant_first_use_status": None}),
+    ("second use refused for another reason", {"probe_reasons": {"replayed_grant": "signature",
+                                                                 "local_grant_first_use": "unknown_confirmation"}}),
+    ("first use reason missing", {"probe_reasons": {"replayed_grant": "replayed"}}),
+    ("backend runs another version", {"backend_version": "9.9.8"}),
+    ("worker commit unknown", {"worker_commit_sha": None}),
+    ("worker runs another commit", {"worker_commit_sha": "b" * 40}),
+    ("worker commit not a sha", {"worker_commit_sha": "main", "checkout_commit_sha": "main"}),
+    ("backend talks to another worker", {"backend_routes_to_probed_worker": False}),
+    ("model probe executed a tool", {"model_probe_executed_tools": ["rig_status"]}),
+    ("model probe execution unknown", {"model_probe_executed_tools": None}),
+    ("model probe left other audit rows", {"model_probe_other_audit": ["note_append:blocked"]}),
     ("no security review", {"security_review": None}),
     ("blank owner go", {"owner_go": "  "}),
     ("unknown schema", {"schema": "x/v2"}),

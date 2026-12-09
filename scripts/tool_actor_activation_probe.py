@@ -69,6 +69,20 @@ class ProbeError(Exception):
     pass
 
 
+class RedirectRefused(OSError):
+    """A loopback endpoint answered with a redirect. Never followed (#2542 P1.1)."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RedirectRefused(f"refused to follow a {code} redirect")
+
+
+# No proxy from the environment and no redirects: what was validated as loopback
+# is the only place a token or a grant can go (#2542 P1.1).
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -127,11 +141,12 @@ def mint_grant(secret: bytes, *, device_id: str, action: str, request_id: str, m
     return payload + "." + _b64(sig)
 
 
-def post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, dict | None]:
-    req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"Content-Type": "application/json", **headers})
+def request(url: str, body: bytes | None, headers: dict[str, str], timeout: float) -> tuple[int, dict | None]:
+    method = "GET" if body is None else "POST"
+    extra = {} if body is None else {"Content-Type": "application/json"}
+    req = urllib.request.Request(url, data=body, method=method, headers={**extra, **headers})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - loopback only
+        with _OPENER.open(req, timeout=timeout) as resp:  # loopback only, no proxy, no redirect
             status, raw = resp.status, resp.read(1 << 20)
     except urllib.error.HTTPError as exc:
         status, raw = exc.code, exc.read(1 << 20)
@@ -142,6 +157,17 @@ def post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tupl
     return status, parsed if isinstance(parsed, dict) else None
 
 
+def post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, dict | None]:
+    return request(url, body, headers, timeout)
+
+
+def get(url: str, timeout: float) -> tuple[int, dict | None]:
+    return request(url, None, {}, timeout)
+
+
+UNKNOWN_CONFIRMATION = "unknown or already-used confirmation"
+
+
 def _body(value: dict) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
 
@@ -150,6 +176,32 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
                prompt: str, model: str | None, timeout: float, now=time.time) -> dict:
     probes: dict[str, int | None] = {}
     notes: dict[str, str] = {}
+    reasons: dict[str, str | None] = {"replayed_grant": None, "local_grant_first_use": None}
+    observed: dict = {"backend_version": None, "worker_commit_sha": None,
+                      "backend_routes_to_probed_worker": False, "model_probe_executed_tools": None,
+                      "model_probe_other_audit": None}
+
+    # Which code answers on each port (#2542 P2.2): the report binds these, not a file.
+    # The backend reports its compiled version; the worker its commit (build
+    # identity). The worker's own "version" string is not maintained, so it is not used.
+    try:
+        status, health = get(backend + "/healthz", timeout)
+        if status == 200 and health and isinstance(health.get("version"), str):
+            observed["backend_version"] = health["version"]
+        else:
+            notes["backend_version"] = f"backend /healthz answered {status} without a version"
+    except (OSError, urllib.error.URLError) as exc:
+        notes["backend_version"] = f"could not read: {type(exc).__name__}"
+    try:
+        status, full = get(worker + "/health/full", timeout)
+        build = (full or {}).get("build") if status == 200 else None
+        sha = build.get("commit_sha") if isinstance(build, dict) else None
+        if isinstance(sha, str):
+            observed["worker_commit_sha"] = sha
+        else:
+            notes["worker_commit_sha"] = f"worker /health/full answered {status} without build.commit_sha"
+    except (OSError, urllib.error.URLError) as exc:
+        notes["worker_commit_sha"] = f"could not read: {type(exc).__name__}"
 
     def attempt(name, fn):
         try:
@@ -171,7 +223,9 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
         notes["granted_confirm_chat_status"] = f"not run: {TOKEN_ENV} is not set"
     else:
         auth = {"Authorization": "Bearer " + token}
-        chat = {"message": prompt}
+        conversation = "activation-probe-" + secrets.token_hex(8)
+        # Local model only: no cloud fields are ever sent, so nothing leaves the rig.
+        chat = {"message": prompt, "conversation_id": conversation}
         if model:
             chat["model"] = model
         try:
@@ -182,9 +236,27 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
                     f"not run: the turn returned {status} without a confirmation card "
                     "(the model did not propose a write; run again)")
             else:
-                deny = _body({"confirmation_id": card["confirmation_id"], "decision": "deny"})
+                cid = card["confirmation_id"]
+                deny = _body({"confirmation_id": cid, "decision": "deny"})
                 probes["granted_confirm_chat_status"] = post(
                     backend + "/api/v1/tools/confirm", deny, auth, timeout)[0]
+                # The probed worker's own audit (#2542 P2.2/P2.3): the denial must be
+                # THERE (the backend talks to this worker) and nothing may have run
+                # under the probe's conversation, read tools included.
+                status, audit = get(worker + "/tools/audit?limit=500", timeout)
+                rows = [r for r in (audit or {}).get("entries", [])
+                        if isinstance(r, dict) and r.get("conversation_id") == conversation]
+                if status != 200:
+                    notes["audit"] = f"worker audit answered {status}"
+                else:
+                    observed["backend_routes_to_probed_worker"] = any(
+                        r.get("confirmation_id") == cid and r.get("outcome") == "denied" for r in rows)
+                    observed["model_probe_executed_tools"] = sorted(
+                        str(r.get("tool")) for r in rows if r.get("outcome") == "executed")
+                    observed["model_probe_other_audit"] = sorted(
+                        f"{r.get('tool')}:{r.get('outcome')}" for r in rows
+                        if r.get("outcome") != "executed"
+                        and not (r.get("confirmation_id") == cid and r.get("outcome") == "denied"))
         except (OSError, urllib.error.URLError) as exc:
             notes["granted_confirm_chat_status"] = f"could not run: {type(exc).__name__}"
 
@@ -200,24 +272,31 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
                            body=deny_unknown, now=now())
         headers = {GRANT_HEADER: grant, "X-Request-ID": rid}
         try:
-            first_use = post(worker + "/tools/confirm/chat", deny_unknown, headers, timeout)[0]
-            if first_use == 403:
-                notes["replayed_grant_status"] = (
-                    "not run: the worker refused the first use (403), so its secret is not "
-                    f"the {SECRET_ENV} given here, or it is not bound")
+            first_use, first_body = post(worker + "/tools/confirm/chat", deny_unknown, headers, timeout)
+            # Only an exact 409 "unknown confirmation" proves the grant passed the
+            # boundary and reached the gate (#2542 P2.1); anything else is not evidence.
+            if first_use == 409 and UNKNOWN_CONFIRMATION in str((first_body or {}).get("detail", "")):
+                reasons["local_grant_first_use"] = "unknown_confirmation"
+                second, second_body = post(worker + "/tools/confirm/chat", deny_unknown, headers, timeout)
+                probes["replayed_grant_status"] = second
+                reasons["replayed_grant"] = (second_body or {}).get("reason") if second == 403 else None
             else:
-                probes["replayed_grant_status"] = post(
-                    worker + "/tools/confirm/chat", deny_unknown, headers, timeout)[0]
+                notes["replayed_grant_status"] = (
+                    f"not run: the first use answered {first_use}, not 409 unknown confirmation; "
+                    f"the worker's secret is not the {SECRET_ENV} given here, or it is not bound")
         except (OSError, urllib.error.URLError) as exc:
             notes["replayed_grant_status"] = f"could not run: {type(exc).__name__}"
 
+    probes["local_grant_first_use_status"] = first_use
     direct_closed = probes["direct_propose_status"] == 403 and probes["direct_confirm_status"] == 403
-    backend_accepted = probes["granted_confirm_chat_status"] == 200
-    local_accepted = first_use is not None and first_use != 403
+    backend_accepted = (probes["granted_confirm_chat_status"] == 200
+                        and observed["backend_routes_to_probed_worker"] is True)
+    local_accepted = reasons["local_grant_first_use"] == "unknown_confirmation"
     return {
         "probes": probes,
         "notes": notes,
-        "first_use_of_local_grant_status": first_use,
+        "reasons": reasons,
+        "observed": observed,
         # Read off the probes, never off configuration: only a bound worker
         # closes the direct routes, and only a bound backend sends a grant the
         # bound worker accepts.
@@ -227,10 +306,23 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
     }
 
 
-def build_report(result: dict, *, version: str, secret: bytes | None, collected_at: str) -> dict:
+def checkout_commit(root: Path) -> str | None:
+    """HEAD of the checkout the probe runs from; None if git cannot say."""
+    import subprocess  # noqa: PLC0415
+    try:
+        out = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                             text=True, timeout=20, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out if len(out) == 40 and all(c in "0123456789abcdef" for c in out) else None
+
+
+def build_report(result: dict, *, version: str, secret: bytes | None, collected_at: str,
+                 checkout_sha: str | None = None) -> dict:
     report = {
         "schema": ACTIVATION_SCHEMA,
         "version": version,
+        "checkout_commit_sha": checkout_sha,
         "collected_at": collected_at,
         "collected_by": "scripts/tool_actor_activation_probe.py",
         "backend_mode": result["backend_mode"],
@@ -238,8 +330,11 @@ def build_report(result: dict, *, version: str, secret: bytes | None, collected_
         "secret_fingerprints_match": result["secret_fingerprints_match"],
         "secret_fingerprint": fingerprint(secret) if secret is not None else None,
         "probes": result["probes"],
+        "probe_reasons": result["reasons"],
         "probe_notes": result["notes"],
-        "first_use_of_local_grant_status": result["first_use_of_local_grant_status"],
+        **result["observed"],
+        "version_source": ("version and checkout_commit_sha: this checkout; backend_version: live backend "
+                           "/healthz; worker_commit_sha: live worker /health/full build identity"),
     }
     for field in HUMAN_FIELDS:
         assert field not in report  # never written by this tool
@@ -278,23 +373,28 @@ def main(argv: list[str] | None = None) -> int:
     result = run_probes(backend=backend, worker=worker, token=os.environ.get(TOKEN_ENV) or None,
                         secret=secret, prompt=args.prompt, model=args.model, timeout=args.timeout)
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    report = build_report(result, version=version, secret=secret, collected_at=stamp)
+    report = build_report(result, version=version, secret=secret, collected_at=stamp,
+                          checkout_sha=checkout_commit(Path(__file__).resolve().parents[1]))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tmp = args.out.with_name(args.out.name + ".tmp")
     tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, args.out)
     # The console gets the verdict-relevant part only; the fingerprint stays in the file.
-    print(json.dumps({key: report[key] for key in ("version", "backend_mode", "worker_mode",
-                                                    "secret_fingerprints_match", "probes", "probe_notes")},
+    print(json.dumps({key: report[key] for key in ("version", "backend_version", "checkout_commit_sha",
+                                                    "worker_commit_sha",
+                                                    "backend_mode", "worker_mode", "secret_fingerprints_match",
+                                                    "backend_routes_to_probed_worker", "model_probe_executed_tools",
+                                                    "probes", "probe_reasons", "probe_notes")},
                      indent=2, sort_keys=True))
     print(f"\nwritten: {args.out}\nsecurity_review and owner_go are not set by this tool; "
           "the readiness gate stays NO until a human records them.", file=sys.stderr)
-    expected = {"direct_propose_status": 403, "direct_confirm_status": 403,
-                "grantless_confirm_chat_status": 403, "granted_confirm_chat_status": 200,
-                "replayed_grant_status": 403}
-    ok = all(report["probes"].get(k) == v for k, v in expected.items()) \
-        and report["secret_fingerprints_match"] is True
-    return 0 if ok else 1
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
+    from app.tool_actor import assess_activation  # noqa: PLC0415 - the gate's own rules
+    blockers = [b for b in assess_activation(report, current_version=version)["blockers"]
+                if not any(b.startswith(f) for f in HUMAN_FIELDS)]
+    for b in blockers:
+        print("probe blocker: " + b, file=sys.stderr)
+    return 0 if not blockers else 1
 
 
 if __name__ == "__main__":
