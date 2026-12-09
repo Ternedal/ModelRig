@@ -80,7 +80,12 @@ data class ToolTurn(
     // Media tool calls the rig refused this turn, with its code. Raw JSON for the same
     // reason as media_jobs: a malformed entry never costs the answer.
     val media_refusals: JsonElement? = null,
+    // #2166 A: what the human approved for THIS pc to do (a timer). Raw for the same reason.
+    val client_actions: JsonElement? = null,
 ) {
+    /** The well-formed timer actions of this answer; anything off the contract is dropped. */
+    fun clientActions(): List<DesktopTimerAction> = DesktopClientActions.parse(client_actions)
+
     /** The well-formed job references of this turn, for the chat's media bubbles. */
     fun mediaJobRefs(): List<DesktopMediaJobRef> = DesktopMediaContract.refs(media_jobs)
 
