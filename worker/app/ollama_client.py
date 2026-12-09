@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import local_model
+
 OLLAMA_URL = os.getenv("MODELRIG_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("MODELRIG_EMBED_MODEL", "nomic-embed-text")
 GEN_MODEL = os.getenv("MODELRIG_GEN_MODEL", "qwen2.5-coder:7b")
@@ -124,8 +126,43 @@ async def embed_many(texts: list[str], model: str | None = None,
     return out
 
 
+class ModelNotLocalError(OllamaError):
+    """#2545: the requested model is not proven local; nothing was sent to it."""
+
+    def __init__(self, exc: local_model.ModelNotLocal):
+        super().__init__(str(exc))
+        self.code = exc.code
+        self.model = exc.model
+
+
+async def require_local_model(model: str) -> None:
+    """Prove ``model`` runs on this rig before any message is sent to it (#2545).
+
+    The daemon at OLLAMA_URL also serves Ollama Cloud models, which forward the
+    prompt upstream; the connection being local proves nothing. Only the model
+    name leaves here. Fail closed: a missing, malformed or slow answer refuses.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as c:
+            tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
+            tags = tags_r.json() if tags_r.status_code == 200 else None
+            code = local_model.assess(model, tags, None)
+            if code not in (None, local_model.UNVERIFIED) or tags is None:
+                raise local_model.ModelNotLocal(code or local_model.UNVERIFIED, model)
+            show_r = await c.post(f"{OLLAMA_URL}/api/show", json={"model": model})
+            show = show_r.json() if show_r.status_code == 200 else None
+    except local_model.ModelNotLocal as exc:
+        raise ModelNotLocalError(exc) from None
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ModelNotLocalError(local_model.ModelNotLocal(local_model.UNVERIFIED, model)) from exc
+    code = local_model.assess(model, tags, show)
+    if code is not None:
+        raise ModelNotLocalError(local_model.ModelNotLocal(code, model))
+
+
 async def chat(messages: list[dict], model: str | None = None) -> str:
     model = model or GEN_MODEL
+    await require_local_model(model)
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/chat",
@@ -196,6 +233,10 @@ async def chat_tools(messages: list[dict], tools: list[dict],
     model = model or GEN_MODEL
     if base_url:
         _validate_cloud_url(base_url)
+    else:
+        # The local route: the conversation (history, system prompt, RAG, tool
+        # results) may go only to a model proven local (#2545).
+        await require_local_model(model)
     # keep_alive is a local-VRAM directive; don't send it to a cloud upstream
     # (same fix as chat_stream -- it can hang the cloud request).
     payload: dict = {"model": model, "messages": messages, "stream": False}
@@ -232,6 +273,8 @@ async def chat_stream(messages: list[dict], model: str | None = None,
     model = model or GEN_MODEL
     if base_url:
         _validate_cloud_url(base_url)
+    else:
+        await require_local_model(model)  # #2545, before the first yield
     url = (base_url or OLLAMA_URL).rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     # keep_alive tells a LOCAL Ollama how long to keep the model in VRAM. Ollama

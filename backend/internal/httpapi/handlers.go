@@ -322,7 +322,11 @@ func (s *server) handleTokenRotate(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleChat proxies Ollama chat (POST /api/chat), streaming NDJSON through.
+// #2545: only to a model proven local -- a local daemon also serves cloud models.
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
+	if !s.guardChatModel(w, r) {
+		return
+	}
 	s.Ollama.Forward(w, r, "/api/chat")
 }
 
