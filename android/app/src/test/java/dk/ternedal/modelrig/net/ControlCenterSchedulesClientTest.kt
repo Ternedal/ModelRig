@@ -159,7 +159,8 @@ class ControlCenterSchedulesClientTest {
             }.exceptionOrNull()
             assertTrue(error is ModelRigException)
             assertTrue(error?.message.orEmpty().contains("(404)"))
-            assertTrue(error?.message.orEmpty().contains("scheduler api disabled"))
+            // Server free text is not echoed (#779 pkt. 7/8).
+            assertFalse(error?.message.orEmpty().contains("scheduler api disabled"))
             assertEquals(1, server.requestCount)
         } finally {
             server.shutdown()
@@ -175,7 +176,7 @@ class ControlCenterSchedulesClientTest {
     ) {
         val error = runCatching { client.parseRuntime(payload) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue("${error?.message} should contain $text", error?.message.orEmpty().contains(text))
+        assertTrue("${error?.message} should contain $text", ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text))
     }
 
     private fun assertInvalidSchedules(
@@ -185,7 +186,7 @@ class ControlCenterSchedulesClientTest {
     ) {
         val error = runCatching { client.parseSchedules(payload) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue("${error?.message} should contain $text", error?.message.orEmpty().contains(text))
+        assertTrue("${error?.message} should contain $text", ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text))
     }
 
     private fun runtimePayload() = JSONObject()

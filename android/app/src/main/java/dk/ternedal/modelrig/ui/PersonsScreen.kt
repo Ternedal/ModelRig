@@ -56,7 +56,7 @@ fun PersonsScreen(store: TokenStore, onClose: () -> Unit) {
             runCatching { client().list() to client().active() }
         }
         result.onSuccess { (l, a) -> listing = l; active = a; error = null }
-            .onFailure { error = it.message ?: "Kunne ikke hente personer" }
+            .onFailure { error = safeErrorText(it, "Kunne ikke hente personer") }
     }
 
     LaunchedEffect(Unit) { reload() }
@@ -124,7 +124,7 @@ fun PersonsScreen(store: TokenStore, onClose: () -> Unit) {
                             busy = true
                             scope.launch {
                                 val r = withContext(Dispatchers.IO) { runCatching { client().select(p.personId) } }
-                                r.onFailure { error = it.message ?: "Kunne ikke vælge person" }
+                                r.onFailure { error = safeErrorText(it, "Kunne ikke vælge person") }
                                 reload()
                                 busy = false
                             }

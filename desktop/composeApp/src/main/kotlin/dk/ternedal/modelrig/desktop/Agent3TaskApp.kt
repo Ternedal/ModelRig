@@ -71,6 +71,19 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         var previewDeadlineMillis by remember { mutableStateOf<Long?>(null) }
         var previewExpired by remember { mutableStateOf(false) }
         var snapshot by remember { mutableStateOf<Agent3ReadonlyTaskSnapshot?>(null) }
+        var revisionFloorDurable by remember { mutableStateOf(true) }
+        val revisionFloorPersistence = remember {
+            TaskRevisionFloorPersistence { value ->
+                db.putSetting(TASK_REVISION_FLOOR_SETTING, value)
+                db.getSetting(TASK_REVISION_FLOOR_SETTING) == value
+            }
+        }
+        val revisionGuard = remember {
+            TaskRevisionGuard().also { guard ->
+                TaskRevisionFloorCodec.decode(db.getSetting(TASK_REVISION_FLOOR_SETTING))
+                    ?.let { (runId, revision) -> guard.seed(runId, revision) }
+            }
+        }
         var retainedRunId by remember {
             mutableStateOf(db.getSetting(ACTIVE_TASK_RUN_ID_SETTING)?.trim()?.takeIf { it.isNotEmpty() })
         }
@@ -112,6 +125,12 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
         }
 
         fun publishSnapshot(value: Agent3ReadonlyTaskSnapshot) {
+            if (!revisionGuard.admit(value.run.id, value.revision)) return
+            value.revision?.let { revision ->
+                // Persist the published task's floor per rig so a restart keeps it;
+                // a failed write is shown, never assumed (#2517 review).
+                revisionFloorDurable = revisionFloorPersistence.record(value.run.id, revision)
+            }
             snapshot = value
             val activeTool = value.termination.activeTool
             val retained = Agent3TaskUiPolicy.retainedRunIdAfterSnapshot(
@@ -722,6 +741,7 @@ fun Agent3TaskApp(onUseAgent2: () -> Unit) {
             snapshot?.let { value ->
                 Spacer(Modifier.height(12.dp))
                 DesktopRunCard(
+                    revisionFloorDurable = revisionFloorDurable,
                     value,
                     busy,
                     onRefresh = ::refreshRun,
@@ -806,6 +826,7 @@ private fun DesktopPlanReview(
 
 @Composable
 private fun DesktopRunCard(
+    revisionFloorDurable: Boolean,
     value: Agent3ReadonlyTaskSnapshot,
     busy: DesktopTaskBusy,
     onRefresh: () -> Unit,
@@ -821,7 +842,12 @@ private fun DesktopRunCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Task-run", color = KalivTheme.colors.TextHigh, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(value.run.id, color = KalivTheme.colors.TextMuted, fontSize = 10.sp)
+                Text(
+                    value.run.id + (value.revision?.let { " · rev $it" } ?: "") +
+                        if (value.revision != null && !revisionFloorDurable) " · ikke gemt" else "",
+                    color = KalivTheme.colors.TextMuted,
+                    fontSize = 10.sp,
+                )
             }
             Text(
                 presentTaskRunState(value.run.state),
@@ -1096,6 +1122,7 @@ private fun desktopRunColor(state: String): Color = when (state) {
 private fun String.shortDesktopHash(): String = if (length <= 14) this else take(12) + "…"
 
 private const val ACTIVE_TASK_RUN_ID_SETTING = "agent3TaskActiveRunId"
+private const val TASK_REVISION_FLOOR_SETTING = "agent3TaskRevisionFloor"
 private const val ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING = "agent3TaskPendingStartPlanId"
 
 private enum class DesktopTaskBusy {

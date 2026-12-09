@@ -129,9 +129,12 @@ internal object RagStreamParser {
      */
     fun terminalFailure(sawTerminal: Boolean, sawContent: Boolean): String? = when {
         sawTerminal -> null
-        sawContent -> "svaret blev afbrudt undervejs — forbindelsen lukkede før modellen var færdig; prøv igen"
-        else -> "intet svar modtaget (tom stream) — prøv igen"
+        sawContent -> INTERRUPTED
+        else -> EMPTY
     }
+
+    const val INTERRUPTED = "svaret blev afbrudt undervejs — forbindelsen lukkede før modellen var færdig; prøv igen"
+    const val EMPTY = "intet svar modtaget (tom stream) — prøv igen"
 }
 
 internal object RagClientErrors {

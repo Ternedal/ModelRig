@@ -3,8 +3,8 @@
 # CI installs from THIS file, so tests and the released worker exe use the
 # same versions. Bump deliberately: change here, run the suites, ship.
 fastapi==0.165.0
-uvicorn==0.54.0
-httpx==0.28.1
+uvicorn==0.55.0
+httpx==0.29.0
 pydantic==2.14.4
 # Official public-key verification primitive used by the dormant Development
 # Control Plane DC-L10 authority boundary. Runtime code receives public keys only;

@@ -149,6 +149,8 @@ def job_view(job: dict) -> dict:
         "error": public_error(job.get("error")),
         "cancel_requested": bool(job.get("cancel_requested")),
         "translated_prompt": job.get("effective_prompt") or None,
+        # #2475: the client conversation (a UUID it generated) whose turn queued the job, or null.
+        "conversation_ref": job.get("conversation_ref") or None,
         "created": job.get("created"),
         "updated": job.get("updated"),
     }
@@ -229,7 +231,8 @@ def build_media_job_router(service: Callable[[], MediaJobService], *,
         still ran; this is the list it reconciles against. Each entry is the view ``status``
         gives without ``translated_prompt`` -- so no prompt in any form, no parameters -- plus ``kind`` (image or video, from the enabled
         profile; null when the profile is no longer enabled), so a client knows which bubble a
-        job it has never seen belongs in. Not the conversation: the rig does not know it.
+        job it has never seen belongs in, and ``conversation_ref`` -- the client-generated id of the
+        conversation whose turn queued it, null for jobs from before #2475 or a client that sends none.
         """
         jobs = store_call(lambda: configured.store.recent_for(OWNER, RECENT_LIMIT))
         entries = []

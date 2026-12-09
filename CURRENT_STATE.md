@@ -77,6 +77,7 @@ are the same versioned values validated by worker, backend and clients.
 | `KALIV_SCHEDULER` | `` |
 | `KALIV_SCHEDULER_API` | `0` |
 | `KALIV_SCHEDULER_POLL_S` | `` |
+| `KALIV_TIMER_TOOL_ENABLED` | `0` |
 | `KALIV_TOOLS_DIR` | `(unset)` |
 | `KALIV_TOOLS_ENABLED` | `0` |
 | `KALIV_TOOL_ISOLATION` | `` |
@@ -194,6 +195,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_agent3_risk_parity.py`
 - `tests/worker_agent3_routing_preview.py`
 - `tests/worker_agent3_smoke_cli.py`
+- `tests/worker_agent3_task_continuity.py`
 - `tests/worker_agent3_task_readiness.py`
 - `tests/worker_agent3_task_readiness_entrypoint.py`
 - `tests/worker_agent3_task_surface.py`
@@ -404,6 +406,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_kaliv_voicerig_physical_qualifier.py`
 - `tests/worker_lease_dir_acl.py`
 - `tests/worker_media_chat_chain.py`
+- `tests/worker_media_conversation_ref_http.py`
 - `tests/worker_media_executor.py`
 - `tests/worker_media_executor_image_to_video.py`
 - `tests/worker_media_executor_main.py`
@@ -414,6 +417,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_generation_runner.py`
 - `tests/worker_media_image_env.py`
 - `tests/worker_media_job_api.py`
+- `tests/worker_media_job_conversation_ref.py`
 - `tests/worker_media_job_to_gallery.py`
 - `tests/worker_media_preflight.py`
 - `tests/worker_media_prompt_translation.py`
@@ -485,6 +489,8 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_scheduler_time_store.py`
 - `tests/worker_staged_sink_conformance.py`
 - `tests/worker_t038_operator_read.py`
+- `tests/worker_timer_tool.py`
+- `tests/worker_tool_actor_binding.py`
 - `tests/worker_toolhost.py`
 - `tests/worker_tools.py`
 - `tests/worker_tools_cloud_history_wire.py`
@@ -493,6 +499,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_unit.py`
 - `tests/worker_video_generate_tool.py`
 - `tests/worker_vision.py`
+- `tests/worker_voice_asr_prewarm.py`
 - `tests/worker_voice_asr_startup_race.py`
 - `tests/worker_voice_baseline.py`
 - `tests/worker_voice_cloud_history_wire.py`
@@ -574,6 +581,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_design_token_contrast.py`
 - `tests/workflow_design_tokens.py`
 - `tests/workflow_desktop_agent3_termination_ui_contract.py`
+- `tests/workflow_desktop_shell_theme_tokens.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_era_pins.py`
@@ -621,6 +629,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_proof_scope_git_fail_closed.py`
 - `tests/workflow_ps1_encoding.py`
 - `tests/workflow_release.py`
+- `tests/workflow_release_evidence_replay.py`
 - `tests/workflow_release_fingerprint.py`
 - `tests/workflow_release_tag_guard.py`
 - `tests/workflow_remaining_physical_pilots.py`

@@ -32,11 +32,7 @@ class ControlCenterAuditClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(body)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrDefault("").ifBlank { body }.take(500)
-                throw ModelRigException("control center audit failed (${response.code}): $detail")
+                throw ModelRigException("control center audit failed (${response.code})")
             }
             if (body.isBlank()) {
                 throw ModelRigException("control center audit returned an empty body")
@@ -109,7 +105,7 @@ class ControlCenterAuditClient(baseUrl: String, private val token: String) {
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center audit: $message")
+        throw ModelRigProtocolException("control center audit", message)
 }
 
 data class ControlCenterAuditSnapshot(

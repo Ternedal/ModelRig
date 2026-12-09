@@ -38,6 +38,17 @@ _model_lock = threading.Lock()
 _load_error: Optional[str] = None
 _dll_dirs_added = False
 _registered_dll_dirs: list[str] = []
+# #2165: opt-in startup prewarm (KALIV_ASR_PREWARM=1). The first request after a
+# worker restart paid the model load (~9.5 s measured on the rig at #2164). The
+# prewarm loads the model and runs one tiny warm-up inference in a daemon
+# thread, so health answers at once and nothing blocks the worker's start.
+_prewarm_lock = threading.Lock()   # guards the _prewarm dict
+# Cleared under _prewarm_lock in start_prewarm() BEFORE the thread exists and set
+# only when the prewarm has ended (ready or failed). A request therefore cannot
+# slip in between "prewarm started" and "warm-up thread holds a lock".
+_prewarm_done = threading.Event()
+_prewarm_done.set()
+_prewarm: dict = {"state": "off", "load_seconds": None, "warmup_seconds": None, "error_type": None}
 # Limit repeated optional-backend warnings from health/capability probes.
 _import_warning_lock = threading.Lock()
 _import_warning_signatures: set[tuple[str, str]] = set()
@@ -233,6 +244,128 @@ def _get_model():
         return _model
 
 
+def _prewarm_enabled() -> bool:
+    return env("ASR_PREWARM", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def prewarm_status() -> dict:
+    """Readiness of the startup prewarm. Never contains audio or text."""
+    with _prewarm_lock:
+        return dict(_prewarm)
+
+
+def _set_prewarm(**fields) -> None:
+    with _prewarm_lock:
+        _prewarm.update(fields)
+
+
+def _run_prewarm() -> None:
+    import time
+    try:
+        _set_prewarm(state="loading")
+        t0 = time.perf_counter()
+        model = _get_model()  # same lock as a request: the model is built once
+        load = round(time.perf_counter() - t0, 3)
+        _set_prewarm(state="warming", load_seconds=load)
+        # One tiny inference on silence so the first real request does not pay
+        # the CUDA/CTranslate2 first-call setup. vad_filter=False: with VAD on,
+        # silence is dropped before the model runs and nothing is warmed.
+        import numpy as np
+        t1 = time.perf_counter()
+        segments, _info = model.transcribe(
+            np.zeros(8000, dtype="float32"), language="da", beam_size=1, vad_filter=False,
+        )
+        for _ in segments:
+            pass
+        _set_prewarm(state="ready", warmup_seconds=round(time.perf_counter() - t1, 3))
+        logging.getLogger(__name__).info(
+            "asr prewarm ready device=%s model=%s load_s=%s warmup_s=%s",
+            _device(), _model_name(), load, prewarm_status()["warmup_seconds"],
+        )
+    except Exception as exc:  # never crashes the worker; the request path reports its own error
+        _set_prewarm(state="failed", error_type=type(exc).__name__)
+        logging.getLogger(__name__).warning("asr prewarm failed: %s", type(exc).__name__)
+    finally:
+        _prewarm_done.set()  # requests may run now, whatever the outcome
+
+
+def start_prewarm() -> bool:
+    """Start the prewarm thread when opted in and ASR is installed. Returns True if started.
+
+    Idempotent: a second call while one is pending/running/ready does nothing.
+    It never changes the configured device -- a CUDA failure is reported as
+    failed, it does not silently fall back to CPU.
+    """
+    if not _prewarm_enabled():
+        return False
+    with _prewarm_lock:
+        if _prewarm["state"] not in ("off", "failed"):
+            return False
+        if not is_available():
+            _prewarm.update(state="unavailable")
+            return False
+        _prewarm.update(state="pending", load_seconds=None, warmup_seconds=None, error_type=None)
+        _prewarm_done.clear()  # before the thread exists: no request can pass first
+    try:
+        threading.Thread(target=_run_prewarm, name="asr-prewarm", daemon=True).start()
+    except Exception as exc:  # e.g. thread limit: never leave requests gated
+        _set_prewarm(state="failed", error_type=type(exc).__name__)
+        _prewarm_done.set()
+        return False
+    return True
+
+
+def _prewarm_wait_seconds() -> float:
+    try:
+        v = float(env("ASR_PREWARM_WAIT_S", "120"))
+    except ValueError:
+        return 120.0
+    return v if v > 0 and v == v and v != float("inf") else 120.0
+
+
+def _await_prewarm() -> None:
+    """Block a request until the prewarm has ended; fail closed on timeout.
+
+    On timeout the request is refused (RuntimeError -> 503 at the route) rather
+    than run a second GPU inference beside a warm-up that is still going.
+    """
+    if _prewarm_done.is_set():
+        return
+    if not _prewarm_done.wait(_prewarm_wait_seconds()):
+        raise RuntimeError("ASR warm-up still running; try again shortly")
+
+
+def compose_asr_prewarm_lifespan(inner_lifespan):
+    """Production lifespan hook (#2165): start the prewarm after inner startup.
+
+    Composed in app/entrypoint.py, the only lifespan the worker runs in
+    production. Startup is never blocked (a daemon thread is started and the
+    call returns) and a failure to start never stops the worker. ``__wrapped__``
+    keeps pointing at the innermost owner so the entrypoint ownership contract
+    (scheduler as the inner lifespan) still holds. Shutdown does not wait for
+    the thread: it is a daemon and holds no resource beyond the process.
+    """
+    import contextlib
+    import functools
+
+    if not callable(inner_lifespan):
+        raise TypeError("inner lifespan must be callable")
+    owner = getattr(inner_lifespan, "__wrapped__", inner_lifespan)
+
+    @functools.wraps(inner_lifespan)
+    @contextlib.asynccontextmanager
+    async def composed(app):
+        async with inner_lifespan(app) as state:
+            try:
+                start_prewarm()
+            except Exception:
+                logging.getLogger(__name__).warning("asr prewarm could not be started")
+            yield state
+
+    composed.__wrapped__ = owner
+    return composed
+
+
 def transcribe_wav(path: str, language: str = "da") -> dict:
     """Transcribe a 16 kHz mono WAV/audio file to Danish text.
 
@@ -256,6 +389,10 @@ def transcribe_wav(path: str, language: str = "da") -> dict:
     of a path. If soundfile isn't available or the input is already an array, we
     fall back to passing it straight through.
     """
+    # A request that arrives while the prewarm runs waits for it to end instead
+    # of running a second inference beside the warm-up on the same GPU;
+    # afterwards (or with prewarm off) this is a single Event check.
+    _await_prewarm()
     model = _get_model()
     audio_input = path
     if isinstance(path, str):

@@ -10,7 +10,23 @@ import dk.ternedal.modelrig.logic.StreamEvent
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-class ModelRigException(message: String) : RuntimeException(message)
+/**
+ * Client error whose message `safeErrorText` shows verbatim. Sealed so the
+ * hierarchy is closed by the compiler: only the two leaves in this package
+ * exist. `ModelRigException("...")` keeps working through the companion and
+ * creates a [ModelRigClientException].
+ */
+sealed class ModelRigException(message: String) : RuntimeException(message) {
+    companion object {
+        operator fun invoke(message: String, status: Int? = null): ModelRigException = ModelRigClientException(message, status)
+    }
+}
+
+/**
+ * Client-authored error text (operation + status, or client validation).
+ * [status] is the HTTP code where the caller branches on it (never shown).
+ */
+class ModelRigClientException internal constructor(message: String, val status: Int? = null) : ModelRigException(message)
 
 /**
  * Client for the ModelRig backend. Two calls for V1:
@@ -114,7 +130,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         http.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ModelRigException("pairing failed (${resp.code}): $text")
+                throw ModelRigException("pairing failed (${resp.code})")
             }
             val root = JSONObject(text)
             val tok = root.optString("token")
@@ -143,7 +159,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         http.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ModelRigException("chat failed (${resp.code}): $text")
+                throw ModelRigException("chat failed (${resp.code})")
             }
             return JSONObject(text).optJSONObject("message")?.optString("content").orEmpty()
         }
@@ -159,7 +175,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("voice status failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("voice status failed (${resp.code})")
             return JSONObject(text)
         }
     }
@@ -225,7 +241,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val text = resp.body?.string().orEmpty()
-                throw ModelRigException("voice stream failed (${resp.code}): $text")
+                throw ModelRigException("voice stream failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             // The application-level NDJSON done/error event is final even
@@ -272,7 +288,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("voice failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("voice failed (${resp.code})")
             return JSONObject(text)
         }
     }
@@ -316,7 +332,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw ModelRigException("chat failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                throw ModelRigException("chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             // One contract for every stream (StreamContract): the body running
@@ -333,7 +349,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
-                    is StreamEvent.Failure -> throw ModelRigException("chat: ${ev.message}")
+                    is StreamEvent.Failure -> throw ModelRigException(ClientErrorText.remote("chat"))
                     else -> {}
                 }
             }
@@ -373,7 +389,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw ModelRigException("rag chat failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                throw ModelRigException("rag chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             // The sources header is now recognised by SHAPE, not by position --
@@ -394,7 +410,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
-                    is StreamEvent.Failure -> throw ModelRigException("rag chat: ${ev.message}")
+                    is StreamEvent.Failure -> throw ModelRigException(ClientErrorText.remote("rag chat"))
                     else -> {}
                 }
             }
@@ -424,7 +440,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("rag sources failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("rag sources failed (${resp.code})")
             val arr = JSONObject(text).optJSONArray("sources") ?: return emptyList()
             val out = ArrayList<RagSource>(arr.length())
             for (i in 0 until arr.length()) {
@@ -459,7 +475,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("rag source toggle failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("rag source toggle failed (${resp.code})")
             return JSONObject(text).optBoolean("enabled", enabled)
         }
     }
@@ -475,7 +491,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("rag delete failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("rag delete failed (${resp.code})")
             return JSONObject(text).optInt("removed", 0)
         }
     }
@@ -486,7 +502,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("rag sources failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("rag sources failed (${resp.code})")
             val arr = JSONObject(text).optJSONArray("sources") ?: return emptyList()
             val out = mutableListOf<String>()
             for (i in 0 until arr.length()) {
@@ -526,7 +542,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("models failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("models failed (${resp.code})")
             val arr = JSONObject(text).optJSONArray("models") ?: return emptyList()
             val out = mutableListOf<String>()
             for (i in 0 until arr.length()) {
@@ -546,7 +562,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("models failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("models failed (${resp.code})")
             val arr = JSONObject(text).optJSONArray("models") ?: return emptyList()
             val out = mutableListOf<ModelInfo>()
             for (i in 0 until arr.length()) {
@@ -564,7 +580,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("running models failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("running models failed (${resp.code})")
             val arr = JSONObject(text).optJSONArray("models") ?: return emptyList()
             val out = mutableListOf<RunningModel>()
             for (i in 0 until arr.length()) {
@@ -582,7 +598,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("devices failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("devices failed (${resp.code})")
             val arr = JSONObject(text).optJSONArray("devices") ?: return emptyList()
             val out = ArrayList<PairedDevice>(arr.length())
             for (i in 0 until arr.length()) {
@@ -612,7 +628,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw ModelRigException("revoke failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                throw ModelRigException("revoke failed (${resp.code})")
             }
         }
     }
@@ -650,7 +666,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("unload failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("unload failed (${resp.code})")
             val root = JSONObject(text)
             val names = ArrayList<String>()
             root.optJSONArray("unloaded")?.let { arr ->
@@ -674,7 +690,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { rb.header("Authorization", "Bearer $it") }
         http.newCall(rb.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("system status failed (${resp.code}): $text")
+            if (!resp.isSuccessful) throw ModelRigException("system status failed (${resp.code})")
             val root = JSONObject(text)
             val gpu = root.optJSONObject("gpu")
             val cpu = root.optJSONObject("cpu")
@@ -727,7 +743,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         var sawSuccess = false
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw ModelRigException("pull failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                throw ModelRigException("pull failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             while (!source.exhausted()) {
@@ -736,7 +752,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 runCatching {
                     val o = JSONObject(line)
                     val err = o.optString("error")
-                    if (err.isNotEmpty()) throw ModelRigException("pull error: $err")
+                    if (err.isNotEmpty()) throw ModelRigException(ClientErrorText.remote("pull"))
                     val st = o.optString("status")
                     if (st == "success") sawSuccess = true
                     onProgress(st, o.optLong("completed", 0L), o.optLong("total", 0L))
@@ -751,7 +767,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         // Verify: trust, but check the shelf. Ollama registers untagged names
         // as "<name>:latest".
         val installed = runCatching { listModels() }.getOrElse {
-            throw ModelRigException("pull meldte succes, men verifikationen kunne ikke køre (${it.message}) — tjek modeloversigten manuelt")
+            throw ModelRigException("pull meldte succes, men verifikationen kunne ikke køre — tjek modeloversigten manuelt")
         }
         if (name !in installed && "$name:latest" !in installed) {
             throw ModelRigException("pull meldte succes, men $name findes ikke i modeloversigten — tjek riggen")
@@ -765,7 +781,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw ModelRigException("delete failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                throw ModelRigException("delete failed (${resp.code})")
             }
         }
     }
@@ -789,7 +805,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("ingest failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("ingest failed (${resp.code})")
             val o = JSONObject(body)
             return IngestResult(o.optInt("documents"), o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -912,7 +928,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: this is an LLM turn, possibly two.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("tools chat failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("tools chat failed (${resp.code})")
             return parseToolTurn(JSONObject(body))
         }
     }
@@ -957,7 +973,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val body = resp.body?.string().orEmpty()
-                throw ModelRigException("tools chat failed (${resp.code}): $body")
+                throw ModelRigException("tools chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("tom stream")
             var turn: ToolTurn? = null
@@ -966,7 +982,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
                 if (line.isBlank()) continue
                 val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
                 val err = o.optString("error")
-                if (err.isNotEmpty()) throw ModelRigException("tools chat: $err")
+                if (err.isNotEmpty()) throw ModelRigException(ClientErrorText.remote("tools chat"))
                 o.optJSONObject("result")?.let { turn = parseToolTurn(it); return@let }
                 val phase = o.optString("phase")
                 if (phase.isNotEmpty()) onPhase(phase)
@@ -981,8 +997,10 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
      * Approve or deny a pending write. The rig executes exactly the arguments
      * it showed on the card, then phrases the answer.
      *
-     * 409 if the confirmation was already used, 410 if it expired. Both are
-     * refusals -- a timeout is never an acceptance.
+     * 410 if it expired (nothing ran); 409 if it is no longer active on the
+     * rig (already used, unknown, policy changed) -- the outcome of an earlier
+     * attempt is then unknown. The status rides on the exception so the UI
+     * classifies by code, never by message text (ToolConfirmationPolicy).
      */
     fun toolsConfirm(confirmationId: String, approve: Boolean): ToolTurn {
         val payload = JSONObject()
@@ -993,7 +1011,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("confirm failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("confirm failed (${resp.code})", status = resp.code)
             return parseToolTurn(JSONObject(body))
         }
     }
@@ -1007,7 +1025,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("tools list failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("tools list failed (${resp.code})")
             return parseRegistry(JSONObject(body))
         }
     }
@@ -1030,7 +1048,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("tools toggle failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("tools toggle failed (${resp.code})")
             return parseRegistry(JSONObject(body))
         }
     }
@@ -1065,7 +1083,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("audit failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("audit failed (${resp.code})")
             val arr = JSONObject(body).optJSONArray("entries") ?: return emptyList()
             return (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
@@ -1108,6 +1126,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         personRevision = o.optJSONObject("person")?.optString("person_revision")?.takeIf { it.isNotBlank() },
         mediaJobs = parseMediaJobs(o.optJSONArray("media_jobs")),
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
+        clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
     )
 
     /**
@@ -1160,7 +1179,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: a large PDF means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("PDF ingest failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("PDF ingest failed (${resp.code})")
             val o = JSONObject(body)
             // PDF response has no "documents" field; report 1 doc for the UI.
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
@@ -1185,7 +1204,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: a vision-model extraction plus embeddings is a slow turn.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("Foto-ingest fejlede (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("Foto-ingest fejlede (${resp.code})")
             val o = JSONObject(body)
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -1211,7 +1230,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: a large document means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("DOCX ingest failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("DOCX ingest failed (${resp.code})")
             val o = JSONObject(body)
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -1237,7 +1256,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: a large deck means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("PPTX ingest failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("PPTX ingest failed (${resp.code})")
             val o = JSONObject(body)
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -1262,7 +1281,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("HTML ingest failed (${resp.code}): $body")
+            if (!resp.isSuccessful) throw ModelRigException("HTML ingest failed (${resp.code})")
             val o = JSONObject(body)
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -1342,6 +1361,11 @@ data class ToolTurn(
      * older rigs and when nothing was refused.
      */
     val mediaRefusals: List<MediaRefusal> = emptyList(),
+    /**
+     * #2166 (option A): what the human approved for THIS device to do -- today a countdown
+     * timer the phone's own alarm rings. Arrives on the confirm answer; empty on older rigs.
+     */
+    val clientActions: List<TimerAction> = emptyList(),
 )
 
 /** One refused media tool call: what was asked for and the rig's code for why not. */

@@ -20,6 +20,7 @@ from .core import (
     EgressClass,
     RiskClass,
     RouteKind,
+    RunSnapshot,
     RunState,
     StepState,
     TurnRequest,
@@ -28,6 +29,7 @@ from .integration import Agent3PlanError, V2ToolAdapter
 from .plan_store import PlanStore, PlanStoreError
 from .planner import PlannerError, TypedPlanner
 from .routing import StrictTurnRouter
+from .task_continuity import continuity_fields
 
 TASK_SURFACE = "agent3_readonly"
 TASK_REASON = "agent3_readonly_selected"
@@ -240,11 +242,13 @@ def build_task_surface_router(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    def task_context(run_id: str) -> tuple[AgentRun, dict[str, str], dict[str, Any] | None, list[dict[str, Any]]]:
-        run = orchestrator.store.load(run_id)
-        if run is None:
+    def task_snapshot(run_id: str) -> tuple[RunSnapshot, dict[str, str], dict[str, Any] | None]:
+        # One read transaction: the run, its revision and the events that explain
+        # it are the same committed state (Kaliv #2 task continuity).
+        snapshot = orchestrator.store.snapshot(run_id)
+        if snapshot is None:
             raise HTTPException(status_code=404, detail="task run not found")
-        events = orchestrator.store.events(run_id)
+        run, events = snapshot.run, snapshot.events
         bound = next(
             (
                 event.get("payload")
@@ -266,7 +270,11 @@ def build_task_surface_router(
         if receipt is not None and not isinstance(receipt, dict):
             raise HTTPException(status_code=500, detail="task run has an invalid capability receipt")
         _assert_readonly_template(run)
-        return run, {str(k): str(v) for k, v in binding.items()}, receipt, events
+        return snapshot, {str(k): str(v) for k, v in binding.items()}, receipt
+
+    def task_context(run_id: str) -> tuple[AgentRun, dict[str, str], dict[str, Any] | None, list[dict[str, Any]]]:
+        snapshot, binding, receipt = task_snapshot(run_id)
+        return snapshot.run, binding, receipt, snapshot.events
 
     def retain_terminal_start_recovery(run: AgentRun) -> None:
         if run.state not in _TERMINAL_TASK_STATES:
@@ -279,7 +287,8 @@ def build_task_surface_router(
             return
 
     def task_response(run_id: str) -> dict[str, Any]:
-        run, binding, receipt, events = task_context(run_id)
+        snapshot, binding, receipt = task_snapshot(run_id)
+        run, events = snapshot.run, snapshot.events
         if run.state == RunState.WAITING_CONFIRMATION:
             orchestrator.cancel(run.id)
             cancelled = orchestrator.store.load(run.id)
@@ -302,6 +311,7 @@ def build_task_surface_router(
             "production_activation": False,
             "normal_chat_route_unchanged": True,
         }
+        response.update(continuity_fields(snapshot))
         if receipt is not None:
             response["capability_receipt"] = receipt
         return response

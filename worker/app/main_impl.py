@@ -40,6 +40,11 @@ VERSION = "1.58.143"
 app = FastAPI(title="ModelRig Worker", version=VERSION)
 
 
+# #2165: the ASR prewarm is started by the production lifespan in
+# app/entrypoint.py (voice_asr.compose_asr_prewarm_lifespan), never here: the
+# entrypoint replaces this app's lifespan_context, so a hook here is overwritten.
+
+
 # The bind guard and the request guard ask different questions -- "may we
 # listen here" vs "may this peer talk to us" -- but they share one predicate,
 # and two copies of a safety check are a race to see which gets the next fix.
@@ -62,6 +67,98 @@ async def _loopback_only(request: Request, call_next):
                 content={"detail": "worker is loopback-only; set "
                          "KALIV_WORKER_ALLOW_LAN=1 to allow non-loopback clients"},
             )
+    return await call_next(request)
+
+
+from . import tool_actor as _tool_actor  # noqa: E402
+
+
+class _ToolBodyTooLarge(Exception):
+    pass
+
+
+async def _cache_bounded_tool_body(request: Request) -> str:
+    """Read the body once, bounded, and leave it for the route (as Agent 3 does)."""
+    import hashlib as _hashlib
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdecimal():
+        if int(declared, 10) > _tool_actor.REQUEST_MAX_BYTES:
+            raise _ToolBodyTooLarge
+    buffered = bytearray()
+    digest = _hashlib.sha256()
+    async for chunk in request.stream():
+        if len(buffered) + len(chunk) > _tool_actor.REQUEST_MAX_BYTES:
+            raise _ToolBodyTooLarge
+        buffered.extend(chunk)
+        digest.update(chunk)
+    request._body = bytes(buffered)
+    return digest.hexdigest()
+
+
+def _tool_actor_of(request: "Request | None") -> "str | None":
+    """The verified actor the boundary attached (None: legacy, or a direct call)."""
+    if request is None:
+        return None
+    return getattr(request.state, "tool_actor", None)
+
+
+def _tool_actor_refusal(status: int, reason: str) -> JSONResponse:
+    # Only fixed texts from REFUSALS leave the worker; never an exception text.
+    # The code is re-taken from the constant table, so no exception-derived
+    # string reaches the response body.
+    code = next((known for known in _tool_actor.REFUSALS if known == reason), "invalid")
+    return JSONResponse(status_code=status,
+                        content={"detail": _tool_actor.REFUSALS[code], "reason": code})
+
+
+@app.middleware("http")
+async def _tool_actor_boundary(request: Request, call_next):
+    """P0 #2265: in bound mode a tool turn or confirmation needs a backend grant.
+
+    The verified device becomes ``request.state.tool_actor``; routes pass it to
+    the gate, which binds a proposal to it and lets only it answer. The direct
+    gate endpoints are closed in bound mode: the backend never calls them, and
+    they would let a local process act with no actor. Legacy mode: unchanged.
+    """
+    path = request.url.path
+    if path not in _tool_actor.GRANTED_PATHS and path not in _tool_actor.CLOSED_IN_BOUND_MODE:
+        return await call_next(request)
+    request.state.tool_actor = None
+    if not _tool_actor.bound():
+        if _tool_actor.GRANT_HEADER.lower() in request.headers:
+            # Backend bound, worker legacy: a grant here means the two sides
+            # disagree about the mode. Refuse loudly instead of ignoring the
+            # grant and silently running the call unbound (#2508 P2.3).
+            return _tool_actor_refusal(403, "mode")
+        return await call_next(request)
+    if path in _tool_actor.CLOSED_IN_BOUND_MODE:
+        return JSONResponse(status_code=403,
+                            content={"detail": "actor-bound tools: this route is closed; use the backend"})
+    try:
+        body_sha256 = await _cache_bounded_tool_body(request)
+    except _ToolBodyTooLarge:
+        return JSONResponse(status_code=413, content={"detail": "tool request body is too large"})
+    except Exception:
+        return JSONResponse(status_code=400, content={"detail": "tool request body could not be read"})
+    try:
+        verifier = _tool_actor.verifier()
+    except _tool_actor.ToolActorError:
+        return _tool_actor_refusal(503, "unavailable")
+    try:
+        actor = verifier.verify(
+            token=request.headers.get(_tool_actor.GRANT_HEADER, ""),
+            method=request.method, path=path, query=request.url.query,
+            body_sha256=body_sha256, request_id=request.headers.get("x-request-id", ""),
+        )
+    except _tool_actor.ToolActorError as exc:
+        _logger.info("level=warn tool_actor_refused reason=%s path=%s", exc.reason, path)
+        return _tool_actor_refusal(503 if exc.reason == "unavailable" else 403, exc.reason)
+    except Exception:
+        # Anything unexpected in verification is a refusal, never a 500 that
+        # might carry internals. The detail stays in the worker log.
+        _logger.exception("level=error tool_actor_verification_failed path=%s", path)
+        return _tool_actor_refusal(403, "invalid")
+    request.state.tool_actor = actor.principal
     return await call_next(request)
 
 
@@ -715,7 +812,9 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                          cloud_base_url: "str | None", cloud_key: "str | None",
                          conversation_id: "str | None", origin: str,
                          sources: list, tools_used: list,
-                         on_phase=None, context: "list | None" = None) -> dict:
+                         on_phase=None, context: "list | None" = None,
+                         actor: "str | None" = None,
+                         initial_client_actions: "list | None" = None) -> dict:
     """One agent turn's tool loop. The model may chain READ tools -- each result
     fed back -- until it answers or the step budget runs out. A WRITE stops the
     loop and returns a confirmation card; the invariant never moves. Reused by
@@ -728,6 +827,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     from .image_generate_tool import (TOOL_NAME as _IMAGE_TOOL, parse_job_reference as _image_job_ref,
                                       parse_refusal as _media_refusal)
     from .video_generate_tool import TOOL_NAME as _VIDEO_TOOL
+    from .timer_tool import TOOL_NAME as _TIMER_TOOL, parse_client_action as _client_action
     _MEDIA_TOOLS = {_IMAGE_TOOL, _VIDEO_TOOL}
     _schema = t.ollama_tool_schema(t.GATE)
     last_result = None
@@ -740,6 +840,9 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     # queued nothing is listed here with its code -- the tool's name and a code, never an
     # argument. Additive, like media_jobs; empty when nothing was refused.
     media_refusals: list[dict] = []
+    # #2166: actions the client's own device carries out (a timer). Additive wire field,
+    # always present on an answered turn; empty unless a set_timer ran in this loop.
+    client_actions: list[dict] = list(initial_client_actions or [])
 
     def _keep_queued(reason: str) -> "dict | None":
         """An answered turn built from what is already queued, or None if nothing is.
@@ -749,19 +852,23 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         reference away: no bubble, and a retry of the turn queued a second render. The turn now
         ends answered with the references and a fixed sentence; ``answer_fallback`` names why the
         model's own words are missing (a code, never an exception text)."""
-        if not media_jobs:
+        if not media_jobs and not client_actions:
             return None
         kinds = {job.get("kind") for job in media_jobs}
-        if len(media_jobs) == 1 and kinds == {"image"}:
+        if not media_jobs:
+            from .timer_tool import honest_answer as _timer_answer
+            text = _timer_answer(client_actions)
+        elif len(media_jobs) == 1 and kinds == {"image"}:
             text = "Billedet er på vej — det vises her, når det er færdigt."
         elif len(media_jobs) == 1 and kinds == {"video"}:
             text = "Klippet er på vej — det vises her, når det er færdigt. Det tager et par minutter."
         else:
             text = "Det er på vej — det vises her, når det er færdigt."
-        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d", reason, len(media_jobs))
+        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d actions=%d", reason,
+                        len(media_jobs), len(client_actions))
         return {"status": "answered", "answer": text, "answer_fallback": reason,
                 "tool": tools_used[-1] if tools_used else None, "tools_used": tools_used,
-                "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals,
+                "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
                 "context": context or [], "origin": origin}
 
     _BODY_STATES = {"generating": "thinking", "tool_run": "waiting_for_tool"}
@@ -797,7 +904,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             return {"status": "answered", "answer": msg.get("content", ""),
                     "tool": tools_used[-1] if tools_used else None,
                     "tools_used": tools_used, "sources": sources,
-                    "media_jobs": media_jobs, "media_refusals": media_refusals,
+                    "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
                     # De udsnit der FAKTISK laa i konteksten. "sources" er
                     # navnene; dette er hvad der blev laest. Vi paastaar IKKE
                     # hvilken saetning i svaret der brugte hvilket udsnit --
@@ -823,7 +930,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         await _phase("tool_run")
         try:
             result = await asyncio.to_thread(
-                t.GATE.propose, name, args, conversation_id,
+                t.GATE.propose_as, actor, name, args, conversation_id,
                 messages=messages, model=model, origin=origin,
             )
         except t.ToolDenied as e:
@@ -846,7 +953,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             # and without its reference here the client could never show its bubble.
             return {**result, "extra_tool_calls_ignored": len(calls) - 1,
                     "tools_used": tools_used, "sources": sources,
-                    "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals}
+                    "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
         tools_used.append(name)
         last_result = result["result"]
         if name in _MEDIA_TOOLS:
@@ -857,6 +964,10 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                 code = _media_refusal(result["result"])
                 if code is not None and len(media_refusals) < TOOL_MAX_STEPS:
                     media_refusals.append({"tool": name, "code": code})
+        if name == _TIMER_TOOL:
+            action = _client_action(result["result"])
+            if action is not None:
+                client_actions.append(action)
         messages.append({"role": "tool", "content": result["result"]})
     try:
         answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
@@ -868,10 +979,10 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
             "tools_used": tools_used, "answer": answer, "origin": origin,
             "tool_result": last_result, "steps_exhausted": True,
-            "media_jobs": media_jobs, "media_refusals": media_refusals}
+            "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
 
 
-async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
+async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" = None) -> dict:
     """One chat turn in which the model MAY propose a tool.
 
     Read tools run and the model answers, in one call. Write tools stop here
@@ -908,7 +1019,8 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
     # #2419 slice C: one more line per media tool, only while it is registered.
     from .image_generate_tool import system_rule_if_registered as _image_rule
     from .video_generate_tool import system_rule_if_registered as _video_rule
-    for _rule in (_image_rule(), _video_rule()):
+    from .timer_tool import system_rule_if_registered as _timer_rule
+    for _rule in (_image_rule(), _video_rule(), _timer_rule()):
         if _rule:
             messages.append({"role": "system", "content": _rule})
     # Person Profile binding (#752): a selected person's active personality
@@ -1011,7 +1123,7 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
         result = await _run_tool_loop(
             messages, req.model, req.cloud_base_url, req.cloud_key,
             req.conversation_id, origin, sources, [], on_phase=on_phase,
-            context=context_used,
+            context=context_used, actor=actor,
         )
     finally:
         CONVERSATION_IMAGE_JOBS.reset(shown)
@@ -1023,9 +1135,9 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None) -> dict:
 
 
 @app.post("/tools/chat")
-async def tools_chat(req: ToolChatReq) -> dict:
+async def tools_chat(req: ToolChatReq, request: Request = None) -> dict:  # type: ignore[assignment]
     """Uaendret request/response-indgang. Se [_tools_chat_turn]."""
-    return await _tools_chat_turn(req)
+    return await _tools_chat_turn(req, actor=_tool_actor_of(request))
 
 
 class ConfirmChatReq(BaseModel):
@@ -1038,7 +1150,7 @@ class ConfirmChatReq(BaseModel):
 
 
 @app.post("/tools/chat/stream")
-async def tools_chat_stream(req: ToolChatReq):
+async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type: ignore[assignment]
     """Samme tur som ``/tools/chat``, men med fasen paa traaden.
 
     **Hvorfor et nyt endpoint frem for at aendre det gamle:** telefonen er en
@@ -1069,6 +1181,9 @@ async def tools_chat_stream(req: ToolChatReq):
     if not t.GATE.enabled:
         raise HTTPException(status_code=403, detail="the tool layer is disabled")
 
+    # Read before streaming starts: the verified actor of THIS request.
+    actor = _tool_actor_of(request)
+
     async def gen():
         queue: "asyncio.Queue[str | None]" = asyncio.Queue()
 
@@ -1077,7 +1192,7 @@ async def tools_chat_stream(req: ToolChatReq):
 
         async def run():
             try:
-                return await _tools_chat_turn(req, on_phase=on_phase)
+                return await _tools_chat_turn(req, on_phase=on_phase, actor=actor)
             finally:
                 await queue.put(None)
 
@@ -1106,7 +1221,7 @@ async def tools_chat_stream(req: ToolChatReq):
 
 
 @app.post("/tools/confirm/chat")
-async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
+async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> dict:  # type: ignore[assignment]
     """Approve or deny a pending write, and get the model's answer back.
 
     The conversation was parked with the confirmation, so approval executes
@@ -1115,7 +1230,8 @@ async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
     from . import tools as t
     try:
         # Same reason as tools_chat: approving a write executes it, here, now.
-        res = await asyncio.to_thread(t.GATE.confirm, req.confirmation_id, req.decision)
+        res = await asyncio.to_thread(t.GATE.confirm, req.confirmation_id, req.decision,
+                                      _tool_actor_of(request))
     except t.ToolDenied as e:
         m = str(e)
         if "expired" in m:
@@ -1126,7 +1242,16 @@ async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
 
     if res["status"] == "denied":
         return {"status": "denied", "answer": "Handlingen blev afvist.",
-                "tool": res["tool"]}
+                "tool": res["tool"], "client_actions": []}
+
+    # #2166: the approved write may itself be a client action (set_timer). It ran in
+    # GATE.confirm, outside the loop below, so it is lifted here and seeds the loop's list.
+    from .timer_tool import TOOL_NAME as _TIMER_TOOL, parse_client_action as _client_action
+    approved_actions: list[dict] = []
+    if res.get("tool") == _TIMER_TOOL:
+        _action = _client_action(res.get("result"))
+        if _action is not None:
+            approved_actions.append(_action)
 
     messages = list(res.get("messages") or [])
     messages.append({"role": "tool", "content": res["result"]})
@@ -1141,9 +1266,18 @@ async def tools_confirm_chat(req: ConfirmChatReq) -> dict:
     out = await _run_tool_loop(
         messages, res.get("model"), cont_base, cont_key,
         res.get("conversation_id"), orig_origin, [], [res["tool"]],
+        # A further write proposed here belongs to whoever approved this one.
+        actor=_tool_actor_of(request),
+        initial_client_actions=approved_actions,
     )
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
+    # #2535 review P2.1: the rig has no receipt from the device, so the model's prose
+    # may not claim the timer is set. With a timer action in the turn the answer is
+    # fixed text; answer_source says why the model's words are not shown.
+    if out.get("client_actions"):
+        from .timer_tool import honest_answer as _timer_answer
+        out = {**out, "answer": _timer_answer(out["client_actions"]), "answer_source": "client_action"}
     # Ended in an answer: keep the "executed" status the app expects from a
     # confirm, and surface what actually ran.
     return {**out, "status": "executed", "executed_write": res["tool"]}
@@ -1456,6 +1590,8 @@ def voice_asr_status() -> dict:
         # Populated once the model has been loaded on a cuda device. Empty
         # before first use, or if the nvidia-* pip packages aren't installed.
         "cuda_dll_dirs": voice_asr.registered_dll_dirs(),
+        # #2165: startup prewarm readiness and timings (never audio or text).
+        "prewarm": voice_asr.prewarm_status(),
         # Old ALVA_* names still honoured after the Kaliv rename. Listed so a
         # pending migration is visible instead of silent.
         "legacy_env": legacy_names_in_use(),

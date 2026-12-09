@@ -434,8 +434,8 @@ func (s *server) handleToolsList(w http.ResponseWriter, r *http.Request) {
 // A read tool runs and the model answers; a write tool returns a
 // confirmation_id and executes nothing.
 func (s *server) handleToolsChat(w http.ResponseWriter, r *http.Request) {
-	// WorkerSlow: this is an LLM turn, possibly two.
-	s.WorkerSlow.Forward(w, r, "/tools/chat")
+	// WorkerSlow: this is an LLM turn, possibly two. Actor-bound in "bound" mode.
+	s.forwardToolActor(w, r, "/tools/chat")
 }
 
 // handleToolsChatStream is the same turn as handleToolsChat, but the worker
@@ -444,14 +444,15 @@ func (s *server) handleToolsChat(w http.ResponseWriter, r *http.Request) {
 // app's streaming client calls this; shipping the app without this route was
 // the 2.0.11 contract break the task_ui gate caught (#754).
 func (s *server) handleToolsChatStream(w http.ResponseWriter, r *http.Request) {
-	// WorkerSlow: this is an LLM turn, possibly two.
-	s.WorkerSlow.Forward(w, r, "/tools/chat/stream")
+	// WorkerSlow: this is an LLM turn, possibly two. Actor-bound in "bound" mode.
+	s.forwardToolActor(w, r, "/tools/chat/stream")
 }
 
 // handleToolsConfirm proxies the human decision on a pending write action.
 func (s *server) handleToolsConfirm(w http.ResponseWriter, r *http.Request) {
 	// WorkerSlow: an approval is followed by an LLM turn to phrase the answer.
-	s.WorkerSlow.Forward(w, r, "/tools/confirm/chat")
+	// In "bound" mode only the device that received the proposal may answer it.
+	s.forwardToolActor(w, r, "/tools/confirm/chat")
 }
 
 // handleToolsAudit proxies the append-only audit log.

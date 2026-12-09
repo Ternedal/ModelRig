@@ -80,7 +80,7 @@ class ControlCenterAuditClientTest {
         fractionalDuration.getJSONArray("entries").getJSONObject(0).put("duration_ms", 12.5)
         val error = runCatching { client().parse(fractionalDuration) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue(error?.message.orEmpty().contains("duration_ms must be an integer"))
+        assertTrue(((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains("duration_ms must be an integer"))
 
         val stringDuration = payload()
         stringDuration.getJSONArray("entries").getJSONObject(0).put("duration_ms", "12")

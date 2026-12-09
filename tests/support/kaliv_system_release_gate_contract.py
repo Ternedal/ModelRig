@@ -149,12 +149,24 @@ def _test_modelrig_clean_merge_equivalence_helper() -> None:
         assert gate._modelrig_evidence_matches_pin("f" * 40, head) is False
 
 
+def _structurally_ready(verdict) -> bool:
+    """#2111: refs in this contract are invented, so a complete manifest is
+    STRUCTURAL_ONLY -- never release-ready -- until its evidence is replayed
+    (tests/workflow_release_evidence_replay.py covers the replayed QUALIFIED)."""
+    return (
+        verdict.state == "STRUCTURAL_ONLY"
+        and verdict.release_ready is False
+        and verdict.evidence_replayed is False
+        and verdict.pending_gates == ()
+        and verdict.failed_gates == ()
+    )
+
+
 def run_contract() -> None:
     _test_modelrig_clean_merge_equivalence_helper()
     valid = _manifest()
     verdict = gate.evaluate_manifest(valid)
-    assert verdict.state == "QUALIFIED"
-    assert verdict.release_ready is True
+    assert _structurally_ready(verdict)
     assert verdict.production_activation is False
     assert set(verdict.pinned_repositories) >= set(gate.REQUIRED_REPOSITORIES)
     assert verdict.pending_gates == ()
@@ -437,7 +449,7 @@ def run_contract() -> None:
             "kaliv-body-android-physical-gate:" + "a" * 40 + ":" + "b" * 64
         ]
         verdict = gate.evaluate_manifest(merge_equivalent)
-        assert verdict.release_ready is True
+        assert _structurally_ready(verdict)
     finally:
         gate._modelrig_evidence_matches_pin = original_matcher
 
@@ -559,7 +571,7 @@ def _test_release_scope(valid: dict) -> None:
     # 1. Seven PASS, three body gates PENDING: V1 is qualified, and the body
     #    gates are reported as deferred rather than silently dropped.
     verdict = gate.evaluate_manifest(with_body("PENDING", "v1"))
-    assert verdict.state == "QUALIFIED" and verdict.release_ready is True
+    assert _structurally_ready(verdict)
     assert verdict.release_scope == "v1"
     assert set(verdict.deferred_gates) == body
     assert verdict.pending_gates == () and verdict.failed_gates == ()
@@ -568,7 +580,7 @@ def _test_release_scope(valid: dict) -> None:
 
     # A failed body gate does not block V1 either, and is still reported.
     verdict = gate.evaluate_manifest(with_body("FAIL", "v1"))
-    assert verdict.release_ready is True and set(verdict.deferred_gates) == body
+    assert _structurally_ready(verdict) and set(verdict.deferred_gates) == body
 
     # 2. The same manifest is blocked as Embodied.
     verdict = gate.evaluate_manifest(with_body("PENDING", "embodied"))

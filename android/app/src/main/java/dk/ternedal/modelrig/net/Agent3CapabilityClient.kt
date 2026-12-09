@@ -43,7 +43,7 @@ class Agent3CapabilityClient(baseUrl: String, private val token: String) {
         val root = execute(request)
         val schema = root.optString("schema")
         if (schema != "kaliv-agent3-capability-graph/v1") {
-            throw ModelRigException("Ukendt Capability Graph-schema: $schema")
+            throw ModelRigProtocolException("Capability Graph", "unknown schema: $schema")
         }
         if (root.optBoolean("production_activation", true)) {
             throw ModelRigException("Ugyldig Capability Graph: produktion må aldrig aktiveres")
@@ -95,11 +95,7 @@ class Agent3CapabilityClient(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(text)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Capability Graph fejlede (${response.code}): $detail")
+                throw ModelRigException("Capability Graph fejlede (${response.code})")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Capability Graph returnerede ugyldig JSON") }
