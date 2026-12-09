@@ -311,8 +311,12 @@ bad_paths["voicerig_physical_acceptance"] = "voice-bad2.json"
 (tmp / "manifest-blocked.json").write_text(json.dumps(manifest(refs, artifacts=bad_paths)))
 code, out = run_cli([str(tmp / "manifest-blocked.json")])
 doc = json.loads(out)
-check(code == 1 and doc.get("state") == "BLOCKED" and doc.get("replay_failures"),
-      "CLI: a failed replay -> exit 1, BLOCKED, with the failure named")
+fails = doc.get("replay_failures") or []
+check(code == 1 and doc.get("state") == "BLOCKED" and doc.get("release_ready") is False,
+      "CLI: a failed replay -> exit 1, BLOCKED, release_ready false")
+check(len(fails) == 1 and fails[0].startswith("voicerig_physical_acceptance:")
+      and "the producer rejects the acceptance input" in fails[0],
+      "CLI: exactly the VoiceRig replay is named as the failure, with the producer's rejection")
 (tmp / "manifest-broken.json").write_text("{not json")
 code, out = run_cli([str(tmp / "manifest-broken.json")])
 doc = json.loads(out)
