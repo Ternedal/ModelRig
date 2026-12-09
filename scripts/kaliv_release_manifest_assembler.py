@@ -3,7 +3,8 @@
 
 This is an operator convenience layer only. It creates no evidence, grants no
 authority and cannot activate production. The assembled manifest is accepted
-only if the existing kaliv_system_release_gate evaluates it as release-ready.
+only if the existing kaliv_system_release_gate evaluates it as release-ready --
+which, since #2111, means every PASS ref was replayed from its evidence artifact.
 """
 from __future__ import annotations
 
@@ -61,6 +62,8 @@ def assemble(
     visionrig_sha: str,
     voicerig_sha: str,
     evidence_refs: Mapping[str, str],
+    evidence_artifacts: Mapping[str, str] | None = None,
+    artifacts_root: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if release_scope not in release_gate.RELEASE_SCOPE_GATES:
         raise ReleaseManifestAssemblyError(
@@ -107,9 +110,11 @@ def assemble(
         "gates": gates,
         "production_activation": False,
     }
+    if evidence_artifacts:
+        manifest["evidence_artifacts"] = dict(evidence_artifacts)
 
     try:
-        verdict = release_gate.evaluate_manifest(manifest)
+        verdict = release_gate.evaluate_manifest(manifest, artifacts_root)
     except release_gate.SystemReleaseManifestError as exc:
         raise ReleaseManifestAssemblyError(
             f"assembled manifest was rejected by the final release gate: {exc}"
@@ -117,8 +122,9 @@ def assemble(
 
     verdict_doc = verdict.as_dict()
     if verdict.release_ready is not True or verdict.state != "QUALIFIED":
+        detail = "; ".join(verdict.replay_failures) or verdict.state
         raise ReleaseManifestAssemblyError(
-            "assembled manifest did not reach QUALIFIED/release_ready=true"
+            "assembled manifest did not reach QUALIFIED/release_ready=true: " + detail
         )
     if verdict.production_activation is not False:
         raise ReleaseManifestAssemblyError(
@@ -149,6 +155,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--voicerig-sha", required=True)
     for _gate, arg in GATE_ARGUMENTS:
         parser.add_argument(f"--{arg}")
+        # #2111: the producer's output file (VoiceRig: the acceptance input), relative to --artifacts-dir.
+        parser.add_argument(f"--{arg[:-len('-ref')]}-artifact")
+    parser.add_argument("--artifacts-dir", type=Path,
+                        help="directory holding the evidence artifacts (default: the manifest's directory)")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--verdict", type=Path)
     args = parser.parse_args(argv)
@@ -158,6 +168,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         for gate, arg in GATE_ARGUMENTS
         if getattr(args, arg.replace("-", "_")) is not None
     }
+    evidence_artifacts = {
+        gate: getattr(args, arg[:-len("-ref")].replace("-", "_") + "_artifact")
+        for gate, arg in GATE_ARGUMENTS
+        if getattr(args, arg[:-len("-ref")].replace("-", "_") + "_artifact") is not None
+    }
+    artifacts_root = args.artifacts_dir if args.artifacts_dir is not None else args.manifest.resolve().parent
     try:
         manifest, verdict = assemble(
             release_id=args.release_id,
@@ -167,6 +183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             visionrig_sha=args.visionrig_sha,
             voicerig_sha=args.voicerig_sha,
             evidence_refs=evidence_refs,
+            evidence_artifacts=evidence_artifacts,
+            artifacts_root=artifacts_root,
         )
     except ReleaseManifestAssemblyError as exc:
         print(json.dumps({

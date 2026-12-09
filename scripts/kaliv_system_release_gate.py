@@ -19,9 +19,10 @@ from typing import Any, Mapping, Sequence
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_fingerprint  # noqa: E402  (ADR-SYS-002 D4: the one lineage rule)
+import release_evidence_replay  # noqa: E402  (#2111: QUALIFIED only when every PASS ref replays)
 
 SCHEMA = "kaliv-system-release-manifest/v2"
-VERDICT_SCHEMA = "kaliv-system-release-verdict/v2"
+VERDICT_SCHEMA = "kaliv-system-release-verdict/v3"
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 _RELEASE_ID = re.compile(r"^kaliv-rc-[A-Za-z0-9._-]{1,64}$")
 _ANDROID_LIVE_BODY_REF = re.compile(
@@ -155,6 +156,9 @@ class SystemReleaseVerdict:
     pending_gates: tuple[str, ...]
     failed_gates: tuple[str, ...]
     deferred_gates: tuple[str, ...]
+    # #2111: True only when every in-scope PASS ref was recomputed from its artifact.
+    evidence_replayed: bool = False
+    replay_failures: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -169,6 +173,8 @@ class SystemReleaseVerdict:
             "pending_gates": list(self.pending_gates),
             "failed_gates": list(self.failed_gates),
             "deferred_gates": list(self.deferred_gates),
+            "evidence_replayed": self.evidence_replayed,
+            "replay_failures": list(self.replay_failures),
         }
 
 
@@ -471,18 +477,64 @@ def _validate_gates(
     return tuple(pending), tuple(failed), tuple(deferred)
 
 
-def evaluate_manifest(manifest: Mapping[str, Any]) -> SystemReleaseVerdict:
+_MANIFEST_KEYS = {"schema", "release_id", "release_scope", "repositories", "gates", "production_activation"}
+
+
+def _artifact_paths(root: Mapping[str, Any]) -> dict[str, str]:
+    raw = root.get("evidence_artifacts", {})
+    if not isinstance(raw, Mapping):
+        raise SystemReleaseManifestError("evidence_artifacts must be an object")
+    paths: dict[str, str] = {}
+    for gate, rel in raw.items():
+        if gate not in REQUIRED_GATES:
+            raise SystemReleaseManifestError(f"evidence_artifacts names an unknown gate: {gate}")
+        if not isinstance(rel, str) or not rel or len(rel) > 256:
+            raise SystemReleaseManifestError(f"evidence_artifacts.{gate} must be a bounded relative path")
+        p = Path(rel)
+        if p.is_absolute() or ".." in p.parts or rel.startswith(("/", "\\")) or ":" in rel:
+            raise SystemReleaseManifestError(f"evidence_artifacts.{gate} must stay inside the artifacts directory")
+        paths[gate] = rel
+    return paths
+
+
+def _replay(root: Mapping[str, Any], scope_gates: Sequence[str], artifacts_root: Path | None) -> tuple[bool, tuple[str, ...]]:
+    """(replayed, failures). Not replayed when no artifacts directory or no artifact map is given."""
+    paths = _artifact_paths(root)
+    if artifacts_root is None or not paths:
+        return False, ()
+    base = artifacts_root.resolve()
+    failures: list[str] = []
+    for gate in scope_gates:
+        entry = root["gates"][gate]
+        if entry["status"] != "PASS":
+            continue
+        rel = paths.get(gate)
+        if rel is None:
+            failures.append(f"{gate}: no evidence artifact")
+            continue
+        path = (base / rel).resolve()
+        if base not in path.parents:
+            failures.append(f"{gate}: evidence artifact escapes the artifacts directory")
+            continue
+        try:
+            release_evidence_replay.replay(gate, entry["evidence_refs"][0], path)
+        except release_evidence_replay.EvidenceReplayError as exc:
+            failures.append(str(exc))
+    return not failures, tuple(failures)
+
+
+def evaluate_manifest(manifest: Mapping[str, Any], artifacts_root: Path | None = None) -> SystemReleaseVerdict:
+    """Structural validation, then (#2111) a replay of every in-scope PASS ref from its artifact.
+
+    ``QUALIFIED`` / ``release_ready=true`` require both. A manifest that is
+    structurally complete but was not replayed is ``STRUCTURAL_ONLY`` and never
+    release-ready; one whose replay fails is ``BLOCKED`` with ``replay_failures``.
+    """
     root = _require_mapping(manifest, "manifest")
+    keys = set(root)
     _exact_keys(
-        root,
-        {
-            "schema",
-            "release_id",
-            "release_scope",
-            "repositories",
-            "gates",
-            "production_activation",
-        },
+        {k: root[k] for k in keys - {"evidence_artifacts"}},
+        _MANIFEST_KEYS,
         "manifest",
     )
 
@@ -513,11 +565,24 @@ def evaluate_manifest(manifest: Mapping[str, Any]) -> SystemReleaseVerdict:
         voicerig_sha=pinned["Ternedal/VoiceRig"],
         scope_gates=RELEASE_SCOPE_GATES[release_scope],
     )
-    ready = not pending and not failed
+    structurally_ready = not pending and not failed
+    replayed, replay_failures = (
+        _replay(root, RELEASE_SCOPE_GATES[release_scope], artifacts_root)
+        if structurally_ready else (False, ())
+    )
+    if structurally_ready:
+        _artifact_paths(root)  # validate the map even when no directory was given
+    ready = structurally_ready and replayed
+    if ready:
+        state = "QUALIFIED"
+    elif structurally_ready and not replay_failures:
+        state = "STRUCTURAL_ONLY"
+    else:
+        state = "BLOCKED"
     return SystemReleaseVerdict(
         schema=VERDICT_SCHEMA,
         release_id=release_id,
-        state="QUALIFIED" if ready else "BLOCKED",
+        state=state,
         release_scope=release_scope,
         release_ready=ready,
         production_activation=False,
@@ -528,6 +593,8 @@ def evaluate_manifest(manifest: Mapping[str, Any]) -> SystemReleaseVerdict:
         pending_gates=pending,
         failed_gates=failed,
         deferred_gates=deferred,
+        evidence_replayed=replayed,
+        replay_failures=replay_failures,
     )
 
 
@@ -561,9 +628,12 @@ def load_manifest(path: Path) -> Mapping[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--artifacts-dir", type=Path, default=None,
+                        help="directory holding the evidence_artifacts (default: the manifest's directory)")
     args = parser.parse_args(argv)
     try:
-        verdict = evaluate_manifest(load_manifest(args.manifest))
+        artifacts = args.artifacts_dir if args.artifacts_dir is not None else args.manifest.resolve().parent
+        verdict = evaluate_manifest(load_manifest(args.manifest), artifacts)
     except SystemReleaseManifestError as exc:
         print(json.dumps({"schema": VERDICT_SCHEMA, "state": "INVALID", "error": str(exc)}))
         return 2
