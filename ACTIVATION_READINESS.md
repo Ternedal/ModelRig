@@ -51,6 +51,7 @@ Bound mode beskytter kun workeren, hvis BÅDE backend og worker kører bound med
 
 - **Rapport:** `validation/tool-actor-activation-latest.json` (mangler)
 - **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
+- **Proberne samles med:** `python scripts/tool_actor_activation_probe.py --env-file <modelrig.env>` (kun loopback; skriver aldrig `security_review` eller `owner_go`, de er menneskers)
 - **Blokerende:** ingen aktiveringsrapport på disken
 
 ---

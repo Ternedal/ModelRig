@@ -57,6 +57,11 @@ kaliv-tools-state.json.tmp
 /validation/agent3-readonly-pilot-latest.json
 /validation/agent3-readonly-pilot-latest.json.tmp
 
+# Tool-actor activation probes (#2265): rolling rig report, reviewed by a human
+# (security_review, owner_go) before any dated copy is committed.
+/validation/tool-actor-activation-latest.json
+/validation/tool-actor-activation-latest.json.tmp
+
 # Physical campaign: rolling reports and manually completed lifecycle work stay
 # on the rig. Only manually reviewed, dated campaign evidence may be committed.
 /validation/rig-preflight-latest.json

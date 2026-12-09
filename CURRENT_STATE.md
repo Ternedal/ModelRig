@@ -673,6 +673,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_t037_provider_request_boundary.py`
 - `tests/workflow_t037_read_connector_boundary.py`
 - `tests/workflow_test_coverage.py`
+- `tests/workflow_tool_actor_activation_probe.py`
 - `tests/workflow_updater_status_consistency.py`
 - `tests/workflow_validation_stack_v1_gates.py`
 - `tests/workflow_voice_change_observations.py`
