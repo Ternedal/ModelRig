@@ -861,10 +861,19 @@ namespace Kaliv.VR.Tests
         [Test]
         public void AnExpiredConfirmation_CannotBeReEnabled_ByNavigationBusyOrADirectCall()
         {
-            var g = ReadyGate(deadline: 100);
+            // Three real pages, all read and fitted, so navigation actually changes page.
+            var pages = ThreePages();
+            pages.RecordRender(true); pages.Next(); pages.RecordRender(true); pages.Next(); pages.RecordRender(true);
+            var g = new KalivConfirmGate();
+            g.Show(pages, deadline: 100);
             Assert.IsTrue(g.CanApprove(99));
             Assert.IsFalse(g.CanApprove(100), "expired at the deadline");
-            g.Pages.Next(); g.Pages.Prev(); g.Pages.RecordRender(true);       // navigation
+            Assert.IsTrue(g.Pages.Prev());
+            Assert.AreEqual(1, g.Pages.Current, "navigation really moved");
+            g.Pages.RecordRender(true);
+            Assert.IsFalse(g.CanApprove(101));
+            Assert.IsTrue(g.Pages.Next());
+            g.Pages.RecordRender(true);                                       // navigation
             Assert.IsFalse(g.CanApprove(101));
             g.Busy = true; g.Busy = false;                                    // busy toggled
             Assert.IsFalse(g.CanApprove(101));
