@@ -79,10 +79,20 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
             onDismissRequest = { },
             title = { Text("Timer kunne ikke genoptages", fontWeight = FontWeight.SemiBold) },
             text = {
+                var unarmedError by remember { mutableStateOf<String?>(null) }
                 Column {
-                    unarmed.forEach { Text(DesktopTimers.title(it)) }
+                    unarmed.forEach { t ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(DesktopTimers.title(t))
+                            TextButton(onClick = {
+                                unarmedError = if (timers.cancel(t.id)) null
+                                else "Kunne ikke annulleres (kunne ikke gemmes) — den prøves stadig igen."
+                            }) { Text("Annullér") }
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text("Den ringer ikke nu. Den er gemt og prøves igen, næste gang Kaliv starter.")
+                    unarmedError?.let { Text(it) }
                 }
             },
             confirmButton = { Button(onClick = { unarmedSeen = true }) { Text("OK") } },
