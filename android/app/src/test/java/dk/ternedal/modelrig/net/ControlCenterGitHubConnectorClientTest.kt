@@ -88,13 +88,13 @@ class ControlCenterGitHubConnectorClientTest {
         val stringActivation = grantsPayload().put("production_activation", "false")
         val first = runCatching { client.parseGrants(stringActivation) }.exceptionOrNull()
         assertTrue(first is ModelRigException)
-        assertTrue(first?.message.orEmpty().contains("production_activation must be false"))
+        assertTrue(((first as? ModelRigProtocolException)?.diagnostic ?: first?.message).orEmpty().contains("production_activation must be false"))
 
         val fractionalDuration = auditPayload()
         fractionalDuration.getJSONArray("entries").getJSONObject(0).put("duration_ms", 4.5)
         val second = runCatching { client.parseAudit(fractionalDuration) }.exceptionOrNull()
         assertTrue(second is ModelRigException)
-        assertTrue(second?.message.orEmpty().contains("duration_ms must be an integer"))
+        assertTrue(((second as? ModelRigProtocolException)?.diagnostic ?: second?.message).orEmpty().contains("duration_ms must be an integer"))
     }
 
     @Test
@@ -106,14 +106,14 @@ class ControlCenterGitHubConnectorClientTest {
             .put("schema", "kaliv-github-connector-grant/v2")
         val first = runCatching { client.parseGrants(futureGrant) }.exceptionOrNull()
         assertTrue(first is ModelRigException)
-        assertTrue(first?.message.orEmpty().contains("schema is unsupported"))
+        assertTrue(((first as? ModelRigProtocolException)?.diagnostic ?: first?.message).orEmpty().contains("schema is unsupported"))
 
         val futureScope = grantsPayload()
         futureScope.getJSONArray("grants").getJSONObject(0).getJSONObject("scope")
             .put("schema", "kaliv-github-connector-scope/v2")
         val second = runCatching { client.parseGrants(futureScope) }.exceptionOrNull()
         assertTrue(second is ModelRigException)
-        assertTrue(second?.message.orEmpty().contains("scope.schema is unsupported"))
+        assertTrue(((second as? ModelRigProtocolException)?.diagnostic ?: second?.message).orEmpty().contains("scope.schema is unsupported"))
     }
 
     @Test
@@ -124,7 +124,7 @@ class ControlCenterGitHubConnectorClientTest {
 
         val error = runCatching { client.parseAudit(wrongConnector) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue(error?.message.orEmpty().contains("connector must be github"))
+        assertTrue(((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains("connector must be github"))
     }
 
     @Test

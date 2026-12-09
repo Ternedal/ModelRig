@@ -94,7 +94,7 @@ fun Agent3ReplanDevApp() {
             if (busy) return
             val connection = runCatching { currentConnection() }
                 .getOrElse {
-                    error = it.message ?: "Forbindelsen er ugyldig"
+                    error = desktopSafeErrorText(it, "Forbindelsen er ugyldig")
                     return
                 }
             val requestStartedAtMillis = System.nanoTime() / 1_000_000L
@@ -143,7 +143,7 @@ fun Agent3ReplanDevApp() {
                         previewId = planned.previewId,
                         previewFresh = previewFresh,
                     )
-                }.onFailure { error = it.message ?: "Replan-preview fejlede" }
+                }.onFailure { error = desktopSafeErrorText(it, "Replan-preview fejlede") }
             }
         }
 
@@ -197,7 +197,7 @@ fun Agent3ReplanDevApp() {
                 result.onSuccess {
                     applied = it
                 }.onFailure {
-                    val detail = it.message ?: "Replan kunne ikke anvendes"
+                    val detail = desktopSafeErrorText(it, "Replan kunne ikke anvendes")
                     error = "$detail. Preview-authority er forbrugt lokalt; lav et nyt preview før nyt forsøg."
                 }
             }

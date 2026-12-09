@@ -243,9 +243,29 @@ fun App() {
         val conversationPublicationEpoch = remember { KalivConversationPublicationEpoch() }
         val startupConversationEpoch = remember { conversationPublicationEpoch.capture() }
 
-        // Resume the latest conversation only while startup still owns the
-        // initial context. Any newer turn/open/new/reset invalidates this read;
-        // the IO may finish, but stale bytes never replace newer UI state.
+        // #2475: after a conversation is on screen, add the media jobs the rig recorded for it
+        // that no message shows -- the app died between the rig's answer and its own save.
+        // Older rigs, no rig configured, no network: nothing happens. Ownership is the
+        // publication epoch of the moment this starts, the open conversation, and nothing in
+        // flight (a running turn or an open card saves its own jobs); it is read again before
+        // writing and before showing (KalivMediaRestore). The write is serialized in the DB.
+        suspend fun restoreMissingMedia(id: Long) {
+            val epoch = conversationPublicationEpoch.capture()
+            KalivMediaRestore.restore(
+                fetchRecent = {
+                    withContext(Dispatchers.IO) {
+                        runCatching { DesktopMediaClient(localUrl, deviceToken.ifBlank { null }).recent() }.getOrNull()
+                    }
+                },
+                stillOwns = {
+                    conversationPublicationEpoch.mayPublish(epoch) && convId == id &&
+                        presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled
+                },
+                addMissing = { recent -> withContext(Dispatchers.IO) { db.addMissingMediaJobs(id, recent) } },
+                publish = { restored -> messages.add(UiMessage("assistant", "", mediaJobs = restored)) },
+            )
+        }
+
         LaunchedEffect(Unit) {
             val latest = withContext(Dispatchers.IO) { db.latestConversationId() }
             if (latest != null) {
@@ -259,6 +279,7 @@ fun App() {
                         messages.add(UiMessage(role, content, at = at, mediaJobs = DesktopMediaContract.decodeRefs(media)))
                     }
                     convId = latest
+                    restoreMissingMedia(latest)
                 }
             }
         }
@@ -333,10 +354,13 @@ fun App() {
                         id
                     }
                     if (convId == null) convId = cid
+                    // #2475: the conversation's rig-facing id; a media job the turn queues records it.
+                    val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
                             ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
-                                .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT, conversationImageJobs = pictureJobs) { name ->
+                                .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
+                                    conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
                                     // Riggens egen fase undervejs. En vaerktoejstur
                                     // var foer en lukket doer: een statisk tekst og
                                     // ingen tegn paa liv foer svaret landede.
@@ -493,7 +517,7 @@ fun App() {
                 val cancelled = err != null && cur.text.isNotEmpty()
                 val msg = if (err == null) cur.text
                     else if (cur.text.isEmpty()) "Fejl: ${apiErrorHint(err.message)}"
-                    else cur.text + "\n[afbrudt: ${err.message}]"
+                    else cur.text + "\n[afbrudt: ${apiErrorHint(err.message)}]"
                 messages[assistantIdx] = cur.copy(text = msg, streaming = false)
                 if (err == null || cancelled) {
                     val finalText = messages[assistantIdx].text
@@ -785,6 +809,7 @@ fun App() {
                                             }
                                             convId = id
                                             showConvos = false
+                                            restoreMissingMedia(id)
                                         }
                                     }
                                 }
@@ -927,6 +952,9 @@ fun App() {
         } // end Row (three columns)
         } // end Column (title bar + columns)
 
+        // #2166 A: a ringing timer or one that ran out while Kaliv was closed.
+        KalivTimerOverlay(DesktopTimersHost.shared)
+
         // The confirmation card -- V5's core promise, now on the desktop.
         // Rendering only: the gate lives in the worker, so a modified client
         // cannot skip it. Deny is a first-class action, not a dismiss.
@@ -941,6 +969,8 @@ fun App() {
                 }
                 pendingCardError = null
                 busy = true
+                // The conversation this decision belongs to, captured before the request.
+                val ownerConv = convId
                 scope.launch {
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
@@ -954,6 +984,22 @@ fun App() {
                         // Approve/deny and chained confirmations are served by
                         // the same rig endpoint captured for the originating turn.
                         lastSource = ChatResult.Source.LOCAL
+                        // #2166 A: an approved timer is set here, on this pc, before anything else;
+                        // the chat says "sat" only for a timer that is armed and saved. The line
+                        // belongs to the conversation that proposed the card (#2537 review).
+                        val timerActions = next.clientActions()
+                        if (timerActions.isNotEmpty()) {
+                            val line = withContext(Dispatchers.IO) {
+                                timerActions.joinToString("\n") { a ->
+                                    DesktopTimers.text(DesktopTimersHost.shared.set(a), a)
+                                }
+                            }
+                            TimerConfirmLine.deliver(
+                                line, ownerConv, currentConv = { convId },
+                                show = { messages.add(UiMessage("assistant", it, source = toolsReplySource())) },
+                                persist = { conv, text -> withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text) } },
+                            )
+                        }
                         if (next.status == "confirmation_required") {
                             // A chained write gets its own authoritative card. One
                             // approval never authorises the next write.
@@ -989,8 +1035,31 @@ fun App() {
                             }
                         }
                     }.onFailure { e ->
-                        // Worker authority is unresolved: keep the card visible for retry/deny.
-                        pendingCardError = apiErrorHint(e.message)
+                        // Same worker semantics as the agent cockpit (#2524): the rig consumes the
+                        // pending id before it checks policy and expiry. 410: expired, nothing ran.
+                        // 409/400: no longer active -- a retry can never succeed, and an earlier
+                        // attempt whose answer was lost may have run. Transport/5xx: unresolved,
+                        // keep the card for retry/deny.
+                        val failure = chatCardFailure(e, pendingCardJobs)
+                        if (failure.keepCard) {
+                            // Unresolved: the card -- and any media it carries -- stays for retry/deny.
+                            pendingCardError = apiErrorHint(e.message)
+                        } else {
+                            // The card is gone on the rig: release it here, with the outcome as the
+                            // rig gave it -- never "executed" or "not executed" for 409/400. Media the
+                            // card still carries is saved with that line before the card is cleared.
+                            val text = failure.message.orEmpty()
+                            val jobs = failure.jobs
+                            messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
+                            val cid = convId
+                            if (cid != null) withContext(Dispatchers.IO) {
+                                db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
+                            }
+                            pendingCard = null
+                            pendingCardTurnConfig = null
+                            pendingCardError = null
+                            pendingCardJobs = emptyList()
+                        }
                     }
                     busy = false
                 }
@@ -1611,8 +1680,9 @@ private fun PresetRow(db: DesktopChatDb, source: String, currentPrompt: String, 
  * on-device testing (6/7-2026): a missing/stale token (401 -- fresh server
  * data file, or the pairing CODE pasted where the claimed token belongs),
  * and pointing the client at raw Ollama while asking for backend-only
- * features (404 -- Ollama has no /rag or /api/v1 endpoints). The raw message
- * stays first so screenshots/logs still show the real status code.
+ * features (404 -- Ollama has no /rag or /api/v1 endpoints). Unmatched text
+ * is shown only when it is the clients' own bounded vocabulary
+ * ([ClientErrorCopy]); arbitrary exception text is never echoed.
  */
 private fun apiErrorHint(raw: String?): String {
     val msg = raw.orEmpty()
@@ -1632,7 +1702,8 @@ private fun apiErrorHint(raw: String?): String {
         msg.contains("Connection refused", ignoreCase = true) || msg.contains("ConnectException") ->
             "Kan ikke nå adressen. Kører serveren, og er URL'en rigtig (Tailscale-IP hvis WiFi er slået fra)?"
         msg.isEmpty() -> "ukendt fejl"
-        else -> msg.take(300)
+        // Only the clients' own vocabulary passes; anything else is neutral.
+        else -> ClientErrorCopy.boundedOrNeutral(msg)
     }
 }
 
@@ -1713,7 +1784,7 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
                                 }.exceptionOrNull()
                             }
                             pulling = false
-                            if (err != null) { pullErr = err.message; pullStatus = null }
+                            if (err != null) { pullErr = apiErrorHint(err.message); pullStatus = null }
                             else { pullStatus = "Færdig: $name"; pullName = ""; refresh() }
                         }
                     },

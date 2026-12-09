@@ -103,8 +103,8 @@ private fun Agent3Client.recoverReviewedStartEnvelope(
         // same-snapshot plan identity has been proven.
         fresh.copy(capabilityReceipt = expectedCapabilityReceipt)
     } catch (recoveryFailure: Exception) {
-        val original = originalFailure.message ?: "the reviewed Start envelope was rejected"
-        val rawRecovery = recoveryFailure.message ?: "fresh run status could not be validated"
+        val original = agent3AuthoredOr(originalFailure, "the reviewed Start envelope was rejected")
+        val rawRecovery = agent3AuthoredOr(recoveryFailure, "fresh run status could not be validated")
         val recovery = if (
             rawRecovery.contains("same-snapshot capability evidence: receipt is missing")
         ) {

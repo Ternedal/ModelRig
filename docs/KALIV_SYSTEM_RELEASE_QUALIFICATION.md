@@ -304,17 +304,35 @@ python scripts/kaliv_release_manifest_assembler.py `
   --end-to-end-latency-ref <canonical-ref> `
   --recovery-soak-ref <canonical-ref> `
   --repository-authority-ref <canonical-ref> `
+  --software-exact-green-artifact software-exact-green-verdict.json `
+  --consciousness-live-lifecycle-artifact consciousness-live-lifecycle-verdict.json `
+  --visionrig-physical-perception-artifact visionrig-windows-webcam-physical.json `
+  --voicerig-physical-acceptance-artifact voicerig-release-acceptance.json `
+  --end-to-end-latency-artifact end-to-end-latency-verdict.json `
+  --recovery-soak-artifact recovery-soak-qualification.json `
+  --repository-authority-artifact repository-authority-verdict.json `
   --manifest .\validation\kaliv-release-manifest.json `
   --verdict .\validation\kaliv-release-verdict.json
 ```
 
-**What the final gate does not check.** It checks the shape of each ref and
-which pin it binds. It does not open the evidence the digest was computed
-over. A ref with the right shape and pin is accepted whatever its digest
-(verified 18/11 on `e89e2fe9`: seven synthetic refs gave `QUALIFIED`).
-Copying a ref from the wrong run, or from an earlier run on the same
-pin, is therefore not caught here. Keep every producer output file next to the
-manifest, so that each ref can be traced to the file it came from.
+**The final gate replays every ref from its file (#2111).** Copy each
+producer's output file into `.\validation\` next to the manifest (for
+VoiceRig: the release acceptance JSON that `kaliv_voicerig_physical_qualifier.py`
+read, because its digest is over that input). The `--…-artifact` names are
+relative to `--artifacts-dir` (default: the manifest's directory). For every
+PASS gate the gate (`scripts/release_evidence_replay.py`) loads the file,
+requires the producer's schema and qualified flags, recomputes the digest the
+producer's way and requires both the file's own ref and the manifest's ref to
+equal it. Only then is the verdict `QUALIFIED` / `release_ready=true`
+(`evidence_replayed=true`, verdict schema v3). A structurally complete manifest
+without artifacts is `STRUCTURAL_ONLY` and never release-ready; a failed replay
+is `BLOCKED` with `replay_failures`. A copied ref from another run, a swapped
+file or one changed byte is caught. Not checked: who produced a file (#2265),
+and the physical measurement itself. The body gates photoreal and M6 have no
+replay rule yet, so an Embodied manifest cannot reach `QUALIFIED` until they do.
+
+Re-check an assembled manifest at any time with
+`python scripts/kaliv_system_release_gate.py .\validation\kaliv-release-manifest.json`.
 
 ## Evaluate a manifest directly
 

@@ -108,8 +108,8 @@ private fun Agent3Client.recoverReviewedStartEnvelope(
         // same-snapshot plan identity has been proven.
         fresh.copy(capabilityReceipt = expectedCapabilityReceipt)
     } catch (recoveryFailure: Exception) {
-        val original = originalFailure.message ?: "det reviewede Start-svar blev afvist"
-        val recovery = recoveryFailure.message ?: "frisk run-status kunne ikke valideres"
+        val original = ClientErrorText.authoredOr(originalFailure, "det reviewede Start-svar blev afvist")
+        val recovery = ClientErrorText.authoredOr(recoveryFailure, "frisk run-status kunne ikke valideres")
         throw ModelRigException(
             "$original. Frisk run-recovery fejlede: $recovery",
         )

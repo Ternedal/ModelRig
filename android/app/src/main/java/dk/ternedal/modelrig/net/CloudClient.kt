@@ -91,7 +91,8 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
                     if (clean.isNotEmpty()) return clean
                 }
             } catch (e: Exception) {
-                lastErr = "cloud-modeller: ${e.message ?: "netværksfejl"} ($path)"
+                // Foreign exception text (JSON/transport) is never echoed.
+                lastErr = ClientErrorText.authoredOr(e, "cloud-modeller kunne ikke hentes ($path)")
                 // try next path
             }
         }
@@ -172,7 +173,7 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
             try {
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        throw ModelRigException("cloud chat failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+                        throw ModelRigException("cloud chat failed (${resp.code})")
                     }
                     val source = resp.body?.source() ?: throw ModelRigException("empty response body")
                     while (!source.exhausted()) {
@@ -183,7 +184,7 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
                         // dropped silently before: the stream ended with no deltas and
                         // the UI showed nothing or a misleading timeout. Name it.
                         obj.optString("error").takeIf { it.isNotBlank() }?.let {
-                            throw ModelRigException("cloud: $it")
+                            throw ModelRigException(ClientErrorText.remote("cloud chat"))
                         }
                         val msg = obj.optJSONObject("message")
                         val delta = msg?.optString("content").orEmpty()

@@ -51,6 +51,7 @@ import dk.ternedal.modelrig.net.VoiceCapability
 import dk.ternedal.modelrig.net.WorkerCapabilities
 import dk.ternedal.modelrig.net.IngestCapability
 import dk.ternedal.modelrig.net.ModelRigClient
+import dk.ternedal.modelrig.net.ModelRigException
 import dk.ternedal.modelrig.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -512,7 +513,7 @@ private fun RigCard(
                                         reachable = true
                                         msg = "Parringen lykkedes, men credential kunne ikke gemmes sikkert. Par igen."
                                     }
-                                }.onFailure { msg = it.message ?: "Kunne ikke forbinde"; busy = false }
+                                }.onFailure { msg = safeErrorText(it, "Kunne ikke forbinde"); busy = false }
                             }
                         }
                     },
@@ -579,7 +580,7 @@ private fun RigProfileRow(
                             runCatching {
                                 db.deleteRigProfile(p.id)
                                 profiles = db.listRigProfiles()
-                            }.onFailure { profileError = "Kunne ikke slette: ${it.message}" }
+                            }.onFailure { profileError = "Kunne ikke slette: ${safeErrorText(it, "ukendt fejl")}" }
                         },
                         contentPadding = PaddingValues(start = 4.dp, end = 12.dp),
                     ) { Text("✕", color = KalivTheme.colors.textMuted, fontSize = 11.sp) }
@@ -617,7 +618,7 @@ private fun RigProfileRow(
                             db.saveRigProfile(newName.trim(), currentUrl, tok)
                             profiles = db.listRigProfiles()
                             newName = ""; saving = false
-                        }.onFailure { profileError = "Kunne ikke gemme: ${it.message}" }
+                        }.onFailure { profileError = "Kunne ikke gemme: ${safeErrorText(it, "ukendt fejl")}" }
                     }
                 },
             ) { Text("Gem", color = if (newName.isNotBlank() && currentToken != null) KalivTheme.colors.signal else KalivTheme.colors.textMuted, fontWeight = FontWeight.Bold) }
@@ -654,7 +655,7 @@ private fun PresetRow(db: ChatDb, source: String, currentPrompt: String, onApply
                             runCatching {
                                 db.deletePreset(p.id)
                                 presets = db.listPresets(source)
-                            }.onFailure { presetError = "Kunne ikke slette: ${it.message}" }
+                            }.onFailure { presetError = "Kunne ikke slette: ${safeErrorText(it, "ukendt fejl")}" }
                         },
                         contentPadding = PaddingValues(start = 4.dp, end = 12.dp),
                     ) { Text("✕", color = KalivTheme.colors.textMuted, fontSize = 11.sp) }
@@ -690,7 +691,7 @@ private fun PresetRow(db: ChatDb, source: String, currentPrompt: String, onApply
                         db.savePreset(source, newName.trim(), currentPrompt)
                         presets = db.listPresets(source)
                         newName = ""; saving = false
-                    }.onFailure { presetError = "Kunne ikke gemme: ${it.message}" }
+                    }.onFailure { presetError = "Kunne ikke gemme: ${safeErrorText(it, "ukendt fejl")}" }
                 },
             ) { Text("Gem", color = if (newName.isNotBlank()) KalivTheme.colors.signal else KalivTheme.colors.textMuted, fontWeight = FontWeight.Bold) }
         }
@@ -786,13 +787,20 @@ private fun stripEmojis(text: String): String {
 }
 
 private fun friendlyError(err: Throwable): String {
-    val msg = err.message ?: ""
+    val msg = safeErrorText(err, "")
     return when {
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->
             "Tidsudløb — der kom intet svar (prøvet to gange på frisk forbindelse). Ustabilt mobilnet eller en model i kø. Prøv igen, skift til WiFi, eller vælg en anden model (fx gpt-oss:120b)."
-        else -> friendlyError(msg)
+        // Other transport failures: OkHttp's message can carry the rig's
+        // host/port or URL, so it is not shown (#779 pkt. 7/8).
+        err is java.io.IOException ->
+            "Forbindelsen til rig'en blev afbrudt undervejs. Prøv igen."
+        // Only app-authored text is mapped or shown; anything else (JSON,
+        // platform, library) may quote payloads, URIs or hosts.
+        hasAppAuthoredMessage(err) -> friendlyError(msg)
+        else -> friendlyError("")
     }
 }
 
@@ -819,8 +827,6 @@ private fun friendlyError(msg: String): String {
             "Modellen eller endpointet blev ikke fundet. Tjek modelnavnet under Indstillinger."
         msg.contains("(502)") || msg.contains("(503)") ->
             "Rig'en/Ollama svarer ikke lige nu. Tjek at Ollama kører på maskinen."
-        msg.startsWith("rag chat error:") ->
-            "RAG-fejl: ${msg.removePrefix("rag chat error:").trim()}"
         msg.isEmpty() -> "Noget gik galt (ukendt fejl)."
         else -> "Noget gik galt: $msg"
     }
@@ -958,7 +964,7 @@ private fun ChatScreen(
             recording = true
             true
         } catch (e: Exception) {
-            voiceError = "Optagelse fejlede: ${e.message}"
+            voiceError = "Optagelse fejlede: ${safeErrorText(e, "ukendt fejl")}"
             false
         }
     }
@@ -1105,7 +1111,17 @@ private fun ChatScreen(
     // human decides -- nothing has run when this is non-null.
     var toolsMode by remember { mutableStateOf(store.toolsMode) }
     var pendingTool by remember { mutableStateOf<dk.ternedal.modelrig.net.ToolTurn?>(null) }
-    var toolBusy by remember { mutableStateOf(false) }
+    // The confirmation id whose decision is being sent AND applied. Held until
+    // the card's transition (incl. persistence) is done, so a second tap can
+    // never send another decision for the same card meanwhile.
+    var toolInFlightFor by remember { mutableStateOf<String?>(null) }
+    // The card a decision was sent for: from then on only the rig may say what
+    // happened (410/409 on a retry), never the local countdown.
+    var toolDecisionSentFor by remember { mutableStateOf<String?>(null) }
+    // Bounded retry line shown on the card when a decision did not get an answer.
+    var toolCardError by remember { mutableStateOf<String?>(null) }
+    // A different card (or none) never inherits the previous card's retry line.
+    LaunchedEffect(pendingTool?.confirmationId) { toolCardError = null }
     // Audit log viewer. An append-only log nobody can read is only half a
     // safeguard: the point is to SEE what was proposed, approved and refused.
     // Rig-side tool control. The kill switch used to be an env var only, so
@@ -1149,6 +1165,11 @@ private fun ChatScreen(
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED,
         )
     }
+    // #2166 A: a timer can only ring through a notification. Asked for the first time a timer
+    // could not be set because of it; the outcome line already told the user to ask again.
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -1309,7 +1330,8 @@ private fun ChatScreen(
                 player.join()
 
                 streamError?.let { (status, detail) ->
-                    voiceError = friendlyError(RuntimeException("voice ($status): $detail"))
+                    // Server detail is never echoed (#779 pkt. 7/8); the status maps to a hint.
+                    voiceError = friendlyError(ModelRigException("voice failed ($status)"))
                     // A terminal error is not a completed assistant turn.
                     // Never persist partial generated chunks as conversation memory.
                     return@launch
@@ -1353,7 +1375,7 @@ private fun ChatScreen(
             } catch (e: Exception) {
                 // Stop and barge-in close OkHttp on purpose; the IOException
                 // that follows is not an error to show in the voice overlay.
-                if (!playbackStop.get()) voiceError = e.message ?: "stemme-fejl"
+                if (!playbackStop.get()) voiceError = safeErrorText(e, "stemme-fejl")
                 audioChan.close()
             } finally {
                 cancellation.clear()
@@ -1401,14 +1423,14 @@ private fun ChatScreen(
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw RuntimeException("kunne ikke læse billedet")
+                        ?: throw UserFacingException("kunne ikke læse billedet")
                     // Cap at ~8 MB raw to avoid oversized base64 payloads / OOM.
-                    if (bytes.size > 8 * 1024 * 1024) throw RuntimeException("billedet er for stort (max 8 MB)")
+                    if (bytes.size > 8 * 1024 * 1024) throw UserFacingException("billedet er for stort (max 8 MB)")
                     android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                 }
             }
             result.onSuccess { pendingImageB64 = it }
-                .onFailure { pendingImageError = it.message }
+                .onFailure { pendingImageError = safeErrorText(it, "Billedet kunne ikke vedhæftes.") }
         }
     }
 
@@ -1439,8 +1461,8 @@ private fun ChatScreen(
                     // sent through ingestText would keep all its markup.
                     val isHtml = lower.endsWith(".html") || lower.endsWith(".htm") || mime == "text/html"
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw RuntimeException("kunne ikke læse filen")
-                    if (bytes.isEmpty()) throw RuntimeException("filen er tom")
+                        ?: throw UserFacingException("kunne ikke læse filen")
+                    if (bytes.isEmpty()) throw UserFacingException("filen er tom")
                     val client = ModelRigClient(store.baseUrl ?: "", store.token)
 
                     // Spoerg riggen FOER filen sendes. Den udgivne core-worker
@@ -1458,7 +1480,7 @@ private fun ChatScreen(
                     }
                     val verdict = IngestCapability.check(format, client.workerCapabilities())
                     if (verdict is IngestCapability.Verdict.Blocked) {
-                        throw RuntimeException(verdict.reason)
+                        throw UserFacingException(verdict.reason)
                     }
 
                     when {
@@ -1469,7 +1491,7 @@ private fun ChatScreen(
                         else -> {
                             // Plain text/markdown: send decoded text as before.
                             val text = bytes.toString(Charsets.UTF_8)
-                            if (text.isBlank()) throw RuntimeException("filen er tom")
+                            if (text.isBlank()) throw UserFacingException("filen er tom")
                             name to client.ingestText(name, text)
                         }
                     }
@@ -1482,7 +1504,7 @@ private fun ChatScreen(
                     runCatching { ModelRigClient(store.baseUrl ?: "", store.token).listRagSources() }
                 }
                 res2.onSuccess { ragSources = it }
-            }.onFailure { ingestError = it.message }
+            }.onFailure { ingestError = safeErrorText(it, "Indlæsning fejlede.") }
         }
     }
 
@@ -1553,6 +1575,24 @@ private fun ChatScreen(
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
             cloudModel = store.cloudModel
+            // #2475: jobs the rig recorded for this conversation that no message shows -- the
+            // app died between the rig's answer and its own save. Older rigs, no pairing, no
+            // network: nothing happens. Ownership (this conversation still open, nothing in
+            // flight) is read before writing and before showing; the write is serialized in
+            // ChatDb. Switching conversation also cancels this effect.
+            val ownerConv: Long = openConvId
+            dk.ternedal.modelrig.logic.MediaJobReconcile.restore(
+                fetchRecent = {
+                    withContext(Dispatchers.IO) {
+                        runCatching { dk.ternedal.modelrig.net.MediaJobClient(store.baseUrl, store.token).recent() }.getOrNull()
+                    }
+                },
+                stillOwns = {
+                    convId == ownerConv && dk.ternedal.modelrig.logic.MediaJobReconcile.mayRun(busy, toolInFlightFor != null)
+                },
+                addMissing = { recent -> withContext(Dispatchers.IO) { db.addMissingMediaJobs(ownerConv, recent) } },
+                publish = { restored -> messages.add(Msg("assistant", "", mediaJobs = restored)) },
+            )
         }
     }
 
@@ -1564,6 +1604,8 @@ private fun ChatScreen(
         val t = input.trim()
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && pendingImageB64 == null) || busy) return@onSend
+        // An open confirmation card blocks a new turn (desktop #933).
+        if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         messages.add(Msg("user", t)); input = ""; busy = true
         // Route decision comes from the ONE table-tested router (see
         // TurnRouter) -- the retry path derives its flags from the same place,
@@ -1597,6 +1639,9 @@ private fun ChatScreen(
                 db.addMessage(id, "user", t)
                 id
             }
+            // #2475: the conversation's rig-facing id. A media job the turn queues records it,
+            // so the job can be put back here if the app dies before its own save.
+            val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
             if (convId == null) { convId = cid; onConvChanged(cid) }
 
             val onDelta: (String) -> Unit = { delta ->
@@ -1706,6 +1751,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
+                                    conversationId = convRef,
                                 )
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
@@ -1730,7 +1776,7 @@ private fun ChatScreen(
                             .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
                                 onDelta = onDelta, onPhase = onPhase)
                         useCloud -> {
-                            val key = store.cloudKey ?: throw RuntimeException("ingen cloud-nøgle")
+                            val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
                             CloudClient(key).chatStream(cModel, history, registerCall = hook, imageB64 = imageB64, onDelta = onDelta)
                         }
                         else -> {
@@ -1807,6 +1853,7 @@ private fun ChatScreen(
     // usually what you want (you just hit retry right after the failure).
     val retry: (Int) -> Unit = retry@{ i ->
         if (busy) return@retry
+        if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
         if (!errMsg.error) return@retry
         val userMsg = messages.getOrNull(i - 1) ?: return@retry
@@ -1835,6 +1882,8 @@ private fun ChatScreen(
         busy = true
         var proposal: dk.ternedal.modelrig.net.ToolTurn? = null
         scope.launch {
+            // #2475: same rig-facing conversation id as the original send.
+            val convRef = cidNow?.let { id -> withContext(Dispatchers.IO) { db.conversationRef(id) } }
             val onDelta: (String) -> Unit = { delta ->
                 scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(text = cur.text + delta) }
             }
@@ -1886,6 +1935,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
+                                    conversationId = convRef,
                                 )
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
@@ -1906,7 +1956,7 @@ private fun ChatScreen(
                             .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
                                 onDelta = onDelta, onPhase = onPhase)
                         useCloud -> {
-                            val key = store.cloudKey ?: throw RuntimeException("ingen cloud-nøgle")
+                            val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
                             CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = onDelta)
                         }
                         else -> {
@@ -2877,6 +2927,45 @@ private fun ChatScreen(
                     )
                 }
 
+                // #2166 A: running timers with time left and a cancel each. Cancelling never
+                // depends on a notification channel being on.
+                val runningTimers by dk.ternedal.modelrig.timer.KalivTimers.activeFlow.collectAsState()
+                LaunchedEffect(Unit) {
+                    // App start: re-arm a timer whose alarm a crash or force-stop lost.
+                    withContext(Dispatchers.IO) { dk.ternedal.modelrig.timer.KalivTimers.recover(context) }
+                }
+                if (runningTimers.isNotEmpty()) {
+                    var tick by remember { mutableStateOf(0L) }
+                    LaunchedEffect(runningTimers) { while (true) { tick = android.os.SystemClock.elapsedRealtime(); delay(1000) } }
+                    Surface(
+                        color = KalivTheme.colors.surfaceHigh,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            runningTimers.forEach { t ->
+                                val now = remember(tick) { dk.ternedal.modelrig.timer.KalivTimers.now(context) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "⏱ " + dk.ternedal.modelrig.timer.KalivTimers.title(t) + " · " +
+                                            dk.ternedal.modelrig.logic.TimerPlan.clock(
+                                                dk.ternedal.modelrig.logic.TimerPlan.remainingMs(t, now),
+                                            ),
+                                        color = KalivTheme.colors.textHigh, fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            dk.ternedal.modelrig.timer.KalivTimers.cancel(context, t.actionId)
+                                        }
+                                    }) {
+                                        Text("Annullér", color = KalivTheme.colors.signal, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 pendingTool?.let { prop ->
                     Surface(
                         color = KalivTheme.colors.surfaceHigh,
@@ -2900,12 +2989,17 @@ private fun ChatScreen(
                                 while (remaining > 0) { delay(1000); remaining -= 1 }
                                 // Client-side only. The worker enforces the real
                                 // expiry; this just stops offering a dead button.
-                                if (pendingTool?.confirmationId == prop.confirmationId) {
+                                if (pendingTool?.confirmationId == prop.confirmationId &&
+                                    dk.ternedal.modelrig.logic.ToolConfirmationPolicy.localExpiryMayResolve(
+                                        decisionSent = toolDecisionSentFor == prop.confirmationId,
+                                        inFlight = toolInFlightFor == prop.confirmationId,
+                                    )
+                                ) {
                                     pendingTool = null
                                     // Saved like any other answer: after a restart the conversation
                                     // should still say that nothing was done. (A card carries no media
                                     // references any more; they were saved when they arrived.)
-                                    val expired = "Bekræftelsen udløb. Handlingen blev ikke udført."
+                                    val expired = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT
                                     messages.add(Msg("assistant", expired, mediaJobs = prop.mediaJobs))
                                     convId?.let { id ->
                                         withContext(Dispatchers.IO) { db.addMessage(id, "assistant", expired, prop.mediaJobs) }
@@ -2918,63 +3012,88 @@ private fun ChatScreen(
                                     "Udløber om $remaining s — sker der intet, bliver handlingen afvist.",
                                     color = KalivTheme.colors.textMuted, fontSize = 12.sp,
                                 )
+                            } else {
+                                // A decision was sent and its answer is unknown: only the rig
+                                // can say what happened, so the card stays for a retry.
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Tiden er gået på telefonen — tryk igen for at få riggens svar.",
+                                    color = KalivTheme.colors.textMuted, fontSize = 12.sp,
+                                )
+                            }
+                            toolCardError?.let {
+                                Spacer(Modifier.height(6.dp))
+                                Text(it, color = KalivTheme.colors.danger, fontSize = 12.sp)
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 val cid = prop.confirmationId
-                                val decide: (Boolean) -> Unit = { approve ->
-                                    toolBusy = true
+                                val decide: (Boolean) -> Unit = decide@{ approve ->
+                                    // One decision at a time, for any card -- and only for the
+                                    // card that is on screen at the moment of the tap.
+                                    if (toolInFlightFor != null || cid == null) return@decide
+                                    if (pendingTool?.confirmationId != cid) return@decide
+                                    toolInFlightFor = cid
+                                    toolCardError = null
+                                    toolDecisionSentFor = cid
+                                    // The decision belongs to the conversation that proposed it,
+                                    // even if the user switches away while it is in flight.
+                                    val ownerConv = convId
                                     scope.launch {
-                                        val r = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                ModelRigClient(store.baseUrl ?: "", store.token)
-                                                    .toolsConfirm(cid!!, approve)
-                                            }
-                                        }
-                                        toolBusy = false
-                                        val next = r.getOrNull()
-                                        // #2465: media the turn queued BEFORE the card rides on the card's
-                                        // turn; what it queued after the approval rides on the answer. The
-                                        // rig starts a new list per call, so the app keeps the union -- else
-                                        // a picture that is already rendering never gets its bubble.
-                                        val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
-                                            .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
-                                        if (next?.status == "confirmation_required") {
-                                            // Agent v2: an approved write may continue the
-                                            // chain, and the NEXT write comes back as its own
-                                            // confirmation card. Show it instead of ending the
-                                            // turn -- one approval never authorises the next write.
-                                            // What was queued between the two cards is saved and
-                                            // shown now: the next card may expire, or never be seen.
-                                            if (carried.isNotEmpty()) {
-                                                messages.add(Msg("assistant", "", mediaJobs = carried))
-                                                convId?.let { id ->
-                                                    withContext(Dispatchers.IO) { db.addMessage(id, "assistant", "", carried) }
+                                        try {
+                                            val r = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    ModelRigClient(store.baseUrl ?: "", store.token)
+                                                        .toolsConfirm(cid, approve)
                                                 }
                                             }
-                                            pendingTool = next?.copy(mediaJobs = emptyList())
-                                        } else {
-                                            pendingTool = null
-                                            val text = next?.answer
-                                                // 410 means the confirmation expired. A timeout is a
-                                                // denial, never an acceptance -- say so plainly.
-                                                ?: r.exceptionOrNull()?.let { e ->
-                                                    if (e.message?.contains("410") == true)
-                                                        "Bekræftelsen udløb. Handlingen blev ikke udført."
-                                                    else friendlyError(e)
-                                                } ?: ""
-                                            if (dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(text, carried)) {
-                                                messages.add(Msg("assistant", text, mediaJobs = carried))
-                                                // Persist it. What you approved, and what
-                                                // Kaliv did about it, belongs in the
-                                                // conversation -- not only in RAM until the
-                                                // next app restart.
-                                                convId?.let { id ->
-                                                    withContext(Dispatchers.IO) {
-                                                        db.addMessage(id, "assistant", text, carried)
+                                            val next = r.getOrNull()
+                                            // #2166 A: an approved timer is set on THIS phone right away,
+                                            // whichever conversation is on screen -- the human approved it.
+                                            // The chat says "sat" only after the OS accepted the alarm.
+                                            val timerLines = next?.clientActions.orEmpty().map { action ->
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    dk.ternedal.modelrig.timer.KalivTimers.set(context, action)
+                                                }
+                                                if (outcome is dk.ternedal.modelrig.logic.TimerPlan.Outcome.NotificationsOff &&
+                                                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                                                ) {
+                                                    notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                }
+                                                dk.ternedal.modelrig.logic.TimerPlan.text(outcome, action.durationS, action.label)
+                                            }
+                                            // #2465: media the turn queued BEFORE the card rides on the card's
+                                            // turn; what it queued after the approval rides on the answer. The
+                                            // rig starts a new list per call, so the app keeps the union -- else
+                                            // a picture that is already rendering never gets its bubble.
+                                            val carried = dk.ternedal.modelrig.ui.chat.MediaTurnJobs
+                                                .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
+                                            // All screen changes re-check the current conversation and card
+                                            // and happen before the only suspension (persistence); see
+                                            // ToolConfirmationPolicy.apply.
+                                            dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
+                                                cid = cid, ownerConv = ownerConv, next = next,
+                                                error = r.exceptionOrNull(), carried = carried,
+                                                notices = timerLines,
+                                                host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                                                    override fun currentConv() = convId
+                                                    override fun currentCardId() = pendingTool?.confirmationId
+                                                    override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
+                                                        messages.add(Msg("assistant", text, mediaJobs = media))
                                                     }
-                                                }
-                                            }
+                                                    override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) { pendingTool = card }
+                                                    override fun setCardError(text: String) { toolCardError = text }
+                                                    // Persist it. What you approved, and what Kaliv did about it,
+                                                    // belongs in the conversation that proposed it -- not only in
+                                                    // RAM until the next app restart.
+                                                    override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
+                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
+                                                    }
+                                                },
+                                            )
+                                        } finally {
+                                            // Released only after the transition and its persistence.
+                                            if (toolInFlightFor == cid) toolInFlightFor = null
                                         }
                                     }
                                 }
@@ -2988,7 +3107,7 @@ private fun ChatScreen(
                                 // not symmetry.
                                 TextButton(
                                     onClick = { decide(false) },
-                                    enabled = !toolBusy && cid != null,
+                                    enabled = toolInFlightFor == null && cid != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Afvis", color = KalivTheme.colors.textHigh, fontSize = 14.sp,
@@ -2996,7 +3115,7 @@ private fun ChatScreen(
                                 }
                                 TextButton(
                                     onClick = { decide(true) },
-                                    enabled = !toolBusy && cid != null,
+                                    enabled = toolInFlightFor == null && cid != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Godkend", color = KalivTheme.colors.signal, fontSize = 14.sp,
@@ -3094,7 +3213,8 @@ private fun ChatScreen(
                             onSend()
                         }
                     },
-                    sendEnabled = canSendNow && !busy,
+                    sendEnabled = canSendNow && !busy &&
+                        dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
                     onStop = { activeCall?.cancel() },
                     inputField = {
@@ -3181,11 +3301,11 @@ private fun ConversationsScreen(
                     root.put("conversations", arr)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(root.toString(2).toByteArray())
-                    } ?: throw RuntimeException("kunne ikke åbne filen til skrivning")
+                    } ?: throw UserFacingException("kunne ikke åbne filen til skrivning")
                     arr.length()
                 }
             }
-            ioStatus = res.fold({ "✓ $it samtaler eksporteret" }, { "eksport fejlede: ${it.message}" })
+            ioStatus = res.fold({ "✓ $it samtaler eksporteret" }, { "eksport fejlede: ${safeErrorText(it, "ukendt fejl")}" })
         }
     }
     val importLauncher = rememberLauncherForActivityResult(
@@ -3197,10 +3317,10 @@ private fun ConversationsScreen(
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-                        ?: throw RuntimeException("kunne ikke læse filen")
+                        ?: throw UserFacingException("kunne ikke læse filen")
                     val root = org.json.JSONObject(text)
                     if (root.optString("format") != "kaliv-conversations") {
-                        throw RuntimeException("ikke en Kaliv-samtale-eksport")
+                        throw UserFacingException("ikke en Kaliv-samtale-eksport")
                     }
                     val arr = root.getJSONArray("conversations")
                     var imported = 0; var skipped = 0
@@ -3231,7 +3351,7 @@ private fun ConversationsScreen(
             res.onSuccess { (imp, skip) ->
                 convos = db.listConversations()
                 ioStatus = "✓ $imp importeret" + (if (skip > 0) " · $skip dubletter sprunget over" else "")
-            }.onFailure { ioStatus = "import fejlede: ${it.message}" }
+            }.onFailure { ioStatus = "import fejlede: ${safeErrorText(it, "ukendt fejl")}" }
         }
     }
 
@@ -3513,8 +3633,8 @@ private fun KnowledgeScreen(store: TokenStore, onBack: () -> Unit) {
                     val mime = resolver.getType(uri) ?: ""
                     val lower = name.lowercase()
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw RuntimeException("kunne ikke læse filen")
-                    if (bytes.isEmpty()) throw RuntimeException("filen er tom")
+                        ?: throw UserFacingException("kunne ikke læse filen")
+                    if (bytes.isEmpty()) throw UserFacingException("filen er tom")
                     val client = ModelRigClient(store.baseUrl ?: "", store.token)
                     when {
                         mime == "application/pdf" || lower.endsWith(".pdf") -> name to client.ingestPdf(name, bytes)
@@ -3780,7 +3900,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                 runCatching { client.listModelsDetailed() to client.listRunningModels() }
             }
             res.onSuccess { (i, r) -> installed = i; running = r }
-                .onFailure { loadError = it.message }
+                .onFailure { loadError = safeErrorText(it, "Kunne ikke hente modeller.") }
             loading = false
         }
     }
@@ -3860,7 +3980,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                                     }.exceptionOrNull()
                                 }
                                 pulling = false
-                                if (err != null) { pullError = err.message }
+                                if (err != null) { pullError = safeErrorText(err, "Pull fejlede.") }
                                 else {
                                     pullStatus = "F\u00e6rdig og verificeret: $name"
                                     pullName = ""; showPull = false
@@ -3936,7 +4056,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                     confirmDelete = null
                     scope.launch {
                         val err = withContext(Dispatchers.IO) { runCatching { client.deleteModel(name) }.exceptionOrNull() }
-                        if (err == null) refresh() else loadError = err.message
+                        if (err == null) refresh() else loadError = safeErrorText(err, "Handlingen fejlede.")
                     }
                 }) { Text("Slet", color = KalivTheme.colors.danger) }
             },

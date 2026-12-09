@@ -289,6 +289,30 @@ def validation() -> dict:
     return a
 
 
+def tool_actor_activation() -> dict:
+    """#2508 P2.3: the coordinated-mode gate for KALIV_TOOL_ACTOR_MODE=bound.
+
+    Fail-closed like the rig report: absent is the normal and honest case.
+    """
+    sys.path.insert(0, str(ROOT / "worker"))
+    from app import tool_actor  # noqa: PLC0415
+
+    path = os.getenv(tool_actor.ACTIVATION_REPORT_ENV) or tool_actor.ACTIVATION_REPORT_DEFAULT
+    p = Path(path) if Path(path).is_absolute() else (ROOT / path)
+    if not p.exists():
+        return {"present": False, "path": path, "ready": False,
+                "blockers": ["ingen aktiveringsrapport på disken"]}
+    try:
+        report = json.loads(p.read_bytes())
+    except json.JSONDecodeError as e:
+        return {"present": True, "path": path, "ready": False,
+                "blockers": [f"rapporten kan ikke læses: {e}"]}
+    a = tool_actor.assess_activation(report, current_version=version())
+    a["present"] = True
+    a["path"] = path
+    return a
+
+
 def _try_to_mint_a_standing_grant() -> bool | None:
     """Actually attempt the bypass. True = it worked, False = refused, None = could not test.
 
@@ -811,6 +835,7 @@ def render() -> str:
     active = [f for f in switches if f[2] == "**AKTIV**"]
 
     probe = live_appliance_probe()
+    actor_gate = tool_actor_activation()
 
     blockers: list[str] = []
     if probe["reachable"] and probe["surface"] == "agent3_readonly":
@@ -910,6 +935,25 @@ def render() -> str:
             f"| {p['name']} | {'✅' if p['ok'] else '**RØD**'} | {p['detail']} |"
             for p in durability
         ],
+        "",
+        "---",
+        "",
+        f"## Kan actor-bundne værktøjer (`KALIV_TOOL_ACTOR_MODE=bound`) aktiveres nu? "
+        f"**{'JA' if actor_gate['ready'] else 'NEJ'}**",
+        "",
+        "Bound mode beskytter kun workeren, hvis BÅDE backend og worker kører "
+        "bound med samme hemmelighed. En bound backend foran en legacy-worker "
+        "lader workerens direkte ruter stå åbne for enhver lokal proces. Det er "
+        "en kendsgerning om riggen, ikke noget én proces kan bevise om den anden, "
+        "så det kræver en versionsbundet aktiveringsrapport (#2508 P2.3).",
+        "",
+        f"- **Rapport:** `{actor_gate['path']}` "
+        f"({'til stede' if actor_gate.get('present') else 'mangler'})",
+        "- **Kræver:** backend og worker i bound, matchende secret-fingerprints, "
+        "prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden "
+        "grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt "
+        "sikkerhedsreview og Anders' go",
+        *[f"- **Blokerende:** {b}" for b in actor_gate["blockers"]],
         "",
         "---",
         "",

@@ -158,16 +158,13 @@ class ScheduleClient(baseUrl: String, private val token: String) {
         http.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val upstreamDetail = runCatching {
-                    val json = JSONObject(body)
-                    json.optString("detail").ifBlank { json.optString("error") }
-                }.getOrDefault("").ifBlank { body }
-                val detail = if (response.code == 404) {
-                    "Plan-API'et er slået fra på backend. Sæt KALIV_SCHEDULER_API=1 og genstart backend."
+                // Client-authored hint is shown as is; server text is never echoed.
+                val suffix = if (response.code == 404) {
+                    ": Plan-API'et er slået fra på backend. Sæt KALIV_SCHEDULER_API=1 og genstart backend."
                 } else {
-                    upstreamDetail
+                    ""
                 }
-                throw ModelRigException("$label failed (${response.code}): $detail")
+                throw ModelRigException("$label failed (${response.code})$suffix")
             }
             if (body.isBlank()) throw ModelRigException("$label returned an empty body")
             return JSONObject(body)

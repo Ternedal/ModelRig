@@ -104,7 +104,7 @@ fun Agent3ReviewScreen(store: TokenStore, onClose: () -> Unit) {
         ) return
         val connection = runCatching { currentConnection() }
             .getOrElse {
-                error = it.message ?: "Forbindelsen er ugyldig"
+                error = safeErrorText(it, "Forbindelsen er ugyldig")
                 return
             }
         val requestStartedAtMillis = System.nanoTime() / 1_000_000L
@@ -150,7 +150,7 @@ fun Agent3ReviewScreen(store: TokenStore, onClose: () -> Unit) {
                 consumedResumeAuthority = null
                 resultBody = null
                 replanPreview = null
-            }.onFailure { error = it.message ?: "Plan-preview fejlede" }
+            }.onFailure { error = safeErrorText(it, "Plan-preview fejlede") }
         }
     }
 
@@ -203,7 +203,7 @@ fun Agent3ReviewScreen(store: TokenStore, onClose: () -> Unit) {
                 review = it.readReview
                 consumedResumeAuthority = null
             }.onFailure {
-                val detail = it.message ?: "Planen kunne ikke startes"
+                val detail = safeErrorText(it, "Planen kunne ikke startes")
                 error = "$detail. Plan-preview-authority er forbrugt lokalt; lav et nyt preview før nyt forsøg."
             }
         }
@@ -505,7 +505,7 @@ fun Agent3ReviewScreen(store: TokenStore, onClose: () -> Unit) {
                                         replanPreview = null
                                         error = null
                                     }.onFailure {
-                                        val detail = it.message ?: "Kunne ikke fortsætte runnet"
+                                        val detail = safeErrorText(it, "Kunne ikke fortsætte runnet")
                                         error = "$detail. Resume-resultatet kan allerede være ændret på serveren; dette checkpoint er forbrugt lokalt og kan ikke genbruges. Opdatér run-status."
                                     }
                                     val fresh = withContext(Dispatchers.IO) {
@@ -539,7 +539,7 @@ fun Agent3ReviewScreen(store: TokenStore, onClose: () -> Unit) {
                                         }
                                     }
                                     res.onSuccess { replanPreview = it; error = null }
-                                        .onFailure { error = it.message }
+                                        .onFailure { error = safeErrorText(it, "Handlingen fejlede.") }
                                     busy = false
                                 }
                             }
@@ -566,7 +566,7 @@ fun Agent3ReviewScreen(store: TokenStore, onClose: () -> Unit) {
                                         run = it.run
                                         review = it.readReview
                                         error = null
-                                    }.onFailure { error = it.message }
+                                    }.onFailure { error = safeErrorText(it, "Handlingen fejlede.") }
                                     busy = false
                                 }
                             }

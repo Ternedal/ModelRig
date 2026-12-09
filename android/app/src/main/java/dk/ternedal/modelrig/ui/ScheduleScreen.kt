@@ -569,7 +569,7 @@ fun ScheduleScreen(store: TokenStore, onClose: () -> Unit) {
                     else -> "Slået fra på riggen"
                 },
                 ok = rt?.running == true,
-                errorText = rt?.lastError,
+                errorText = schedulerLastErrorLabel(rt?.lastError),
                 onReload = ::load,
             )
             Spacer(Modifier.height(24.dp))
@@ -669,7 +669,17 @@ private fun friendlyScheduleError(message: String): String = when {
     message.contains("(401)") -> "Ikke godkendt. Genpar telefonen under Indstillinger."
     message.contains("(403)") -> "Scheduler-administration blev afvist af sikkerhedsgaten."
     message.contains("(409)") -> "Planens godkendelse eller vilkår er ændret. Lav et nyt preview."
-    message.contains("(422)") -> "Planen er ugyldig: ${message.substringAfter(":", message)}"
+    // Server validation text is not echoed (#779 pkt. 7/8).
+    message.contains("(422)") -> "Planen er ugyldig. Lav et nyt preview og prøv igen."
     message.contains("(502)") || message.contains("(503)") -> "Riggen eller scheduler-workeren svarer ikke."
     else -> message
 }
+
+/**
+ * The worker fills `last_error` from `type(exc).__name__: exc`, so it is raw
+ * exception text, not a presentation vocabulary. Only its presence is shown
+ * (#1344).
+ */
+internal fun schedulerLastErrorLabel(lastError: String?): String? =
+    if (lastError.isNullOrBlank()) null
+    else "Scheduleren har registreret en fejl (detaljer vises ikke her)."

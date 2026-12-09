@@ -98,7 +98,7 @@ fun Agent3ReviewDevApp() {
             if (busy) return
             val connection = runCatching { currentConnection() }
                 .getOrElse {
-                    error = it.message ?: "Forbindelsen er ugyldig"
+                    error = desktopSafeErrorText(it, "Forbindelsen er ugyldig")
                     return
                 }
             val requestStartedAtMillis = System.nanoTime() / 1_000_000L
@@ -140,7 +140,7 @@ fun Agent3ReviewDevApp() {
                         planSize = planned.plan.size,
                         previewFresh = previewFresh,
                     )
-                }.onFailure { error = it.message ?: "Plan-preview fejlede" }
+                }.onFailure { error = desktopSafeErrorText(it, "Plan-preview fejlede") }
             }
         }
 
@@ -194,7 +194,7 @@ fun Agent3ReviewDevApp() {
                     run = it.run
                     review = it.readReview
                 }.onFailure {
-                    val detail = it.message ?: "Planen kunne ikke startes"
+                    val detail = desktopSafeErrorText(it, "Planen kunne ikke startes")
                     error = "$detail. Plan-preview-authority er forbrugt lokalt; lav et nyt preview før nyt forsøg."
                 }
             }

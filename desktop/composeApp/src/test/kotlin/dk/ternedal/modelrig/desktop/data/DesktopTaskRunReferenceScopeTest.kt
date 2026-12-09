@@ -43,4 +43,20 @@ class DesktopTaskRunReferenceScopeTest {
         assertNull(DesktopChatDb.taskStartRecoveryStorageKey(null))
         assertNull(DesktopChatDb.taskStartRecoveryStorageKey("   "))
     }
+
+    @Test
+    fun revisionFloorIsScopedPerRigLikeTheRunReference() {
+        assertEquals(
+            DesktopChatDb.taskRevisionFloorStorageKey("http://rig.local:8080"),
+            DesktopChatDb.taskRevisionFloorStorageKey("  http://rig.local:8080///  "),
+        )
+        assertNotEquals(
+            DesktopChatDb.taskRevisionFloorStorageKey("http://rig-a.local:8080"),
+            DesktopChatDb.taskRevisionFloorStorageKey("http://rig-b.local:8080"),
+        )
+        assertNotEquals(
+            DesktopChatDb.taskRevisionFloorStorageKey("http://rig.local:8080"),
+            DesktopChatDb.taskRunReferenceStorageKey("http://rig.local:8080"),
+        )
+    }
 }

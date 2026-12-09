@@ -72,7 +72,9 @@ internal fun controlCenterAuditError(raw: String?): String {
             message.contains("ConnectException") ->
             "Kan ikke nå riggen for audit."
         message.isBlank() -> "Audit kunne ikke hentes."
-        else -> message.take(300)
+        // Unknown text is never echoed: it can carry paths, endpoints,
+        // token-like strings or exception classes (#1000/#1317/#1344).
+        else -> "Audit kunne ikke hentes (ukendt fejl)."
     }
 }
 

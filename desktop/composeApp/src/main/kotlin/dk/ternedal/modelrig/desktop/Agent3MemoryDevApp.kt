@@ -94,7 +94,7 @@ fun Agent3MemoryDevApp() {
             scope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching(action) }
                 busy = false
-                result.onSuccess(success).onFailure { error = it.message ?: fallback }
+                result.onSuccess(success).onFailure { error = desktopSafeErrorText(it, fallback) }
             }
         }
 
