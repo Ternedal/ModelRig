@@ -42,8 +42,10 @@ os.environ["KALIV_AUDIT_DB"] = os.path.join(_tmp, "audit.db")
 os.environ["KALIV_TOOLS_STATE"] = os.path.join(_tmp, "tools-state.json")
 os.environ["KALIV_TOOL_ACTOR_GRANT_DB"] = os.path.join(_tmp, "grants.db")
 os.environ["KALIV_TOOLS_ENABLED"] = "1"
-SECRET = b"s" * 48
-os.environ["KALIV_TOOL_ACTOR_SECRET"] = SECRET.decode()
+# A throwaway test fixture, not a credential.
+FIXTURE_KEY = "s" * 48
+SECRET = FIXTURE_KEY.encode()
+os.environ["KALIV_TOOL_ACTOR_SECRET"] = FIXTURE_KEY
 os.environ["KALIV_TOOL_ACTOR_MODE"] = "bound"
 
 import tool_actor_activation_probe as P  # noqa: E402
@@ -233,12 +235,12 @@ out = Path(_tmp) / "validation" / "tool-actor-activation-latest.json"
 vf = Path(_tmp) / "VERSION"
 vf.write_text("2.0.21\n")
 envf = Path(_tmp) / "modelrig.env"
-envf.write_text(f"# comment\nKALIV_TOOL_ACTOR_SECRET=\"{SECRET.decode()}\"\n")
+envf.write_text("# comment\nKALIV_TOOL_ACTOR_SECRET=\"" + FIXTURE_KEY + "\"\n")
 os.environ.pop("KALIV_TOOL_ACTOR_SECRET")
 os.environ["MODELRIG_TOKEN"] = TOKEN
 code = P.main(["--backend-url", BACKEND, "--worker-url", WORKER, "--env-file", str(envf),
                "--version-file", str(vf), "--out", str(out), "--timeout", "10"])
-os.environ["KALIV_TOOL_ACTOR_SECRET"] = SECRET.decode()
+os.environ["KALIV_TOOL_ACTOR_SECRET"] = FIXTURE_KEY
 written = json.loads(out.read_text())
 check(code == 0 and written["schema"] == TA.ACTIVATION_SCHEMA and written["version"] == "2.0.21",
       "CLI exit 0 with every probe as expected, report written")

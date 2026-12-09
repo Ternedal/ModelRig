@@ -283,7 +283,10 @@ def main(argv: list[str] | None = None) -> int:
     tmp = args.out.with_name(args.out.name + ".tmp")
     tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, args.out)
-    print(json.dumps(report, indent=2, sort_keys=True))
+    # The console gets the verdict-relevant part only; the fingerprint stays in the file.
+    print(json.dumps({key: report[key] for key in ("version", "backend_mode", "worker_mode",
+                                                    "secret_fingerprints_match", "probes", "probe_notes")},
+                     indent=2, sort_keys=True))
     print(f"\nwritten: {args.out}\nsecurity_review and owner_go are not set by this tool; "
           "the readiness gate stays NO until a human records them.", file=sys.stderr)
     expected = {"direct_propose_status": 403, "direct_confirm_status": 403,
