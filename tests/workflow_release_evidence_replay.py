@@ -248,5 +248,82 @@ check(gate.main([str(tmp / "manifest.json")]) == 0, "CLI replays from the manife
 other = Path(tempfile.mkdtemp())
 check(gate.main([str(tmp / "manifest.json"), "--artifacts-dir", str(other)]) == 1, "CLI with an empty artifacts dir -> exit 1")
 
+print("== 6. VoiceRig: Unicode canonicalisation, directly (#2532 follow-up) ==")
+import subprocess  # noqa: E402
+import io as _io  # noqa: E402
+import contextlib as _ctx  # noqa: E402
+import unicodedata as _ud  # noqa: E402
+
+uni = fx.voicerig_acceptance()
+uni["quality"]["note"] = "Dansk stemme: æøå ÆØÅ, \u201ccitat\u201d, emoji 🎙️ og ü."
+uni_ref = fx.voicerig_ref(uni)
+(tmp / "voice-uni.json").write_text(json.dumps(uni, ensure_ascii=False), encoding="utf-8")
+try:
+    replay.replay("voicerig_physical_acceptance", uni_ref, tmp / "voice-uni.json")
+    ok = True
+except replay.EvidenceReplayError:
+    ok = False
+check(ok, "voicerig: non-ASCII acceptance (æøå, quotes, emoji) replays to its exact ref")
+check(replay.canonical_utf8(uni) != replay.canonical_ascii(uni),
+      "voicerig: UTF-8 and ASCII canonical forms differ for non-ASCII input (the digest choice matters)")
+check(b"\\u00e6" not in replay.canonical_utf8(uni) and "æ".encode() in replay.canonical_utf8(uni),
+      "voicerig: canonical_utf8 writes the raw UTF-8 bytes, not \\u escapes")
+(tmp / "voice-uni-escaped.json").write_text(json.dumps(uni, ensure_ascii=True), encoding="utf-8")
+try:
+    replay.replay("voicerig_physical_acceptance", uni_ref, tmp / "voice-uni-escaped.json")
+    ok = True
+except replay.EvidenceReplayError:
+    ok = False
+check(ok, "voicerig: the same acceptance stored with \\u escapes replays to the same ref (JSON value, not file bytes)")
+nfd = copy.deepcopy(uni)
+nfd["quality"]["note"] = _ud.normalize("NFD", "Dansk stemme med ü og å.")
+nfc = copy.deepcopy(uni)
+nfc["quality"]["note"] = _ud.normalize("NFC", "Dansk stemme med ü og å.")
+check(fx.voicerig_ref(nfd) != fx.voicerig_ref(nfc),
+      "voicerig: NFC and NFD spellings are different evidence -- no silent normalisation")
+(tmp / "voice-nfd.json").write_text(json.dumps(nfd, ensure_ascii=False), encoding="utf-8")
+check(rejects(lambda: replay.replay("voicerig_physical_acceptance", fx.voicerig_ref(nfc), tmp / "voice-nfd.json"),
+              "not the replayed acceptance"),
+      "voicerig: an NFD artifact never replays to an NFC ref")
+
+print("== 7. CLI exit codes and output (#2532 follow-up) ==")
+
+
+def run_cli(args):
+    out = _io.StringIO()
+    with _ctx.redirect_stdout(out):
+        code = gate.main(args)
+    return code, out.getvalue()
+
+
+code, out = run_cli([str(tmp / "manifest.json")])
+doc = json.loads(out)
+check(code == 0 and doc.get("state") == "QUALIFIED" and doc.get("release_ready") is True,
+      "CLI: all artifacts replay -> exit 0, QUALIFIED, release_ready true")
+(tmp / "manifest-structural.json").write_text(json.dumps(manifest(refs)))
+code, out = run_cli([str(tmp / "manifest-structural.json")])
+doc = json.loads(out)
+check(code == 1 and doc.get("state") == "STRUCTURAL_ONLY" and doc.get("release_ready") is False,
+      "CLI: no evidence_artifacts -> exit 1, STRUCTURAL_ONLY, never release-ready")
+bad_paths = dict(paths)
+(tmp / "voice-bad2.json").write_text(json.dumps({**fx.voicerig_acceptance(), "ok": False}))
+bad_paths["voicerig_physical_acceptance"] = "voice-bad2.json"
+(tmp / "manifest-blocked.json").write_text(json.dumps(manifest(refs, artifacts=bad_paths)))
+code, out = run_cli([str(tmp / "manifest-blocked.json")])
+doc = json.loads(out)
+check(code == 1 and doc.get("state") == "BLOCKED" and doc.get("replay_failures"),
+      "CLI: a failed replay -> exit 1, BLOCKED, with the failure named")
+(tmp / "manifest-broken.json").write_text("{not json")
+code, out = run_cli([str(tmp / "manifest-broken.json")])
+doc = json.loads(out)
+check(code == 2 and doc.get("state") == "INVALID" and isinstance(doc.get("error"), str) and "Traceback" not in out,
+      "CLI: an unreadable manifest -> exit 2, one INVALID JSON line, no traceback")
+code, out = run_cli([str(tmp / "does-not-exist.json")])
+check(code == 2 and json.loads(out).get("state") == "INVALID", "CLI: a missing manifest -> exit 2, INVALID")
+proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "kaliv_system_release_gate.py"),
+                       str(tmp / "manifest-structural.json")], capture_output=True, text=True, timeout=120)
+check(proc.returncode == 1 and json.loads(proc.stdout).get("state") == "STRUCTURAL_ONLY" and proc.stderr == "",
+      "CLI as a process: exit 1 for STRUCTURAL_ONLY, JSON on stdout, nothing on stderr")
+
 print(f"===== RELEASE EVIDENCE REPLAY: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
