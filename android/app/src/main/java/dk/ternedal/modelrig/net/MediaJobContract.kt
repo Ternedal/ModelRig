@@ -68,6 +68,9 @@ data class MediaJobProfile(
     val task: String get() = modality.textTask
 }
 
+/** One entry of `/api/v1/media/jobs/recent` (#2475). */
+data class RecentMediaJob(val ref: MediaJobRef, val conversationRef: String?)
+
 data class MediaJob(
     val id: String,
     val state: MediaJobState,
@@ -128,6 +131,8 @@ object MediaJobContract {
     const val SCHEMA = "kaliv-media-job/v1"
     const val PROFILES_PATH = "/api/v1/media/jobs/profiles"
     const val JOBS_PATH = "/api/v1/media/jobs"
+    const val RECENT_PATH = "/api/v1/media/jobs/recent"
+    const val LIST_SCHEMA = "kaliv-media-job-list/v1"
     const val IMAGE_TASK = "text_to_image"
     const val VIDEO_TASK = "text_to_video"
     const val MAX_SEED: Long = 4_294_967_295L
@@ -138,6 +143,32 @@ object MediaJobContract {
     private val TASK = Regex("^[a-z_]{1,32}$")
 
     fun isJobId(value: String): Boolean = JOB_ID.matches(value)
+
+    private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    /**
+     * #2475: the rig's newest jobs, each with the conversation that queued it. A list in
+     * another schema is refused whole; an entry that is not a well-formed job of a known
+     * kind is skipped, never guessed; a conversation_ref that is not a canonical UUID
+     * counts as none -- such a job is never placed in a conversation.
+     */
+    fun parseRecent(json: String): List<RecentMediaJob> {
+        val root = parseObject(json)
+        if (root.opt("schema") != LIST_SCHEMA) throw unavailable("schema")
+        val jobs = root.opt("jobs") as? JSONArray ?: throw unavailable("jobs")
+        val out = mutableListOf<RecentMediaJob>()
+        for (i in 0 until minOf(jobs.length(), RECENT_MAX)) {
+            val item = jobs.opt(i) as? JSONObject ?: continue
+            val job = try { jobFrom(item) } catch (e: MediaJobException) { continue }
+            val kind = MediaJobRef.Kind.entries.firstOrNull { it.wire == item.opt("kind") } ?: continue
+            val ref = (item.opt("conversation_ref") as? String)?.takeIf { CONVERSATION_REF.matches(it) }
+            out.add(RecentMediaJob(MediaJobRef(job.id, kind), ref))
+        }
+        return out
+    }
+
+    /** The rig lists at most 20; anything past a small bound is not read. */
+    private const val RECENT_MAX = 50
 
     fun jobPath(id: String): String {
         require(isJobId(id)) { "job id" }

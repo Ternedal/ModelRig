@@ -86,6 +86,25 @@ class DesktopMediaClient(baseUrl: String, private val bearer: String?) : Desktop
         }
     }
 
+    /** #2475: the rig's newest jobs with their conversation. An older rig: UNAVAILABLE. */
+    fun recent(): List<DesktopRecentMediaJob> {
+        val response = send(get(DesktopMediaContract.RECENT_PATH, "application/json", STATUS_TIMEOUT))
+        response.body().use { stream ->
+            val status = response.statusCode()
+            if (status in 300..399) throw redirect()
+            val text = String(
+                readBounded(stream, declaredLength(response), STATUS_MAX_BYTES) {
+                    DesktopMediaException(Reason.UNAVAILABLE, "Svaret fra riggen er for stort")
+                },
+                Charsets.UTF_8,
+            )
+            if (status != 200 || contentType(response) != "application/json") {
+                throw DesktopMediaException(Reason.UNAVAILABLE, "Listen over job er ikke tilgængelig")
+            }
+            return DesktopMediaContract.parseRecent(text)
+        }
+    }
+
     override fun image(assetId: String): ByteArray {
         if (!DesktopMediaContract.isSafeAssetId(assetId)) throw DesktopMediaException(Reason.NOT_FOUND, "Ugyldigt billed-id")
         val response = send(get(DesktopMediaContract.mediaPath(assetId), "image/png, image/jpeg, image/webp", ASSET_TIMEOUT))

@@ -178,18 +178,15 @@ class ControlCenterGitHubConnectorClient(baseUrl: String, private val token: Str
         http.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val upstream = runCatching {
-                    val json = JSONObject(body)
-                    json.optString("detail").ifBlank { json.optString("error") }
-                }.getOrDefault("").ifBlank { body }.take(500)
-                val detail = if (
+                // Client-authored hint is shown as is; server text is never echoed.
+                val suffix = if (
                     response.code == 404 && label.startsWith("GitHub connector GET ")
                 ) {
-                    "GitHub connector-piloten er ikke eksponeret på denne rig."
+                    ": GitHub connector-piloten er ikke eksponeret på denne rig."
                 } else {
-                    upstream
+                    ""
                 }
-                throw ModelRigException("$label failed (${response.code}): $detail")
+                throw ModelRigException("$label failed (${response.code})$suffix")
             }
             if (body.isBlank()) throw ModelRigException("$label returned an empty body")
             return runCatching { JSONObject(body) }.getOrElse {
@@ -244,7 +241,7 @@ class ControlCenterGitHubConnectorClient(baseUrl: String, private val token: Str
         URLEncoder.encode(value, StandardCharsets.UTF_8.toString()).replace("+", "%20")
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid GitHub connector Control Center payload: $message")
+        throw ModelRigProtocolException("GitHub connector Control Center", message)
 
     private companion object {
         const val GRANT_SCHEMA = "kaliv-github-connector-grant/v1"

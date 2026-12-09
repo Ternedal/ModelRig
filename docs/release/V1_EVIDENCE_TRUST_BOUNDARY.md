@@ -20,3 +20,8 @@ This note documents the existing release gate; it does **not** qualify or author
 The temporary freeze on merging ModelRig changes was lifted on 2026-10-20 after the v2.0.18 test. This does **not** constitute approval for any new release, tag or production activation. Any new release candidate must be re-qualified at the exact source head and checked against independently verified cross-repository producer evidence. A structurally valid manifest with all supplied gates marked PASS **can** result in `QUALIFIED` and `release_ready=true` under the existing `evaluate_manifest()` contract. This records the validator's structural release-readiness verdict, **not** independent proof that referenced producer artifacts or physical approvals are authentic. The structural gate never authorizes `production_activation=true`; actual promotion still requires the separate operator and artifact checks above.
 
 Tracking: #2025, #2111, #2109, #2107.
+
+## Update 7/12 2026 (#2111)
+
+The structural-only `QUALIFIED` described above is gone. `kaliv_system_release_gate.evaluate_manifest(manifest, artifacts_root)` now replays every in-scope PASS ref from the producer's artifact (`scripts/release_evidence_replay.py`): producer schema and qualified flags, the digest recomputed the producer's way, and the file's and the manifest's ref both equal to it. Without artifacts the verdict is `STRUCTURAL_ONLY` (`release_ready=false`); a failed replay is `BLOCKED`. Still not established by the gate: who produced an artifact (#2265) and the physical measurement itself.
+

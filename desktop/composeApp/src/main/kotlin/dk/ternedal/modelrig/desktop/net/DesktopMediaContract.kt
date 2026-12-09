@@ -45,6 +45,9 @@ enum class DesktopMediaKind(val wire: String) {
 
 data class DesktopMediaJobRef(val jobId: String, val kind: DesktopMediaKind)
 
+/** One entry of `/api/v1/media/jobs/recent` (#2475). */
+data class DesktopRecentMediaJob(val ref: DesktopMediaJobRef, val conversationRef: String?)
+
 /** One media tool call the rig refused (nothing was queued): what was asked for, and the rig's code. */
 data class DesktopMediaRefusal(val kind: DesktopMediaKind, val code: String)
 
@@ -103,6 +106,44 @@ object DesktopMediaContract {
     private const val VIDEO_PREFIX = "video:"
 
     fun isJobId(value: String): Boolean = JOB_ID.matches(value)
+
+    const val RECENT_PATH = "/api/v1/media/jobs/recent"
+    const val LIST_SCHEMA = "kaliv-media-job-list/v1"
+    private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    private const val RECENT_MAX = 50
+
+    /**
+     * #2475: the rig's newest jobs with the conversation that queued each. Another schema is
+     * refused whole; an entry that is not a well-formed job of a known kind is skipped, never
+     * guessed; a conversation_ref that is not a canonical UUID counts as none.
+     */
+    fun parseRecent(body: String): List<DesktopRecentMediaJob> {
+        val root = try {
+            Json.parseToJsonElement(body) as? JsonObject
+        } catch (e: Exception) {
+            null
+        } ?: throw unavailable("json")
+        if (stringOf(root["schema"]) != LIST_SCHEMA) throw unavailable("schema")
+        val jobs = root["jobs"] as? JsonArray ?: throw unavailable("jobs")
+        return jobs.take(RECENT_MAX).mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            val id = stringOf(item["id"]) ?: return@mapNotNull null
+            val job = try { parseJob(item.toString(), id) } catch (e: DesktopMediaException) { return@mapNotNull null }
+            val kind = DesktopMediaKind.entries.firstOrNull { it.wire == stringOf(item["kind"]) } ?: return@mapNotNull null
+            val ref = stringOf(item["conversation_ref"])?.takeIf { CONVERSATION_REF.matches(it) }
+            DesktopRecentMediaJob(DesktopMediaJobRef(job.id, kind), ref)
+        }
+    }
+
+    /**
+     * #2475: what a conversation is missing after the app died between the rig's answer and
+     * its own save: jobs the rig recorded for exactly this ref that no message shows, oldest first.
+     */
+    fun missingFor(recent: List<DesktopRecentMediaJob>, conversationRef: String?, known: Set<String>): List<DesktopMediaJobRef> {
+        if (conversationRef.isNullOrEmpty()) return emptyList()
+        return recent.filter { it.conversationRef == conversationRef && it.ref.jobId !in known }
+            .map { it.ref }.distinctBy { it.jobId }.reversed()
+    }
 
     fun isSafeAssetId(value: String): Boolean = SAFE_ID.matches(value)
 

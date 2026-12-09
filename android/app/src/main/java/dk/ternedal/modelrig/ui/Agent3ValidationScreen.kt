@@ -71,7 +71,7 @@ fun Agent3ValidationScreen(store: TokenStore, onClose: () -> Unit) {
             result.onSuccess {
                 status = it.first
                 readiness = it.second
-            }.onFailure { error = it.message ?: "Valideringsstatus kunne ikke hentes" }
+            }.onFailure { error = safeErrorText(it, "Valideringsstatus kunne ikke hentes") }
         }
     }
 

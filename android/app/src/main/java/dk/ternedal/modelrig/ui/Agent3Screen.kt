@@ -87,7 +87,7 @@ fun Agent3Screen(store: TokenStore, onClose: () -> Unit) {
         if (busy) return
         val connection = runCatching { currentConnection() }
             .getOrElse {
-                error = it.message ?: "Forbindelsen er ugyldig"
+                error = safeErrorText(it, "Forbindelsen er ugyldig")
                 return
             }
         val requestStartedAtMillis = System.nanoTime() / 1_000_000L
@@ -125,7 +125,7 @@ fun Agent3Screen(store: TokenStore, onClose: () -> Unit) {
                     deadline,
                     System.nanoTime() / 1_000_000L,
                 )
-            }.onFailure { error = it.message ?: "Planlægning fejlede" }
+            }.onFailure { error = safeErrorText(it, "Planlægning fejlede") }
         }
     }
 
@@ -165,7 +165,7 @@ fun Agent3Screen(store: TokenStore, onClose: () -> Unit) {
                 run = started
                 runConnection = connection
             }.onFailure {
-                val detail = it.message ?: "Kunne ikke starte planen"
+                val detail = safeErrorText(it, "Kunne ikke starte planen")
                 error = "$detail. Plan-preview-authority er forbrugt lokalt; lav et nyt preview før nyt forsøg."
             }
         }
@@ -187,7 +187,7 @@ fun Agent3Screen(store: TokenStore, onClose: () -> Unit) {
             }
             busy = false
             result.onSuccess { run = it }
-                .onFailure { error = it.message ?: "Kunne ikke hente run-status" }
+                .onFailure { error = safeErrorText(it, "Kunne ikke hente run-status") }
         }
     }
 
@@ -213,7 +213,7 @@ fun Agent3Screen(store: TokenStore, onClose: () -> Unit) {
             busy = false
             result.onSuccess { run = it }
                 .onFailure {
-                    val detail = it.message ?: "Godkendelsen fejlede"
+                    val detail = safeErrorText(it, "Godkendelsen fejlede")
                     error = "$detail. Beslutningen kan allerede være gennemført på serveren; den gamle godkendelse genbruges ikke. Opdatér run-status."
                 }
         }
@@ -236,7 +236,7 @@ fun Agent3Screen(store: TokenStore, onClose: () -> Unit) {
             busy = false
             result.onSuccess { run = it }
                 .onFailure {
-                    val detail = it.message ?: "Stop-kaldet gav ikke et autoritativt svar"
+                    val detail = safeErrorText(it, "Stop-kaldet gav ikke et autoritativt svar")
                     error = "$detail. Stop-resultatet er ukendt; serveren kan allerede have stoppet planen. Opdatér run-status før du konkluderer eller prøver igen."
                 }
         }

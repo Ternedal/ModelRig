@@ -103,7 +103,7 @@ class RouteTests(unittest.TestCase):
         # a random job id such as a83af38c1ec24c0d832da3608ba1bed2 or a timestamp can contain it -
         # the suite went red a few times in a hundred with nothing wrong (26 Nov 2026: #2323, #2499).
         public = {"schema", "id", "state", "profile_id", "asset_id", "asset_url", "error",
-                  "cancel_requested", "created", "updated", "kind"}
+                  "cancel_requested", "created", "updated", "kind", "conversation_ref"}
         for entry in body["jobs"]:
             self.assertEqual(set(entry), public)
             self.assertFalse(any(isinstance(v, (dict, list)) for v in entry.values()),

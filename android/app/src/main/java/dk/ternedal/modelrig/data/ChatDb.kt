@@ -66,7 +66,62 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         super.onOpen(db)
         db.execSQL("PRAGMA foreign_keys=ON")
         ensureMediaJobsColumn(db)
+        ensureConversationRefColumn(db)
     }
+
+    /**
+     * #2475: `conversation.ref` -- a random UUID per conversation, sent to the rig as the
+     * turn's `conversation_id` so a media job it queues records which conversation asked
+     * for it. Added like `media_jobs`: no version bump, so the previous app version still
+     * opens the file. Rows from before get theirs lazily in [conversationRef].
+     */
+    private fun ensureConversationRefColumn(db: SQLiteDatabase) {
+        if (db.isReadOnly) return
+        val present = db.rawQuery("PRAGMA table_info(conversation)", null).use { c ->
+            val name = c.getColumnIndex("name")
+            var found = false
+            while (name >= 0 && c.moveToNext()) if (c.getString(name) == "ref") found = true
+            found
+        }
+        if (!present) db.execSQL(CONVERSATION_REF_COLUMN_SQL)
+    }
+
+    /**
+     * The conversation's rig-facing id (#2475): a canonical lowercase UUID, minted once and
+     * kept. Never the local row number -- every device has a conversation 5. Null only when
+     * the conversation is gone.
+     */
+    fun conversationRef(convId: Long): String? {
+        val db = writableDatabase
+        fun read(): String? = db.rawQuery("SELECT ref FROM conversation WHERE id=?", arrayOf(convId.toString())).use {
+            if (it.moveToFirst()) (if (it.isNull(0)) "" else it.getString(0)) else null
+        }
+        val current = read() ?: return null
+        if (isConversationRef(current)) return current
+        // Only fills an empty ref: a concurrent caller that won keeps its value.
+        db.execSQL("UPDATE conversation SET ref=? WHERE id=? AND (ref IS NULL OR ref='')",
+            arrayOf<Any>(newConversationRef(), convId))
+        return read()?.takeIf { isConversationRef(it) }
+    }
+
+    private val persistLock = Any()
+
+    /**
+     * #2475: decide what [recent] adds to this conversation and save it, in one serialized
+     * step -- overlapping restores (a reopened conversation while the previous restore is
+     * still writing) can never save the same job twice. Returns what was saved.
+     */
+    fun addMissingMediaJobs(convId: Long, recent: List<dk.ternedal.modelrig.net.RecentMediaJob>): List<MediaJobRef> =
+        synchronized(persistLock) {
+            val ref = conversationRef(convId) ?: return emptyList()
+            val missing = dk.ternedal.modelrig.logic.MediaJobReconcile.missing(recent, ref, mediaJobIds(convId))
+            if (missing.isNotEmpty()) addMessageLocked(convId, "assistant", "", missing)
+            missing
+        }
+
+    /** Every media job id this conversation already shows (any message). */
+    fun mediaJobIds(convId: Long): Set<String> =
+        loadMessagesWithMedia(convId).flatMap { m -> m.mediaJobs.map { it.jobId } }.toSet()
 
     /**
      * #2419: `message.media_jobs` -- the image jobs an assistant turn queued, so the
@@ -101,6 +156,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("model", model)
             put("created_at", now)
             put("updated_at", now)
+            put("ref", newConversationRef())
         })
     }
 
@@ -108,7 +164,23 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * #2419: [mediaJobs] are the 32-hex ids of image jobs the turn queued; stored
      * comma-separated, only well-formed ids, so a restart redraws the bubbles.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef> = emptyList()) {
+    /**
+     * #2475 invariant: a media job appears at most once per conversation. Every write that
+     * carries media -- an ordinary turn, a card, a restore -- goes through [persistLock] and
+     * drops the jobs the conversation already shows, so a turn and a restore that overlap
+     * can never save the same job twice, whichever writes first. A message that would then
+     * carry neither text nor media is not written.
+     */
+    fun addMessage(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef> = emptyList()) =
+        synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs) }
+
+    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef>) {
+        val media = if (mediaJobs.isEmpty()) emptyList() else {
+            val known = mediaJobIds(convId)
+            val fresh = mediaJobs.filter { it.jobId !in known }
+            if (fresh.isEmpty() && content.isEmpty()) return
+            fresh
+        }
         val now = System.currentTimeMillis()
         val db = writableDatabase
         // If the conversation was deleted mid-send, skip rather than insert an
@@ -122,7 +194,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("role", role)
             put("content", content)
             put("created_at", now)
-            put("media_jobs", encodeMediaJobs(mediaJobs))
+            put("media_jobs", encodeMediaJobs(media))
         })
         db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
     }
@@ -352,6 +424,14 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
          * with a plan for going back (see [ensureMediaJobsColumn]).
          */
         const val SCHEMA_VERSION = 3
+        private const val CONVERSATION_REF_COLUMN_SQL = "ALTER TABLE conversation ADD COLUMN ref TEXT"
+        private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+        fun isConversationRef(value: String?): Boolean = value != null && CONVERSATION_REF.matches(value)
+
+        /** A fresh conversation ref: canonical lowercase UUID (java.util.UUID prints lowercase). */
+        fun newConversationRef(): String = java.util.UUID.randomUUID().toString().lowercase()
+
         private const val MEDIA_JOBS_COLUMN_SQL =
             "ALTER TABLE message ADD COLUMN media_jobs TEXT NOT NULL DEFAULT ''"
         private val JOB_ID = Regex("^[0-9a-f]{32}$")

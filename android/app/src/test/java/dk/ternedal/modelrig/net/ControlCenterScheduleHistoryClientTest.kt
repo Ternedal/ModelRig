@@ -226,7 +226,8 @@ class ControlCenterScheduleHistoryClientTest {
             }.exceptionOrNull()
             assertTrue(error is ModelRigException)
             assertTrue(error?.message.orEmpty().contains("(502)"))
-            assertTrue(error?.message.orEmpty().contains("schedule history unavailable"))
+            // Server free text is not echoed (#779 pkt. 7/8).
+            assertFalse(error?.message.orEmpty().contains("schedule history unavailable"))
         } finally {
             server.shutdown()
         }
@@ -241,7 +242,7 @@ class ControlCenterScheduleHistoryClientTest {
     ) {
         val error = runCatching { client.parse(payload) }.exceptionOrNull()
         assertTrue(error is ModelRigException)
-        assertTrue("${error?.message} should contain $text", error?.message.orEmpty().contains(text))
+        assertTrue("${error?.message} should contain $text", ((error as? ModelRigProtocolException)?.diagnostic ?: error?.message).orEmpty().contains(text))
     }
 
     private fun validPayload() = JSONObject()

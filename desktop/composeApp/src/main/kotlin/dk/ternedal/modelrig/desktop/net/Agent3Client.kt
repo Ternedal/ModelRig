@@ -18,7 +18,40 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 
-class Agent3Exception(message: String) : RuntimeException(message)
+/**
+ * Agent 3 client error whose message `desktopSafeErrorText` shows verbatim.
+ * Sealed so the hierarchy is closed by the compiler: only the two leaves in
+ * this package exist. `Agent3Exception("...")` keeps working through the
+ * companion and creates an [Agent3ClientException].
+ */
+sealed class Agent3Exception(message: String) : RuntimeException(message) {
+    companion object {
+        operator fun invoke(message: String): Agent3Exception = Agent3ClientException(message)
+    }
+}
+
+/** Client-authored Agent 3 error text (operation + status, or client validation). */
+class Agent3ClientException internal constructor(message: String) : Agent3Exception(message)
+
+/**
+ * A payload that failed client-side validation. The operator-facing message is
+ * bounded ("<operation> failed (invalid response)"); the rule that fired, which
+ * may quote server values such as an unknown schema, stays in [diagnostic] and
+ * is never displayed.
+ */
+class Agent3ProtocolException(operation: String, val diagnostic: String) :
+    Agent3Exception("$operation failed (invalid response)")
+
+/**
+ * The message of [err] when it is client-authored (an [Agent3Exception]),
+ * otherwise a bounded stand-in; used when one client error is composed from
+ * another so foreign exception text is never wrapped into a trusted type.
+ */
+internal fun agent3AuthoredOr(err: Throwable, fallback: String): String = when (err) {
+    is Agent3Exception -> err.message?.takeIf { it.isNotBlank() } ?: fallback
+    is java.io.IOException -> "$fallback (connection failed)"
+    else -> fallback
+}
 
 @Serializable
 data class Agent3Route(
@@ -523,7 +556,7 @@ class Agent3Client(baseUrl: String, private val bearer: String) {
         val value = receipt
             ?: throw Agent3Exception("Invalid termination receipt: missing for run envelope")
         if (value.schema != "kaliv-agent3-termination/v1") {
-            throw Agent3Exception("Unsupported Agent 3.0 termination receipt schema: ${value.schema}")
+            throw Agent3ProtocolException("Agent 3.0 termination receipt", "unsupported schema: ${value.schema}")
         }
         if (value.productionActivation) {
             throw Agent3Exception("Invalid termination receipt: it must never activate production")
@@ -695,7 +728,7 @@ class Agent3Client(baseUrl: String, private val bearer: String) {
     private fun validateCapabilityReceipt(receipt: Agent3CapabilityReceipt?) {
         if (receipt == null) return
         if (receipt.schema != "kaliv-agent3-capability-receipt/v1") {
-            throw Agent3Exception("Unsupported Agent 3.0 capability receipt schema: ${receipt.schema}")
+            throw Agent3ProtocolException("Agent 3.0 capability receipt", "unsupported schema: ${receipt.schema}")
         }
         if (receipt.productionActivation) {
             throw Agent3Exception("Invalid capability receipt: it must never activate production")
@@ -734,7 +767,7 @@ class Agent3Client(baseUrl: String, private val bearer: String) {
     private fun send(request: HttpRequest): String {
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {
-            throw Agent3Exception("Agent 3.0 failed (${response.statusCode()}): ${response.body().take(500)}")
+            throw Agent3Exception("Agent 3.0 failed (${response.statusCode()})")
         }
         return response.body()
     }
@@ -742,7 +775,7 @@ class Agent3Client(baseUrl: String, private val bearer: String) {
     private inline fun <reified T> decode(body: String): T = try {
         json.decodeFromString(body)
     } catch (e: Exception) {
-        throw Agent3Exception("Agent 3.0 returned invalid JSON: ${e.message}")
+        throw Agent3Exception("Agent 3.0 returned invalid JSON")
     }
 
     /**

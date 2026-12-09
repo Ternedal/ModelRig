@@ -4,6 +4,9 @@ import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Statement
+import dk.ternedal.modelrig.desktop.net.DesktopMediaContract
+import dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef
+import dk.ternedal.modelrig.desktop.net.DesktopRecentMediaJob
 
 /**
  * Conversation persistence for desktop, mirroring Android's ChatDb.kt schema
@@ -80,6 +83,13 @@ class DesktopChatDb(
                 found
             }
             if (!hasMediaJobs) st.execute("ALTER TABLE message ADD COLUMN media_jobs TEXT NOT NULL DEFAULT ''")
+            // #2475: the conversation's rig-facing id (see conversationRef); added the same way.
+            val hasRef = st.executeQuery("PRAGMA table_info(conversation)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "ref") found = true
+                found
+            }
+            if (!hasRef) st.execute("ALTER TABLE conversation ADD COLUMN ref TEXT")
             st.execute(
                 """CREATE TABLE IF NOT EXISTS setting(
                     key   TEXT PRIMARY KEY,
@@ -100,7 +110,7 @@ class DesktopChatDb(
     fun newConversation(source: String, model: String, title: String): Long {
         val now = System.currentTimeMillis()
         conn.prepareStatement(
-            "INSERT INTO conversation(title, source, model, created_at, updated_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO conversation(title, source, model, created_at, updated_at, ref) VALUES (?,?,?,?,?,?)",
             Statement.RETURN_GENERATED_KEYS,
         ).use { ps ->
             ps.setString(1, title.take(48))
@@ -108,10 +118,52 @@ class DesktopChatDb(
             ps.setString(3, model)
             ps.setLong(4, now)
             ps.setLong(5, now)
+            ps.setString(6, newConversationRef())
             ps.executeUpdate()
             ps.generatedKeys.use { rs -> rs.next(); return rs.getLong(1) }
         }
     }
+
+    /**
+     * #2475: the conversation's rig-facing id -- a canonical lowercase UUID, minted once and
+     * kept, sent as the tools turn's `conversation_id` so a media job records which
+     * conversation asked for it. Never the local row number: Android has a conversation 5 too.
+     * Rows from before get theirs here. Null only when the conversation is gone.
+     */
+    fun conversationRef(convId: Long): String? {
+        fun read(): String? = conn.prepareStatement("SELECT ref FROM conversation WHERE id=?").use { ps ->
+            ps.setLong(1, convId)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1).orEmpty() else null }
+        }
+        val current = read() ?: return null
+        if (isConversationRef(current)) return current
+        // Only fills an empty ref: a concurrent caller that won keeps its value.
+        conn.prepareStatement("UPDATE conversation SET ref=? WHERE id=? AND (ref IS NULL OR ref='')").use { ps ->
+            ps.setString(1, newConversationRef())
+            ps.setLong(2, convId)
+            ps.executeUpdate()
+        }
+        return read()?.takeIf { isConversationRef(it) }
+    }
+
+    private val persistLock = Any()
+
+    /**
+     * #2475: decide what [recent] adds to this conversation and save it, in one serialized
+     * step -- two overlapping restores can never save the same job twice. Returns what was
+     * saved (empty when nothing was missing or the conversation is gone).
+     */
+    fun addMissingMediaJobs(convId: Long, recent: List<DesktopRecentMediaJob>): List<DesktopMediaJobRef> =
+        synchronized(persistLock) {
+            val ref = conversationRef(convId) ?: return emptyList()
+            val missing = DesktopMediaContract.missingFor(recent, ref, mediaJobIds(convId))
+            if (missing.isNotEmpty()) addMessageLocked(convId, "assistant", "", DesktopMediaContract.encodeRefs(missing))
+            missing
+        }
+
+    /** Every media job id this conversation already shows (any message). */
+    fun mediaJobIds(convId: Long): Set<String> =
+        loadMessages(convId).flatMap { row -> DesktopMediaContract.decodeRefs(row.mediaJobs).map { it.jobId } }.toSet()
 
     fun updateConversationRoute(convId: Long, source: String, model: String) {
         conn.prepareStatement("UPDATE conversation SET source=?, model=? WHERE id=?").use { ps ->
@@ -127,7 +179,24 @@ class DesktopChatDb(
      * (`DesktopMediaContract.encodeRefs`): job ids only, never a prompt. Empty for
      * every message that queued nothing.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "") {
+    /**
+     * #2475 invariant: a media job appears at most once per conversation. Every write
+     * that carries media -- an ordinary turn, a card, a restore -- goes through [persistLock]
+     * and drops the jobs the conversation already shows, so a turn and a restore that
+     * overlap can never save the same job twice, whichever writes first. A message that
+     * would then carry neither text nor media is not written.
+     */
+    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "") = synchronized(persistLock) {
+        addMessageLocked(convId, role, content, mediaJobs)
+    }
+
+    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: String) {
+        val media = if (mediaJobs.isEmpty()) "" else {
+            val known = mediaJobIds(convId)
+            val fresh = DesktopMediaContract.decodeRefs(mediaJobs).filter { it.jobId !in known }
+            if (fresh.isEmpty() && content.isEmpty()) return
+            DesktopMediaContract.encodeRefs(fresh)
+        }
         val now = System.currentTimeMillis()
         // Guard against a race: if the conversation was deleted between the send
         // starting and the reply finalizing, inserting would throw a FOREIGN KEY
@@ -139,7 +208,7 @@ class DesktopChatDb(
         }
         conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs) VALUES (?,?,?,?,?)").use { ps ->
             ps.setLong(1, convId); ps.setString(2, role); ps.setString(3, content); ps.setLong(4, now)
-            ps.setString(5, mediaJobs)
+            ps.setString(5, media)
             ps.executeUpdate()
         }
         conn.prepareStatement("UPDATE conversation SET updated_at=? WHERE id=?").use { ps ->
@@ -263,10 +332,21 @@ class DesktopChatDb(
         private val CREDENTIAL_SETTING_KEYS = setOf("deviceToken", "cloudKey")
         private const val ACTIVE_TASK_RUN_ID_SETTING = "agent3TaskActiveRunId"
         private const val ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING = "agent3TaskPendingStartPlanId"
+        private const val TASK_REVISION_FLOOR_SETTING = "agent3TaskRevisionFloor"
         private const val DEFAULT_LOCAL_URL = "http://127.0.0.1:8080"
+
+        private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+        fun isConversationRef(value: String?): Boolean = value != null && CONVERSATION_REF.matches(value)
+
+        /** A fresh conversation ref: canonical lowercase UUID. */
+        fun newConversationRef(): String = java.util.UUID.randomUUID().toString().lowercase()
 
         internal fun taskRunReferenceStorageKey(baseUrl: String): String =
             "$ACTIVE_TASK_RUN_ID_SETTING:${baseUrl.trim().trimEnd('/')}"
+
+        internal fun taskRevisionFloorStorageKey(baseUrl: String): String =
+            "$TASK_REVISION_FLOOR_SETTING:${baseUrl.trim().trimEnd('/')}"
 
         internal fun taskStartRecoveryStorageKey(baseUrl: String?): String? =
             baseUrl
@@ -322,13 +402,18 @@ class DesktopChatDb(
     }
 
     private fun storageKey(key: String): String {
-        if (key != ACTIVE_TASK_RUN_ID_SETTING && key != ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING) return key
+        if (key != ACTIVE_TASK_RUN_ID_SETTING &&
+            key != ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING &&
+            key != TASK_REVISION_FLOOR_SETTING
+        ) return key
         val activeRig = System.getenv("MODELRIG_AGENT3_URL")?.takeIf { it.isNotBlank() }
             ?: System.getenv("MODELRIG_LOCAL_URL")?.takeIf { it.isNotBlank() }
             ?: getRawSetting("localUrl")?.takeIf { it.isNotBlank() }
             ?: DEFAULT_LOCAL_URL
         return if (key == ACTIVE_TASK_RUN_ID_SETTING) {
             taskRunReferenceStorageKey(activeRig)
+        } else if (key == TASK_REVISION_FLOOR_SETTING) {
+            taskRevisionFloorStorageKey(activeRig)
         } else {
             requireNotNull(taskStartRecoveryStorageKey(activeRig))
         }

@@ -91,8 +91,7 @@ class Agent3TaskReadinessClient(baseUrl: String, private val bearer: String) {
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         if (response.statusCode() !in 200..299) {
             throw Agent3Exception(
-                "Agent 3.0 task-readiness failed (${response.statusCode()}): " +
-                    response.body().take(500),
+                "Agent 3.0 task-readiness failed (${response.statusCode()})",
             )
         }
         return parse(response.body())
@@ -102,7 +101,7 @@ class Agent3TaskReadinessClient(baseUrl: String, private val bearer: String) {
         val value = try {
             json.decodeFromString<Agent3TaskReadiness>(body)
         } catch (e: Exception) {
-            throw Agent3Exception("Agent 3.0 task-readiness returned invalid JSON: ${e.message}")
+            throw Agent3Exception("Agent 3.0 task-readiness returned invalid JSON")
         }
         if (value.schema != SCHEMA) {
             throw Agent3Exception("Unknown Agent 3.0 task-readiness contract")

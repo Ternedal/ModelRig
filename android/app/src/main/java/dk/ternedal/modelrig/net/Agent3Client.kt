@@ -437,11 +437,7 @@ class Agent3Client(baseUrl: String, private val token: String) {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(text)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrNull()?.ifBlank { null } ?: text.take(500)
-                throw ModelRigException("Agent 3.0 failed (${response.code}): $detail")
+                throw ModelRigException("Agent 3.0 failed (${response.code})")
             }
             return runCatching { JSONObject(text) }
                 .getOrElse { throw ModelRigException("Agent 3.0 returned invalid JSON") }
@@ -532,7 +528,7 @@ class Agent3Client(baseUrl: String, private val token: String) {
         val value = receipt
             ?: throw ModelRigException("Ugyldigt termination receipt: mangler for run-svar")
         if (value.schema != "kaliv-agent3-termination/v1") {
-            throw ModelRigException("Ukendt termination receipt-schema: ${value.schema}")
+            throw ModelRigProtocolException("Agent 3.0 termination receipt", "unknown schema: ${value.schema}")
         }
         if (value.productionActivation) {
             throw ModelRigException("Ugyldigt termination receipt: produktion må aldrig aktiveres")
@@ -724,7 +720,7 @@ class Agent3Client(baseUrl: String, private val token: String) {
 
     private fun validateCapabilityReceipt(receipt: CapabilityReceipt) {
         if (receipt.schema != "kaliv-agent3-capability-receipt/v1") {
-            throw ModelRigException("Ukendt capability receipt-schema: ${receipt.schema}")
+            throw ModelRigProtocolException("Agent 3.0 capability receipt", "unknown schema: ${receipt.schema}")
         }
         if (receipt.productionActivation) {
             throw ModelRigException("Ugyldigt capability receipt: produktion må aldrig aktiveres")

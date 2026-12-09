@@ -247,8 +247,11 @@ fire gemte verdicts, som vejledningen viser.
 ## 8. Manifestet
 
 Vejledning: [KALIV_SYSTEM_RELEASE_QUALIFICATION.md](KALIV_SYSTEM_RELEASE_QUALIFICATION.md#kaliv-v1---release-scope-v1)
-— v1-kommandoen med de syv refs. Læg hver producers outputfil ved siden af
-manifestet: den endelige gate tjekker kun ref'ens form og pin, ikke filen bag.
+— v1-kommandoen med de syv refs og de syv `--…-artifact`-filer. Kopiér hver
+producers outputfil (for VoiceRig: acceptance-JSON'en) ind i `validation\` ved
+siden af manifestet. Den endelige gate genberegner hver ref ud fra filen
+(#2111); mangler en fil, eller passer den ikke, bliver verdicten
+`STRUCTURAL_ONLY` eller `BLOCKED`, aldrig `QUALIFIED`.
 
 ## Åbne punkter før rigdagen
 

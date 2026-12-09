@@ -52,11 +52,7 @@ class ControlCenterScheduleHistoryClient(baseUrl: String, private val token: Str
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val detail = runCatching {
-                    val root = JSONObject(body)
-                    root.optString("error").ifBlank { root.optString("detail") }
-                }.getOrDefault("").ifBlank { body }.take(500)
-                throw ModelRigException("control center schedule history failed (${response.code}): $detail")
+                throw ModelRigException("control center schedule history failed (${response.code})")
             }
             if (body.isBlank()) {
                 throw ModelRigException("control center schedule history returned an empty body")
@@ -257,7 +253,7 @@ class ControlCenterScheduleHistoryClient(baseUrl: String, private val token: Str
     }
 
     private fun fail(message: String): Nothing =
-        throw ModelRigException("invalid control center schedule history: $message")
+        throw ModelRigProtocolException("control center schedule history", message)
 }
 
 data class ControlCenterScheduleHistory(
