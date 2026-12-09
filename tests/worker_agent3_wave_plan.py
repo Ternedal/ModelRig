@@ -80,7 +80,34 @@ check(refused("budget", steps=[a, b], dependencies={}, allowed_tools=READ, costs
       "one budget across all waves")
 check(not refused("budget", steps=[a, b], dependencies={}, allowed_tools=READ, costs={"a": 20, "b": 4}),
       "exactly the budget is allowed")
+p = plan_waves([a, b, c, d], {"c": ["a", "b"], "d": ["c"]}, allowed_tools=READ,
+               costs={"a": 6, "b": 6, "c": 6, "d": 6}, max_cost=24)
+check(p.total_cost == 24 and p.waves == (("a", "b"), ("c",), ("d",)),
+      "exactly the budget, spread over three dependent waves, is accepted")
+check(refused("budget", steps=[a, b, c, d], dependencies={"c": ["a", "b"], "d": ["c"]}, allowed_tools=READ,
+              costs={"a": 6, "b": 6, "c": 6, "d": 7}, max_cost=24),
+      "one unit over, in the LAST dependent wave, is refused: the budget spans all waves")
 check(refused("cost", steps=[a], dependencies={}, allowed_tools=READ, costs={"a": -1}), "negative cost")
+check(refused("capability", steps=[a], dependencies={}, allowed_tools="rig_status"), "allowlist as a string")
+check(refused("capability", steps=[a], dependencies={}, allowed_tools=["rig_status", ""]), "empty name in the allowlist")
+check(refused("dependency", steps=[a, b], dependencies=[("b", ["a"])], allowed_tools=READ), "dependencies not a mapping")
+check(refused("dependency", steps=[a, b], dependencies={"b": 5}, allowed_tools=READ), "dependency value not a list")
+check(refused("dependency", steps=[a, b], dependencies={"b": [1]}, allowed_tools=READ), "dependency id not text")
+check(refused("cost", steps=[a], dependencies={}, allowed_tools=READ, costs=[("a", 1)]), "costs not a mapping")
+pulled = []
+
+
+def endless():
+    i = 0
+    while True:
+        pulled.append(i)
+        yield step(f"e{i}")
+        i += 1
+
+
+check(refused("too_many_steps", steps=endless(), dependencies={}, allowed_tools=READ),
+      "an endless step iterable is refused")
+check(len(pulled) == 13, f"and read only one step past the cap ({len(pulled)} pulled)")
 check(refused("cost", steps=[a], dependencies={}, allowed_tools=READ, costs={"a": True}), "boolean cost")
 check(refused("unknown_step", steps=[a], dependencies={}, allowed_tools=READ, costs={"ghost": 1}), "cost for a missing step")
 check(refused("empty", steps=[], dependencies={}, allowed_tools=READ), "an empty plan")
@@ -93,7 +120,7 @@ src = (ROOT / "worker/app/agent3/wave_plan.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
 imported = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
     a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-check(imported <= {"__future__", "collections.abc", "dataclasses", "core"},
+check(imported <= {"__future__", "collections.abc", "dataclasses", "itertools", "core"},
       f"imports only types and stdlib, no store/approval/executor/network ({sorted(imported)})")
 users = [p.relative_to(ROOT).as_posix() for p in (ROOT / "worker").rglob("*.py")
          if p.name != "wave_plan.py" and "wave_plan" in p.read_text(encoding="utf-8", errors="ignore")]

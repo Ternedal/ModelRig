@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import islice
 
 from .core import AgentStep, RiskClass
 
@@ -57,17 +58,26 @@ def plan_waves(
     max_parallel: int = DEFAULT_MAX_PARALLEL,
     max_cost: int = DEFAULT_MAX_COST,
 ) -> WavePlan:
-    steps = list(steps)
+    if not isinstance(dependencies, Mapping):
+        raise WavePlanError("dependency", "dependencies must be a mapping")
+    if costs is not None and not isinstance(costs, Mapping):
+        raise WavePlanError("cost", "costs must be a mapping")
+    if isinstance(allowed_tools, (str, bytes)):
+        raise WavePlanError("capability", "allowed_tools must be a collection of names, not a string")
     for name, value, low in (("max_steps", max_steps, 1), ("max_parallel", max_parallel, 1),
                              ("max_cost", max_cost, 0)):
         if isinstance(value, bool) or not isinstance(value, int) or value < low:
             raise WavePlanError("limits", f"{name} must be an integer >= {low}")
+    # Bounded materialisation: never read more than one step past the cap.
+    steps = list(islice(steps, max_steps + 1))
     if not steps:
         raise WavePlanError("empty", "a plan needs at least one step")
     if len(steps) > max_steps:
         raise WavePlanError("too_many_steps", f"{len(steps)} steps, limit {max_steps}")
 
     allowed = frozenset(allowed_tools)
+    if not all(isinstance(t, str) and t for t in allowed):
+        raise WavePlanError("capability", "allowed_tools must hold non-empty names")
     ids: list[str] = []
     for step in steps:
         if not isinstance(step, AgentStep):
@@ -91,7 +101,12 @@ def plan_waves(
         raw = dependencies.get(step_id, ())
         if isinstance(raw, str):
             raise WavePlanError("dependency", f"{step_id}: dependencies must be a list, not a string")
-        listed = tuple(raw)
+        try:
+            listed = tuple(raw)
+        except TypeError as exc:
+            raise WavePlanError("dependency", f"{step_id}: dependencies must be a list") from exc
+        if not all(isinstance(d, str) for d in listed):
+            raise WavePlanError("dependency", f"{step_id}: dependencies must be step ids")
         if len(set(listed)) != len(listed):
             raise WavePlanError("dependency", f"{step_id}: duplicate dependency")
         for dep in listed:
