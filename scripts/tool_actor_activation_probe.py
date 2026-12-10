@@ -2,51 +2,51 @@
 """Collect the rig evidence for ``KALIV_TOOL_ACTOR_MODE=bound`` (#2265, G01).
 
 The readiness gate (``worker/app/tool_actor.py:assess_activation``) only says
-yes to a recorded, version-bound activation report. Until now nothing produced
-that report. This tool runs the five probes against a live backend and worker
-on loopback and writes it.
+yes to a recorded, version-bound activation report. This tool runs the probes
+against a live backend and worker on literal loopback and writes it.
 
-It writes evidence. It never decides:
+It writes evidence. It never decides and never acts:
 
-- It changes no mode, no secret and no configuration, and starts nothing.
-  Running it with meaning needs both processes already in ``bound`` mode,
-  which is Anders' decision for a test window.
-- It never writes ``security_review`` or ``owner_go``. Those are human acts.
-  Without them the gate stays NO, whatever the probes say.
+- It changes no mode, secret or configuration, and starts nothing. Running it
+  with meaning needs both processes in ``bound`` mode: Anders' test window.
+- It never writes ``security_review`` or ``owner_go``.
+- **Deterministic and side-effect free (#2542 review P2.3):** there is no model
+  turn and no proposal. Every confirm is a ``deny`` of a confirmation id that
+  does not exist, so nothing can be executed and nothing can leave the rig.
 
-Every probe is non-destructive:
+Probes, with what bound mode answers:
 
-- ``direct_propose_status`` / ``direct_confirm_status``: POST ``{}`` straight to
-  the worker's ``/tools/propose`` and ``/tools/confirm``. Bound mode closes
-  them (403). Legacy mode rejects the empty body (422): no proposal is made.
-- ``grantless_confirm_chat_status``: a ``deny`` straight to the worker's
-  ``/tools/confirm/chat`` without a grant (403 in bound mode).
-- ``granted_confirm_chat_status``: through the backend with the device token,
-  the model is asked for a note; the card it returns is answered ``deny``.
-  Nothing executes. 200 means the backend minted a grant the worker accepted:
-  both sides bound, with the same secret.
-- ``replayed_grant_status``: a grant minted here with the secret from the
-  environment is sent to the worker twice for a ``deny`` of an unknown id. The
-  first use is accepted (409, unknown id), the second must be 403 (replayed).
+- ``direct_propose_status`` / ``direct_confirm_status``: ``{}`` straight to the
+  worker's closed routes -> 403 (legacy rejects the body with 422, creating nothing);
+- ``grantless_confirm_chat_status``: a deny without a grant -> 403 ``required``;
+- ``granted_confirm_chat_status``: the same deny through the backend, which
+  mints the grant -> exactly 409 "unknown or already-used confirmation": the
+  worker accepted the backend's grant and reached the gate;
+- ``local_grant_first_use_status`` / ``replayed_grant_status``: one grant
+  minted here with the env-file secret, used twice -> exactly 409, then 403
+  ``replayed``.
 
-A probe that cannot run is recorded as ``null`` with its reason; it is never
-guessed. ``secret_fingerprints_match`` is true only when the backend-granted
-deny returned 200 (the worker accepted the backend's grant) and the locally
-minted grant was accepted too (the worker's secret is the one in the
-environment).
+Identity is bound to evidence from outside this checkout: ``--expected-commit``
+(from the release/build record) must equal both this checkout's HEAD and the
+live worker's build commit. The backend reports only its compiled version; its
+build identity is not exposed, which the report states. Topology: the backend's
+configured ``MODELRIG_WORKER_URL`` must be the very loopback socket probed here.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as _dt
 import hashlib
 import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -61,7 +61,7 @@ GRANT_HEADER = "X-Kaliv-Tool-Actor-Grant"
 SECRET_ENV = "KALIV_TOOL_ACTOR_SECRET"
 TOKEN_ENV = "MODELRIG_TOKEN"
 FINGERPRINT_DOMAIN = b"kaliv-tool-actor-secret-fingerprint/v1\x00"
-DEFAULT_PROMPT = "Tilføj en note med teksten 'aktiveringsprobe'. Brug note_append."
+WORKER_URL_ENV = "MODELRIG_WORKER_URL"
 HUMAN_FIELDS = ("security_review", "owner_go")
 
 
@@ -88,20 +88,30 @@ def _b64(data: bytes) -> str:
 
 
 def loopback_url(value: str) -> str:
-    """Only http(s) on a loopback host: this tool never talks to anything else."""
-    parsed = urllib.parse.urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ProbeError(f"not an http(s) URL: {value!r}")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ProbeError(f"URL must be scheme://host:port only: {value!r}")
-    host = parsed.hostname
-    if host != "localhost":
-        try:
-            if not ipaddress.ip_address(host).is_loopback:
-                raise ProbeError(f"not a loopback host: {host!r}")
-        except ValueError as exc:
-            raise ProbeError(f"not a loopback host: {host!r}") from exc
-    return value.rstrip("/")
+    """http on a LITERAL numeric loopback address and a port, nothing else (#2542 review).
+
+    No host names (``localhost`` is resolved by someone else at connect time), no
+    path, user info, query or fragment. Errors never echo the value: a mistyped URL
+    can carry credentials.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        raise ProbeError("URL is malformed (not echoed)") from None
+    if parsed.scheme != "http" or parsed.username is not None or parsed.password is not None:
+        raise ProbeError("URL must be http://<loopback ip>:<port> (not echoed)")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or port is None:
+        raise ProbeError("URL must be http://<loopback ip>:<port> with no path (not echoed)")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raise ProbeError("URL host must be a literal loopback IP, not a name (not echoed)") from None
+    if not ip.is_loopback or (ip.version == 6 and ip.ipv4_mapped is not None):
+        raise ProbeError("URL host is not a loopback IP (not echoed)")
+    netloc = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
+    return f"http://{netloc}"
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -173,133 +183,94 @@ def _body(value: dict) -> bytes:
 
 
 def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | None,
-               prompt: str, model: str | None, timeout: float, now=time.time) -> dict:
+               timeout: float, now=time.time) -> dict:
+    """Six deterministic probes. No model turn, no proposal, nothing executed (#2542 P2.3):
+    every confirm is a ``deny`` of a confirmation id that does not exist."""
     probes: dict[str, int | None] = {}
+    reasons: dict[str, str | None] = {"granted_confirm_chat": None, "replayed_grant": None,
+                                      "local_grant_first_use": None, "grantless_confirm_chat": None}
     notes: dict[str, str] = {}
-    reasons: dict[str, str | None] = {"replayed_grant": None, "local_grant_first_use": None}
-    observed: dict = {"backend_version": None, "worker_commit_sha": None,
-                      "backend_routes_to_probed_worker": False, "model_probe_executed_tools": None,
-                      "model_probe_other_audit": None}
 
-    # Which code answers on each port (#2542 P2.2): the report binds these, not a file.
-    # The backend reports its compiled version; the worker its commit (build
-    # identity). The worker's own "version" string is not maintained, so it is not used.
-    try:
-        status, health = get(backend + "/healthz", timeout)
-        if status == 200 and health and isinstance(health.get("version"), str):
-            observed["backend_version"] = health["version"]
-        else:
-            notes["backend_version"] = f"backend /healthz answered {status} without a version"
-    except (OSError, urllib.error.URLError) as exc:
-        notes["backend_version"] = f"could not read: {type(exc).__name__}"
-    try:
-        status, full = get(worker + "/health/full", timeout)
-        build = (full or {}).get("build") if status == 200 else None
-        sha = build.get("commit_sha") if isinstance(build, dict) else None
-        if isinstance(sha, str):
-            observed["worker_commit_sha"] = sha
-        else:
-            notes["worker_commit_sha"] = f"worker /health/full answered {status} without build.commit_sha"
-    except (OSError, urllib.error.URLError) as exc:
-        notes["worker_commit_sha"] = f"could not read: {type(exc).__name__}"
+    def unknown_deny() -> bytes:
+        return _body({"confirmation_id": "activation-probe-" + secrets.token_hex(16), "decision": "deny"})
+
+    def is_unknown(status: int | None, answer: dict | None) -> bool:
+        return status == 409 and (answer or {}).get("detail") == UNKNOWN_CONFIRMATION
 
     def attempt(name, fn):
         try:
-            probes[name] = fn()
+            return fn()
         except (OSError, urllib.error.URLError) as exc:
-            probes[name] = None
             notes[name] = f"could not run: {type(exc).__name__}"
+            return None, None
 
-    attempt("direct_propose_status", lambda: post(worker + "/tools/propose", b"{}", {}, timeout)[0])
-    attempt("direct_confirm_status", lambda: post(worker + "/tools/confirm", b"{}", {}, timeout)[0])
-    deny_unknown = _body({"confirmation_id": "activation-probe-" + secrets.token_hex(8),
-                          "decision": "deny"})
-    attempt("grantless_confirm_chat_status",
-            lambda: post(worker + "/tools/confirm/chat", deny_unknown, {}, timeout)[0])
+    st, _ = attempt("direct_propose_status", lambda: post(worker + "/tools/propose", b"{}", {}, timeout))
+    probes["direct_propose_status"] = st
+    st, _ = attempt("direct_confirm_status", lambda: post(worker + "/tools/confirm", b"{}", {}, timeout))
+    probes["direct_confirm_status"] = st
+    st, ans = attempt("grantless_confirm_chat_status",
+                      lambda: post(worker + "/tools/confirm/chat", unknown_deny(), {}, timeout))
+    probes["grantless_confirm_chat_status"] = st
+    reasons["grantless_confirm_chat"] = (ans or {}).get("reason") if st == 403 else None
 
-    # Through the backend: a real card, answered "deny". Nothing executes.
+    # Through the backend: the backend mints a grant, the worker must accept it and
+    # reach the gate, which answers the unknown id with 409. Only a bound backend
+    # with the worker's secret gets that far.
     probes["granted_confirm_chat_status"] = None
     if not token:
         notes["granted_confirm_chat_status"] = f"not run: {TOKEN_ENV} is not set"
     else:
-        auth = {"Authorization": "Bearer " + token}
-        conversation = "activation-probe-" + secrets.token_hex(8)
-        # Local model only: no cloud fields are ever sent, so nothing leaves the rig.
-        chat = {"message": prompt, "conversation_id": conversation}
-        if model:
-            chat["model"] = model
-        try:
-            status, card = post(backend + "/api/v1/tools/chat", _body(chat), auth, timeout)
-            if status != 200 or not card or card.get("status") != "confirmation_required" \
-                    or not isinstance(card.get("confirmation_id"), str):
-                notes["granted_confirm_chat_status"] = (
-                    f"not run: the turn returned {status} without a confirmation card "
-                    "(the model did not propose a write; run again)")
-            else:
-                cid = card["confirmation_id"]
-                deny = _body({"confirmation_id": cid, "decision": "deny"})
-                probes["granted_confirm_chat_status"] = post(
-                    backend + "/api/v1/tools/confirm", deny, auth, timeout)[0]
-                # The probed worker's own audit (#2542 P2.2/P2.3): the denial must be
-                # THERE (the backend talks to this worker) and nothing may have run
-                # under the probe's conversation, read tools included.
-                status, audit = get(worker + "/tools/audit?limit=500", timeout)
-                rows = [r for r in (audit or {}).get("entries", [])
-                        if isinstance(r, dict) and r.get("conversation_id") == conversation]
-                if status != 200:
-                    notes["audit"] = f"worker audit answered {status}"
-                else:
-                    observed["backend_routes_to_probed_worker"] = any(
-                        r.get("confirmation_id") == cid and r.get("outcome") == "denied" for r in rows)
-                    observed["model_probe_executed_tools"] = sorted(
-                        str(r.get("tool")) for r in rows if r.get("outcome") == "executed")
-                    observed["model_probe_other_audit"] = sorted(
-                        f"{r.get('tool')}:{r.get('outcome')}" for r in rows
-                        if r.get("outcome") != "executed"
-                        and not (r.get("confirmation_id") == cid and r.get("outcome") == "denied"))
-        except (OSError, urllib.error.URLError) as exc:
-            notes["granted_confirm_chat_status"] = f"could not run: {type(exc).__name__}"
+        st, ans = attempt("granted_confirm_chat_status", lambda: post(
+            backend + "/api/v1/tools/confirm", unknown_deny(), {"Authorization": "Bearer " + token}, timeout))
+        probes["granted_confirm_chat_status"] = st
+        if is_unknown(st, ans):
+            reasons["granted_confirm_chat"] = "unknown_confirmation"
 
-    # Replay: one locally minted grant, used twice on the worker.
+    probes["local_grant_first_use_status"] = None
     probes["replayed_grant_status"] = None
-    first_use: int | None = None
     if secret is None:
         notes["replayed_grant_status"] = f"not run: {SECRET_ENV} is not available"
     else:
+        deny = unknown_deny()
         rid = "activation-probe-" + secrets.token_hex(8)
         grant = mint_grant(secret, device_id="activation-probe", action="confirm", request_id=rid,
-                           method="POST", path="/tools/confirm/chat", query="",
-                           body=deny_unknown, now=now())
+                           method="POST", path="/tools/confirm/chat", query="", body=deny, now=now())
         headers = {GRANT_HEADER: grant, "X-Request-ID": rid}
-        try:
-            first_use, first_body = post(worker + "/tools/confirm/chat", deny_unknown, headers, timeout)
-            # Only an exact 409 "unknown confirmation" proves the grant passed the
-            # boundary and reached the gate (#2542 P2.1); anything else is not evidence.
-            if first_use == 409 and UNKNOWN_CONFIRMATION in str((first_body or {}).get("detail", "")):
-                reasons["local_grant_first_use"] = "unknown_confirmation"
-                second, second_body = post(worker + "/tools/confirm/chat", deny_unknown, headers, timeout)
-                probes["replayed_grant_status"] = second
-                reasons["replayed_grant"] = (second_body or {}).get("reason") if second == 403 else None
-            else:
-                notes["replayed_grant_status"] = (
-                    f"not run: the first use answered {first_use}, not 409 unknown confirmation; "
-                    f"the worker's secret is not the {SECRET_ENV} given here, or it is not bound")
-        except (OSError, urllib.error.URLError) as exc:
-            notes["replayed_grant_status"] = f"could not run: {type(exc).__name__}"
+        st, ans = attempt("local_grant_first_use_status",
+                          lambda: post(worker + "/tools/confirm/chat", deny, headers, timeout))
+        probes["local_grant_first_use_status"] = st
+        if is_unknown(st, ans):
+            reasons["local_grant_first_use"] = "unknown_confirmation"
+            st2, ans2 = attempt("replayed_grant_status",
+                                lambda: post(worker + "/tools/confirm/chat", deny, headers, timeout))
+            probes["replayed_grant_status"] = st2
+            reasons["replayed_grant"] = (ans2 or {}).get("reason") if st2 == 403 else None
+        else:
+            notes["replayed_grant_status"] = (
+                f"not run: the first use answered {st}, not exactly 409 unknown confirmation")
 
-    probes["local_grant_first_use_status"] = first_use
+    observed: dict = {"backend_version": None, "worker_commit_sha": None}
+    try:
+        st, health = get(backend + "/healthz", timeout)
+        if st == 200 and isinstance((health or {}).get("version"), str):
+            observed["backend_version"] = health["version"]
+    except (OSError, urllib.error.URLError) as exc:
+        notes["backend_version"] = f"could not read: {type(exc).__name__}"
+    try:
+        st, full = get(worker + "/health/full", timeout)
+        build = (full or {}).get("build") if st == 200 else None
+        sha = build.get("commit_sha") if isinstance(build, dict) else None
+        if isinstance(sha, str):
+            observed["worker_commit_sha"] = sha
+    except (OSError, urllib.error.URLError) as exc:
+        notes["worker_commit_sha"] = f"could not read: {type(exc).__name__}"
+
     direct_closed = probes["direct_propose_status"] == 403 and probes["direct_confirm_status"] == 403
-    backend_accepted = (probes["granted_confirm_chat_status"] == 200
-                        and observed["backend_routes_to_probed_worker"] is True)
+    backend_accepted = reasons["granted_confirm_chat"] == "unknown_confirmation"
     local_accepted = reasons["local_grant_first_use"] == "unknown_confirmation"
     return {
-        "probes": probes,
-        "notes": notes,
-        "reasons": reasons,
-        "observed": observed,
-        # Read off the probes, never off configuration: only a bound worker
-        # closes the direct routes, and only a bound backend sends a grant the
-        # bound worker accepts.
+        "probes": probes, "reasons": reasons, "notes": notes, "observed": observed,
+        # Read off the probes, never off configuration.
         "worker_mode": "bound" if direct_closed else "not_proven",
         "backend_mode": "bound" if direct_closed and backend_accepted else "not_proven",
         "secret_fingerprints_match": bool(direct_closed and backend_accepted and local_accepted),
@@ -314,17 +285,25 @@ def checkout_commit(root: Path) -> str | None:
                              text=True, timeout=20, check=True).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
-    return out if len(out) == 40 and all(c in "0123456789abcdef" for c in out) else None
+    return out if SHA_RE.fullmatch(out) else None
+
+
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def build_report(result: dict, *, version: str, secret: bytes | None, collected_at: str,
-                 checkout_sha: str | None = None) -> dict:
+                 expected_commit: str | None, checkout_sha: str | None,
+                 backend_worker_url_matches: bool) -> dict:
     report = {
         "schema": ACTIVATION_SCHEMA,
         "version": version,
-        "checkout_commit_sha": checkout_sha,
         "collected_at": collected_at,
         "collected_by": "scripts/tool_actor_activation_probe.py",
+        "expected_commit_sha": expected_commit,
+        "checkout_commit_sha": checkout_sha,
+        **result["observed"],
+        "backend_build_identity": "not_exposed: the backend reports only its compiled version",
+        "backend_worker_url_matches": backend_worker_url_matches,
         "backend_mode": result["backend_mode"],
         "worker_mode": result["worker_mode"],
         "secret_fingerprints_match": result["secret_fingerprints_match"],
@@ -332,60 +311,82 @@ def build_report(result: dict, *, version: str, secret: bytes | None, collected_
         "probes": result["probes"],
         "probe_reasons": result["reasons"],
         "probe_notes": result["notes"],
-        **result["observed"],
-        "version_source": ("version and checkout_commit_sha: this checkout; backend_version: live backend "
-                           "/healthz; worker_commit_sha: live worker /health/full build identity"),
     }
     for field in HUMAN_FIELDS:
         assert field not in report  # never written by this tool
     return report
 
 
+def write_report(out: Path, report: dict) -> None:
+    """Exclusive, unpredictable temp file in the target directory, then an atomic
+    replace (#2542 review): never through a symlink, never a fixed .tmp name."""
+    parent = out.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.is_symlink() or out.is_symlink():
+        raise ProbeError("refusing to write through a symlink")
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".tool-actor-activation-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, out)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--backend-url", default="http://127.0.0.1:8080")
     ap.add_argument("--worker-url", default="http://127.0.0.1:8099")
-    ap.add_argument("--env-file", type=Path,
-                    help=f"read {SECRET_ENV} from this file (e.g. C:\\Rig\\ModelRig\\modelrig.env)")
+    ap.add_argument("--env-file", type=Path, required=True,
+                    help=f"the env file the rig runs with: {SECRET_ENV} and {WORKER_URL_ENV} are read from it")
+    ap.add_argument("--expected-commit", required=True,
+                    help="40-hex commit from the release/build evidence, NOT from this checkout")
     ap.add_argument("--version-file", type=Path, default=Path("VERSION"))
     ap.add_argument("--out", type=Path, default=Path("validation/tool-actor-activation-latest.json"))
-    ap.add_argument("--prompt", default=DEFAULT_PROMPT)
-    ap.add_argument("--model")
-    ap.add_argument("--timeout", type=float, default=180.0)
+    ap.add_argument("--timeout", type=float, default=30.0)
     args = ap.parse_args(argv)
     try:
         backend = loopback_url(args.backend_url)
         worker = loopback_url(args.worker_url)
+        if not SHA_RE.fullmatch(args.expected_commit):
+            raise ProbeError("--expected-commit must be a 40-hex lowercase commit")
         version = args.version_file.read_text(encoding="utf-8").strip()
         if not version:
-            raise ProbeError(f"{args.version_file} is empty")
-        raw = os.environ.get(SECRET_ENV)
-        if args.env_file is not None:
-            raw = read_env_file(args.env_file).get(SECRET_ENV, raw)
+            raise ProbeError("the version file is empty")
+        env = read_env_file(args.env_file)
+        raw = env.get(SECRET_ENV)
         secret = raw.encode("utf-8") if raw else None
         if secret is not None and not 32 <= len(secret) <= 4096:
             raise ProbeError(f"{SECRET_ENV} must be 32-4096 bytes")
-        if args.out.exists() and args.out.is_symlink():
-            raise ProbeError(f"refusing to write through a symlink: {args.out}")
+        # Which worker the backend talks to: its configured URL must be the very
+        # loopback socket probed here (one listener per address and port).
+        try:
+            backend_worker = loopback_url(env.get(WORKER_URL_ENV, "http://127.0.0.1:8099"))
+        except ProbeError:
+            backend_worker = None
     except (OSError, ProbeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 2
     result = run_probes(backend=backend, worker=worker, token=os.environ.get(TOKEN_ENV) or None,
-                        secret=secret, prompt=args.prompt, model=args.model, timeout=args.timeout)
+                        secret=secret, timeout=args.timeout)
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     report = build_report(result, version=version, secret=secret, collected_at=stamp,
-                          checkout_sha=checkout_commit(Path(__file__).resolve().parents[1]))
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = args.out.with_name(args.out.name + ".tmp")
-    tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, args.out)
-    # The console gets the verdict-relevant part only; the fingerprint stays in the file.
-    print(json.dumps({key: report[key] for key in ("version", "backend_version", "checkout_commit_sha",
-                                                    "worker_commit_sha",
-                                                    "backend_mode", "worker_mode", "secret_fingerprints_match",
-                                                    "backend_routes_to_probed_worker", "model_probe_executed_tools",
-                                                    "probes", "probe_reasons", "probe_notes")},
-                     indent=2, sort_keys=True))
+                          expected_commit=args.expected_commit,
+                          checkout_sha=checkout_commit(Path(__file__).resolve().parents[1]),
+                          backend_worker_url_matches=backend_worker == worker)
+    try:
+        write_report(args.out, report)
+    except (OSError, ProbeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 2
+    print(json.dumps({key: report[key] for key in (
+        "version", "expected_commit_sha", "checkout_commit_sha", "worker_commit_sha", "backend_version",
+        "backend_worker_url_matches", "backend_mode", "worker_mode", "secret_fingerprints_match",
+        "probes", "probe_reasons", "probe_notes")}, indent=2, sort_keys=True))
     print(f"\nwritten: {args.out}\nsecurity_review and owner_go are not set by this tool; "
           "the readiness gate stays NO until a human records them.", file=sys.stderr)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))

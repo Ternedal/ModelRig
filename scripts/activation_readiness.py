@@ -954,8 +954,9 @@ def render() -> str:
         "grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt "
         "sikkerhedsreview og Anders' go",
         "- **Proberne samles med:** `python scripts/tool_actor_activation_probe.py "
-        "--env-file <modelrig.env>` (kun loopback; skriver aldrig `security_review` "
-        "eller `owner_go`, de er menneskers)",
+        "--env-file <modelrig.env> --expected-commit <sha fra release-evidens>` (kun "
+        "loopback, deterministisk: ingen modeltur, intet udføres; skriver aldrig "
+        "`security_review` eller `owner_go`, de er menneskers)",
         *[f"- **Blokerende:** {b}" for b in actor_gate["blockers"]],
         "",
         "---",

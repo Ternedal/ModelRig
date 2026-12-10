@@ -61,6 +61,7 @@ kaliv-tools-state.json.tmp
 # (security_review, owner_go) before any dated copy is committed.
 /validation/tool-actor-activation-latest.json
 /validation/tool-actor-activation-latest.json.tmp
+/validation/.tool-actor-activation-*.tmp
 
 # Physical campaign: rolling reports and manually completed lifecycle work stay
 # on the rig. Only manually reviewed, dated campaign evidence may be committed.

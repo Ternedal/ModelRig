@@ -339,40 +339,38 @@ def assess_activation(report: Any, *, current_version: str) -> dict[str, Any]:
     if report.get("secret_fingerprints_match") is not True:
         blockers.append("backend and worker secret fingerprints are not recorded as matching")
     probes = report.get("probes") if isinstance(report.get("probes"), dict) else {}
+    # #2542 review: every probe is a deterministic deny of a confirmation id that does
+    # not exist. 409 with the exact "unknown confirmation" reason means the request
+    # passed the actor boundary and reached the gate; nothing can execute.
     for name, expected in (
         ("direct_propose_status", 403),
         ("direct_confirm_status", 403),
         ("grantless_confirm_chat_status", 403),
-        ("granted_confirm_chat_status", 200),
+        ("granted_confirm_chat_status", 409),
+        ("local_grant_first_use_status", 409),
         ("replayed_grant_status", 403),
     ):
         value = probes.get(name)
         if isinstance(value, bool) or value != expected:
             blockers.append(f"probe {name} is {value!r}, expected {expected}")
-    # #2542 review: the first use of the locally minted grant must reach the gate
-    # (409 unknown confirmation) and the second must be refused AS a replay.
-    first_use = probes.get("local_grant_first_use_status")
-    if isinstance(first_use, bool) or first_use != 409:
-        blockers.append(f"probe local_grant_first_use_status is {first_use!r}, expected 409")
     reasons = report.get("probe_reasons") if isinstance(report.get("probe_reasons"), dict) else {}
-    if reasons.get("local_grant_first_use") != "unknown_confirmation":
-        blockers.append("the first use of the local grant did not reach the gate as an unknown confirmation")
-    if reasons.get("replayed_grant") != "replayed":
-        blockers.append("the second use of the grant was not refused as a replay")
-    # The live processes, not a file, must be the code under assessment: the
-    # backend's compiled version, and the worker's commit equal to the checkout's.
+    for name, expected in (("granted_confirm_chat", "unknown_confirmation"),
+                           ("local_grant_first_use", "unknown_confirmation"),
+                           ("grantless_confirm_chat", "required"),
+                           ("replayed_grant", "replayed")):
+        if reasons.get(name) != expected:
+            blockers.append(f"probe reason {name} is {reasons.get(name)!r}, expected {expected!r}")
+    # The live code must be the build named by evidence from OUTSIDE the checkout.
     if report.get("backend_version") != current_version:
         blockers.append(f"backend_version read from the live backend is {report.get('backend_version')!r}, "
                         f"not {current_version!r}")
-    worker_sha, checkout_sha = report.get("worker_commit_sha"), report.get("checkout_commit_sha")
-    if not (isinstance(worker_sha, str) and re.fullmatch(r"[0-9a-f]{40}", worker_sha) and worker_sha == checkout_sha):
-        blockers.append("the live worker's commit is not recorded as the probed checkout's commit")
-    if report.get("backend_routes_to_probed_worker") is not True:
-        blockers.append("the probed worker's audit does not show the backend-granted denial")
-    if report.get("model_probe_executed_tools") != []:
-        blockers.append("the model probe is not recorded as having executed nothing")
-    if report.get("model_probe_other_audit") != []:
-        blockers.append("the model probe left audit entries other than its own denial")
+    expected_sha = report.get("expected_commit_sha")
+    if not (isinstance(expected_sha, str) and re.fullmatch(r"[0-9a-f]{40}", expected_sha)):
+        blockers.append("no expected commit from release/build evidence is recorded")
+    elif report.get("worker_commit_sha") != expected_sha or report.get("checkout_commit_sha") != expected_sha:
+        blockers.append("the live worker's commit and the checkout are not both the expected commit")
+    if report.get("backend_worker_url_matches") is not True:
+        blockers.append("the backend's configured worker is not recorded as the probed worker")
     for name in ("security_review", "owner_go"):
         value = report.get(name)
         if not isinstance(value, str) or not value.strip():
