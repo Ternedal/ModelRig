@@ -98,7 +98,8 @@ def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 6) ->
     blocked_all, control_ok = True, False
     for _ in range(attempts):
         control_a = reach(CURL, url, *flags)
-        blocked_all = blocked_all and not reach(exe, url, *flags)
+        still_blocked = not reach(exe, url, *flags)  # P2.12: probed in EVERY round, no short-circuit
+        blocked_all = blocked_all and still_blocked
         control_b = reach(CURL, url, *flags)
         control_ok = control_ok or (control_a and control_b)
         if control_ok:
@@ -229,7 +230,8 @@ try:
         check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
     blocked, control = True, False
     for _ in range(3):
-        blocked = blocked and not py_reach(daemon_exe, NET_URL)
+        daemon_blocked = not py_reach(daemon_exe, NET_URL)
+        blocked = blocked and daemon_blocked
         control = py_reach(Path(sys.executable), NET_URL)
         if control:
             break

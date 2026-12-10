@@ -144,9 +144,14 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
 
   The live checks bind the daemon, its listeners, the processes and the installation **per call**, but not the firewall policy itself. Changing that policy requires an administrator.
 - **Sequential snapshots:** the live checks are a series of snapshots taken before the connection, not one atomic operation with it. A benign update or restart *can* land between the last snapshot and the connection. The width of that window has not been measured. It applies to every call that is being admitted at that moment, which can be several concurrent ones. Each later admission sees the change and refuses.
+- **Every path to Ollama:** chat, tools, stream and embeddings go through `ollama_client.require_local_model`. Media prompt translation (`media_prompt_translation.PromptTranslator.rewrite`), which runs in the worker and in the media executor, asks the same admission for its own endpoint. When refused, it sends nothing and renders the original prompt (P1.16). The backend's direct chat path asks the worker's admission. Memory extraction and embeddings, and RAG, go through the same client.
+  - **Not gated, and carrying no user data:** model list and health (`/api/tags`: worker health, control center, tools, capability probe; backend `/api/v1/models`), `/api/ps`, unload (`/api/generate` with an empty prompt and `keep_alive: 0`), `/api/delete`, and the backend's `/api/pull`. `/api/pull` is a model download, and the firewall blocks it while the lock is on; see #2555.
 - **Unreadable marker:** when the HKLM marker cannot be read, Kaliv refuses unconditionally. Mode and path come from **one** marker snapshot per admission, with no fallback path (P1.15).
 - **Worker authenticity:** the backend trusts the worker on loopback with its configured token. A process impersonating it on that port would be a local program with the user's rights, which is out of scope.
-- **Administrator:** any administrator can change the firewall, forge an attestation or remove the watchdog. Removing the watchdog leads to refusal within 150 s.
+- **Administrator:** any administrator can change the firewall, forge an attestation or remove the watchdog. What removing the watchdog leads to depends on how (#2556):
+  - **A stopped or hung watchdog, marker kept:** the attestation expires, and Kaliv refuses once it is older than 150 s.
+  - **`RemoveWatch` with `KALIV_OLLAMA_EGRESS_LOCK=required` in the env:** Kaliv keeps refusing, because there is no attestation.
+  - **`RemoveWatch` (complete) with the env unset or `off`:** the lock is deliberately off. That is the administrator's explicit off switch (D9).
 - **Local proxy:** a proxy on loopback or on the machine's own NIC address forwards traffic. Alternative daemons on other ports. WSL or containers. DNS (`svchost`).
 - **A process outside the installation:** for example a copied `ollama.exe` that does not listen on Kaliv's port.
 - **Transient refusal:** a chat is refused if Kaliv reads the attestation in the same instant it is being replaced (fail closed). The next chat is admitted.

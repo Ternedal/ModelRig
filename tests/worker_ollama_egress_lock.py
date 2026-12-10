@@ -141,6 +141,12 @@ check(judge(doc(), processes=lambda: LIVE["processes"]() + [(33, PID, "conhost.e
 check(judge(doc(), processes=lambda: LIVE["processes"]() + [(34, 1, "ollama-conhost.exe")],
             image=lambda p: {**IMAGES, 34: CONHOST}.get(p), console_host_path=CONHOST) is not None,
       "the exemption covers only the daemon's own descendants, never an ollama*-named process")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(35, PID, "ollama-conhost.exe")],
+            image=lambda p: {**IMAGES, 35: CONHOST}.get(p), console_host_path=CONHOST) is not None,
+      "P2.11: an ollama*-named process DIRECTLY under the daemon is not exempt, even at the system path")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(30, PID, "conhost.exe"), (36, 30, "evil.exe")],
+            image=lambda p: {**IMAGES, 30: CONHOST, 36: "/tmp/evil.exe"}.get(p), console_host_path=CONHOST) is not None,
+      "P2.11: an uncovered descendant of the exempt console host is still refused")
 check(judge(doc(), image=lambda p: None) is not None, "an unreadable process image -> refused")
 check(judge(doc(), processes=lambda: (_ for _ in ()).throw(OSError("snapshot"))) is not None, "a failing process snapshot -> refused")
 check(judge(doc(), created=lambda pid: BORN + 1) is not None, "same PID, different creation time (restart / PID reuse) -> refused")
@@ -329,6 +335,66 @@ for name, fn in CALLS.items():
     code = run(fn)
     check(code == EL.UNVERIFIED and sent == [], f"{name}: not admitted -> {code}, and NO request at all (not even the proof)")
 EL.admission = EL_admission
+
+print("\n-- media prompt translation (P1.16): the translator asks the same admission, and sends nothing when refused")
+from app import media_prompt_translation as MPT  # noqa: E402
+
+calls: list[str] = []
+
+
+class _Reply:
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def read(self, n=-1):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def recording_opener(request, timeout=None):
+    calls.append(request.full_url)
+    if request.full_url.endswith("/api/tags"):
+        return _Reply(json.dumps({"models": [{"name": "qwen3:8b", "size": 5, "details": {"format": "gguf"}}]}).encode())
+    if request.full_url.endswith("/api/show"):
+        return _Reply(json.dumps({"details": {"format": "gguf"}, "modelfile": "FROM x"}).encode())
+    return _Reply(json.dumps({"response": "a red cat"}).encode())
+
+
+translator = MPT.PromptTranslator(model="qwen3:8b", opener=recording_opener)
+real_admission = EL.admission
+for verdict, label in ((False, "not admitted"), (True, "admitted")):
+    EL.admission = lambda url, now=None, backend_endpoint=None, v=verdict: {
+        "admitted": v, "mode": "required", "reason": "r", "endpoint": URL}
+    calls.clear()
+    out, outcome = translator.rewrite("en rød kat", max_chars=500)
+    if verdict:
+        check(outcome == "translated" and out == "a red cat" and len(calls) == 3,
+              f"translator {label}: tags, show, generate are sent (control) ({outcome}, {len(calls)} calls)")
+    else:
+        check(out == "en rød kat" and outcome == "fallback:egress_lock_unverified" and calls == [],
+              f"translator {label}: the ORIGINAL prompt is rendered and NO request at all is sent ({outcome}, {calls})")
+seen = {}
+EL.admission = lambda url, now=None, backend_endpoint=None: seen.setdefault("url", url) and {
+    "admitted": False, "mode": "required", "reason": "r", "endpoint": None}
+MPT.PromptTranslator(url="http://127.0.0.1:12345", model="qwen3:8b", opener=recording_opener).rewrite("x", max_chars=9)
+check(seen.get("url") == "http://127.0.0.1:12345", "the admission is asked for the translator's OWN endpoint")
+EL.admission = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+calls.clear()
+out, outcome = translator.rewrite("en rød kat", max_chars=500)
+check(out == "en rød kat" and outcome == "fallback:egress_lock_unverified" and calls == [],
+      "an admission that raises refuses (fail closed for egress, fail open for the prompt)")
+EL.admission = real_admission
+EL.os.environ[EL.MODE_ENV] = "required"
+calls.clear()
+out, outcome = translator.rewrite("en rød kat", max_chars=500)
+check(outcome == "fallback:egress_lock_unverified" and calls == [],
+      "end to end with the real admission, required and no attestation: no request")
+EL.os.environ.pop(EL.MODE_ENV, None)
 
 print("\n-- the admission endpoint the backend asks")
 from app import main_impl  # noqa: E402
