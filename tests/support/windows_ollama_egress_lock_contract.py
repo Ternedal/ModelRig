@@ -3,19 +3,20 @@
 Run on the Windows gate (the runner is elevated):
 ``python tests/support/windows_ollama_egress_lock_contract.py``.
 
-A fake Ollama directory holds copies of the system curl.exe under Ollama's names, including a
-runner in a subdirectory. Every "blocked" assertion has a positive control: the unmodified
-system curl.exe reaches the same URL in the same moment, so a block is attributable to the rule
-and not to the network. Covered: Apply/Check, IPv4 and (when the runner has it) IPv6, the runner
-executable, idempotency (old rules replaced, count stable), every rule restriction Check must
-refuse, reparse points (refused, existing rules untouched), binding to running processes and to
-the listening port, Pull refusing without a lock, and verified cleanup.
+The fake Ollama directory holds:
+  * ``ollama.exe``  - a copy of this Python interpreter, used as a fake daemon that listens;
+  * ``ollama app.exe`` and ``lib/ollama/ollama_llama_server.exe`` - copies of the system curl.exe.
+Every "blocked" assertion has a positive control: the unmodified system curl.exe (or this
+Python) reaches the same URL in the same moment, so the block is attributable to the rule.
 
-Not covered here (physical rig gate, docs/security/OLLAMA_EGRESS_LOCK.md): a real Ollama daemon
-and runners, Pull end to end, Group Policy, and a failure in the middle of rule creation.
+A tamper that Windows itself refuses to apply is printed as SKIP with the error and is NOT
+counted as a pass. Not covered here (physical rig gate): a real Ollama daemon and runners,
+Pull against the real registry, Group Policy, and a failure in the middle of rule creation.
 """
 from __future__ import annotations
 
+import glob
+import hashlib
 import http.server
 import json
 import os
@@ -56,13 +57,15 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-IDLE_PORT = free_port()  # nothing listens here: the listener binding is tested explicitly below
+IDLE_PORT = free_port()
 
 
-def lock(mode: str, ollama_dir: Path, port: int = IDLE_PORT, *extra: str) -> tuple[int, dict]:
-    proc = subprocess.run(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", mode,
-                           "-OllamaDir", str(ollama_dir), "-Group", GROUP, "-Port", str(port), *extra],
-                          capture_output=True, text=True, timeout=300)
+def lock(mode: str, ollama_dir: Path, *extra: str, port: int = IDLE_PORT, offline: bool = True) -> tuple[int, dict]:
+    args = ["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", mode, "-OllamaDir", str(ollama_dir),
+            "-Group", GROUP, "-Port", str(port), *extra]
+    if mode == "Check" and offline:
+        args.append("-Offline")
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=300)
     line = (proc.stdout.strip().splitlines() or ["{}"])[-1]
     try:
         out = json.loads(line)
@@ -71,58 +74,100 @@ def lock(mode: str, ollama_dir: Path, port: int = IDLE_PORT, *extra: str) -> tup
     return proc.returncode, out
 
 
-def ps(command: str) -> str:
-    return subprocess.run(["pwsh", "-NoProfile", "-Command", command],
-                          capture_output=True, text=True, timeout=120).stdout.strip()
+def ps(command: str) -> tuple[bool, str]:
+    proc = subprocess.run(["pwsh", "-NoProfile", "-Command", f"$ErrorActionPreference='Stop'; {command}"],
+                          capture_output=True, text=True, timeout=120)
+    return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
 
 def rule_names() -> list[str]:
-    out = ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Name }}")
+    _, out = ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Name }}")
     return [n for n in out.splitlines() if n.strip()]
 
 
 def reach(exe: Path, url: str, *flags: str) -> bool:
-    """Run curl (or a copy of it) against url; True when it got any HTTP answer."""
     proc = subprocess.run([str(exe), "-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", "8",
                            "--noproxy", "*", *flags, url], capture_output=True, text=True, timeout=30)
     return proc.returncode == 0 and proc.stdout.strip() not in ("", "000")
 
 
 def blocked_with_control(exe: Path, url: str, *flags: str) -> tuple[bool, bool]:
-    """(exe blocked, control reached) measured back to back, both orders."""
     control_a = reach(CURL, url, *flags)
     blocked = not reach(exe, url, *flags)
     control_b = reach(CURL, url, *flags)
     return blocked, control_a and control_b
 
 
+PY_ENV = {**os.environ, "PYTHONHOME": sys.base_prefix, "NO_PROXY": "*"}
+PROBE = ("import sys,urllib.request\n"
+         "try:\n urllib.request.urlopen(sys.argv[1],timeout=8); print('REACHED')\n"
+         "except Exception as e: print('FAILED', type(e).__name__)")
+
+
+def py_reach(exe: Path, url: str) -> bool:
+    out = subprocess.run([str(exe), "-c", PROBE, url], capture_output=True, text=True, timeout=30, env=PY_ENV)
+    return "REACHED" in out.stdout
+
+
 def outside_address() -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.connect(("192.0.2.1", 9))  # no packet is sent for UDP connect
+        s.connect(("192.0.2.1", 9))
         return s.getsockname()[0]
+
+
+# --- a loopback test registry for Pull -------------------------------------------------------
+def blob(data: bytes) -> dict:
+    return {"digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data), "data": data}
+
+
+CONFIG = blob(b'{"model_format":"gguf","model_family":"test"}')
+LAYER = blob(os.urandom(4096))
+MANIFEST = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+                       "config": {"mediaType": "application/vnd.docker.container.image.v1+json",
+                                  "digest": CONFIG["digest"], "size": CONFIG["size"]},
+                       "layers": [{"mediaType": "application/vnd.ollama.image.model",
+                                   "digest": LAYER["digest"], "size": LAYER["size"]}]}).encode()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
-        if self.path == "/slow":
-            time.sleep(90)
-        self.send_response(200)
-        self.send_header("Content-Length", "2")
+    def send(self, body: bytes, code: int = 200) -> None:
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(body)
+
+    def do_GET(self):
+        p = self.path
+        if p == "/slow":
+            time.sleep(90)
+        if p in ("/v2/library/tiny/manifests/latest", "/v2/library/evil/manifests/latest"):
+            return self.send(MANIFEST)
+        for b in (CONFIG, LAYER):
+            if p == f"/v2/library/tiny/blobs/{b['digest']}":
+                return self.send(b["data"])
+            if p == f"/v2/library/evil/blobs/{b['digest']}":
+                return self.send(b["data"] if b is CONFIG else os.urandom(b["size"]))  # wrong bytes, right size
+        if p.startswith("/v2/"):
+            return self.send(b"not found", 404)
+        self.send(b"ok")
 
 
 CURL = Path(shutil.which("curl.exe") or r"C:\Windows\System32\curl.exe")
 base = Path(tempfile.mkdtemp(prefix="kaliv-egress-ct-"))
 work = base / "Ollama"
 (work / "lib" / "ollama").mkdir(parents=True)
-fake = work / "ollama.exe"
+daemon_exe = work / "ollama.exe"
+shutil.copy2(sys.executable, daemon_exe)
+for dll in glob.glob(os.path.join(os.path.dirname(sys.executable), "*.dll")):
+    shutil.copy2(dll, work)
+fake = work / "ollama app.exe"
 runner = work / "lib" / "ollama" / "ollama_llama_server.exe"
 shutil.copy2(CURL, fake)
 shutil.copy2(CURL, runner)
+models = base / "models"
 
 server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Handler)
 port = server.server_address[1]
@@ -131,41 +176,82 @@ loop_url = f"http://127.0.0.1:{port}/"
 lan_url = f"http://{outside_address()}:{port}/"
 NET_URL = "https://www.microsoft.com/"
 background: list[subprocess.Popen] = []
+profile_touched = False
+override_rule = f"KalivCI-override-{uuid.uuid4().hex[:8]}"
+
+
+def start_daemon(host: str, dport: int) -> subprocess.Popen:
+    code = (f"import http.server as h; h.ThreadingHTTPServer(({host!r},{dport}),"
+            "h.SimpleHTTPRequestHandler).serve_forever()")
+    p = subprocess.Popen([str(daemon_exe), "-c", code], env=PY_ENV, cwd=str(base),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    background.append(p)
+    for _ in range(40):
+        try:
+            socket.create_connection(("127.0.0.1", dport), timeout=0.5).close()
+            return p
+        except OSError:
+            time.sleep(0.25)
+    return p
+
+
+def stop(p: subprocess.Popen) -> None:
+    p.kill()
+    p.wait()
+
 
 try:
     print("\n-- before the lock (positive controls)")
-    check(reach(fake, loop_url) and reach(fake, NET_URL) and reach(runner, NET_URL),
-          "the fake ollama and runner reach loopback and the internet (not vacuous)")
+    check(reach(fake, loop_url) and reach(fake, NET_URL) and reach(runner, NET_URL) and py_reach(daemon_exe, NET_URL),
+          "the fake daemon, app and runner reach loopback and the internet (not vacuous)")
     code, out = lock("Check", work)
     check(code == 1 and out.get("ok") is False, "Check reports not locked before Apply")
-    code, out = lock("Pull", work, IDLE_PORT, "-Model", "x")
-    check(code == 1 and "Apply" in str(out.get("error")), f"Pull refuses while the lock is not in place ({out.get('error')})")
-    check(not list(Path(tempfile.gettempdir()).glob("kaliv-ollama-pull-*")), "the refused Pull created no temporary daemon")
 
     print("\n-- Apply")
     code, out = lock("Apply", work)
-    check(code == 0 and out.get("rules") == 2 and len(rule_names()) == 2, f"Apply creates one rule per executable ({out})")
+    check(code == 0 and out.get("rules") == 3 and len(rule_names()) == 3, f"Apply creates one rule per executable ({out})")
     code, out = lock("Check", work)
-    check(code == 0 and out.get("ok") is True, f"Check reports locked ({out})")
+    check(code == 0 and out.get("installation_locked") is True and "offline" in out.get("scope", ""),
+          f"Check -Offline: installation locked, and the output says it is offline only ({out})")
     check(reach(fake, loop_url), "locked: loopback still works (Kaliv -> Ollama)")
-    blocked, control = blocked_with_control(fake, NET_URL)
-    check(blocked and control, f"locked: ollama.exe -> internet blocked while the control curl gets through (blocked={blocked}, control={control})")
-    blocked, control = blocked_with_control(runner, NET_URL)
-    check(blocked and control, f"locked: the runner -> internet blocked, control gets through (blocked={blocked}, control={control})")
+    for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
+        blocked, control = blocked_with_control(exe, NET_URL)
+        check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
+    blocked = not py_reach(daemon_exe, NET_URL)
+    control = py_reach(Path(sys.executable), NET_URL)
+    check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
     if reach(CURL, NET_URL, "-6"):
         blocked, control = blocked_with_control(fake, NET_URL, "-6")
         check(blocked and control, "locked: IPv6 internet blocked, IPv6 control gets through")
     else:
         print("  SKIP (not counted): the runner has no IPv6 route; IPv6 is a rig-gate item")
-    # Measured, not asserted: traffic to the machine's own NIC address never leaves the host and
-    # Windows does not filter it like egress. Same residual class as a loopback proxy (see doc).
     print(f"  INFO: own NIC address reachable while locked: {reach(fake, lan_url)} (control: {reach(CURL, lan_url)})")
+
+    print("\n-- runtime: Check (no -Offline) binds to the daemon that actually listens")
+    dport = free_port()
+    code, out = lock("Check", work, port=dport, offline=False)
+    check(code == 1 and any("no daemon" in p for p in out.get("runtime_problems", [])),
+          f"no daemon listening -> not ok, even though the installation is locked ({out.get('runtime_problems')})")
+    d = start_daemon("127.0.0.1", dport)
+    code, out = lock("Check", work, port=dport, offline=False)
+    check(code == 0 and out.get("runtime_problems") == [], f"the expected daemon on loopback -> ok ({out})")
+    check(reach(CURL, f"http://127.0.0.1:{dport}/"), "and it serves on loopback while locked")
+    stop(d)
+    d = start_daemon("0.0.0.0", dport)
+    code, out = lock("Check", work, port=dport, offline=False)
+    check(code == 1 and any("non-loopback" in p for p in out.get("runtime_problems", [])),
+          f"the daemon listening on 0.0.0.0 -> not ok ({out.get('runtime_problems')})")
+    stop(d)
+    code, out = lock("Check", work, port=port, offline=False)
+    check(code == 1 and any("held by" in p for p in out.get("runtime_problems", []))
+          and any(Path(sys.executable).name.lower() in u.lower() for u in out.get("uncovered", [])),
+          f"another process on the port -> wrong identity and uncovered ({out.get('runtime_problems')})")
 
     print("\n-- idempotency")
     before = set(rule_names())
     code, out = lock("Apply", work)
     after = set(rule_names())
-    check(code == 0 and len(after) == 2 and not (before & after) and out.get("removed_old_rules") == 2,
+    check(code == 0 and len(after) == 3 and not (before & after) and out.get("removed_old_rules") == 3,
           "re-Apply replaces the old rules with a verified new set (count stable)")
     check(not reach(fake, NET_URL), "and the lock still holds")
 
@@ -177,15 +263,44 @@ try:
         "one remote range only": "-RemoteAddress '0.0.0.0-126.255.255.255'",
         "local address restricted": "-LocalAddress 10.1.2.3",
         "wireless interfaces only": "-InterfaceType Wireless",
+        "one service only": "-Service wuauserv",
+        "one local user only": "-LocalUser 'D:(A;;CC;;;S-1-5-18)'",
+        "platform restricted": "-Platform '6.2+'",
+        "ICMP type": "-Protocol ICMPv4 -IcmpType 8",
     }
     for label, args in tampers.items():
         name = rule_names()[0]
-        ps(f"Set-NetFirewallRule -Name '{name}' {args}")
+        applied, err = ps(f"Set-NetFirewallRule -Name '{name}' {args}")
+        if not applied:
+            print(f"  SKIP (not counted): {label}: Windows refuses this tamper ({err[:160]})")
+            continue
         code, out = lock("Check", work)
         check(code == 1 and out.get("restricted_rules"), f"{label}: Check reports not locked ({out.get('restricted_rules')})")
         code, _ = lock("Apply", work)
         code2, _ = lock("Check", work)
-        check(code == 0 and code2 == 0 and len(rule_names()) == 2, f"{label}: Apply restores a verified lock")
+        check(code == 0 and code2 == 0 and len(rule_names()) == 3, f"{label}: Apply restores a verified lock")
+
+    print("\n-- the policy around the rules")
+    applied, err = ps("Set-NetFirewallProfile -Profile Public -Enabled False")
+    profile_touched = True
+    if applied:
+        code, out = lock("Check", work)
+        check(code == 1 and any("Public" in p for p in out.get("profile_problems", [])),
+              f"a firewall profile switched off -> not locked ({out.get('profile_problems')})")
+    else:
+        print(f"  SKIP (not counted): cannot switch a profile off ({err[:160]})")
+    ps("Set-NetFirewallProfile -Profile Public -Enabled True")
+    profile_touched = False
+    applied, err = ps(f"New-NetFirewallRule -Name '{override_rule}' -DisplayName '{override_rule}' -Direction Outbound "
+                      f"-Action Allow -Program '{fake}' -Authentication Required -OverrideBlockRules $true "
+                      f"-RemoteMachine 'D:(A;;CC;;;S-1-5-18)' | Out-Null")
+    if applied:
+        code, out = lock("Check", work)
+        check(code == 1 and override_rule in out.get("override_block_rules", []),
+              f"an enabled outbound allow rule that overrides block rules -> not locked ({out.get('override_block_rules')})")
+    else:
+        print(f"  SKIP (not counted): Windows refuses the override rule ({err[:160]})")
+    ps(f"Remove-NetFirewallRule -Name '{override_rule}' -ErrorAction SilentlyContinue")
 
     print("\n-- reparse points are refused and existing rules stay")
     real = base / "elsewhere"
@@ -199,26 +314,58 @@ try:
     code, _ = lock("Check", work)
     check(code == 2, "Check refuses it too (exit 2, not 'locked')")
     os.rmdir(junction)
+    alt_j = base / "AltJ"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(alt_j), str(real)], capture_output=True, check=True)
+    shutil.copy2(CURL, real / "ollama.exe")
+    p = subprocess.Popen([str(alt_j / "ollama.exe"), "-s", "--max-time", "60", "--noproxy", "*",
+                          f"http://127.0.0.1:{port}/slow"], stdout=subprocess.DEVNULL)
+    background.append(p)
+    time.sleep(2)
+    code, out = lock("Check", work)
+    print(f"  INFO: process started through a junction reported as: {out.get('unknown_processes') or out.get('uncovered')}")
+    check(code == 1, "a running ollama.exe outside the directory (started via a junction) -> not locked")
+    stop(p)
+    os.rmdir(alt_j)
 
     print("\n-- binding to what actually runs")
     alt = base / "OtherInstall"
     alt.mkdir()
     alt_exe = alt / "ollama.exe"
     shutil.copy2(CURL, alt_exe)
-    background.append(subprocess.Popen([str(alt_exe), "-s", "--max-time", "80", "--noproxy", "*",
-                                        f"http://127.0.0.1:{port}/slow"], stdout=subprocess.DEVNULL))
+    p = subprocess.Popen([str(alt_exe), "-s", "--max-time", "80", "--noproxy", "*",
+                          f"http://127.0.0.1:{port}/slow"], stdout=subprocess.DEVNULL)
+    background.append(p)
     time.sleep(2)
     code, out = lock("Check", work)
     check(code == 1 and any("OtherInstall" in u for u in out.get("uncovered", [])),
           f"a running ollama.exe outside the directory is reported uncovered ({out.get('uncovered')})")
     code, out = lock("Apply", work)
     code2, out2 = lock("Check", work)
-    check(code == 0 and out.get("rules") == 3 and code2 == 0, f"Apply covers the running process too ({code} {out} / {code2} {out2})")
-    background[-1].kill()
-    background[-1].wait()
-    code, out = lock("Check", work, port)
-    check(code == 1 and any(Path(sys.executable).name.lower() in u.lower() for u in out.get("uncovered", [])),
-          f"the process listening on -Port must be covered ({out.get('uncovered')})")
+    check(code == 0 and out.get("rules") == 4 and code2 == 0, f"Apply covers the running process too ({code} {out} / {code2})")
+    stop(p)
+
+    print("\n-- Pull: no Ollama process, verified blobs, atomic writes")
+    registry = f"http://127.0.0.1:{port}"
+    code, out = lock("Pull", work, "-Model", "tiny", "-ModelsDir", str(models), "-Registry", registry)
+    manifest = models / "manifests" / "registry.ollama.ai" / "library" / "tiny" / "latest"
+    blobs_ok = manifest.exists() and all(
+        (models / "blobs" / ("sha256-" + b["digest"].split(":")[1])).read_bytes() == b["data"] for b in (CONFIG, LAYER))
+    check(code == 0 and blobs_ok and manifest.read_bytes() == MANIFEST,
+          f"Pull writes the manifest and both verified blobs ({out})")
+    code, out = lock("Pull", work, "-Model", "tiny", "-ModelsDir", str(models), "-Registry", registry)
+    check(code == 0 and out.get("downloaded_bytes") == 0, "a second Pull reuses verified blobs")
+    code, out = lock("Pull", work, "-Model", "evil", "-ModelsDir", str(models), "-Registry", registry)
+    evil_manifest = models / "manifests" / "registry.ollama.ai" / "library" / "evil" / "latest"
+    partials = list(models.rglob("*.partial-*"))
+    check(code == 1 and "digest mismatch" in str(out.get("error")) and not evil_manifest.exists() and not partials,
+          f"a blob with the wrong bytes -> refused, no manifest, no partial files ({out.get('error')}, {partials})")
+    for bad in ("gpt-oss:120b-cloud", "x:cloud", "qwen3-cloud"):
+        code, out = lock("Pull", work, "-Model", bad, "-ModelsDir", str(models), "-Registry", registry)
+        check(code == 2 and "cloud" in str(out.get("error")), f"Pull refuses the cloud-tagged name {bad}")
+    code, out = lock("Pull", work, "-Model", "tiny", "-ModelsDir", str(models), "-Registry", "http://example.com")
+    check(code == 2, "Pull refuses any registry other than the Ollama registry or a loopback test registry")
+    code, out = lock("Pull", work, "-Model", "../x", "-ModelsDir", str(models), "-Registry", registry)
+    check(code == 2, "Pull refuses a name that is not namespace/name:tag")
 
     print("\n-- missing directory")
     code, out = lock("Check", work / "nope")
@@ -227,9 +374,13 @@ finally:
     for p in background:
         if p.poll() is None:
             p.kill()
+    if profile_touched:
+        ps("Set-NetFirewallProfile -Profile Public -Enabled True")
+    ps(f"Remove-NetFirewallRule -Name '{override_rule}' -ErrorAction SilentlyContinue")
     ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule")
     server.shutdown()
     leftover = rule_names()
+    time.sleep(1)
     shutil.rmtree(base, ignore_errors=True)
     check(not leftover, f"cleanup: all test rules removed ({leftover})")
     check(not base.exists(), "cleanup: the temporary directory is removed")

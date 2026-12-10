@@ -9,23 +9,28 @@
   second, independent barrier: Windows Firewall blocks every Ollama executable
   from every address except loopback, so a cloud model cannot reach its
   upstream. Kaliv talks to Ollama on 127.0.0.1 and is unaffected.
-  Threat model and residual risks: docs/security/OLLAMA_EGRESS_LOCK.md.
+  Threat model, evidence and residual risks: docs/security/OLLAMA_EGRESS_LOCK.md.
 
   Modes:
     Apply  Inventory the Ollama executables (installation directory plus every
            running Ollama process and the process listening on -Port, with its
-           children) and give each one an outbound block rule. Fail closed: new
-           rules are created and verified BEFORE the old ones are removed; on
-           any error the old rules stay. Needs an elevated PowerShell.
-    Check  Verify the EFFECTIVE policy (ActiveStore): every inventoried
-           executable is covered by an enabled, unrestricted block rule; no
-           rule in the group is restricted; every firewall profile is on and
-           honours local rules; the firewall service runs; no enabled outbound
-           allow rule may override block rules. Exit 0 = locked, 1 = not.
-    Pull   Pull a model WITHOUT unlocking the daemon Kaliv uses: a temporary
-           copy of ollama.exe (outside the locked paths) serves on a random
-           loopback port only for the pull, then is stopped and deleted. The
-           lock must be in place before and is verified after.
+           descendants) and give each one an outbound block rule. Fail closed:
+           new rules are created and verified BEFORE the old ones are removed;
+           on any error the old rules stay. Needs an elevated PowerShell.
+    Check  Runtime check (the release gate): the installation is locked (see
+           below) AND exactly the expected daemon (<OllamaDir>\ollama.exe)
+           listens on -Port, on loopback only. Exit 0 = locked and running.
+           -Offline checks the installation only and says so in the output.
+    Pull   Download a model from the Ollama registry WITHOUT any Ollama
+           process: PowerShell fetches the manifest and blobs, verifies every
+           blob's SHA-256 and size, and writes them atomically into the models
+           directory. Cloud-tagged names are refused. No inference server runs.
+
+  "Installation locked" means, in the effective policy (ActiveStore): every
+  inventoried executable is covered by an unrestricted block rule; no rule in
+  the group is restricted in any filter; every firewall profile is on and
+  honours local rules; the firewall service runs; no enabled outbound allow
+  rule overrides block rules; no inventoried path has a reparse point.
 
   Every mode prints one JSON line. Exit 0 = ok, 1 = not ok, 2 = refused/error.
 
@@ -40,9 +45,13 @@ param(
     [string]$OllamaDir = (Join-Path $env:LOCALAPPDATA 'Programs\Ollama'),
     [string]$Group = 'Kaliv Ollama egress lock',
     [ValidateRange(1, 65535)][int]$Port = 11434,
-    [string]$Model
+    [switch]$Offline,
+    [string]$Model,
+    [string]$ModelsDir = $(if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { Join-Path $HOME '.ollama\models' }),
+    [string]$Registry = 'https://registry.ollama.ai'
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $RulePrefix = 'KalivOllamaLock-'
 
 # Every address except loopback (127.0.0.0/8 and ::1). A block rule normally wins
@@ -72,28 +81,31 @@ Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern uint GetLongPathName(string shortPath, System.Text.StringBuilder longPath, uint size);
 '@
+# The canonical long path, or $null when it cannot be resolved (never a guess).
 function Get-LongPath([string]$path) {
-    $full = [IO.Path]::GetFullPath($path)
+    try { $full = [IO.Path]::GetFullPath($path) } catch { return $null }
     $buffer = New-Object System.Text.StringBuilder 32768
     $n = [Kaliv.Path]::GetLongPathName($full, $buffer, [uint32]$buffer.Capacity)
     if ($n -gt 0 -and $n -lt $buffer.Capacity) { return $buffer.ToString() }
-    $full
+    $null
 }
-function Get-Key([string]$path) { (Get-LongPath $path).ToLowerInvariant() }
 
-function Assert-NoReparsePoints {
+# The first reparse point on the path (the item itself or an ancestor), or $null.
+function Find-ReparsePoint([string]$path) {
+    try { $item = Get-Item -LiteralPath $path -Force } catch { return "unreadable: $path" }
+    while ($item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $item.FullName }
+        $item = if ($item -is [IO.FileInfo]) { $item.Directory } else { $item.Parent }
+    }
+    $null
+}
+
+function Assert-InstallDir {
     if (-not (Test-Path -LiteralPath $OllamaDir -PathType Container)) {
         Write-Result @{ ok = $false; error = "Ollama directory not found: $OllamaDir" } 2
     }
-    # The directory itself and every ancestor: a junction would make the paths in
-    # the rules differ from the paths the processes really run from.
-    $item = Get-Item -LiteralPath $OllamaDir -Force
-    while ($item) {
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            Write-Result @{ ok = $false; error = "reparse point in the Ollama path: $($item.FullName)" } 2
-        }
-        $item = $item.Parent
-    }
+    $hit = Find-ReparsePoint $OllamaDir
+    if ($hit) { Write-Result @{ ok = $false; error = "reparse point in the Ollama path: $hit" } 2 }
     $inside = @(Get-ChildItem -LiteralPath $OllamaDir -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop)
     if ($inside.Count -gt 0) {
         Write-Result @{ ok = $false; error = 'reparse point inside the Ollama directory'; paths = @($inside | ForEach-Object { $_.FullName }) } 2
@@ -103,16 +115,29 @@ function Assert-NoReparsePoints {
 # The executables that must be locked: what is installed, plus what actually runs.
 function Get-Inventory {
     $paths = @{}
+    $script:inventoryUnknown = @()
+    $add = {
+        param([string]$raw, [string]$label)
+        $long = Get-LongPath $raw
+        if (-not $long) { $script:inventoryUnknown += "$label (path not resolvable)"; return }
+        $hit = Find-ReparsePoint $long
+        if ($hit) { $script:inventoryUnknown += "$label (reparse point: $hit)"; return }
+        $paths[$long.ToLowerInvariant()] = $long
+    }
     Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' |
-        ForEach-Object { $paths[(Get-Key $_.FullName)] = (Get-LongPath $_.FullName) }
+        ForEach-Object { & $add $_.FullName $_.FullName }
 
     $procs = @(Get-CimInstance Win32_Process)
+    $byId = @{}
+    foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
-    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
-        ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
-    foreach ($id in $listeners) { if ($id -gt 4) { $wanted[$id] = $true } }
-    # Children (runners) of everything wanted, transitively.
+    $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $Port })
+    foreach ($c in $listen) {
+        $id = [int]$c.OwningProcess
+        if (-not $byId.ContainsKey($id)) { $script:inventoryUnknown += "listener pid $id (not in the process snapshot)" }
+        elseif ($id -gt 4) { $wanted[$id] = $true }
+    }
     do {
         $added = $false
         foreach ($p in $procs) {
@@ -121,14 +146,33 @@ function Get-Inventory {
             }
         }
     } while ($added)
-
-    $unknown = @()
-    foreach ($p in $procs) {
-        if (-not $wanted.ContainsKey([int]$p.ProcessId)) { continue }
-        if ($p.ExecutablePath) { $paths[(Get-Key $p.ExecutablePath)] = (Get-LongPath $p.ExecutablePath) }
-        else { $unknown += "pid $($p.ProcessId) ($($p.Name))" }
+    foreach ($id in @($wanted.Keys)) {
+        $p = $byId[$id]
+        if ($p.ExecutablePath) { & $add $p.ExecutablePath "pid $id ($($p.Name))" }
+        else { $script:inventoryUnknown += "pid $id ($($p.Name)) (path not readable)" }
     }
-    @{ paths = $paths; unknown = $unknown; listeners = $listeners }
+    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId }
+}
+
+# Runtime: exactly the expected daemon listens on -Port, on loopback only.
+function Get-RuntimeProblems($inv) {
+    $problems = @()
+    $expected = Get-LongPath (Join-Path $OllamaDir 'ollama.exe')
+    if (-not $expected -or -not (Test-Path -LiteralPath $expected -PathType Leaf)) {
+        return @("expected daemon not found: $(Join-Path $OllamaDir 'ollama.exe')")
+    }
+    if ($inv.listen.Count -eq 0) { return @("no daemon is listening on port $Port") }
+    foreach ($c in $inv.listen) {
+        if (@('127.0.0.1', '::1') -notcontains "$($c.LocalAddress)") {
+            $problems += "listening on a non-loopback address: $($c.LocalAddress)"
+        }
+        $p = $inv.byId[[int]$c.OwningProcess]
+        $path = if ($p -and $p.ExecutablePath) { Get-LongPath $p.ExecutablePath } else { $null }
+        if (-not $path -or $path -ne $expected) {
+            $problems += "port $Port is held by pid $($c.OwningProcess) ($path), not $expected"
+        }
+    }
+    $problems
 }
 
 function Test-Any($values) {
@@ -145,6 +189,9 @@ function Get-RuleGap($rule) {
     if ($profile -ne 'Any' -and -not ($profile -match 'Domain' -and $profile -match 'Private' -and $profile -match 'Public')) {
         return "profile restricted ($profile)"
     }
+    if ("$($rule.Platform)" -ne '') { return "platform restricted ($($rule.Platform))" }
+    if ("$($rule.Owner)" -ne '') { return "owner (package) restricted ($($rule.Owner))" }
+    if ("$($rule.LocalOnlyMapping)" -eq 'True' -or "$($rule.LooseSourceMapping)" -eq 'True') { return 'mapping flags set' }
     $addr = $rule | Get-NetFirewallAddressFilter
     if (-not (Test-Any $addr.LocalAddress)) { return 'local address restricted' }
     $remote = @($addr.RemoteAddress | ForEach-Object { "$_" })
@@ -155,21 +202,26 @@ function Get-RuleGap($rule) {
     if (-not (Test-Any $port.Protocol)) { return "protocol restricted ($($port.Protocol))" }
     if (-not (Test-Any $port.LocalPort)) { return 'local port restricted' }
     if (-not (Test-Any $port.RemotePort)) { return 'remote port restricted' }
+    if (-not (Test-Any $port.IcmpType)) { return 'ICMP type restricted' }
+    if (-not (Test-Any $port.DynamicTarget)) { return "dynamic target restricted ($($port.DynamicTarget))" }
     if (-not (Test-Any ($rule | Get-NetFirewallInterfaceFilter).InterfaceAlias)) { return 'interface restricted' }
     if (-not (Test-Any ($rule | Get-NetFirewallInterfaceTypeFilter).InterfaceType)) { return 'interface type restricted' }
     if (-not (Test-Any ($rule | Get-NetFirewallServiceFilter).Service)) { return 'service restricted' }
     $sec = $rule | Get-NetFirewallSecurityFilter
+    if ("$($sec.Authentication)" -ne 'NotRequired') { return "authentication condition ($($sec.Authentication))" }
+    if ("$($sec.Encryption)" -ne 'NotRequired') { return "encryption condition ($($sec.Encryption))" }
     foreach ($field in 'LocalUser', 'RemoteUser', 'RemoteMachine') {
         $value = "$($sec.$field)"
         if ($value -and $value -ne 'Any') { return "$field restricted" }
     }
-    $program = ($rule | Get-NetFirewallApplicationFilter).Program
-    if (-not $program -or $program -eq 'Any') { return 'no program' }
+    $app = $rule | Get-NetFirewallApplicationFilter
+    if ("$($app.Package)" -ne '' -and "$($app.Package)" -ne 'Any') { return "package restricted ($($app.Package))" }
+    if (-not $app.Program -or $app.Program -eq 'Any') { return 'no program' }
     $null
 }
 
 # The effective (ActiveStore) state. With -Generation only that Apply run's rules count.
-function Get-Status([string]$Generation) {
+function Get-Status([string]$Generation, [switch]$InstallationOnly) {
     $inv = Get-Inventory
     $covered = @{}
     $gaps = @()
@@ -177,7 +229,8 @@ function Get-Status([string]$Generation) {
         if ($Generation -and -not $rule.Name.StartsWith("$RulePrefix$Generation-")) { continue }
         $gap = Get-RuleGap $rule
         if ($gap) { $gaps += "$($rule.Name): $gap"; continue }
-        $covered[(Get-Key ($rule | Get-NetFirewallApplicationFilter).Program)] = $true
+        $program = Get-LongPath ($rule | Get-NetFirewallApplicationFilter).Program
+        if ($program) { $covered[$program.ToLowerInvariant()] = $true }
     }
     $uncovered = @($inv.paths.Keys | Where-Object { -not $covered.ContainsKey($_) } | ForEach-Object { $inv.paths[$_] })
 
@@ -197,29 +250,90 @@ function Get-Status([string]$Generation) {
             ForEach-Object { $_.Name })
     } catch { $overrideError = "$_" }
 
-    $ok = ($inv.paths.Count -gt 0) -and ($uncovered.Count -eq 0) -and ($gaps.Count -eq 0) -and
-          ($inv.unknown.Count -eq 0) -and ($profileProblems.Count -eq 0) -and ($service -eq 'Running') -and
-          ($overrides.Count -eq 0) -and (-not $overrideError)
+    $installOk = ($inv.paths.Count -gt 0) -and ($uncovered.Count -eq 0) -and ($gaps.Count -eq 0) -and
+                 ($inv.unknown.Count -eq 0) -and ($profileProblems.Count -eq 0) -and ($service -eq 'Running') -and
+                 ($overrides.Count -eq 0) -and (-not $overrideError)
+    $runtime = if ($InstallationOnly) { @() } else { @(Get-RuntimeProblems $inv) }
     @{
-        ok = $ok; executables = $inv.paths.Count; uncovered = $uncovered; restricted_rules = $gaps
-        unknown_processes = $inv.unknown; listeners_on_port = $inv.listeners; port = $Port
+        ok = $installOk -and ($runtime.Count -eq 0)
+        scope = $(if ($InstallationOnly) { 'installation only (offline; not a release-gate result)' } else { 'installation and running daemon' })
+        installation_locked = $installOk; runtime_problems = $runtime
+        executables = $inv.paths.Count; uncovered = $uncovered; restricted_rules = $gaps
+        unknown_processes = $inv.unknown; port = $Port
         profile_problems = $profileProblems; firewall_service = $service
         override_block_rules = $overrides; override_check_error = $overrideError
     }
 }
 
+function Invoke-Pull {
+    if (-not $Model) { Write-Result @{ ok = $false; error = '-Model is required' } 2 }
+    $m = [regex]::Match($Model, '^(?:(?<ns>[a-z0-9][a-z0-9._-]{0,63})/)?(?<name>[a-z0-9][a-z0-9._-]{0,127})(?::(?<tag>[A-Za-z0-9][A-Za-z0-9._-]{0,127}))?$')
+    if (-not $m.Success) { Write-Result @{ ok = $false; error = 'not a model name (namespace/name:tag)' } 2 }
+    $ns = if ($m.Groups['ns'].Success) { $m.Groups['ns'].Value } else { 'library' }
+    $name = $m.Groups['name'].Value
+    $tag = if ($m.Groups['tag'].Success) { $m.Groups['tag'].Value } else { 'latest' }
+    # Same rule as worker/app/local_model.py is_cloud_tagged.
+    $lowTag = $tag.ToLowerInvariant()
+    if ($lowTag -eq 'cloud' -or $lowTag.EndsWith('-cloud') -or $name.ToLowerInvariant().EndsWith('-cloud')) {
+        Write-Result @{ ok = $false; error = 'cloud-tagged models are not pulled' } 2
+    }
+    if ($Registry -ne 'https://registry.ollama.ai' -and $Registry -notmatch '^http://127\.0\.0\.1:\d{1,5}$') {
+        Write-Result @{ ok = $false; error = 'registry must be https://registry.ollama.ai (or a loopback test registry)' } 2
+    }
+    $blobDir = Join-Path $ModelsDir 'blobs'
+    $manifestDir = Join-Path $ModelsDir (Join-Path 'manifests\registry.ollama.ai' (Join-Path $ns $name))
+    New-Item -ItemType Directory -Force -Path $blobDir, $manifestDir | Out-Null
+    $partials = @()
+    try {
+        $resp = Invoke-WebRequest -UseBasicParsing -Uri "$Registry/v2/$ns/$name/manifests/$tag" `
+            -Headers @{ Accept = 'application/vnd.docker.distribution.manifest.v2+json' }
+        $raw = $resp.RawContentStream.ToArray()
+        $manifest = [Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json
+        $blobs = @($manifest.config) + @($manifest.layers)
+        if ($manifest.schemaVersion -ne 2 -or $blobs.Count -lt 2) { throw 'unexpected manifest shape' }
+        $bytes = 0
+        foreach ($b in $blobs) {
+            if ("$($b.digest)" -notmatch '^sha256:([0-9a-f]{64})$') { throw "bad digest: $($b.digest)" }
+            $hex = $Matches[1]
+            $size = [int64]$b.size
+            if ($size -lt 0) { throw "bad size for $hex" }
+            $target = Join-Path $blobDir "sha256-$hex"
+            if ((Test-Path -LiteralPath $target) -and ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ieq $hex)) { continue }
+            $part = "$target.partial-$([guid]::NewGuid().ToString('N'))"
+            $partials += $part
+            Invoke-WebRequest -UseBasicParsing -Uri "$Registry/v2/$ns/$name/blobs/sha256:$hex" -OutFile $part
+            $got = (Get-Item -LiteralPath $part).Length
+            if ($got -ne $size) { throw "size mismatch for $hex ($got != $size)" }
+            if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -ine $hex) { throw "digest mismatch for $hex" }
+            Move-Item -LiteralPath $part -Destination $target -Force
+            $bytes += $size
+        }
+        $manifestPath = Join-Path $manifestDir $tag
+        $part = "$manifestPath.partial-$([guid]::NewGuid().ToString('N'))"
+        $partials += $part
+        [IO.File]::WriteAllBytes($part, $raw)
+        Move-Item -LiteralPath $part -Destination $manifestPath -Force
+        Write-Result @{ ok = $true; model = "$ns/$name`:$tag"; blobs = $blobs.Count; downloaded_bytes = $bytes; manifest = $manifestPath } 0
+    } catch {
+        $err = "$_"
+        foreach ($p in $partials) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+        $left = @($partials | Where-Object { Test-Path -LiteralPath $_ })
+        Write-Result @{ ok = $false; error = $err; partial_files_left = $left } 1
+    }
+}
+
 switch ($Mode) {
     'Check' {
-        Assert-NoReparsePoints
-        $s = Get-Status
+        Assert-InstallDir
+        $s = Get-Status -InstallationOnly:$Offline
         Write-Result $s ($(if ($s.ok) { 0 } else { 1 }))
     }
     'Apply' {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'Apply needs an elevated PowerShell' } 2 }
-        Assert-NoReparsePoints
+        Assert-InstallDir
         $inv = Get-Inventory
         if ($inv.unknown.Count -gt 0) {
-            Write-Result @{ ok = $false; error = 'cannot read the path of a running Ollama process'; unknown_processes = $inv.unknown } 2
+            Write-Result @{ ok = $false; error = 'an Ollama process cannot be resolved to a safe path'; unknown_processes = $inv.unknown } 2
         }
         if ($inv.paths.Count -eq 0) { Write-Result @{ ok = $false; error = 'no executables found' } 2 }
         $generation = [guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -239,66 +353,18 @@ switch ($Mode) {
                 Where-Object { $_.Name.StartsWith("$RulePrefix$generation-") } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
             Write-Result @{ ok = $false; error = "creating rules failed; existing rules kept: $_"; kept_rules = $old.Count } 1
         }
-        $new = Get-Status -Generation $generation
+        $new = Get-Status -Generation $generation -InstallationOnly
         if (-not $new.ok) {
             $new['error'] = 'new rules do not give a verified lock; old and new rules both kept'
             Write-Result $new 1
         }
         foreach ($name in $old) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
-        $final = Get-Status
+        # Apply verifies the installation; the daemon may legitimately be stopped
+        # while rules are written. Run Check for the runtime (release-gate) result.
+        $final = Get-Status -InstallationOnly
         $final['rules'] = $i
         $final['removed_old_rules'] = $old.Count
         Write-Result $final ($(if ($final.ok) { 0 } else { 1 }))
     }
-    'Pull' {
-        if (-not $Model) { Write-Result @{ ok = $false; error = '-Model is required' } 2 }
-        Assert-NoReparsePoints
-        $before = Get-Status
-        if (-not $before.ok) {
-            $before['ok'] = $false
-            $before['error'] = 'the lock is not in place; run -Mode Apply first'
-            Write-Result $before 1
-        }
-        $source = Join-Path $OllamaDir 'ollama.exe'
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { Write-Result @{ ok = $false; error = "not found: $source" } 2 }
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("kaliv-ollama-pull-" + [guid]::NewGuid().ToString('N'))
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start(); $pullPort = $listener.LocalEndpoint.Port; $listener.Stop()
-        $savedHost = $env:OLLAMA_HOST
-        $serve = $null
-        $pullExit = $null
-        try {
-            New-Item -ItemType Directory -Path $tmp | Out-Null
-            $exe = Join-Path $tmp 'ollama.exe'
-            Copy-Item -LiteralPath $source -Destination $exe
-            $env:OLLAMA_HOST = "127.0.0.1:$pullPort"
-            $serve = Start-Process -FilePath $exe -ArgumentList 'serve' -PassThru -WindowStyle Hidden
-            $ready = $false
-            for ($t = 0; $t -lt 60 -and -not $ready; $t++) {
-                Start-Sleep -Milliseconds 500
-                try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $pullPort); $c.Close(); $ready = $true } catch { }
-            }
-            if (-not $ready) { throw 'temporary daemon did not start' }
-            & $exe pull $Model
-            $pullExit = $LASTEXITCODE
-        } catch {
-            $pullError = "$_"
-        } finally {
-            if ($serve) {
-                $kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($serve.Id)")
-                foreach ($k in $kids) { Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue }
-                Stop-Process -Id $serve.Id -Force -ErrorAction SilentlyContinue
-                $serve.WaitForExit(10000) | Out-Null
-            }
-            $env:OLLAMA_HOST = $savedHost
-            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        $after = Get-Status
-        $after['pull_exit'] = $pullExit
-        $after['temp_removed'] = -not (Test-Path -LiteralPath $tmp)
-        if ($pullError) { $after['error'] = $pullError }
-        $good = $after.ok -and ($pullExit -eq 0) -and $after.temp_removed -and -not $pullError
-        $after['ok'] = $good
-        Write-Result $after ($(if ($good) { 0 } else { 1 }))
-    }
+    'Pull' { Invoke-Pull }
 }
