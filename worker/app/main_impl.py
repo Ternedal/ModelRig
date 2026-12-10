@@ -252,6 +252,17 @@ class QueryReq(BaseModel):
     min_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
+@app.get("/internal/ollama-egress/admission")
+def ollama_egress_admission() -> dict:
+    """#2554: whether a conversation may be sent to the local Ollama right now.
+
+    The backend asks this before it forwards a chat to Ollama itself, so both
+    paths share one admission (worker/app/ollama_egress_lock.py). No secrets."""
+    from . import ollama_egress_lock
+    admitted, mode, reason = ollama_egress_lock.admission(oc.OLLAMA_URL)
+    return {"schema": "kaliv-ollama-egress-admission/v1", "admitted": admitted, "mode": mode, "reason": reason}
+
+
 @app.get("/healthz")
 def healthz() -> dict:
     return {

@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from . import local_model
+from . import ollama_egress_lock
 
 OLLAMA_URL = os.getenv("MODELRIG_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("MODELRIG_EMBED_MODEL", "nomic-embed-text")
@@ -149,6 +150,16 @@ class ModelNotLocalError(OllamaError):
         self.model = exc.model
 
 
+class EgressLockUnverifiedError(OllamaError):
+    """#2554: the egress lock is required and not verified; nothing was sent to Ollama."""
+
+    def __init__(self, exc: ollama_egress_lock.EgressLockUnverified, model: str = ""):
+        super().__init__(str(exc))
+        self.code = exc.code
+        self.reason = exc.reason
+        self.model = model
+
+
 _PROOF_MAX_BYTES = 4 << 20
 
 
@@ -174,7 +185,15 @@ async def require_local_model(model: str) -> None:
     The daemon at OLLAMA_URL also serves Ollama Cloud models, which forward the
     prompt upstream; the connection being local proves nothing. Only the model
     name leaves here. Fail closed: a missing, malformed or slow answer refuses.
+
+    First, when the egress lock is required (#2554), the watchdog's attestation must
+    show the firewall barrier verified for this very endpoint; otherwise nothing,
+    not even the model name, is sent.
     """
+    try:
+        ollama_egress_lock.require(OLLAMA_URL)
+    except ollama_egress_lock.EgressLockUnverified as exc:
+        raise EgressLockUnverifiedError(exc, model) from None
     try:
         async with _local_client(10.0) as c:
             tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
