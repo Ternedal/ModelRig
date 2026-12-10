@@ -36,6 +36,13 @@ TIMEOUT = float(os.getenv("MODELRIG_OLLAMA_TIMEOUT", "600"))
 KEEP_ALIVE = os.getenv("MODELRIG_OLLAMA_KEEP_ALIVE", "30m")
 
 
+def _local_client(timeout: float) -> httpx.AsyncClient:
+    """The ONE transport for the local route (#2546 review P1.1): no proxy from the
+    environment and no redirects, for the model proof AND for the request that
+    carries the conversation, so what was verified is exactly where the data goes."""
+    return httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False)
+
+
 class OllamaError(RuntimeError):
     """Any failure talking to Ollama (unreachable, non-200, malformed body)."""
 
@@ -50,8 +57,10 @@ async def embed(text: str, model: str | None = None) -> list[float]:
     modern first, keep legacy so a downgraded Ollama still works.
     """
     model = model or EMBED_MODEL
+    # Embedding input is document text (RAG): the same proof as chat (#2546 P1.2).
+    await require_local_model(model)
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/embed",
                              json={"model": model, "input": text, "keep_alive": KEEP_ALIVE})
             if r.status_code in (404, 405):
@@ -103,8 +112,9 @@ async def embed_many(texts: list[str], model: str | None = None,
     model = model or EMBED_MODEL
     size = batch_size or EMBED_BATCH
     out: list[list[float]] = []
+    await require_local_model(model)  # #2546 P1.2
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             for start in range(0, len(texts), size):
                 batch = texts[start:start + size]
                 r = await c.post(f"{OLLAMA_URL}/api/embed",
@@ -143,7 +153,7 @@ async def require_local_model(model: str) -> None:
     name leaves here. Fail closed: a missing, malformed or slow answer refuses.
     """
     try:
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as c:
+        async with _local_client(10.0) as c:
             tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
             tags = tags_r.json() if tags_r.status_code == 200 else None
             code = local_model.assess(model, tags, None)
@@ -164,7 +174,7 @@ async def chat(messages: list[dict], model: str | None = None) -> str:
     model = model or GEN_MODEL
     await require_local_model(model)
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/chat",
                              json={"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE})
     except httpx.HTTPError as e:
@@ -247,7 +257,8 @@ async def chat_tools(messages: list[dict], tools: list[dict],
     url = (base_url or OLLAMA_URL).rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        # Local route: the verified transport. Explicit cloud route: unchanged.
+        async with (httpx.AsyncClient(timeout=TIMEOUT) if base_url else _local_client(TIMEOUT)) as c:
             r = await c.post(f"{url}/api/chat", json=payload, headers=headers)
     except httpx.HTTPError as e:
         raise OllamaError(f"cannot reach Ollama at {url}: {e}") from e
@@ -284,7 +295,7 @@ async def chat_stream(messages: list[dict], model: str | None = None,
     payload: dict = {"model": model, "messages": messages, "stream": True}
     if not base_url:
         payload["keep_alive"] = KEEP_ALIVE
-    client = httpx.AsyncClient(timeout=TIMEOUT)
+    client = httpx.AsyncClient(timeout=TIMEOUT) if base_url else _local_client(TIMEOUT)
     try:
         async with client.stream("POST", f"{url}/api/chat", headers=headers,
                                  json=payload) as r:

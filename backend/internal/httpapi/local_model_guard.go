@@ -20,8 +20,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,6 +71,7 @@ func looksLocalRecord(record map[string]any) bool {
 	return true
 }
 
+// truthy mirrors Python truthiness of a decoded JSON value (worker/app/local_model.py).
 func truthy(v any) bool {
 	switch t := v.(type) {
 	case nil:
@@ -77,6 +80,9 @@ func truthy(v any) bool {
 		return t
 	case string:
 		return t != ""
+	case json.Number:
+		f, err := strconv.ParseFloat(string(t), 64)
+		return err != nil || f != 0
 	case float64:
 		return t != 0
 	case []any:
@@ -127,16 +133,39 @@ func assessLocalModel(model string, tags map[string]any, show map[string]any) st
 	return ""
 }
 
+// numericSize accepts only an integer, as Python's type(size) is int does: a JSON
+// number written 1.0 or 1e0 decodes to float in Python and is refused, so it is here.
 func numericSize(v any) (float64, bool) {
 	switch t := v.(type) {
-	case float64:
-		return t, true
+	case json.Number:
+		lit := string(t)
+		if strings.HasPrefix(lit, "-") {
+			lit = lit[1:]
+		}
+		if lit == "" || strings.ContainsAny(lit, ".eE") {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(string(t), 64)
+		return f, err == nil
 	case int:
 		return float64(t), true
 	case int64:
 		return float64(t), true
 	}
 	return 0, false
+}
+
+// One shared client for every proof (Codex review on #2546): a fresh transport per
+// request would keep its idle keep-alive connections forever. No proxy from the
+// environment and no redirects: the proof asks only the configured daemon.
+var localModelProofClient = &http.Client{
+	Timeout: localModelProofTTL,
+	Transport: &http.Transport{
+		Proxy:               nil,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 func (s *server) ollamaJSON(ctx context.Context, method, path string, body any) (map[string]any, error) {
@@ -158,14 +187,7 @@ func (s *server) ollamaJSON(ctx context.Context, method, path string, body any) 
 	if s.Ollama.AuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+s.Ollama.AuthToken)
 	}
-	// No proxy from the environment and no redirects: the proof asks only the
-	// configured daemon.
-	client := &http.Client{
-		Timeout:       localModelProofTTL,
-		Transport:     &http.Transport{Proxy: nil},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
+	resp, err := localModelProofClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -173,9 +195,20 @@ func (s *server) ollamaJSON(ctx context.Context, method, path string, body any) 
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}
+	return decodeStrictJSON(io.LimitReader(resp.Body, 4<<20))
+}
+
+// decodeStrictJSON decodes one JSON object with numbers kept literal and nothing
+// after it, as Python's json.loads does.
+func decodeStrictJSON(r io.Reader) (map[string]any, error) {
+	dec := json.NewDecoder(r)
+	dec.UseNumber()
 	var out map[string]any
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+	if err := dec.Decode(&out); err != nil {
 		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after JSON")
 	}
 	return out, nil
 }
@@ -214,11 +247,15 @@ func (s *server) guardChatModel(w http.ResponseWriter, r *http.Request) bool {
 		writeErr(w, http.StatusRequestEntityTooLarge, "chat request body is too large")
 		return false
 	}
-	var probe struct {
-		Model string `json:"model"`
+	model, perr := chatRequestModel(raw)
+	if perr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":  "chat request is not one unambiguous JSON object; nothing was sent",
+			"reason": "ambiguous_request",
+		})
+		return false
 	}
-	_ = json.Unmarshal(raw, &probe)
-	if code := s.proveLocalModel(r.Context(), probe.Model); code != "" {
+	if code := s.proveLocalModel(r.Context(), model); code != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error":  "the model is not verified as local; nothing was sent",
 			"reason": code,
@@ -229,4 +266,53 @@ func (s *server) guardChatModel(w http.ResponseWriter, r *http.Request) bool {
 	r.ContentLength = int64(len(raw))
 	r.Header.Del("Content-Length")
 	return true
+}
+
+// chatRequestModel returns the model of a chat body, refusing anything another
+// JSON reader could read differently (#2546 review P1.3): not one object, trailing
+// data, a duplicate key, a key that differs from "model" only in case (Go's
+// encoding/json -- and so Ollama -- matches field names case-insensitively), or a
+// non-string model. The verified model is then exactly the one Ollama will use.
+func chatRequestModel(raw []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return "", errors.New("not a JSON object")
+	}
+	seen := map[string]bool{}
+	model, found := "", false
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		key, ok := keyTok.(string)
+		if !ok || seen[key] {
+			return "", errors.New("duplicate or invalid key")
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return "", err
+		}
+		if strings.EqualFold(key, "model") {
+			if key != "model" {
+				return "", errors.New("model key in another case")
+			}
+			if err := json.Unmarshal(value, &model); err != nil {
+				return "", errors.New("model is not a string")
+			}
+			found = true
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", errors.New("unterminated object")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", errors.New("trailing data")
+	}
+	if !found {
+		return "", nil // proveLocalModel refuses an empty model as unverified
+	}
+	return model, nil
 }

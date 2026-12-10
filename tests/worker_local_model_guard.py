@@ -47,6 +47,10 @@ def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(STATE["tags_status"], json=STATE["tags"])
     if request.url.path == "/api/show":
         return httpx.Response(200, json=STATE["show"])
+    if request.url.path in ("/api/embed", "/api/embeddings"):
+        body = json.loads(request.content)
+        n = len(body["input"]) if isinstance(body.get("input"), list) else 1
+        return httpx.Response(200, json={"embeddings": [[0.1, 0.2]] * n, "embedding": [0.1, 0.2]})
     body = json.loads(request.content)
     if body.get("stream"):
         return httpx.Response(200, content=b'{"message":{"content":"hej"},"done":true}\n')
@@ -54,14 +58,22 @@ def handler(request: httpx.Request) -> httpx.Response:
 
 
 real_client = oc.httpx.AsyncClient
-oc.httpx.AsyncClient = lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(handler)})
+constructed: list[dict] = []
+
+
+def factory(*a, **k):
+    constructed.append(dict(k))
+    return real_client(*a, **{**k, "transport": httpx.MockTransport(handler)})
+
+
+oc.httpx.AsyncClient = factory
 
 HISTORY = [{"role": "system", "content": "SYSTEM-PROMPT"}, {"role": "user", "content": "SECRET-HISTORY"},
            {"role": "tool", "content": "TOOL-RESULT"}, {"role": "user", "content": "nu"}]
 
 
 def chats() -> list[httpx.Request]:
-    return [r for r in sent if r.url.path == "/api/chat"]
+    return [r for r in sent if r.url.path in ("/api/chat", "/api/embed", "/api/embeddings")]
 
 
 def leaked() -> bool:
@@ -80,6 +92,8 @@ CALLS = {
     "chat": lambda m: oc.chat(HISTORY, model=m),
     "chat_tools": lambda m: oc.chat_tools(HISTORY, [], model=m),
     "chat_stream": stream,
+    "embed": lambda m: oc.embed("SECRET-HISTORY document text", model=m),
+    "embed_many": lambda m: oc.embed_many(["SECRET-HISTORY a", "SECRET-HISTORY b"], model=m),
 }
 
 
@@ -97,6 +111,13 @@ for name, fn in CALLS.items():
     code = run(fn, "qwen3:14b")
     check(code is None and len(chats()) == 1 and b"SECRET-HISTORY" in chats()[0].content, f"{name}: sent")
 check(run(CALLS["chat"], "llama3") is None, "an untagged name is checked as name:latest")
+
+print("\n-- one transport for proof and payload on the local route (#2546 review P1.1)")
+for name, fn in CALLS.items():
+    constructed.clear()
+    run(fn, "qwen3:14b")
+    check(constructed and all(k.get("trust_env") is False and k.get("follow_redirects") is False for k in constructed),
+          f"{name}: every local client ignores env proxies and redirects ({len(constructed)} clients)")
 
 print("\n-- not proven local: refused, and NOTHING of the conversation leaves")
 cases = [
@@ -125,6 +146,15 @@ for label, model, override, expected in cases:
         code = run(fn, model)
         check(code == expected and chats() == [] and not leaked(), f"{name}: {label} -> {expected}, nothing sent")
 STATE.update(default)
+
+print("\n-- shared fixtures: the same decisions as the Go guard (#2546 review)")
+from pathlib import Path  # noqa: E402
+
+fixtures = json.loads((Path(__file__).resolve().parent / "fixtures" / "local_model_cases.json").read_text())
+check(len(fixtures) >= 20, f"{len(fixtures)} shared cases")
+for case in fixtures:
+    got = LM.assess(case["model"], case["tags"], case["show"])
+    check(got == case["expected"], f"fixture: {case['name']} -> {case['expected']}")
 
 print("\n-- the explicit cloud route keeps its existing policy and is not blocked by the local proof")
 sent.clear()

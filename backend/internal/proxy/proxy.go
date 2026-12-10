@@ -20,13 +20,30 @@ type Client struct {
 	http       *http.Client
 }
 
+// directTransport is shared by every upstream client (#2545 review P1.1): no proxy
+// from the environment, so what a guard verified against BaseURL is exactly where
+// the request body goes. One shared transport keeps keep-alive pooling bounded.
+var directTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
+// noRedirect: an upstream redirect is an instruction to send the body elsewhere.
+// It is returned to the caller as the response it was, never followed.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: directTransport, CheckRedirect: noRedirect}
+}
+
 // New builds a Client. HealthPath defaults to /healthz; override with
 // WithHealthPath for Ollama (/api/tags).
 func New(baseURL string, timeout time.Duration) *Client {
 	return &Client{
 		BaseURL:    baseURL,
 		HealthPath: "/healthz",
-		http:       &http.Client{Timeout: timeout},
+		http:       newHTTPClient(timeout),
 	}
 }
 
@@ -46,7 +63,7 @@ func (c *Client) WithHealthPath(p string) *Client {
 // the shortest timeout in the chain wins.
 func (c *Client) WithTimeout(d time.Duration) *Client {
 	clone := *c
-	clone.http = &http.Client{Timeout: d}
+	clone.http = newHTTPClient(d)
 	return &clone
 }
 
@@ -253,4 +270,11 @@ func (c *Client) Reachable() bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode < 500
+}
+
+// DirectForTest reports whether c uses the shared direct transport and refuses
+// redirects. Tests only.
+func DirectForTest(c *Client) bool {
+	t, ok := c.http.Transport.(*http.Transport)
+	return ok && t == directTransport && t.Proxy == nil && c.http.CheckRedirect != nil
 }

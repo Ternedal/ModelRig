@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -163,5 +166,131 @@ func TestLocalModelAssessMirrorsWorkerRule(t *testing.T) {
 	}
 	if got := assessLocalModel("llama3", localTags("llama3:latest"), nil); got != localModelUnverified {
 		t.Fatalf("no /api/show is never a pass, got %q", got)
+	}
+}
+
+func TestLocalModelProofReusesOneClient(t *testing.T) {
+	// Codex P2 on #2546: a per-request transport leaked idle connections. Many proofs
+	// must go through the one shared client and still answer.
+	d := &fakeDaemon{tags: localTags("qwen3:14b"), show: localShow}
+	srv := d.server(t)
+	s := &server{Deps: Deps{Ollama: proxy.New(srv.URL, 2*time.Second)}}
+	before := localModelProofClient
+	for i := 0; i < 50; i++ {
+		if code := s.proveLocalModel(context.Background(), "qwen3:14b"); code != "" {
+			t.Fatalf("proof %d failed: %s", i, code)
+		}
+	}
+	if localModelProofClient != before {
+		t.Fatal("the proof client must be shared, not rebuilt")
+	}
+	tr, ok := localModelProofClient.Transport.(*http.Transport)
+	if !ok || tr.IdleConnTimeout <= 0 || tr.Proxy != nil {
+		t.Fatal("shared transport must bound idle connections and ignore environment proxies")
+	}
+}
+
+func TestLocalModelAssessSharedFixturesMatchPython(t *testing.T) {
+	// The same cases worker/app/local_model.py is tested against (tests/worker_local_model_guard.py):
+	// Go and Python must reach the same decision on identical metadata (#2546 review).
+	raw, err := os.ReadFile("../../../tests/fixtures/local_model_cases.json")
+	if err != nil {
+		t.Fatalf("read fixtures: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var cases []struct {
+		Name     string         `json:"name"`
+		Model    string         `json:"model"`
+		Tags     map[string]any `json:"tags"`
+		Show     map[string]any `json:"show"`
+		Expected *string        `json:"expected"`
+	}
+	if err := dec.Decode(&cases); err != nil || len(cases) < 20 {
+		t.Fatalf("decode fixtures: %v (%d)", err, len(cases))
+	}
+	for _, c := range cases {
+		want := ""
+		if c.Expected != nil {
+			want = *c.Expected
+		}
+		if got := assessLocalModel(c.Model, c.Tags, c.Show); got != want {
+			t.Errorf("%s: Go says %q, Python fixture says %q", c.Name, got, want)
+		}
+	}
+}
+
+func TestChatRequestModelRefusesAmbiguity(t *testing.T) {
+	ok := map[string]string{
+		`{"model":"qwen3:14b","messages":[]}`: "qwen3:14b",
+		`{"messages":[],"model":"x"}`:         "x",
+		`{"messages":[]}`:                     "",
+	}
+	for in, want := range ok {
+		if got, err := chatRequestModel([]byte(in)); err != nil || got != want {
+			t.Errorf("%s: got %q %v, want %q", in, got, err, want)
+		}
+	}
+	bad := []string{
+		`{"model":"qwen3:14b","model":"gpt-oss:120b-cloud"}`, // duplicate: readers disagree on which wins
+		`{"model":"qwen3:14b","Model":"gpt-oss:120b-cloud"}`, // Go/Ollama match case-insensitively
+		`{"MODEL":"gpt-oss:120b-cloud"}`,
+		`{"model":7}`,
+		`{"model":"qwen3:14b"} {"model":"x"}`, // trailing data
+		`{"model":"qwen3:14b"`,
+		`["model","qwen3:14b"]`,
+		`not json`,
+		``,
+	}
+	for _, in := range bad {
+		if _, err := chatRequestModel([]byte(in)); err == nil {
+			t.Errorf("%q must be refused", in)
+		}
+	}
+}
+
+func TestChatGuardRefusesAmbiguousBodyAndSendsNothing(t *testing.T) {
+	d := &fakeDaemon{tags: localTags("qwen3:14b"), show: localShow}
+	code, out := chatThrough(t, d, `{"model":"qwen3:14b","Model":"gpt-oss:120b-cloud","messages":[{"role":"user","content":"SECRET-HISTORY"}]}`)
+	if code != http.StatusBadRequest || !strings.Contains(out, "ambiguous_request") || len(d.chats) != 0 {
+		t.Fatalf("ambiguous body: code=%d out=%s chats=%v", code, out, d.chats)
+	}
+}
+
+func TestOllamaMetadataRejectsTrailingDataAndFloatSize(t *testing.T) {
+	if _, err := decodeStrictJSON(strings.NewReader(`{"models":[]} {"x":1}`)); err == nil {
+		t.Fatal("trailing data after the metadata object must be refused")
+	}
+	d := &fakeDaemon{tags: map[string]any{"models": []any{map[string]any{"name": "m:1", "size": 1.5,
+		"details": map[string]any{"format": "gguf"}}}}, show: localShow}
+	if code, _ := chatThrough(t, d, body("m:1")); code != http.StatusForbidden || len(d.chats) != 0 {
+		t.Fatalf("a non-integer size must refuse, got %d", code)
+	}
+}
+
+func TestUpstreamClientsIgnoreProxyAndRedirects(t *testing.T) {
+	// #2546 review P1.1: what the guard verified is where the body goes. Go never
+	// proxies loopback, so this is checked on the client itself, plus a live redirect.
+	c := proxy.New("http://127.0.0.1:1", time.Second)
+	if !proxy.DirectForTest(c) || !proxy.DirectForTest(c.WithTimeout(time.Minute)) {
+		t.Fatal("upstream clients must use the shared direct transport (no env proxy) and refuse redirects")
+	}
+	stolen := 0
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { stolen++ }))
+	defer elsewhere.Close()
+	d := &fakeDaemon{tags: localTags("qwen3:14b"), show: localShow}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/chat" {
+			http.Redirect(w, r, elsewhere.URL+"/api/chat", http.StatusTemporaryRedirect)
+			return
+		}
+		d.server(t).Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	s := &server{Deps: Deps{Ollama: proxy.New(srv.URL, 2*time.Second)}}
+	rec := httptest.NewRecorder()
+	s.handleChat(rec, httptest.NewRequest(http.MethodPost, "/api/v1/chat", strings.NewReader(body("qwen3:14b"))))
+	if stolen != 0 {
+		t.Fatalf("a redirect from the chat upstream was followed (%d)", stolen)
 	}
 }
