@@ -212,8 +212,8 @@ try:
     check(code == 1 and any("OtherInstall" in u for u in out.get("uncovered", [])),
           f"a running ollama.exe outside the directory is reported uncovered ({out.get('uncovered')})")
     code, out = lock("Apply", work)
-    code2, _ = lock("Check", work)
-    check(code == 0 and out.get("rules") == 3 and code2 == 0, "Apply covers the running process too")
+    code2, out2 = lock("Check", work)
+    check(code == 0 and out.get("rules") == 3 and code2 == 0, f"Apply covers the running process too ({code} {out} / {code2} {out2})")
     background[-1].kill()
     background[-1].wait()
     code, out = lock("Check", work, port)

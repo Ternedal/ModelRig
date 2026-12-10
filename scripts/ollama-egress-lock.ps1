@@ -67,7 +67,19 @@ function Test-Elevated {
     (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Get-Key([string]$path) { [IO.Path]::GetFullPath($path).ToLowerInvariant() }
+# 8.3 short names (C:\Users\RUNNER~1\...) and long names must map to one key.
+Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetLongPathName(string shortPath, System.Text.StringBuilder longPath, uint size);
+'@
+function Get-LongPath([string]$path) {
+    $full = [IO.Path]::GetFullPath($path)
+    $buffer = New-Object System.Text.StringBuilder 32768
+    $n = [Kaliv.Path]::GetLongPathName($full, $buffer, [uint32]$buffer.Capacity)
+    if ($n -gt 0 -and $n -lt $buffer.Capacity) { return $buffer.ToString() }
+    $full
+}
+function Get-Key([string]$path) { (Get-LongPath $path).ToLowerInvariant() }
 
 function Assert-NoReparsePoints {
     if (-not (Test-Path -LiteralPath $OllamaDir -PathType Container)) {
@@ -92,7 +104,7 @@ function Assert-NoReparsePoints {
 function Get-Inventory {
     $paths = @{}
     Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' |
-        ForEach-Object { $paths[(Get-Key $_.FullName)] = $_.FullName }
+        ForEach-Object { $paths[(Get-Key $_.FullName)] = (Get-LongPath $_.FullName) }
 
     $procs = @(Get-CimInstance Win32_Process)
     $wanted = @{}
@@ -113,7 +125,7 @@ function Get-Inventory {
     $unknown = @()
     foreach ($p in $procs) {
         if (-not $wanted.ContainsKey([int]$p.ProcessId)) { continue }
-        if ($p.ExecutablePath) { $paths[(Get-Key $p.ExecutablePath)] = $p.ExecutablePath }
+        if ($p.ExecutablePath) { $paths[(Get-Key $p.ExecutablePath)] = (Get-LongPath $p.ExecutablePath) }
         else { $unknown += "pid $($p.ProcessId) ($($p.Name))" }
     }
     @{ paths = $paths; unknown = $unknown; listeners = $listeners }
