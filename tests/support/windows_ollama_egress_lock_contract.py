@@ -91,7 +91,7 @@ def reach(exe: Path, url: str, *flags: str) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() not in ("", "000")
 
 
-def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 3) -> tuple[bool, bool]:
+def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 6) -> tuple[bool, bool]:
     """(blocked in EVERY attempt, control reached before and after in at least one attempt).
 
     The internet can flake; a flaky control is retried, but the fake is never allowed through."""
@@ -103,6 +103,7 @@ def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 3) ->
         control_ok = control_ok or (control_a and control_b)
         if control_ok:
             break
+        time.sleep(3)  # the runner's internet flakes now and then; the blocked side is checked every round
     return blocked_all, control_ok
 
 
