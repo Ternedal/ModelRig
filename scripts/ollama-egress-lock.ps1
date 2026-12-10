@@ -200,22 +200,35 @@ function Get-Inventory {
     $procs = @(Get-CimInstance Win32_Process)
     $byId = @{}
     foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
+    # What must be covered: every ollama* process, and the process on the port with ALL
+    # its descendants (the runners). Not the descendants of other ollama* processes:
+    # the tray app ("ollama app.exe") hosts a WebView2 UI and may open a browser, which
+    # never carry Ollama's cloud forwarding (measured on the rig 10/12: msedgewebview2.exe).
+    # The console host (System32\conhost.exe) Windows attaches to a console process is
+    # not a network client either. Same rule as worker/app/ollama_egress_lock.py.
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
     $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port })
+    $family = @{}
     foreach ($c in $listen) {
         $id = [int]$c.OwningProcess
         if (-not $byId.ContainsKey($id)) { $script:inventoryUnknown += "listener pid $id (not in the process snapshot)" }
-        elseif ($id -gt 4) { $wanted[$id] = $true }
+        elseif ($id -gt 4) { $wanted[$id] = $true; $family[$id] = $true }
     }
     do {
         $added = $false
         foreach ($p in $procs) {
-            if (-not $wanted.ContainsKey([int]$p.ProcessId) -and $wanted.ContainsKey([int]$p.ParentProcessId)) {
-                $wanted[[int]$p.ProcessId] = $true; $added = $true
+            if (-not $family.ContainsKey([int]$p.ProcessId) -and $family.ContainsKey([int]$p.ParentProcessId)) {
+                $family[[int]$p.ProcessId] = $true; $added = $true
             }
         }
     } while ($added)
+    $consoleHost = (Join-Path ([Environment]::SystemDirectory) 'conhost.exe').ToLowerInvariant()
+    foreach ($id in @($family.Keys)) {
+        $p = $byId[$id]
+        if ($p -and $p.ExecutablePath -and ((Get-LongPath $p.ExecutablePath) + '').ToLowerInvariant() -eq $consoleHost) { continue }
+        $wanted[$id] = $true
+    }
     foreach ($id in @($wanted.Keys)) {
         $p = $byId[$id]
         if ($p.ExecutablePath) { & $add $p.ExecutablePath "pid $id ($($p.Name))" }

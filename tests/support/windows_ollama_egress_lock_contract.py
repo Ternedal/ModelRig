@@ -536,6 +536,28 @@ try:
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked", "restored")
 
+    print("\n-- the rig's real tree (measured 10/12): the tray app's children are not Ollama")
+    tray = work / "ollama tray.exe"  # stands in for "ollama app.exe", which hosts WebView2 children
+    shutil.copy2(sys.executable, tray)
+    helper_dir = base / "TrayChild"
+    helper_dir.mkdir()
+    helper = helper_dir / "msedgewebview2.exe"
+    shutil.copy2(CURL, helper)
+    spawn = (f"import subprocess; p = subprocess.Popen([{str(helper)!r}, '-s', '--max-time', '70', '--noproxy', '*', "
+             f"'http://127.0.0.1:{port}/slow']); p.wait()")
+    tp = subprocess.Popen([str(tray), "-c", spawn], env=PY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    background.append(tp)
+    time.sleep(3)
+    r = run_task(r.get("checked_at"))
+    ok, reason = admitted()
+    code, out = lock("Check", work)
+    check(r.get("state") == "locked" and ok and code == 0
+          and not any("TrayChild" in x for x in out.get("inventory", []) + out.get("uncovered", [])),
+          f"a tray process with a child OUTSIDE the installation: locked, admitted, child not inventoried ({r.get('state')}, {reason})")
+    stop(tp)
+    ps(f"Get-CimInstance Win32_Process | Where-Object ExecutablePath -eq '{helper}' | "
+       f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")  # only the test's own helper
+
     print("\n-- a stale attestation and removal")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
     ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone

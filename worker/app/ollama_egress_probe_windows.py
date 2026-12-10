@@ -144,3 +144,13 @@ def image_path(pid: int) -> str | None:
         return long_buffer.value if 0 < n < 32768 else None  # unresolved -> the caller refuses
     finally:
         k.CloseHandle(handle)
+
+
+def console_host_path() -> str:
+    """<system directory>\\conhost.exe from GetSystemDirectoryW (not from the environment)."""
+    k = _kernel32()
+    buffer = ctypes.create_unicode_buffer(260)
+    n = k.GetSystemDirectoryW(buffer, 260)
+    if not 0 < n < 260:
+        raise OSError(f"GetSystemDirectoryW failed ({ctypes.get_last_error()})")
+    return buffer.value + "\\conhost.exe"

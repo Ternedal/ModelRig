@@ -272,7 +272,7 @@ def _key(path: str) -> str:
 def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
            listeners: Probe | None = None, created: Probe | None = None,
            fingerprint: Probe | None = None, processes: Probe | None = None,
-           image: Probe | None = None) -> str | None:
+           image: Probe | None = None, console_host_path: str | None = None) -> str | None:
     """None when inference to ``ollama_url`` may proceed now; otherwise why not.
 
     The live checks (Windows probes; injected in tests) enforce the same runtime
@@ -335,6 +335,7 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
     covered = {_key(c) for c in covered_list}
     if None in (listeners, created, fingerprint, processes, image):
         return "no live probes on this platform"
+    console_host = _key(console_host_path) if console_host_path else None
     try:
         live = list(listeners(port))
         if not any(address == "127.0.0.1" for _owner, address in live):
@@ -359,11 +360,13 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
                 if parent in family and p not in family:
                     family.add(p)
                     grew = True
-        wanted = family | {p for p, _parent, name in table if str(name).lower().startswith("ollama")}
-        for p in sorted(wanted):
+        named = {p for p, _parent, name in table if str(name).lower().startswith("ollama")}
+        for p in sorted(family | named):
             path = image(p)
             if not path:
                 return f"the image of process {p} cannot be read"
+            if p in family and p not in named and console_host and _key(path) == console_host:
+                continue  # Windows' console host for the daemon; not a network client
             if _key(path) not in covered:
                 return f"process {p} runs {path}, which no attested firewall rule covers"
     except Exception as exc:  # any probe failure refuses
@@ -416,7 +419,8 @@ def admission(ollama_url: str, *, now: datetime | None = None, backend_endpoint:
             from . import ollama_egress_probe_windows as probe
             reason = assess(raw, ollama_url, now or datetime.now(timezone.utc), listeners=probe.listeners,
                             created=probe.process_created, fingerprint=installation_fingerprint,
-                            processes=probe.processes, image=probe.image_path)
+                            processes=probe.processes, image=probe.image_path,
+                            console_host_path=probe.console_host_path())
         else:
             reason = "the egress lock exists only on Windows"
     except EgressLockUnverified as exc:

@@ -127,6 +127,20 @@ check(judge(doc(covered=[])) is not None and judge(doc(covered=...)) is not None
       "an attestation without a covered list -> refused")
 check(judge(doc(), processes=lambda: LIVE["processes"]() + [(6, 5, "chrome.exe")], image=outside.get) is None,
       "a browser opened by the tray app (not the daemon) does not refuse")
+print("  (measured on the rig 10/12: conhost.exe under the daemon, msedgewebview2.exe under the tray app)")
+CONHOST = "/windows/system32/conhost.exe"
+rig = {**IMAGES, 30: CONHOST, 31: "/edge/msedgewebview2.exe", 32: "/edge/msedgewebview2.exe"}
+rig_table = lambda: LIVE["processes"]() + [(30, PID, "conhost.exe"), (31, 5, "msedgewebview2.exe"), (32, 31, "msedgewebview2.exe")]
+check(judge(doc(), processes=rig_table, image=rig.get, console_host_path=CONHOST) is None,
+      "the rig's real tree (daemon + its console host, tray + WebView2) is admitted")
+check(judge(doc(), processes=rig_table, image=rig.get) is not None,
+      "without the system console-host path, conhost.exe is not exempt (fail closed)")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(33, PID, "conhost.exe")],
+            image=lambda p: {**IMAGES, 33: "/tmp/conhost.exe"}.get(p), console_host_path=CONHOST) is not None,
+      "a 'conhost.exe' that is not the system one is not exempt")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(34, 1, "ollama-conhost.exe")],
+            image=lambda p: {**IMAGES, 34: CONHOST}.get(p), console_host_path=CONHOST) is not None,
+      "the exemption covers only the daemon's own descendants, never an ollama*-named process")
 check(judge(doc(), image=lambda p: None) is not None, "an unreadable process image -> refused")
 check(judge(doc(), processes=lambda: (_ for _ in ()).throw(OSError("snapshot"))) is not None, "a failing process snapshot -> refused")
 check(judge(doc(), created=lambda pid: BORN + 1) is not None, "same PID, different creation time (restart / PID reuse) -> refused")
