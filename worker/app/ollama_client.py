@@ -7,6 +7,7 @@ of leaking a stack trace.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import socket
 from urllib.parse import urlparse
@@ -64,6 +65,7 @@ async def embed(text: str, model: str | None = None) -> list[float]:
             r = await c.post(f"{OLLAMA_URL}/api/embed",
                              json={"model": model, "input": text, "keep_alive": KEEP_ALIVE})
             if r.status_code in (404, 405):
+                await require_local_model(model)  # re-proven before the fallback send (#2546 P1.4)
                 r = await c.post(f"{OLLAMA_URL}/api/embeddings",
                                  json={"model": model, "prompt": text, "keep_alive": KEEP_ALIVE})
     except httpx.HTTPError as e:
@@ -112,11 +114,13 @@ async def embed_many(texts: list[str], model: str | None = None,
     model = model or EMBED_MODEL
     size = batch_size or EMBED_BATCH
     out: list[list[float]] = []
-    await require_local_model(model)  # #2546 P1.2
     try:
         async with _local_client(TIMEOUT) as c:
             for start in range(0, len(texts), size):
                 batch = texts[start:start + size]
+                # Proven before EVERY batch (#2546 P1.4): a long ingest must not
+                # reuse a proof made minutes ago. embed_each re-proves per text.
+                await require_local_model(model)
                 r = await c.post(f"{OLLAMA_URL}/api/embed",
                                  json={"model": model, "input": batch,
                                        "keep_alive": KEEP_ALIVE})
@@ -145,6 +149,25 @@ class ModelNotLocalError(OllamaError):
         self.model = exc.model
 
 
+_PROOF_MAX_BYTES = 4 << 20
+
+
+def _strict_json(response: httpx.Response) -> object:
+    """Metadata as the Go guard reads it (#2546 P2.3): within the size bound, one
+    document, no duplicate key at any level. Anything else is unverified."""
+    raw = response.content
+    if len(raw) > _PROOF_MAX_BYTES:
+        raise ValueError("metadata exceeds the size bound")
+
+    def no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key in metadata")
+        return dict(pairs)
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicates)
+
+
 async def require_local_model(model: str) -> None:
     """Prove ``model`` runs on this rig before any message is sent to it (#2545).
 
@@ -155,12 +178,12 @@ async def require_local_model(model: str) -> None:
     try:
         async with _local_client(10.0) as c:
             tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
-            tags = tags_r.json() if tags_r.status_code == 200 else None
+            tags = _strict_json(tags_r) if tags_r.status_code == 200 else None
             code = local_model.assess(model, tags, None)
             if code not in (None, local_model.UNVERIFIED) or tags is None:
                 raise local_model.ModelNotLocal(code or local_model.UNVERIFIED, model)
             show_r = await c.post(f"{OLLAMA_URL}/api/show", json={"model": model})
-            show = show_r.json() if show_r.status_code == 200 else None
+            show = _strict_json(show_r) if show_r.status_code == 200 else None
     except local_model.ModelNotLocal as exc:
         raise ModelNotLocalError(exc) from None
     except (httpx.HTTPError, ValueError) as exc:

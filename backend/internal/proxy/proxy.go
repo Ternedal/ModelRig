@@ -256,7 +256,9 @@ func (c *Client) PostJSON(ctx context.Context, upstreamPath string, body any) er
 }
 
 func (c *Client) Reachable() bool {
-	client := &http.Client{Timeout: 3 * time.Second}
+	// Same direct transport as every other upstream call (#2546 P2.2): the bearer
+	// token never goes through an environment proxy or follows a redirect.
+	client := newHTTPClient(3 * time.Second)
 	req, err := http.NewRequest(http.MethodGet, c.BaseURL+c.HealthPath, nil)
 	if err != nil {
 		return false

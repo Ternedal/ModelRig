@@ -195,7 +195,63 @@ func (s *server) ollamaJSON(ctx context.Context, method, path string, body any) 
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}
-	return decodeStrictJSON(io.LimitReader(resp.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, localModelProofMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > localModelProofMaxBytes {
+		return nil, errors.New("metadata exceeds the size bound")
+	}
+	if err := rejectDuplicateKeys(raw); err != nil {
+		return nil, err
+	}
+	return decodeStrictJSON(bytes.NewReader(raw))
+}
+
+const localModelProofMaxBytes = 4 << 20
+
+// rejectDuplicateKeys walks every object in raw and refuses a repeated key at any
+// level (#2546 P2.3): readers disagree on which duplicate wins.
+func rejectDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := k.(string)
+				if seen[key] {
+					return errors.New("duplicate key in metadata")
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	return walk()
 }
 
 // decodeStrictJSON decodes one JSON object with numbers kept literal and nothing

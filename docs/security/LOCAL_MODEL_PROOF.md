@@ -44,13 +44,17 @@ The proof and the chat are two requests. Between them, the model bound to the na
 - **Anyone with local access to the Ollama daemon:** `ollama pull`, `ollama cp`, `ollama rm`, or the HTTP API on `127.0.0.1:11434`. Ollama binds to loopback by default. If `OLLAMA_HOST` exposes it to the LAN, anyone on the LAN can too.
 - **The user signing the daemon in to Ollama Cloud,** which makes cloud models available by name.
 
-**Why the window is narrow:** For a swap to matter it must turn a *proven local* name into a cloud model *within the seconds* between proof and request. That needs either a confirmed pull or delete through Kaliv, or local shell or API access to the daemon. Each of those is an actor who could already read the rig's data directly.
+**How long the window is:**
+- **Chat:** one proof per turn, immediately before the request, so the window is about one request.
+- **Embeddings:** a proof is made **before every batch** and before the legacy fallback (#2546 P1.4). A long RAG import therefore never reuses a proof made minutes earlier. A rebinding mid-import stops the next batch: tested in `tests/worker_local_model_guard.py`.
+
+**Who could exploit the remaining window (corrected threat model, #2546 P2.4):**
+- *Rig shell or daemon access:* such an actor could already read the rig's data directly.
+- *A Bearer-authenticated client* can pull or delete models through the backend without the right to read another conversation's private data. Model administration and access to private data are **different privileges**. A paired device could therefore pull a cloud model under a name another device uses and race that device's next turn. That is the residual that matters.
 
 **Not closed by this change:**
-- an atomic proof-and-use;
-- a pinned model digest;
-- network egress isolation of the Ollama daemon (a host firewall rule that blocks `ollama.exe` from the internet would close the class entirely; it is a rig decision).
+- an atomic proof-and-use. A digest check is not atomic either: the name can be rebound between the digest read and the request.
 
-**Acceptance:** This residual must be accepted separately by Anders. Possible later hardening:
-- (a) bind the proof to the model digest from `/api/tags` and refuse when the digest changes;
-- (b) firewall the daemon's egress on the rig.
+**Recommended closure: enforced network isolation of the Ollama daemon.** A host firewall rule that blocks `ollama.exe` from reaching the internet makes the whole class impossible, whatever any name points to. Kaliv's own downloads (`pull_model`, `/api/v1/models/pull`) would then need a deliberate, temporary exception. That is a rig and product decision for Anders.
+
+**Until then the residual must be accepted separately by Anders.** It is not implied by decision E.

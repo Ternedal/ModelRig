@@ -147,6 +147,78 @@ for label, model, override, expected in cases:
         check(code == expected and chats() == [] and not leaked(), f"{name}: {label} -> {expected}, nothing sent")
 STATE.update(default)
 
+print("\n-- the model binding changes during a long embedding import (#2546 P1.4)")
+# Batch 1 goes out while the model is local; then the daemon starts reporting it as
+# a cloud model (e.g. re-pulled under the same name). Batch 2's text must NOT leave.
+STATE.update(default)
+calls = {"n": 0}
+orig_tags = STATE["tags"]
+
+
+def swapping_handler(request):
+    if request.url.path == "/api/embed":
+        calls["n"] += 1
+        if calls["n"] == 1:  # after the first batch is sent, the binding changes
+            STATE["show"] = CLOUD_SHOW
+    return handler(request)
+
+
+oc.httpx.AsyncClient = lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(swapping_handler)})
+sent.clear()
+texts = [f"BATCH-ONE-{i}" for i in range(4)] + [f"SECRET-BATCH-TWO-{i}" for i in range(4)]
+try:
+    asyncio.run(oc.embed_many(texts, model="qwen3:14b", batch_size=4))
+    swapped = None
+except oc.ModelNotLocalError as e:
+    swapped = e.code
+embeds = [r for r in sent if r.url.path == "/api/embed"]
+check(swapped == LM.NOT_LOCAL and len(embeds) == 1 and b"BATCH-ONE" in embeds[0].content
+      and not any(b"SECRET-BATCH-TWO" in r.content for r in sent),
+      "batch 2 is never sent once the model stops being proven local")
+STATE.update(default)
+
+
+def legacy_swap(request):
+    if request.url.path == "/api/embed":
+        STATE["show"] = CLOUD_SHOW  # the modern route is gone AND the binding changes
+        return httpx.Response(404)
+    return handler(request)
+
+
+oc.httpx.AsyncClient = lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(legacy_swap)})
+sent.clear()
+try:
+    asyncio.run(oc.embed("SECRET-FALLBACK", model="qwen3:14b"))
+    fb = None
+except oc.ModelNotLocalError as e:
+    fb = e.code
+check(fb == LM.NOT_LOCAL and not any(r.url.path == "/api/embeddings" for r in sent),
+      "the legacy fallback is re-proven before it sends")
+STATE.update(default)
+oc.httpx.AsyncClient = factory
+
+print("\n-- strict metadata: duplicate keys and oversize are unverified (#2546 P2.3)")
+
+
+def raw_tags_handler(body: bytes):
+    def h(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+        return handler(request)
+    return h
+
+
+for label, raw in (
+    ("duplicate key at the top", b'{"models":[],"models":[{"name":"qwen3:14b","size":1,"details":{"format":"gguf"}}]}'),
+    ("duplicate key inside an entry", b'{"models":[{"name":"x:1","name":"qwen3:14b","size":1,"details":{"format":"gguf"}}]}'),
+    ("oversize metadata", b'{"models":[],"pad":"' + b"x" * (4 << 20) + b'"}'),
+):
+    oc.httpx.AsyncClient = lambda *a, _r=raw, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(raw_tags_handler(_r))})
+    sent.clear()
+    code = run(CALLS["chat"], "qwen3:14b")
+    check(code == LM.UNVERIFIED and chats() == [], f"{label}: unverified, nothing sent")
+oc.httpx.AsyncClient = factory
+
 print("\n-- shared fixtures: the same decisions as the Go guard (#2546 review)")
 from pathlib import Path  # noqa: E402
 

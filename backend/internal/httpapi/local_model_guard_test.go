@@ -294,3 +294,34 @@ func TestUpstreamClientsIgnoreProxyAndRedirects(t *testing.T) {
 		t.Fatalf("a redirect from the chat upstream was followed (%d)", stolen)
 	}
 }
+
+func TestOllamaMetadataRefusesDuplicateKeysAndOversize(t *testing.T) {
+	// #2546 P2.3: metadata is read strictly, the same way the worker reads it.
+	cases := map[string]string{
+		"duplicate key at the top":      `{"models":[],"models":[{"name":"qwen3:14b","size":1,"details":{"format":"gguf"}}]}`,
+		"duplicate key inside an entry": `{"models":[{"name":"x:1","name":"qwen3:14b","size":1,"details":{"format":"gguf"}}]}`,
+		"oversize":                      `{"models":[],"pad":"` + strings.Repeat("x", localModelProofMaxBytes) + `"}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			chats := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/tags":
+					_, _ = w.Write([]byte(raw))
+				case "/api/show":
+					_ = json.NewEncoder(w).Encode(localShow)
+				case "/api/chat":
+					chats++
+				}
+			}))
+			defer srv.Close()
+			s := &server{Deps: Deps{Ollama: proxy.New(srv.URL, 2*time.Second)}}
+			rec := httptest.NewRecorder()
+			s.handleChat(rec, httptest.NewRequest(http.MethodPost, "/api/v1/chat", strings.NewReader(body("qwen3:14b"))))
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), localModelUnverified) || chats != 0 {
+				t.Fatalf("want 403 unverified and nothing sent, got %d %s chats=%d", rec.Code, rec.Body.String(), chats)
+			}
+		})
+	}
+}
