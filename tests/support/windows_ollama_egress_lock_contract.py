@@ -365,6 +365,9 @@ try:
     bad_env.write_text("MODELRIG_OLLAMA_URL=http://10.0.0.5:11434\n")
     code, out = lock("Check", work, "-EnvFile", str(bad_env), port=0, offline=False)
     check(code == 2 and "not a loopback" in str(out.get("error")), "a non-loopback Ollama endpoint in the env file is refused")
+    bad_env.write_text(f"MODELRIG_OLLAMA_URL=http://localhost:{wport}\n")
+    code, out = lock("Check", work, "-EnvFile", str(bad_env), port=0, offline=False)
+    check(code == 2, "'localhost' is refused too: the barrier binds exactly http://127.0.0.1:<port>")
 
     print("\n-- Apply fails closed in the middle of rule creation")
     names = set(rule_names())
@@ -373,13 +376,14 @@ try:
           f"a failure after the first new rule leaves exactly the old rules ({out.get('error')})")
     check(not reach(fake, NET_URL), "and the block still holds")
 
-    print("\n-- watchdog: a real SYSTEM task attests; Kaliv's admission reads it (never a kill)")
+    print("\n-- watchdog: a real SYSTEM task attests; Kaliv's admission binds it live (never a kill)")
     sys.path.insert(0, str(ROOT / "worker"))
     from app import ollama_egress_lock as EL  # noqa: E402
 
     task = f"Kaliv egress CI {uuid.uuid4().hex[:8]}"
-    watch_dir = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / f"Kaliv-CI-{uuid.uuid4().hex[:8]}"
-    watch_state["task"], watch_state["dir"] = task, watch_dir
+    watch_parent = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / f"Kaliv-CI-{uuid.uuid4().hex[:8]}"
+    watch_dir = watch_parent / "ollama-egress-lock"
+    watch_state["task"], watch_state["dir"] = task, watch_parent
     attestation = watch_dir / "attestation.json"
     kaliv_url = f"http://127.0.0.1:{wport}"
 
@@ -401,37 +405,59 @@ try:
     def admitted(url: str = kaliv_url) -> tuple[bool, str]:
         os.environ[EL.MODE_ENV] = "required"
         os.environ[EL.PATH_ENV] = str(attestation)
-        ok, _mode, reason = EL.admission(url)
-        return ok, reason
+        v = EL.admission(url)
+        return v["admitted"], v["reason"]
 
-    # A pre-existing directory with a user-writable ACE and a planted file: InstallWatch must
-    # replace the ACL entirely, not add to it.
-    watch_dir.mkdir()
+    # A pre-existing, user-writable chain with a planted file is REFUSED, and nothing is deleted.
+    watch_dir.mkdir(parents=True)
     (watch_dir / "planted.txt").write_text("x")
     subprocess.run(["icacls", str(watch_dir), "/grant", "*S-1-5-32-545:(OI)(CI)M"], capture_output=True, check=True)
     code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
-    check(code == 0 and out.get("ok") is True, f"InstallWatch registers the task ({out})")
-    ok_acl, acl = ps(f"(Get-Acl -LiteralPath '{watch_dir}').Access | Where-Object {{ $_.IdentityReference -notmatch 'SYSTEM|Administrators' "
-                     f"-and $_.FileSystemRights -match 'Write|Modify|FullControl|Delete|ChangePermissions|TakeOwnership' }} | "
-                     f"ForEach-Object {{ $_.IdentityReference }}")
-    check(ok_acl and acl == "" and not (watch_dir / "planted.txt").exists(),
-          f"a pre-existing user-writable ACE and planted file are gone; only SYSTEM/Administrators can change it ({acl!r})")
+    present, _ = ps(f"Get-ScheduledTask -TaskName '{task}' | Out-Null")
+    check(code == 2 and "refused" in str(out.get("error")) and (watch_dir / "planted.txt").exists() and not present,
+          f"an existing unprotected directory with a planted file is refused, nothing deleted, no task ({out.get('error')})")
+    code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(base / "x"), port=0)
+    check(code == 2 and "ProgramData" in str(out.get("error")), "a watchdog directory outside <ProgramData>\\<name>\\<name> is refused")
+    shutil.rmtree(watch_parent)  # the operator's cleanup, done here by the (administrator) test
+
+    code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
+    check(code == 0 and out.get("ok") is True, f"InstallWatch creates the protected chain and registers the task ({out})")
+    for target in (watch_parent, watch_dir):
+        ok_acl, acl = ps(f"(Get-Acl -LiteralPath '{target}').Access | Where-Object {{ $_.IdentityReference -notmatch 'SYSTEM|Administrators' "
+                         f"-and $_.FileSystemRights -match 'Write|Modify|FullControl|Delete|ChangePermissions|TakeOwnership|CreateFiles|AppendData' }} | "
+                         f"ForEach-Object {{ $_.IdentityReference }}")
+        check(ok_acl and acl == "", f"only SYSTEM and Administrators can change {target.name} ({acl!r})")
     first = {}
     for _ in range(120):
         first = last_run()
         if first.get("checked_at"):
             break
         time.sleep(1)
-    check(first.get("state") == "locked-idle" and first.get("locked") is True and first.get("port") == wport,
-          f"first SYSTEM pass: locked, no daemon yet, attested for Kaliv's port ({first})")
     ok, reason = admitted()
-    check(ok, f"Kaliv's admission reads the SYSTEM-written attestation on Windows: admitted ({reason})")
-    ok, reason = admitted(f"http://127.0.0.1:{wport + 1}")
-    check(not ok and "port" in reason, f"Kaliv on another port is not admitted ({reason})")
+    check(first.get("state") == "locked-idle" and first.get("locked") is False and not ok,
+          f"no daemon yet: 'locked-idle' does NOT admit (P1.10) ({first.get('state')}, {reason})")
     d = start_daemon("127.0.0.1", wport)
     r = run_task(first.get("checked_at"))
-    check(r.get("state") == "locked" and d.poll() is None and admitted()[0],
-          f"the locked daemon on Kaliv's endpoint: locked, admitted ({r.get('state')})")
+    ok, reason = admitted()
+    check(r.get("state") == "locked" and (r.get("daemon") or {}).get("pid") == d.pid and ok,
+          f"the locked daemon is attested by PID and admitted -- the script's fingerprint equals Kaliv's ({reason})")
+    ok, reason = admitted(f"http://127.0.0.1:{wport + 1}")
+    check(not ok, f"Kaliv on another endpoint is not admitted ({reason})")
+    ok, reason = admitted(f"http://localhost:{wport}")
+    check(not ok, f"Kaliv on 'localhost' (not the canonical endpoint) is not admitted ({reason})")
+    stop(d)
+    d = start_daemon("127.0.0.1", wport)
+    ok, reason = admitted()
+    check(not ok and ("attested daemon" in reason or "replaced" in reason),
+          f"a restarted daemon (new PID) is refused within the attestation's lifetime ({reason})")
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0], "the next pass attests the new daemon -> admitted again")
+    shutil.copy2(CURL, work / "lib" / "ollama" / "new_runner.exe")
+    ok, reason = admitted()
+    check(not ok and "installation changed" in reason, f"a new runner executable is refused at once, before any pass ({reason})")
+    r = run_task(r.get("checked_at"))
+    check(r.get("action") == "reapplied" and r.get("state") == "locked" and admitted()[0],
+          f"the next pass covers it (re-Apply) and attests the new installation ({r.get('action')})")
     ps(f"Set-NetFirewallRule -Name '{rule_names()[0]}' -Enabled False")
     r = run_task(r.get("checked_at"))
     code, _ = lock("Check", work)
@@ -448,13 +474,14 @@ try:
     profile_touched = False
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked" and admitted()[0], "profile back on -> locked and admitted again")
-    env_file.write_text("MODELRIG_OLLAMA_URL=http://10.0.0.5:11434\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
-    r = run_task(r.get("checked_at"))
-    check(r.get("state") == "endpoint-not-covered" and not admitted()[0],
-          f"Kaliv configured for a non-loopback endpoint -> not locked, refused ({r.get('state')})")
+    for bad in ("http://10.0.0.5:11434", f"http://localhost:{wport}"):
+        env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
+        r = run_task(r.get("checked_at"))
+        check(r.get("state") == "endpoint-not-covered" and not admitted()[0],
+              f"Kaliv configured for {bad} -> endpoint-not-covered, refused")
     env_file.write_text(f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
     r = run_task(r.get("checked_at"))
-    stop(d)
+    check(r.get("state") == "locked", "restored")
 
     print("\n-- Kaliv's admission refuses forged and stale attestations on a real NTFS ACL")
     forged_dir = base / "forged"
@@ -464,22 +491,28 @@ try:
     forged.write_text(json.dumps(fresh))
     os.environ[EL.MODE_ENV] = "required"
     os.environ[EL.PATH_ENV] = str(forged)
-    ok, _m, reason = EL.admission(kaliv_url)
+    v = EL.admission(kaliv_url)
     # The runner is an elevated administrator: its file is owned by Administrators and, by
     # design, trusted (an administrator can change the firewall anyway; documented residual).
-    print(f"  INFO: a file written by an elevated administrator: admitted={ok} ({reason})")
+    print(f"  INFO: a file written by an elevated administrator: admitted={v['admitted']} ({v['reason']})")
     subprocess.run(["icacls", str(forged), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
-    ok, _m, reason = EL.admission(kaliv_url)
-    check(not ok and "refused" in reason, f"the same fresh 'locked' attestation, changeable by Users (as a file Kaliv's own "
-                                            f"unelevated user could write), is refused ({reason})")
+    v = EL.admission(kaliv_url)
+    check(not v["admitted"] and "refused" in v["reason"], f"the same fresh 'locked' attestation, changeable by Users (as a file "
+                                                           f"Kaliv's own unelevated user could write), is refused ({v['reason']})")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
     ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone
     (watch_dir / "attestation.json").write_text(json.dumps(stale))  # in the protected directory, inherits its ACL
     ok, reason = admitted()
     check(not ok and "stale" in reason, f"a protected but stale attestation (watchdog removed) is refused ({reason})")
+    stop(d)
+    (watch_dir / "other.txt").write_text("not the watchdog's")
+    code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
+    check(code == 1 and (watch_dir / "other.txt").exists() and any("other.txt" in x for x in out.get("left_in_place", []))
+          and not attestation.exists(), "RemoveWatch deletes only its own files and leaves anything else in place")
+    os.remove(watch_dir / "other.txt")
     code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
     present, _ = ps(f"Get-ScheduledTask -TaskName '{task}' | Out-Null")
-    check(code == 0 and not present and not watch_dir.exists(), f"RemoveWatch removes the task and its directory ({out})")
+    check(code == 0 and not present and not watch_dir.exists(), f"then it removes the task and the directory ({out})")
     ok, reason = admitted()
     check(not ok and "no attestation" in reason, f"no attestation at all -> refused ({reason})")
     os.environ.pop(EL.MODE_ENV, None)

@@ -22,17 +22,22 @@
                  only. With -EnvFile the port comes from Kaliv's own
                  MODELRIG_OLLAMA_URL. -Offline checks the installation only and
                  says so in the output.
-    Watch        One watchdog pass (run by the SYSTEM task): Check against
-                 -EnvFile; if the lock is broken, re-Apply the installation;
-                 then write attestation.json. Kaliv (KALIV_OLLAMA_EGRESS_LOCK=
-                 required) sends nothing to Ollama unless that attestation is
-                 fresh, locked, for its own port and writable only by SYSTEM and
-                 Administrators. The watchdog never stops or kills a process:
-                 refusal happens in Kaliv's admission, not by termination.
-    InstallWatch Install the watchdog: a copy of this script in a directory only
-                 SYSTEM and Administrators can change (ACL replaced, owner set,
-                 verified), run as SYSTEM at startup and every minute.
-    RemoveWatch  Remove the watchdog task and its directory.
+    Watch        One watchdog pass (run by the SYSTEM task, from its protected
+                 copy): verify its own trust chain; Check against -EnvFile; if
+                 the lock is broken, re-Apply the installation; write
+                 attestation.json naming the endpoint, the running daemon (PID +
+                 creation time) and the installation fingerprint. Kaliv
+                 (KALIV_OLLAMA_EGRESS_LOCK=required) admits a call only if that
+                 attestation is fresh, protected, "locked" (never idle) and the
+                 SAME daemon and installation are live at the call. The watchdog
+                 never stops or kills a process.
+    InstallWatch Install the watchdog in the dedicated directory
+                 <ProgramData>\Kaliv\ollama-egress-lock (created protected, or
+                 verified if it exists; nothing is ever deleted), copy and verify
+                 the script and helper, register the SYSTEM task (startup + every
+                 minute).
+    RemoveWatch  Remove the task and the watchdog's own files; anything else in
+                 the directory is reported and left in place.
 
   Apply, Watch, InstallWatch and RemoveWatch need an elevated PowerShell.
   Every mode prints one JSON line. Exit 0 = ok, 1 = not ok, 2 = refused/error.
@@ -96,21 +101,58 @@ function Resolve-Endpoint {
     . (Join-Path $PSScriptRoot 'Read-KalivEnvFile.ps1')
     $values = Read-KalivEnvFile -Path $EnvFile
     $url = if ($values.ContainsKey('MODELRIG_OLLAMA_URL') -and $values['MODELRIG_OLLAMA_URL']) { $values['MODELRIG_OLLAMA_URL'] } else { $DefaultOllamaUrl }
-    $m = [regex]::Match($url, '^http://(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?/?$')
-    if (-not $m.Success) { return @{ error = "MODELRIG_OLLAMA_URL is not a loopback Ollama endpoint: $url"; url = $url } }
-    $p = if ($m.Groups[2].Success) { [int]$m.Groups[2].Value } else { 80 }
+    # Exactly http://127.0.0.1:<port> (the same rule as Kaliv's admission): 'localhost' or
+    # '::1' could resolve elsewhere, so they are refused rather than guessed.
+    $m = [regex]::Match($url, '^http://127\.0\.0\.1:([1-9][0-9]{0,4})/?$')
+    if (-not $m.Success) { return @{ error = "MODELRIG_OLLAMA_URL is not a loopback Ollama endpoint (http://127.0.0.1:<port>): $url"; url = $url } }
+    $p = [int]$m.Groups[1].Value
     if ($p -lt 1 -or $p -gt 65535) { return @{ error = "MODELRIG_OLLAMA_URL has an invalid port: $url"; url = $url } }
     if ($script:Port -ne 0 -and $script:Port -ne $p) { return @{ error = "-Port $($script:Port) disagrees with MODELRIG_OLLAMA_URL ($url)"; url = $url } }
     $script:Port = $p
     $enforced = $values.ContainsKey('KALIV_OLLAMA_EGRESS_LOCK') -and ("$($values['KALIV_OLLAMA_EGRESS_LOCK'])".Trim().ToLowerInvariant() -eq 'required')
-    @{ source = $EnvFile; url = $url; kaliv_enforces = $enforced }
+    @{ source = $EnvFile; url = $url; canonical = "http://127.0.0.1:$p"; kaliv_enforces = $enforced }
 }
 
 # 8.3 short names (C:\Users\RUNNER~1\...) and long names must map to one key.
 Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern uint GetLongPathName(string shortPath, System.Text.StringBuilder longPath, uint size);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern System.IntPtr OpenProcess(uint access, bool inherit, uint pid);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool GetProcessTimes(System.IntPtr h, out long created, out long exited, out long kernel, out long user);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool CloseHandle(System.IntPtr h);
 '@
+# The process creation FILETIME (what Kaliv's admission compares), or $null.
+function Get-ProcessCreated([int]$processId) {
+    $h = [Kaliv.Path]::OpenProcess(0x1000, $false, [uint32]$processId)
+    if ($h -eq [IntPtr]::Zero) { return $null }
+    try {
+        $c = 0L; $e = 0L; $k = 0L; $u = 0L
+        if (-not [Kaliv.Path]::GetProcessTimes($h, [ref]$c, [ref]$e, [ref]$k, [ref]$u)) { return $null }
+        return $c
+    } finally { [void][Kaliv.Path]::CloseHandle($h) }
+}
+
+# sha256 over 'relpath|size|ticks' of every *.exe (the same algorithm as
+# installation_fingerprint in worker/app/ollama_egress_lock.py; ordinal sort).
+function Get-InstallationFingerprint([string]$dir) {
+    $root = (Get-LongPath $dir).TrimEnd('\') + '\'
+    $lines = New-Object System.Collections.Generic.List[string]
+    # -Filter also matches 8.3 short names (a.exe1 -> A~1.EXE); -like does not.
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' })) {
+        $full = Get-LongPath $f.FullName
+        $rel = $full.Substring($root.Length).ToLowerInvariant()
+        $lines.Add(('{0}|{1}|{2}' -f $rel, $f.Length, $f.LastWriteTimeUtc.Ticks))
+    }
+    $array = $lines.ToArray()
+    [Array]::Sort($array, [StringComparer]::Ordinal)
+    $text = -join ($array | ForEach-Object { "$_`n" })
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hex = -join ($sha.ComputeHash((New-Object Text.UTF8Encoding($false)).GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
+    @{ dir = $root.TrimEnd('\'); fingerprint = $hex; count = $array.Count }
+}
 # The canonical long path, or $null when it cannot be resolved (never a guess).
 function Get-LongPath([string]$path) {
     try { $full = [IO.Path]::GetFullPath($path) } catch { return $null }
@@ -152,7 +194,7 @@ function Get-Inventory {
         if ($hit) { $script:inventoryUnknown += "$label (reparse point: $hit)"; return }
         $paths[$long.ToLowerInvariant()] = $long
     }
-    Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' |
+    Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' } |
         ForEach-Object { & $add $_.FullName $_.FullName }
 
     $procs = @(Get-CimInstance Win32_Process)
@@ -189,6 +231,7 @@ function Get-RuntimeProblems($inv) {
     if (-not $expected -or -not (Test-Path -LiteralPath $expected -PathType Leaf)) {
         return @("expected daemon not found: $(Join-Path $OllamaDir 'ollama.exe')")
     }
+    $script:daemonIdentity = $null
     if ($inv.listen.Count -eq 0) { return @("no daemon is listening on port $($script:Port)") }
     foreach ($c in $inv.listen) {
         if (@('127.0.0.1', '::1') -notcontains "$($c.LocalAddress)") {
@@ -200,6 +243,12 @@ function Get-RuntimeProblems($inv) {
             $problems += "port $($script:Port) is held by pid $($c.OwningProcess) ($path), not $expected"
         }
     }
+    $pids = @($inv.listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
+    if ($problems.Count -eq 0 -and $pids.Count -eq 1) {
+        $created = Get-ProcessCreated $pids[0]
+        if ($created) { $script:daemonIdentity = [ordered]@{ pid = $pids[0]; created = $created; path = $expected } }
+        else { $problems += "the daemon's creation time cannot be read (pid $($pids[0]))" }
+    } elseif ($problems.Count -eq 0) { $problems += "more than one process listens on port $($script:Port)" }
     $problems
 }
 
@@ -281,8 +330,12 @@ function Get-Status([string]$Generation, [switch]$InstallationOnly) {
     $installOk = ($inv.paths.Count -gt 0) -and ($uncovered.Count -eq 0) -and ($gaps.Count -eq 0) -and
                  ($inv.unknown.Count -eq 0) -and ($profileProblems.Count -eq 0) -and ($service -eq 'Running') -and
                  ($overrides.Count -eq 0) -and (-not $overrideError)
+    $script:daemonIdentity = $null
     $runtime = @(if (-not $InstallationOnly) { Get-RuntimeProblems $inv })
+    $installation = $null
+    try { $installation = Get-InstallationFingerprint $OllamaDir } catch { $runtime += "installation fingerprint unreadable: $_" }
     @{
+        daemon = $script:daemonIdentity; installation = $installation
         ok = $installOk -and ($runtime.Count -eq 0)
         scope = $(if ($InstallationOnly) { 'installation only (offline; not a release-gate result)' } else { 'installation and running daemon' })
         installation_locked = $installOk; runtime_problems = [object[]]$runtime
@@ -348,6 +401,7 @@ function Invoke-Apply {
 
 $TrustedSids = @('S-1-5-18', 'S-1-5-32-544')   # SYSTEM, Administrators
 $WriteRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+$WatchFiles = @('ollama-egress-lock.ps1', 'Read-KalivEnvFile.ps1', 'attestation.json', 'watch.jsonl')
 
 # $null when only SYSTEM and Administrators own or can change $path; otherwise why not.
 function Get-ProtectionProblem([string]$path) {
@@ -365,20 +419,22 @@ function Get-ProtectionProblem([string]$path) {
     $null
 }
 
-# Replace the directory's ACL entirely (no inherited or stale explicit ACEs survive):
-# owner Administrators; SYSTEM and Administrators full control; Users read and execute.
-function Protect-WatchDir {
-    $parent = Split-Path -Parent $WatchDir
-    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-    $hit = Find-ReparsePoint $parent
-    if ($hit) { return "reparse point above the watchdog directory: $hit" }
-    if (Test-Path -LiteralPath $WatchDir) {
-        $hit = Find-ReparsePoint $WatchDir
-        if ($hit) { return "reparse point: $hit" }
-        if (-not (Test-Path -LiteralPath $WatchDir -PathType Container)) { return "not a directory: $WatchDir" }
-    } else {
-        New-Item -ItemType Directory -Path $WatchDir | Out-Null
+# The watchdog lives in a DEDICATED directory: <ProgramData>\<parent>\<dir>. $null if
+# that is the shape, otherwise why not.
+function Get-WatchDirShapeProblem {
+    $programData = Get-LongPath $env:ProgramData
+    $full = [IO.Path]::GetFullPath($WatchDir).TrimEnd('\')
+    $parent = Split-Path -Parent $full
+    if (-not $programData -or -not $parent -or (Split-Path -Parent $parent) -ne $programData.TrimEnd('\')) {
+        return "the watchdog directory must be <ProgramData>\<name>\<name> (got $WatchDir)"
     }
+    $null
+}
+
+# A protected directory: owner Administrators; SYSTEM and Administrators full control;
+# Users read and execute; inheritance from above cut. Applied only to a directory this
+# script just created or has already verified.
+function Set-ProtectedAcl([string]$path) {
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
     $acl.SetOwner([Security.Principal.SecurityIdentifier]'S-1-5-32-544')
@@ -388,10 +444,46 @@ function Protect-WatchDir {
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
             [Security.Principal.SecurityIdentifier]$entry[0], [Security.AccessControl.FileSystemRights]$entry[1], $inherit, $none, 'Allow')))
     }
-    Set-Acl -LiteralPath $WatchDir -AclObject $acl
-    # Files already in the directory keep their own ACEs: remove them, they are rewritten.
-    Get-ChildItem -LiteralPath $WatchDir -Force | Remove-Item -Recurse -Force
-    Get-ProtectionProblem $WatchDir
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+
+# Problems with what is already in the watchdog directory (never deleted, only refused).
+function Get-WatchContentProblems {
+    $problems = @()
+    foreach ($item in @(Get-ChildItem -LiteralPath $WatchDir -Force)) {
+        $known = ($WatchFiles -contains $item.Name) -or ($item.Name -like '.attestation.json.*.tmp')
+        if (-not $known) { $problems += "unexpected item: $($item.FullName)"; continue }
+        if ($item.PSIsContainer) { $problems += "not a file: $($item.FullName)"; continue }
+        $p = Get-ProtectionProblem $item.FullName
+        if ($p) { $problems += "$($item.Name): $p" }
+    }
+    $problems
+}
+
+# Create or verify the dedicated chain <ProgramData>\<parent>\<dir>. Nothing is ever
+# deleted: an existing parent or directory must already be protected, and existing
+# content must be the watchdog's own protected files. Returns $null or the problem.
+function Initialize-WatchDir {
+    $shape = Get-WatchDirShapeProblem
+    if ($shape) { return $shape }
+    $hit = Find-ReparsePoint $env:ProgramData
+    if ($hit) { return "reparse point at or above ProgramData: $hit" }
+    $parent = Split-Path -Parent ([IO.Path]::GetFullPath($WatchDir).TrimEnd('\'))
+    foreach ($dir in @($parent, $WatchDir)) {
+        if (Test-Path -LiteralPath $dir) {
+            if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return "not a directory: $dir" }
+            $p = Get-ProtectionProblem $dir
+            if ($p) { return "existing $dir is not protected ($p); remove it as an administrator after checking it" }
+        } else {
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            Set-ProtectedAcl $dir
+            $p = Get-ProtectionProblem $dir
+            if ($p) { return "could not protect $dir ($p)" }
+        }
+    }
+    $content = @(Get-WatchContentProblems)
+    if ($content.Count -gt 0) { return "existing content refused: $($content -join '; ')" }
+    $null
 }
 
 # Write $text to $name inside the protected directory, replacing it in one rename.
@@ -401,6 +493,8 @@ function Write-Protected([string]$name, [string]$text) {
     [IO.File]::WriteAllText($temp, $text, (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $temp -Destination $target -Force
 }
+
+function Get-FileSha256([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
 
 switch ($Mode) {
     'Check' {
@@ -431,13 +525,16 @@ switch ($Mode) {
     'Watch' {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'Watch needs an elevated PowerShell or SYSTEM' } 2 }
         if (-not $EnvFile) { Write-Result @{ ok = $false; error = 'Watch needs -EnvFile (the endpoint Kaliv really uses)' } 2 }
-        $errors = @()
-        $dirProblem = Get-ProtectionProblem $WatchDir
-        if ($dirProblem) {
-            # Nothing written here could be trusted; Kaliv's own ACL check refuses a stale or
-            # tampered attestation anyway. Report and write nothing.
-            Write-Result @{ ok = $false; state = 'watchdog-directory-unprotected'; error = $dirProblem } 1
+        # Trust chain first: the directory, this script and the helper it is about to load.
+        $chain = @()
+        foreach ($p in @((Get-WatchDirShapeProblem), (Get-ProtectionProblem $WatchDir), (Get-ProtectionProblem $PSCommandPath),
+                         (Get-ProtectionProblem (Join-Path $PSScriptRoot 'Read-KalivEnvFile.ps1')))) { if ($p) { $chain += $p } }
+        if ((Split-Path -Parent $PSCommandPath) -ne ([IO.Path]::GetFullPath($WatchDir).TrimEnd('\'))) { $chain += 'Watch must run from the protected copy in the watchdog directory' }
+        if ($chain.Count -gt 0) {
+            # Nothing written here could be trusted; Kaliv refuses a stale attestation anyway.
+            Write-Result @{ ok = $false; state = 'watchdog-chain-unprotected'; errors = [object[]]$chain } 1
         }
+        $errors = @()
         $endpoint = Resolve-Endpoint
         $action = 'none'
         $state = 'locked'
@@ -459,21 +556,24 @@ switch ($Mode) {
                 elseif (@($s.runtime_problems).Count -gt 0) {
                     $idle = (@($s.runtime_problems).Count -eq 1) -and ("$(@($s.runtime_problems)[0])" -like 'no daemon is listening*')
                     $state = $(if ($idle) { 'locked-idle' } else { 'wrong-daemon' })
-                }
+                } elseif (-not $s.daemon -or -not $s.installation) { $state = 'wrong-daemon'; $errors += 'daemon or installation identity missing' }
             }
         }
-        $locked = ($state -eq 'locked' -or $state -eq 'locked-idle')
+        # Only "locked" (verified with THE running daemon) admits; idle does not (P1.10).
+        $locked = ($state -eq 'locked')
         $at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
         $attestation = [ordered]@{
-            schema = 'kaliv-ollama-egress-attestation/v1'; locked = $locked; state = $state; checked_at = $at
-            port = $script:Port; endpoint = $endpoint.url; kaliv_enforces = [bool]$endpoint.kaliv_enforces; ollama_dir = $OllamaDir
+            schema = 'kaliv-ollama-egress-attestation/v2'; locked = $locked; state = $state; checked_at = $at
+            endpoint = $endpoint.canonical; port = $script:Port; kaliv_enforces = [bool]$endpoint.kaliv_enforces
+            daemon = $(if ($locked) { $s.daemon } else { $null })
+            installation = $(if ($s -and $s.installation) { $s.installation } else { $null })
             action = $action; errors = [object[]]$errors
             runtime_problems = $(if ($s) { [object[]]@($s.runtime_problems) } else { @() })
             uncovered = $(if ($s) { [object[]]@($s.uncovered) } else { @() })
             restricted_rules = $(if ($s) { [object[]]@($s.restricted_rules) } else { @() })
             profile_problems = $(if ($s) { [object[]]@($s.profile_problems) } else { @() })
         }
-        $line = $attestation | ConvertTo-Json -Compress -Depth 5
+        $line = $attestation | ConvertTo-Json -Compress -Depth 6
         $writeError = $null
         try {
             Write-Protected 'attestation.json' $line
@@ -493,13 +593,15 @@ switch ($Mode) {
         $ollamaPath = Get-LongPath $OllamaDir
         if (-not $ollamaPath -or -not (Test-Path -LiteralPath $ollamaPath -PathType Container)) { Write-Result @{ ok = $false; error = "Ollama directory not found: $OllamaDir" } 2 }
         # The task runs as SYSTEM, so what it runs must not be writable by users.
-        $problem = Protect-WatchDir
-        if ($problem) { Write-Result @{ ok = $false; error = "watchdog directory not protected: $problem" } 2 }
-        Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $WatchDir 'ollama-egress-lock.ps1') -Force
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Read-KalivEnvFile.ps1') -Destination (Join-Path $WatchDir 'Read-KalivEnvFile.ps1') -Force
+        $problem = Initialize-WatchDir
+        if ($problem) { Write-Result @{ ok = $false; error = "watchdog directory refused: $problem" } 2 }
         foreach ($f in 'ollama-egress-lock.ps1', 'Read-KalivEnvFile.ps1') {
-            $problem = Get-ProtectionProblem (Join-Path $WatchDir $f)
-            if ($problem) { Write-Result @{ ok = $false; error = "${f}: $problem" } 2 }
+            $source = $(if ($f -eq 'ollama-egress-lock.ps1') { $PSCommandPath } else { Join-Path $PSScriptRoot $f })
+            $target = Join-Path $WatchDir $f
+            Copy-Item -LiteralPath $source -Destination $target -Force
+            $p = Get-ProtectionProblem $target
+            if ($p) { Write-Result @{ ok = $false; error = "${f}: $p" } 2 }
+            if ((Get-FileSha256 $target) -ne (Get-FileSha256 $source)) { Write-Result @{ ok = $false; error = "${f}: the copy differs from its source" } 2 }
         }
         $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
         $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
@@ -518,8 +620,20 @@ switch ($Mode) {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'RemoveWatch needs an elevated PowerShell' } 2 }
         $errors = @()
         try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { $errors += "task: $_" } }
-        try { if (Test-Path -LiteralPath $WatchDir) { Remove-Item -LiteralPath $WatchDir -Recurse -Force -ErrorAction Stop } } catch { $errors += "directory: $_" }
+        # Only the watchdog's own files are deleted; anything else is reported, never removed.
+        $left = @()
+        if (Test-Path -LiteralPath $WatchDir) {
+            if (Find-ReparsePoint $WatchDir) { $errors += "reparse point at $WatchDir; nothing deleted" }
+            else {
+                foreach ($item in @(Get-ChildItem -LiteralPath $WatchDir -Force)) {
+                    $own = (-not $item.PSIsContainer) -and (($WatchFiles -contains $item.Name) -or ($item.Name -like '.attestation.json.*.tmp'))
+                    if ($own) { try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch { $errors += "$($item.Name): $_" } }
+                    else { $left += $item.FullName }
+                }
+                if ($left.Count -eq 0) { try { Remove-Item -LiteralPath $WatchDir -Force -ErrorAction Stop } catch { $errors += "directory: $_" } }
+            }
+        }
         $gone = (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) -and -not (Test-Path -LiteralPath $WatchDir)
-        Write-Result @{ ok = $gone; task = $TaskName; errors = [object[]]$errors } ($(if ($gone) { 0 } else { 1 }))
+        Write-Result @{ ok = $gone; task = $TaskName; errors = [object[]]$errors; left_in_place = [object[]]$left } ($(if ($gone) { 0 } else { 1 }))
     }
 }

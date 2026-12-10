@@ -253,14 +253,16 @@ class QueryReq(BaseModel):
 
 
 @app.get("/internal/ollama-egress/admission")
-def ollama_egress_admission() -> dict:
+def ollama_egress_admission(backend_endpoint: str | None = None) -> dict:
     """#2554: whether a conversation may be sent to the local Ollama right now.
 
-    The backend asks this before it forwards a chat to Ollama itself, so both
-    paths share one admission (worker/app/ollama_egress_lock.py). No secrets."""
+    The backend asks this before it forwards a chat to Ollama itself, passing the
+    endpoint IT forwards to; the answer binds that endpoint to the worker's own and
+    to the attestation, and names the canonical endpoint it covers. Both paths share
+    one admission (worker/app/ollama_egress_lock.py). No secrets."""
     from . import ollama_egress_lock
-    admitted, mode, reason = ollama_egress_lock.admission(oc.OLLAMA_URL)
-    return {"schema": "kaliv-ollama-egress-admission/v1", "admitted": admitted, "mode": mode, "reason": reason}
+    verdict = ollama_egress_lock.admission(oc.OLLAMA_URL, backend_endpoint=backend_endpoint)
+    return {"schema": "kaliv-ollama-egress-admission/v2", **verdict}
 
 
 @app.get("/healthz")

@@ -33,45 +33,94 @@ def check(cond: bool, label: str) -> None:
 
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
 URL = "http://127.0.0.1:11434"
+PID, BORN, FP = 4242, 133_700_000_000_000_000, ("ab" * 32, 3)
 
 
 def doc(**over) -> bytes:
     base = {"schema": EL.SCHEMA, "locked": True, "state": "locked",
-            "checked_at": (NOW - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "port": 11434, "endpoint": URL}
+            "checked_at": (NOW - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "endpoint": URL, "port": 11434,
+            "daemon": {"pid": PID, "created": BORN, "path": r"C:\\Ollama\\ollama.exe"},
+            "installation": {"dir": r"C:\\Ollama", "fingerprint": FP[0], "count": FP[1]}}
     base.update(over)
     return json.dumps({k: v for k, v in base.items() if v is not ...}).encode()
 
 
+LIVE = {"listeners": lambda port: {PID}, "created": lambda pid: BORN, "fingerprint": lambda d: FP}
+
+
+def judge(raw, url=URL, **probes):
+    return EL.assess(raw, url, NOW, **{**LIVE, **probes})
+
+
 print("\n-- assess: what admits and what refuses")
-check(EL.assess(doc(), URL, NOW) is None, "a fresh locked attestation for Kaliv's port admits")
-check(EL.assess(doc(state="locked-idle"), URL, NOW) is None, "locked-idle (daemon not running yet) admits")
-check(EL.assess(b"\xef\xbb\xbf" + doc(), URL, NOW) is None, "a UTF-8 BOM (Windows PowerShell 5.1) is accepted")
+check(judge(doc()) is None, "a fresh locked attestation for Kaliv's endpoint, the same live daemon and installation: admits")
+check(judge(b"\xef\xbb\xbf" + doc()) is None, "a UTF-8 BOM (Windows PowerShell 5.1) is accepted")
 REFUSE = {
     "no attestation": None,
+    "idle: verified while no daemon ran (P1.10)": doc(state="locked-idle"),
     "not locked": doc(locked=False, state="not-locked"),
     "locked as a string": doc(locked="true"),
-    "state that does not admit": doc(state="wrong-daemon"),
     "missing state": doc(state=...),
-    "wrong schema": doc(schema="other/v1"),
+    "old schema v1": doc(schema="kaliv-ollama-egress-attestation/v1"),
     "stale (watchdog stopped)": doc(checked_at=(NOW - timedelta(seconds=EL.MAX_AGE_SECONDS + 1)).strftime("%Y-%m-%dT%H:%M:%SZ")),
     "dated in the future": doc(checked_at=(NOW + timedelta(seconds=EL.MAX_FUTURE_SECONDS + 5)).strftime("%Y-%m-%dT%H:%M:%SZ")),
     "time without Z": doc(checked_at="2026-12-10T11:59:30"),
     "time not ISO": doc(checked_at="yesterdayZ"),
-    "other port": doc(port=11435),
-    "port as string": doc(port="11434"),
-    "port as bool": doc(port=True),
+    "other endpoint": doc(endpoint="http://127.0.0.1:11435"),
+    "endpoint missing": doc(endpoint=...),
+    "no daemon identity": doc(daemon=...),
+    "daemon pid as bool": doc(daemon={"pid": True, "created": BORN}),
+    "no installation identity": doc(installation=...),
     "duplicate key": doc()[:-1] + b',"locked":true}',
-    "two locked keys, second false": doc()[:-1] + b',"locked":false}',
     "not JSON": b"locked",
     "a list": b"[]",
+    "deeply nested JSON (P2.6)": b'{"a":' * 10_000 + b"1" + b"}" * 10_000,
     "too large": b" " * (EL.MAX_BYTES + 1),
 }
 for label, raw in REFUSE.items():
-    check(EL.assess(raw, URL, NOW) is not None, f"refuses: {label}")
-for url in ("http://10.0.0.5:11434", "https://127.0.0.1:11434", "http://127.0.0.1:11434/api", "http://user@127.0.0.1:11434"):
-    check(EL.assess(doc(), url, NOW) is not None, f"refuses when Kaliv's own endpoint is not plain loopback: {url}")
-check(EL.assess(doc(port=80), "http://localhost", NOW) is None, "a URL without a port means port 80 on both sides")
+    try:
+        verdict = judge(raw)
+    except Exception as exc:  # must never raise
+        verdict = None
+        check(False, f"refuses without raising: {label} ({type(exc).__name__})")
+        continue
+    check(verdict is not None, f"refuses: {label}")
+print("  (live binding, P1.10)")
+check(judge(doc(), listeners=lambda port: set()) is not None, "no process listens on the port now -> refused")
+check(judge(doc(), listeners=lambda port: {PID, 999}) is not None, "a second process listens on the port -> refused")
+check(judge(doc(), listeners=lambda port: {999}) is not None, "a foreign process holds the port -> refused")
+check(judge(doc(), created=lambda pid: BORN + 1) is not None, "same PID, different creation time (restart / PID reuse) -> refused")
+check(judge(doc(), created=lambda pid: None) is not None, "the attested daemon is gone -> refused")
+check(judge(doc(), fingerprint=lambda d: ("cd" * 32, 3)) is not None, "an executable changed since the attestation -> refused")
+check(judge(doc(), fingerprint=lambda d: (FP[0], 4)) is not None, "a new executable since the attestation -> refused")
+check(judge(doc(), fingerprint=lambda d: (_ for _ in ()).throw(ValueError("reparse"))) is not None, "a probe that raises -> refused")
+check(EL.assess(doc(), URL, NOW) is not None, "no live probes (non-Windows) -> refused")
+print("  (endpoint canonicalisation, P1.9 / P2.5)")
+for url in ("http://10.0.0.5:11434", "https://127.0.0.1:11434", "http://127.0.0.1:11434/api", "http://user@127.0.0.1:11434",
+            "http://localhost:11434", "http://[::1]:11434", "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536"):
+    check(EL.canonical_endpoint(url) is None and judge(doc(), url=url) is not None, f"Kaliv endpoint {url} is not coverable -> refused")
+check(EL.canonical_endpoint("http://127.0.0.1:11434/") == URL, "a trailing slash is the same endpoint")
+
+print("\n-- installation fingerprint (same algorithm as the script; equality is proven on Windows)")
+import os as _os, tempfile as _tf  # noqa: E401
+d = _tf.mkdtemp()
+_os.makedirs(_os.path.join(d, "lib", "ollama"))
+for rel in ("ollama.exe", _os.path.join("lib", "ollama", "Runner.EXE"), _os.path.join("lib", "ollama", "x.dll")):
+    with open(_os.path.join(d, rel), "wb") as f:
+        f.write(b"x" * 10)
+fp1 = EL.installation_fingerprint(d)
+check(fp1[1] == 2, "counts only executables, case-insensitively (.EXE included, .dll not)")
+check(EL.installation_fingerprint(d) == fp1, "stable")
+with open(_os.path.join(d, "lib", "ollama", "new.exe"), "wb") as f:
+    f.write(b"y")
+check(EL.installation_fingerprint(d) != fp1, "a new executable changes it")
+_os.symlink(d, _os.path.join(d, "loop"))
+try:
+    EL.installation_fingerprint(d)
+    check(False, "a link inside the installation refuses")
+except ValueError:
+    check(True, "a link inside the installation refuses")
 
 print("\n-- the attestation ACL: Kaliv itself must not be able to write its admission")
 USER = "S-1-5-21-1-2-3-1001"
@@ -100,10 +149,16 @@ for value, want in (("", "off"), ("off", "off"), ("OFF", "off"), ("required", "r
     EL.os.environ[EL.MODE_ENV] = value
     check(EL.mode() == want, f"{EL.MODE_ENV}={value!r} -> {want}")
 EL.os.environ[EL.MODE_ENV] = "yes"
-check(EL.admission(URL)[0] is False, "an unknown mode refuses (fail closed), it is not 'off'")
+check(EL.admission(URL)["admitted"] is False, "an unknown mode refuses (fail closed), it is not 'off'")
 if sys.platform != "win32":
     EL.os.environ[EL.MODE_ENV] = "required"
-    check(EL.admission(URL)[0] is False, "required off Windows: nothing to verify -> refused")
+    check(EL.admission(URL)["admitted"] is False, "required off Windows: nothing to verify -> refused")
+EL.os.environ[EL.MODE_ENV] = "required"
+v = EL.admission(URL, backend_endpoint="http://127.0.0.1:9999")
+check(v["admitted"] is False and "different" in v["reason"] and v["endpoint"] == URL,
+      "the backend on another endpoint than the worker -> refused, and the answer names the worker's endpoint")
+EL.os.environ[EL.MODE_ENV] = "off"
+check(EL.admission(URL, backend_endpoint="http://127.0.0.1:9999")["admitted"] is True, "off: nothing is enforced, as before")
 
 print("\n-- the worker sends NOTHING to Ollama when not admitted (recorded requests)")
 sent: list[httpx.Request] = []
@@ -151,13 +206,13 @@ def run(fn) -> str | None:
         return e.code
 
 
-verdict = {"admitted": (True, "required", "ok")}
+verdict = {"admitted": {"admitted": True, "mode": "required", "reason": "ok", "endpoint": URL}}
 EL_admission = EL.admission
-EL.admission = lambda url, now=None: verdict["admitted"]
+EL.admission = lambda url, now=None, backend_endpoint=None: verdict["admitted"]
 for name, fn in CALLS.items():
-    verdict["admitted"] = (True, "required", "ok")
+    verdict["admitted"] = {"admitted": True, "mode": "required", "reason": "ok", "endpoint": URL}
     check(run(fn) is None and any(r.url.path.startswith("/api/") for r in sent), f"{name}: admitted -> reaches Ollama (control)")
-    verdict["admitted"] = (False, "required", "attestation is stale")
+    verdict["admitted"] = {"admitted": False, "mode": "required", "reason": "attestation is stale", "endpoint": URL}
     code = run(fn)
     check(code == EL.UNVERIFIED and sent == [], f"{name}: not admitted -> {code}, and NO request at all (not even the proof)")
 EL.admission = EL_admission
@@ -167,8 +222,11 @@ from app import main_impl  # noqa: E402
 
 EL.os.environ[EL.MODE_ENV] = "off"
 out = main_impl.ollama_egress_admission()
-check(out == {"schema": "kaliv-ollama-egress-admission/v1", "admitted": True, "mode": "off", "reason": "egress lock not required"},
-      f"off -> admitted, mode off ({out})")
+check(out["schema"] == "kaliv-ollama-egress-admission/v2" and out["admitted"] is True and out["mode"] == "off"
+      and out["endpoint"] == EL.canonical_endpoint(main_impl.oc.OLLAMA_URL), f"off -> admitted, names its endpoint ({out})")
+EL.os.environ[EL.MODE_ENV] = "required"
+out = main_impl.ollama_egress_admission(backend_endpoint="http://127.0.0.1:1")
+check(out["admitted"] is False, "required + a backend endpoint that is not the worker's -> not admitted")
 EL.os.environ[EL.MODE_ENV] = "invalid-value"
 out = main_impl.ollama_egress_admission()
 check(out["admitted"] is False and out["mode"] == "invalid", "an invalid mode -> not admitted")

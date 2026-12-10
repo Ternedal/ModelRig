@@ -1,129 +1,133 @@
-# Ollama egress lock (#2545, decision F option A)
+# Ollama egress lock and inference admission (#2545, decision F option A, #2554)
 
 ## Purpose
 
-#2546 proves that a model is local before Kaliv sends a conversation to it. That proof is the first barrier. Its residual risk is TOCTOU: a model name can be rebound between the proof and the request.
+#2546 proves that a model is local before Kaliv sends a conversation to it. That proof is the first barrier, and it remains necessary. Its residual risk is TOCTOU: a model name can be rebound between the proof and the request.
 
-`scripts/ollama-egress-lock.ps1` is a second barrier that does not depend on Ollama's metadata. Windows Firewall blocks every Ollama executable from every address except loopback.
+This adds two more parts:
 
-**Firewall rules existing is not the same as documented isolation.** Only the rig gate below documents isolation.
+- **A network barrier.** Windows Firewall blocks every executable in the Ollama installation from every address except loopback.
+- **Kaliv's own admission.** When `KALIV_OLLAMA_EGRESS_LOCK=required`, Kaliv sends nothing to Ollama unless the barrier is verified, both by an attestation and live, at the moment of the call.
 
-## Lifecycle: Kaliv's admission is the enforcement, the watchdog only attests
+Firewall rules existing is not the same as documented isolation. Only the rig gate below documents isolation.
 
-1. **`Apply`** gives a block rule to every executable inside the installation (installed and running). It never gives rules to a process outside the installation, such as another install or a foreign program on the port: that process stays uncovered, and the result is "not locked". Apply is fail-closed: a new rule generation is verified before the old one is removed.
-2. **`InstallWatch -EnvFile <modelrig.env>`** sets up the watchdog directory and task:
-   - The ACL on the watchdog directory is **replaced entirely**: protected, owner Administrators, SYSTEM and Administrators full control, Users read-only. Stale explicit ACEs and planted files are removed. Before anything is written, ancestors are checked for reparse points.
-   - A copy of the script is placed there, and its ACL is verified.
-   - A SYSTEM task is registered that runs at startup and every minute (`IgnoreNew`, timeout 2 minutes).
-3. **`Watch`**, the task pass:
-   - verifies its own directory;
-   - checks the barrier against the port in Kaliv's own `MODELRIG_OLLAMA_URL`;
-   - re-Applies the installation if the lock is broken;
-   - writes `attestation.json` with `locked`, `state`, `checked_at` (UTC), `port`, and the problems found.
+## Parts
 
-   **The watchdog never stops or kills a process.**
-4. **Kaliv's admission** (`worker/app/ollama_egress_lock.py`) applies when `KALIV_OLLAMA_EGRESS_LOCK=required`. Kaliv sends **nothing** to Ollama (not even the model name for the #2546 proof) unless the attestation:
-   - is owned by SYSTEM or Administrators, and no other principal can change it, so Kaliv cannot write its own admission;
-   - is read through one handle that does not follow reparse points;
-   - is at most 150 s old;
-   - has `locked: true` and state `locked` or `locked-idle`;
-   - is for exactly the port in Kaliv's own loopback endpoint.
+### `scripts/ollama-egress-lock.ps1`
 
-   The backend's direct chat path (`/api/v1/chat`, Memory 4) asks the worker's admission (`/internal/ollama-egress/admission`) before forwarding. If the worker is unreachable, its answer is malformed, or the modes disagree, the request is refused. Every mode other than `off` or `required` refuses.
+| Mode | What it does |
+|---|---|
+| `Apply [-EnvFile]` | Gives a block rule to every executable **inside the installation**, both installed and running. It never gives rules to a process outside the installation (another install, or a foreign program on the port): that process stays uncovered, the result is "not locked", and Kaliv refuses. Fail-closed: a new rule generation is verified before the old one is removed. |
+| `Check -EnvFile` | The release-gate result. Exit 0 requires all of the following: the installation is locked in the effective policy; exactly `<OllamaDir>\ollama.exe` listens, on loopback only, on the port in `MODELRIG_OLLAMA_URL`; the env file sets `KALIV_OLLAMA_EGRESS_LOCK=required`. The output lists the full `inventory`, the `daemon` (PID, creation time) and the `installation` fingerprint. `-Offline` checks the installation only and says so. |
+| `InstallWatch -EnvFile` | Creates or verifies the **dedicated** chain `<ProgramData>\Kaliv\ollama-egress-lock`. New directories get a protected ACL: owner Administrators, SYSTEM and Administrators full control, Users read-only. An existing parent or directory must already be protected, and existing content must be the watchdog's own protected files. Otherwise InstallWatch refuses, with exit 2, and **deletes nothing**. It then copies the script and helper and verifies their ACL and SHA-256 against the source, and registers a SYSTEM task that runs at startup and every minute. |
+| `Watch` (the task) | First verifies its own trust chain: directory, script copy, helper. It refuses to run from anywhere else. It then checks against the env file, re-Applies the installation if the lock is broken, and writes `attestation.json` (see below). **It never stops or kills a process.** |
+| `RemoveWatch` | Removes the task and the watchdog's own files. Anything else in the directory is reported (`left_in_place`) and left alone. |
 
-   Consequences:
-   - A watchdog that stops, hangs or is removed leaves a stale attestation, and Kaliv refuses within at most 150 s.
-   - A running backend whose endpoint differs from the attested port is refused.
-5. **`Check -EnvFile …`** gives the release-gate result. It fails if the env file does not set `KALIV_OLLAMA_EGRESS_LOCK=required`.
+**The attestation (v2)** contains:
+- `locked` and `state`. Only `locked` admits: `locked-idle` (no daemon was running at the pass) does **not** admit.
+- `checked_at` (UTC).
+- `endpoint`, which must be exactly `http://127.0.0.1:<port>`.
+- `daemon`: PID, creation FILETIME and path.
+- `installation`: directory, plus a SHA-256 over `relpath|size|last-write ticks` of every `*.exe`.
 
-**Model downloads are out of 2.0.21 scope** (#2555). Until then:
+### Kaliv's admission
+
+The admission lives in `worker/app/ollama_egress_lock.py` and `ollama_egress_probe_windows.py`. On every call to Ollama, inside `require_local_model` and before the #2546 proof, all of the following must hold:
+
+1. The attestation is owned by SYSTEM or Administrators, and no other principal can change it. It is read through one handle that does not follow reparse points. Kaliv cannot write its own admission.
+2. It is at most 150 s old and at most 30 s in the future, with `locked: true` and `state: "locked"`.
+3. `endpoint` equals Kaliv's own canonical endpoint, `http://127.0.0.1:<port>`. `localhost` and `::1` are refused.
+4. **Live:** the only process listening on `127.0.0.1`/`0.0.0.0:<port>` is the attested PID, and its creation time is the attested one.
+5. **Live:** the installation fingerprint is unchanged, so no new or updated executable has appeared since the pass.
+
+Any error, and any mode other than `off` or `required`, refuses.
+
+The backend's direct chat path (`/api/v1/chat`, Memory 4) asks the worker's `/internal/ollama-egress/admission?backend_endpoint=<the backend's own Ollama URL>`. The answer must:
+- use the v2 schema;
+- be in mode `required`;
+- name **the same canonical endpoint as the backend's own**;
+- be admitted.
+
+The worker refuses if the backend's endpoint differs from its own. If the worker is not on loopback, is unreachable or returns a malformed answer, the backend refuses with 403, and nothing reaches Ollama.
+
+**Mode `off`:** the backend path is byte-for-byte what it was before (no worker call, because of the 2.0.21 freeze). Both processes get the mode from the same `modelrig.env`. The dev appliance (`start-dev-appliance.ps1`) sets every key in the file for both processes; that is verified in the code. For the release appliance it is assumed and checked in the rig gate. Backend `required` with worker `off` refuses.
+
+## Model downloads (out of 2.0.21 scope, #2555)
+
+Operator-enforced. Kaliv refuses throughout, because the attestation disappears or goes stale.
 
 1. Stop Kaliv.
 2. Run `RemoveWatch`.
-3. Pull.
-4. Run `Apply`.
-5. Run `InstallWatch`.
-6. Run `Check -EnvFile …` before Kaliv starts again.
-
-While the watchdog is removed there is no attestation, so Kaliv refuses anyway.
+3. `Get-NetFirewallRule -Group 'Kaliv Ollama egress lock' | Remove-NetFirewallRule`
+4. Run `ollama pull …`.
+5. Run `Apply -EnvFile …`.
+6. Run `InstallWatch -EnvFile …`.
+7. `Check -EnvFile …` gives exit 0.
+8. Start Kaliv.
 
 ## Verified on the Windows CI runner
 
-Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound to the CI run of the PR head.
+Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound to the PR head's CI run.
 
-- **Egress blocked, with controls:** with the lock applied, the daemon executable, the app and the runner cannot reach the internet. In the same moment, an unmodified control process can. Loopback works.
-- **Runtime binding:**
-  - No daemon gives "not ok".
-  - The expected daemon on loopback gives "ok".
-  - A daemon on `0.0.0.0` gives "not ok".
-  - A foreign process on the port gives "not ok".
-  - The port comes from `MODELRIG_OLLAMA_URL`. A disagreeing `-Port` or a non-loopback endpoint is refused.
-- **Tamper matrix:** `Check` refuses each of these 10 cases, and `Apply` repairs it. A tamper that Windows refuses to apply is logged as SKIP and not counted.
-  - ports/protocol
-  - profile
-  - disabled
-  - range
-  - local address
-  - interface type
-  - service
-  - local user
-  - platform
-  - ICMP
-
-  A profile that is switched off also gives "not ok".
-- **Apply fails closed:** a failure after the first new rule (`-FailAfterRules`) leaves exactly the old rules, and the block still holds.
-- **Reparse points:** a junction in the installation is refused, and the existing rules are left untouched. A process started through a junction gives "not ok".
-- **Running process outside the installation:** reported as uncovered, and `Apply` covers it.
+- **Egress blocked, with controls:** the daemon executable, the app and the runner cannot reach the internet, while an unmodified control process can in the same moment. Loopback works.
+- **Rules:**
+  - The tamper matrix (10 cases) is refused by `Check` and repaired by `Apply`.
+  - A firewall profile that is off is refused.
+  - A failure in the middle of rule creation (`-FailAfterRules`, refused outside Apply) keeps the old rules.
+  - Junctions are refused.
+  - An outside process is never given rules, and the result is "not locked".
 - **Watchdog and admission, with a real SYSTEM task and real NTFS ACLs:**
-  - A pre-existing user-writable ACE and a planted file are removed.
-  - The first pass gives `locked-idle`, and Kaliv's admission accepts the SYSTEM-written attestation. Another port is refused.
+  - An existing unprotected directory with a planted file is refused, nothing is deleted, and no task is registered. A directory outside `<ProgramData>\<name>\<name>` is refused.
+  - The created chain is protected.
+  - `locked-idle` does **not** admit.
+  - Once the daemon runs: `locked`, the PID is attested, and Kaliv is admitted. This proves that the script's fingerprint and Kaliv's are identical.
+  - Another endpoint, and `localhost`, are refused.
+  - A **restarted daemon** (new PID) is refused at once, and admitted again after the next pass.
+  - A **new runner executable** is refused at once; the next pass re-Applies and admits.
   - A disabled rule is re-applied.
-  - With a firewall profile off, the result is `not-locked` and Kaliv refuses, **with no process killed**. Turning the profile back on restores admission.
-  - A non-loopback endpoint gives `endpoint-not-covered`, and Kaliv refuses.
-  - Kaliv refuses a fresh "locked" attestation that the Users group can change, which stands in for a file Kaliv's own unelevated user could write. A file written by an *elevated administrator* is trusted by design (measured on the runner); that is the administrator residual below.
-  - Kaliv refuses a protected but stale attestation (watchdog removed), and refuses when there is no attestation.
-- **Admission logic** (Linux, `tests/worker_ollama_egress_lock.py`, 58 checks):
-  - the full refusal matrix;
-  - the ACL judgment;
-  - the modes;
-  - for chat, chat_tools, chat_stream, embed and embed_many: when not admitted, **no** request reaches Ollama, recorded with a mock transport.
-- **Backend** (`egress_admission_test.go`): when not admitted, a mode mismatch, a malformed answer, the worker unreachable or no worker, the result is 403 and no request goes to Ollama. Off makes no call.
-- An outside process is never given rules, and the result is "not locked". `-FailAfterRules` is refused outside Apply.
-- **Measured:** connections to the machine's own NIC address are not blocked. That traffic is local to the host. It is a residual, see below.
+  - With a profile off: `not-locked` and refused, **and no process is killed**.
+  - A non-loopback endpoint and `localhost` in the env file give `endpoint-not-covered`.
+  - A forged attestation that the Users group can change is refused. A stale one (watchdog removed) is refused, and so is a missing one.
+  - `RemoveWatch` leaves foreign files in place.
+- **Measured:**
+  - Connections to the machine's own NIC address are not blocked; that traffic is local to the host.
+  - A file written by an *elevated administrator* is trusted, by design: an administrator can change the firewall anyway.
+- **Linux:**
+  - `tests/worker_ollama_egress_lock.py`: the assessment matrix including live binding, endpoint canonicalisation, the fingerprint, the ACL judgment and the modes. It also shows that nothing reaches Ollama on any of the 5 call paths when not admitted.
+  - `egress_admission_test.go`: endpoint binding and mode matrix, 403 with nothing sent.
 
 ## Not verified
 
-- IPv6, if the CI runner has no route (logged as SKIP). IPv4-mapped IPv6.
-- A real Ollama daemon and its runners, including the tray app (`ollama app.exe`) restarting a daemon the watchdog has stopped.
-- Group Policy. `Check` reads the effective policy, but CI has no GPO.
-- The `OverrideBlockRules` check. Windows refuses to create an outbound override rule on the runner ("The parameter is incorrect"), so CI logs SKIP.
-- `Package`, `Owner`, `DynamicTarget`, `Authentication`/`Encryption` and the mapping flags are checked, but are not tampered with in CI.
+- IPv6, if the runner has no route (logged as SKIP). IPv4-mapped IPv6.
+- A real Ollama daemon, its runners and the tray app.
+- Group Policy.
+- The `OverrideBlockRules` check: Windows refuses to create an outbound override rule on the runner, so CI logs SKIP.
+- `Package`, `Owner`, `DynamicTarget`, `Authentication`/`Encryption` and the mapping flags are checked but not tampered with in CI.
+- Whether the release appliance passes the same `KALIV_OLLAMA_EGRESS_LOCK` to the backend and the worker (rig gate).
 
-## Residual risks (bypass classes the firewall does not cover)
+## Residual risks (owner decision)
 
-- **Admission window:** a change to the barrier between two watchdog passes (for example an administrator disabling a rule, or an Ollama update with a new runner) is only seen at the next pass. Kaliv admits for up to 150 s on the latest attestation. No check during a running inference call can remove this: the barrier itself (firewall) must hold, and only an administrator can change it.
-- **Local proxy:** a proxy on loopback or on the machine's own NIC address forwards traffic.
-- **Alternative daemon:** an Ollama daemon on a port Kaliv is not configured to use.
-- **WSL or containers:** inference running in WSL or a container.
-- **DNS:** lookups are made by the system's DNS client (`svchost`).
-- **Administrator:** any administrator can change the firewall policy or forge an attestation. Removing the watchdog leads to refusal within 150 s.
-- **Transient refusal:** if Kaliv reads the attestation in the same instant the watchdog replaces it, the read can fail. That chat is refused (fail closed), and the next one is admitted.
+- **Firewall policy between two passes:** an administrator can disable a rule, and Kaliv only sees it at the next pass, up to 150 s later. The live checks bind the daemon and the installation per call, but not the firewall policy itself.
+- **Administrator:** any administrator can change the firewall, forge an attestation or remove the watchdog. Removing the watchdog leads to refusal within 150 s.
+- **Local proxy:** a proxy on loopback or on the machine's own NIC address forwards traffic. Alternative daemons on other ports. WSL or containers. DNS (`svchost`).
+- **A process outside the installation:** for example a copied `ollama.exe` that does not listen on Kaliv's port.
+- **Transient refusal:** a chat is refused if Kaliv reads the attestation in the same instant it is being replaced (fail closed). The next chat is admitted.
 
 ## Rig gate (mandatory; release 2.0.21 stays on HOLD until all items pass)
 
-1. An independent SHA-bound ACCEPT on this PR. CI and the Windows contract are green.
+1. An independent SHA-bound ACCEPT on this PR. CI and the Windows contract are green. Anders gives a freeze exception for the inference path.
 2. Before the lock, as a positive control: a cloud model (`*-cloud`) answers a synthetic test prompt through `127.0.0.1:11434`.
-3. `KALIV_OLLAMA_EGRESS_LOCK=required` is set in `<appliance>\modelrig.env`, and the stack is restarted.
-4. `Apply -EnvFile …`, then `InstallWatch -EnvFile …`, then `Check -EnvFile …` give exit 0. `inventory` matches the real daemon, all runners and `ollama app.exe`.
-5. `Check` shows no `profile_problems`, `override_block_rules`, `unknown_processes` or `runtime_problems`, and `endpoint` is Kaliv's actual `MODELRIG_OLLAMA_URL`.
-6. The same synthetic prompt to the cloud model, sent directly to Ollama, now fails. A local model answers through Kaliv.
-7. An external LAN address is blocked for Ollama, while a control process reaches it. IPv6 and IPv4-mapped IPv6 are tested where the rig supports them.
+3. `MODELRIG_OLLAMA_URL=http://127.0.0.1:11434` and `KALIV_OLLAMA_EGRESS_LOCK=required` are set in `<appliance>\modelrig.env`, and the stack is restarted.
+4. `Apply -EnvFile …`, then `InstallWatch -EnvFile …`, then `Check -EnvFile …` give exit 0. `inventory`, `daemon` and `installation` match the real daemon, runners and `ollama app.exe`.
+5. `Check` shows no `profile_problems`, `override_block_rules`, `unknown_processes` or `runtime_problems`.
+6. The same synthetic prompt to the cloud model, sent directly to Ollama, fails. A local model answers through Kaliv.
+7. An external LAN address is blocked for Ollama, while a control process reaches it. IPv6 and IPv4-mapped IPv6 are tested where supported.
 8. Neither `Check` nor `netstat -ano` shows an unauthorised local proxy or an alternative Ollama daemon.
-9. Lifecycle, checked by a Kaliv chat after each step:
-   - Disable a rule: the watchdog re-applies within 2 minutes.
-   - Switch the Public profile off: Kaliv refuses (`egress_lock_unverified`) within 150 s, and is admitted again once the profile is back on.
-   - Stop the watchdog task (`Disable-ScheduledTask`): Kaliv refuses within 150 s.
-   - Record whether `ollama app.exe` restarts the daemon, and confirm the daemon is still covered (its rules are bound to the path).
-10. Apply failure: `Apply -FailAfterRules 1` gives exit 1, and `Check` still gives exit 0 with the old rules.
-11. After a reboot (the watchdog's first pass) and after an Ollama update, `Check -EnvFile …` gives exit 0, after re-Apply if needed. Kaliv is admitted only once that holds.
+9. **Live required mode**, each step confirmed by a Kaliv chat through both the app (worker path) and `/api/v1/chat` (backend path):
+   - Public profile off: refused (`egress_lock_unverified`) within 150 s, admitted again once the profile is back on.
+   - `Disable-ScheduledTask` on the watchdog: refused within 150 s.
+   - Restart the Ollama daemon: refused at once, admitted after the next pass.
+   - Disable a rule: re-applied within 2 minutes.
+10. Apply failure: `Apply -FailAfterRules 1` gives exit 1, and `Check` still gives exit 0.
+11. After a reboot and after an Ollama update, Kaliv is refused until a pass gives `locked`, and is then admitted.
 12. A human security approval is given, and Anders gives an explicit merge and release go.
