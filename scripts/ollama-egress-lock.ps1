@@ -272,7 +272,7 @@ function Invoke-Pull {
     $ns = if ($m.Groups['ns'].Success) { $m.Groups['ns'].Value } else { 'library' }
     $name = $m.Groups['name'].Value
     $tag = if ($m.Groups['tag'].Success) { $m.Groups['tag'].Value } else { 'latest' }
-    # Same rule as worker/app/local_model.py is_cloud_tagged.
+    # Same rule as the worker's is_cloud_tagged (#2546 local-model proof).
     $lowTag = $tag.ToLowerInvariant()
     if ($lowTag -eq 'cloud' -or $lowTag.EndsWith('-cloud') -or $name.ToLowerInvariant().EndsWith('-cloud')) {
         Write-Result @{ ok = $false; error = 'cloud-tagged models are not pulled' } 2
