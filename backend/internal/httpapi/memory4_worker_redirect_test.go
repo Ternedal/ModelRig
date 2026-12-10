@@ -41,7 +41,7 @@ func TestMemory4ContextRedirectNeverReplaysPrivateQuery(t *testing.T) {
 	}))
 	defer ollama.Close()
 
-	s := memory4DirectServer(worker.URL, ollama.URL)
+	s := memory4DirectServer(t, worker.URL, ollama.URL)
 	rec := httptest.NewRecorder()
 	privateQuery := "R05 private redirect sentinel 6bdf3f"
 	s.handleMemory4Chat(
@@ -99,7 +99,7 @@ func TestMemory4CompletedTurnRedirectNeverReplaysPrivateTurnAndChatStaysSuccessf
 	}))
 	defer ollama.Close()
 
-	s := memory4DirectServer(worker.URL, ollama.URL)
+	s := memory4DirectServer(t, worker.URL, ollama.URL)
 	rec := httptest.NewRecorder()
 	privateUser := "private user redirect sentinel 2f88c0"
 	s.handleMemory4Chat(

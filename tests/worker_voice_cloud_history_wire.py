@@ -79,7 +79,22 @@ def _write_silent_wav(path):
 sent: list[dict] = []
 
 
+def _local_model_metadata(request):
+    """#2545: the local route proves its model local first. Answer that proof for the
+    rig's local models only; it is metadata, not a message, so it is not recorded."""
+    path = request.url.path
+    if path == "/api/tags":
+        return httpx.Response(200, json={"models": [{"name": n, "size": 1, "details": {"format": "gguf"}}
+                                                    for n in ("hermes3:8b", "qwen2.5-coder:7b")]})
+    if path == "/api/show":
+        return httpx.Response(200, json={"details": {"format": "gguf"}, "modelfile": "FROM local"})
+    return None
+
+
 def _handler(request: httpx.Request) -> httpx.Response:
+    meta = _local_model_metadata(request)
+    if meta is not None:
+        return meta
     sent.append({
         "url": str(request.url),
         "authorization": request.headers.get("authorization"),

@@ -44,6 +44,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable
 
+from . import local_model
 from .netguard import is_loopback
 
 MODEL_ENV = "KALIV_MEDIA_TRANSLATE_MODEL"      # set -> translation on; unset -> prompts pass through
@@ -86,9 +87,9 @@ class _ModelNotLocal(Exception):
 
 
 def _is_cloud_tagged(model: str) -> bool:
-    """Ollama Cloud models carry a `cloud` tag (`name:cloud`) or a `-cloud` suffix on the tag."""
-    tag = model.rsplit(":", 1)[-1].lower() if ":" in model else ""
-    return tag == "cloud" or tag.endswith("-cloud") or model.lower().endswith("-cloud")
+    """Ollama Cloud models carry a `cloud` tag (`name:cloud`) or a `-cloud` suffix on the tag.
+    One rule for every path: app/local_model.py (#2545)."""
+    return local_model.is_cloud_tagged(model)
 
 
 def _is_local_ollama_url(url: str) -> bool:
@@ -206,26 +207,20 @@ class PromptTranslator:
         Allowlist, measured on Ollama 0.40.16 (see the module docstring): in /api/tags with format gguf
         and a positive size, and /api/show with format gguf, a modelfile and no non-empty remote_* field.
         An unknown model (HTTP 404), malformed metadata or anything not matching refuses."""
-        name = self.model if ":" in self.model.rsplit("/", 1)[-1] else self.model + ":latest"
         tags = self._json("/api/tags", None)
+        code = local_model.assess(self.model, tags, None)
+        if code is not None and code != local_model.UNVERIFIED:
+            raise _ModelNotLocal(code if code != local_model.CLOUD_TAGGED else "model_not_local")
         if not isinstance(tags, dict) or not isinstance(tags.get("models"), list):
             raise _ModelNotLocal("model_unverified")
-        entry = next((m for m in tags["models"] if isinstance(m, dict) and m.get("name") == name), None)
-        if entry is None:
-            raise _ModelNotLocal("model_not_installed")
-        if not self._looks_local(entry) or type(entry.get("size")) is not int or entry["size"] <= 0:
-            raise _ModelNotLocal("model_not_local")
         show = self._json("/api/show", {"model": self.model})
-        if not isinstance(show, dict) or not isinstance(show.get("details"), dict):
-            raise _ModelNotLocal("model_unverified")
-        if not self._looks_local(show) or not isinstance(show.get("modelfile"), str) or not show["modelfile"]:
-            raise _ModelNotLocal("model_not_local")
+        code = local_model.assess(self.model, tags, show)
+        if code is not None:
+            raise _ModelNotLocal(code if code != local_model.CLOUD_TAGGED else "model_not_local")
 
     @staticmethod
     def _looks_local(record: dict) -> bool:
-        details = record.get("details")
-        return (isinstance(details, dict) and details.get("format") == "gguf"
-                and not any(str(key).startswith("remote") and value for key, value in record.items()))
+        return local_model.looks_local(record)
 
     def _ask(self, prompt: str) -> str:
         payload = {
