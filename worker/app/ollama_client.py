@@ -264,7 +264,8 @@ def _validate_cloud_url(base_url: str) -> None:
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
             raise OllamaError(
                 f"cloud host {host} resolves to a non-public address ({ip}); "
-                "refused to prevent SSRF (set KALIV_CLOUD_ALLOW_PRIVATE=1 to allow)")
+                "refused to prevent SSRF (KALIV_CLOUD_ALLOW_PRIVATE=1 allows it only while the "
+                "Ollama egress lock is off)")
 
 
 async def chat_tools(messages: list[dict], tools: list[dict],

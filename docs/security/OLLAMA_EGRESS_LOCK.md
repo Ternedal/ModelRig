@@ -11,9 +11,23 @@ This adds two more parts:
 
 Firewall rules existing is not the same as documented isolation. Only the rig gate below documents isolation.
 
-## Threat model (proposed; **Anders' decision**)
+## Threat model (approved by Anders, 2026-12-10)
 
-This delimitation decides what Kaliv's security guarantee actually means. It is a **proposal for the product owner** and does not apply until Anders has approved it; Claude cannot narrow the requirement on its own.
+Approved as product owner decisions D1–D11 (PR #2554, comments 7599509355 and 7602247440). This is a **delimited** mechanism, not a guarantee that Kaliv as a whole is isolated from the internet.
+
+| | Decision | Status |
+|---|---|---|
+| D1 | Protects specifically against Ollama's own cloud forwarding, not every possible cloud egress | Approved |
+| D2 | The administrator is trusted | Approved |
+| D3 | Malicious local programs with the user's rights are out of scope | Approved |
+| D4 | Firewall changes between watchdog passes are a residual risk | Approved |
+| D5 | Sequential snapshots and concurrent calls are a residual risk | Approved |
+| D6 | Calls already admitted are not stopped when the security state changes | Approved |
+| D7 | Worker authenticity rests on loopback and the existing token | Approved, **subject to verification on the rig** |
+| D8 | Local proxies, alternative daemons, WSL, containers and DNS are not covered | Approved, as an explicit delimitation |
+| D9 | `RemoveWatch` is the administrator's explicit off switch | Approved |
+| D10 | Transient fail-closed refusals are accepted | Approved |
+| D11 | Freeze exception for the inference path, for #2554 only | Approved, bound to `0f619ea4` |
 
 **What the barrier protects against:** a conversation leaving the machine through **Ollama's own cloud forwarding**. That happens when a cloud model is served by the local daemon, including after a name is rebound (TOCTOU). It also covers the benign changes that would weaken the barrier while Kaliv admits: an Ollama restart, an update, a new runner, another Ollama instance, or the daemon binding a wildcard address.
 

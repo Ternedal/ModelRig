@@ -433,6 +433,26 @@ for mode_value, override in (("required", "1"), ("off", "1"), ("required", "0"))
         public = cloud(fn, "https://ollama.com")
         check(public == "sent" and sent and sent[0].url.host == "ollama.com",
               f"{name}: lock {mode_value}, override={override}: legitimate public cloud still works ({public})")
+# P2 from review 6289239103: the two remaining combinations, and the message.
+EL.os.environ["KALIV_CLOUD_ALLOW_PRIVATE"] = "1"
+EL.os.environ[EL.MODE_ENV] = "yes"  # invalid
+for name, fn in CLOUD_CALLS.items():
+    local = cloud(fn, "http://127.0.0.1:11434")
+    check(local.startswith("refused") and sent == [], f"{name}: INVALID mode + override + local daemon -> refused, no request ({local})")
+real_marker = EL.read_marker
+EL.read_marker = lambda: ("installed", r"C:\\ProgramData\\Kaliv\\ollama-egress-lock\\attestation.json")
+EL.os.environ[EL.MODE_ENV] = "off"
+for name, fn in CLOUD_CALLS.items():
+    local = cloud(fn, "http://127.0.0.1:11434")
+    check(local.startswith("refused") and sent == [],
+          f"{name}: HKLM marker installed + env off + override + local daemon -> refused, no request ({local})")
+EL.read_marker = real_marker
+EL.os.environ[EL.MODE_ENV] = "required"
+try:
+    oc._validate_cloud_url("http://127.0.0.1:11434")
+    check(False, "the refusal message names the condition")
+except oc.OllamaError as exc:
+    check("only while the Ollama egress lock is off" in str(exc), f"the refusal message says the override needs the lock off ({exc})")
 oc.socket.getaddrinfo = real_getaddrinfo
 EL.os.environ.pop("KALIV_CLOUD_ALLOW_PRIVATE", None)
 EL.os.environ.pop(EL.MODE_ENV, None)
