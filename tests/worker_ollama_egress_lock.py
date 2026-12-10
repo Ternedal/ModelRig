@@ -396,6 +396,47 @@ check(outcome == "fallback:egress_lock_unverified" and calls == [],
       "end to end with the real admission, required and no attestation: no request")
 EL.os.environ.pop(EL.MODE_ENV, None)
 
+print("\n-- P1.17: the private-cloud override cannot reach the local daemon past the lock")
+real_getaddrinfo = oc.socket.getaddrinfo
+oc.socket.getaddrinfo = lambda host, *a, **k: (
+    [(2, 1, 6, "", ("34.120.1.1", 443))] if host == "ollama.com" else real_getaddrinfo(host, *a, **k))
+CLOUD_CALLS = {
+    "chat_tools": lambda base: oc.chat_tools(HISTORY, [], model="gpt-oss:120b", base_url=base, api_key="k"),
+    "chat_stream": lambda base: _collect(oc.chat_stream(HISTORY, model="gpt-oss:120b", base_url=base, api_key="k")),
+}
+
+
+async def _collect(gen):
+    return [x async for x in gen]
+
+
+def cloud(fn, base) -> str:
+    sent.clear()
+    try:
+        asyncio.run(fn(base))
+        return "sent"
+    except oc.OllamaError as exc:
+        return f"refused:{type(exc).__name__}"
+
+
+for mode_value, override in (("required", "1"), ("off", "1"), ("required", "0")):
+    EL.os.environ[EL.MODE_ENV] = mode_value
+    EL.os.environ["KALIV_CLOUD_ALLOW_PRIVATE"] = override
+    for name, fn in CLOUD_CALLS.items():
+        local = cloud(fn, "http://127.0.0.1:11434")
+        if mode_value == "required":
+            check(local.startswith("refused") and sent == [],
+                  f"{name}: lock required, override={override}, cloud url = the local daemon -> refused, NO request ({local})")
+        else:
+            check(local == "sent" and sent and sent[0].url.host == "127.0.0.1",
+                  f"{name}: lock off + override -> the old behaviour is unchanged (control) ({local})")
+        public = cloud(fn, "https://ollama.com")
+        check(public == "sent" and sent and sent[0].url.host == "ollama.com",
+              f"{name}: lock {mode_value}, override={override}: legitimate public cloud still works ({public})")
+oc.socket.getaddrinfo = real_getaddrinfo
+EL.os.environ.pop("KALIV_CLOUD_ALLOW_PRIVATE", None)
+EL.os.environ.pop(EL.MODE_ENV, None)
+
 print("\n-- the admission endpoint the backend asks")
 from app import main_impl  # noqa: E402
 
