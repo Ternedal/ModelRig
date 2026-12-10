@@ -253,11 +253,11 @@ function Get-Status([string]$Generation, [switch]$InstallationOnly) {
     $installOk = ($inv.paths.Count -gt 0) -and ($uncovered.Count -eq 0) -and ($gaps.Count -eq 0) -and
                  ($inv.unknown.Count -eq 0) -and ($profileProblems.Count -eq 0) -and ($service -eq 'Running') -and
                  ($overrides.Count -eq 0) -and (-not $overrideError)
-    $runtime = if ($InstallationOnly) { @() } else { @(Get-RuntimeProblems $inv) }
+    $runtime = @(if (-not $InstallationOnly) { Get-RuntimeProblems $inv })
     @{
         ok = $installOk -and ($runtime.Count -eq 0)
         scope = $(if ($InstallationOnly) { 'installation only (offline; not a release-gate result)' } else { 'installation and running daemon' })
-        installation_locked = $installOk; runtime_problems = $runtime
+        installation_locked = $installOk; runtime_problems = [object[]]$runtime
         executables = $inv.paths.Count; uncovered = $uncovered; restricted_rules = $gaps
         unknown_processes = $inv.unknown; port = $Port
         profile_problems = $profileProblems; firewall_service = $service

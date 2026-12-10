@@ -122,6 +122,9 @@ def blob(data: bytes) -> dict:
 
 CONFIG = blob(b'{"model_format":"gguf","model_family":"test"}')
 LAYER = blob(os.urandom(4096))
+EVIL_LAYER = blob(os.urandom(4096))  # its own digest: nothing on disk can satisfy it
+EVIL_MANIFEST = json.dumps({"schemaVersion": 2, "config": {"digest": CONFIG["digest"], "size": CONFIG["size"]},
+                            "layers": [{"digest": EVIL_LAYER["digest"], "size": EVIL_LAYER["size"]}]}).encode()
 MANIFEST = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
                        "config": {"mediaType": "application/vnd.docker.container.image.v1+json",
                                   "digest": CONFIG["digest"], "size": CONFIG["size"]},
@@ -143,13 +146,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         p = self.path
         if p == "/slow":
             time.sleep(90)
-        if p in ("/v2/library/tiny/manifests/latest", "/v2/library/evil/manifests/latest"):
+        if p == "/v2/library/tiny/manifests/latest":
             return self.send(MANIFEST)
+        if p == "/v2/library/evil/manifests/latest":
+            return self.send(EVIL_MANIFEST)
         for b in (CONFIG, LAYER):
             if p == f"/v2/library/tiny/blobs/{b['digest']}":
                 return self.send(b["data"])
-            if p == f"/v2/library/evil/blobs/{b['digest']}":
-                return self.send(b["data"] if b is CONFIG else os.urandom(b["size"]))  # wrong bytes, right size
+        if p == f"/v2/library/evil/blobs/{EVIL_LAYER['digest']}":
+            return self.send(os.urandom(EVIL_LAYER["size"]))  # wrong bytes, right size
         if p.startswith("/v2/"):
             return self.send(b"not found", 404)
         self.send(b"ok")
@@ -291,9 +296,15 @@ try:
         print(f"  SKIP (not counted): cannot switch a profile off ({err[:160]})")
     ps("Set-NetFirewallProfile -Profile Public -Enabled True")
     profile_touched = False
-    applied, err = ps(f"New-NetFirewallRule -Name '{override_rule}' -DisplayName '{override_rule}' -Direction Outbound "
-                      f"-Action Allow -Program '{fake}' -Authentication Required -OverrideBlockRules $true "
-                      f"-RemoteMachine 'D:(A;;CC;;;S-1-5-18)' | Out-Null")
+    applied, err = False, ""
+    for variant in ("-Authentication Required -Encryption Required",
+                    "-Authentication Required -Encryption Dynamic",
+                    "-Authentication Required"):
+        applied, err = ps(f"New-NetFirewallRule -Name '{override_rule}' -DisplayName '{override_rule}' -Direction Outbound "
+                          f"-Action Allow -Program '{fake}' {variant} -OverrideBlockRules $true "
+                          f"-RemoteMachine 'D:(A;;CC;;;S-1-5-11)' | Out-Null")
+        if applied:
+            break
     if applied:
         code, out = lock("Check", work)
         check(code == 1 and override_rule in out.get("override_block_rules", []),
