@@ -68,7 +68,7 @@ The worker refuses if the backend's endpoint differs from its own. If the worker
 - InstallWatch writes the marker last; it is writable only by administrators, and its ACL is verified.
 - The marker also names the attestation path. While it exists, `KALIV_OLLAMA_EGRESS_ATTESTATION` is ignored, so no process's configuration can point an installed lock somewhere else.
 - Only a genuine "not found" counts as absent. Any other read error counts as installed, so it fails closed.
-- An installed lock therefore cannot be switched off by one process's environment, a partial restart or an edited env file. Only `RemoveWatch`, an administrator action, removes the marker.
+- An installed lock therefore cannot be switched off by one process's environment, a partial restart or an edited env file. Only `RemoveWatch`, an administrator action, removes the marker. It does so **only when the task and every file are gone**; an incomplete uninstall keeps the marker, so Kaliv stays required and refuses. Existing marker keys are verified before InstallWatch changes anything. Both modes require 64-bit PowerShell, so they use the same registry view.
 - With no watchdog and the env unset or `off`, the backend path is what it was before (no worker call; 2.0.21 freeze).
 - Backend `required` with worker `off` refuses.
 - An unknown value refuses.
@@ -138,12 +138,13 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
 ## Residual risks (owner decision)
 
 - **Three different times:**
-  - **Maximum age at admission:** 150 s (+5 s clock rounding).
-  - **Time to detect a changed firewall policy:** the next watchdog pass, at most about 60 s plus the pass duration. Until then the previous attestation admits, within its 150 s.
-  - **Calls already admitted:** they continue for their own duration (bounded by the request timeout) even if the barrier changes meanwhile.
+  - **Maximum age at admission:** 150 s (+5 s future tolerance). The age is measured at the start of the admission, *before* the live probes, so not necessarily immediately before the network call.
+  - **Time to detect a changed firewall policy:** normally the next watchdog pass, about 60 s plus the pass duration. **This assumes the watchdog actually runs and finishes.** If it does not, the attestation goes stale and Kaliv refuses once it is older than 150 s. Until then the previous attestation admits.
+  - **Calls already admitted:** they continue for their own duration (bounded by the request timeout) even if the barrier changes meanwhile. No running call is stopped.
 
   The live checks bind the daemon, its listeners, the processes and the installation **per call**, but not the firewall policy itself. Changing that policy requires an administrator.
-- **Sequential snapshots:** the live checks are snapshots taken just before the connection, not one atomic operation with it. A benign update or restart *can* land in that window, which is milliseconds wide. It would then take effect for at most that one call, and the next call is refused.
+- **Sequential snapshots:** the live checks are a series of snapshots taken before the connection, not one atomic operation with it. A benign update or restart *can* land between the last snapshot and the connection. The width of that window has not been measured. It applies to every call that is being admitted at that moment, which can be several concurrent ones. Each later admission sees the change and refuses.
+- **Unreadable marker:** when the HKLM marker cannot be read, Kaliv refuses unconditionally. Mode and path come from **one** marker snapshot per admission, with no fallback path (P1.15).
 - **Worker authenticity:** the backend trusts the worker on loopback with its configured token. A process impersonating it on that port would be a local program with the user's rights, which is out of scope.
 - **Administrator:** any administrator can change the firewall, forge an attestation or remove the watchdog. Removing the watchdog leads to refusal within 150 s.
 - **Local proxy:** a proxy on loopback or on the machine's own NIC address forwards traffic. Alternative daemons on other ports. WSL or containers. DNS (`svchost`).
