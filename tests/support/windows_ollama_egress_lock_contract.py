@@ -91,11 +91,19 @@ def reach(exe: Path, url: str, *flags: str) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() not in ("", "000")
 
 
-def blocked_with_control(exe: Path, url: str, *flags: str) -> tuple[bool, bool]:
-    control_a = reach(CURL, url, *flags)
-    blocked = not reach(exe, url, *flags)
-    control_b = reach(CURL, url, *flags)
-    return blocked, control_a and control_b
+def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 3) -> tuple[bool, bool]:
+    """(blocked in EVERY attempt, control reached before and after in at least one attempt).
+
+    The internet can flake; a flaky control is retried, but the fake is never allowed through."""
+    blocked_all, control_ok = True, False
+    for _ in range(attempts):
+        control_a = reach(CURL, url, *flags)
+        blocked_all = blocked_all and not reach(exe, url, *flags)
+        control_b = reach(CURL, url, *flags)
+        control_ok = control_ok or (control_a and control_b)
+        if control_ok:
+            break
+    return blocked_all, control_ok
 
 
 PY_ENV = {**os.environ, "PYTHONHOME": sys.base_prefix, "NO_PROXY": "*"}
@@ -222,8 +230,12 @@ try:
     for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
         blocked, control = blocked_with_control(exe, NET_URL)
         check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
-    blocked = not py_reach(daemon_exe, NET_URL)
-    control = py_reach(Path(sys.executable), NET_URL)
+    blocked, control = True, False
+    for _ in range(3):
+        blocked = blocked and not py_reach(daemon_exe, NET_URL)
+        control = py_reach(Path(sys.executable), NET_URL)
+        if control:
+            break
     check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
     if reach(CURL, NET_URL, "-6"):
         blocked, control = blocked_with_control(fake, NET_URL, "-6")

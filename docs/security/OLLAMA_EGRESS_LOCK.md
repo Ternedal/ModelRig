@@ -51,7 +51,7 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - local user
   - platform
   - ICMP type
-- **Surrounding policy:** a profile switched off, and an override allow rule, each give "not ok".
+- **Surrounding policy:** a profile switched off gives "not ok".
 - **Reparse points:** a junction in the installation is refused, and the existing rules are left untouched. A process started through a junction gives "not ok".
 - **Running process outside the installation:** reported as uncovered, and `Apply` covers it.
 - **Pull:**
@@ -67,6 +67,7 @@ Each of these is a rig-gate item or a known gap:
 - IPv6, if the CI runner has no route (logged as SKIP). IPv4-mapped IPv6.
 - A real Ollama daemon and its runners. `Pull` against the real registry: anonymous access, the manifest format, and whether the main daemon sees the model without a restart.
 - Group Policy. `Check` reads the effective policy, but CI has no GPO.
+- The `OverrideBlockRules` check: Windows refuses to create an outbound override rule on the runner ("The parameter is incorrect"), so CI logs SKIP. The check is implemented but not exercised.
 - A failure in the middle of rule creation (fail-closed by construction, not provoked).
 - `Package`, `Owner`, `DynamicTarget`, `Authentication`/`Encryption` and the mapping flags are checked by `Check`, but CI only tests them where Windows allows the tamper.
 
