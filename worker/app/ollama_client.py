@@ -7,11 +7,14 @@ of leaking a stack trace.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import socket
 from urllib.parse import urlparse
 
 import httpx
+
+from . import local_model
 
 OLLAMA_URL = os.getenv("MODELRIG_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("MODELRIG_EMBED_MODEL", "nomic-embed-text")
@@ -34,6 +37,13 @@ TIMEOUT = float(os.getenv("MODELRIG_OLLAMA_TIMEOUT", "600"))
 KEEP_ALIVE = os.getenv("MODELRIG_OLLAMA_KEEP_ALIVE", "30m")
 
 
+def _local_client(timeout: float) -> httpx.AsyncClient:
+    """The ONE transport for the local route (#2546 review P1.1): no proxy from the
+    environment and no redirects, for the model proof AND for the request that
+    carries the conversation, so what was verified is exactly where the data goes."""
+    return httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False)
+
+
 class OllamaError(RuntimeError):
     """Any failure talking to Ollama (unreachable, non-200, malformed body)."""
 
@@ -48,11 +58,14 @@ async def embed(text: str, model: str | None = None) -> list[float]:
     modern first, keep legacy so a downgraded Ollama still works.
     """
     model = model or EMBED_MODEL
+    # Embedding input is document text (RAG): the same proof as chat (#2546 P1.2).
+    await require_local_model(model)
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/embed",
                              json={"model": model, "input": text, "keep_alive": KEEP_ALIVE})
             if r.status_code in (404, 405):
+                await require_local_model(model)  # re-proven before the fallback send (#2546 P1.4)
                 r = await c.post(f"{OLLAMA_URL}/api/embeddings",
                                  json={"model": model, "prompt": text, "keep_alive": KEEP_ALIVE})
     except httpx.HTTPError as e:
@@ -102,9 +115,12 @@ async def embed_many(texts: list[str], model: str | None = None,
     size = batch_size or EMBED_BATCH
     out: list[list[float]] = []
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             for start in range(0, len(texts), size):
                 batch = texts[start:start + size]
+                # Proven before EVERY batch (#2546 P1.4): a long ingest must not
+                # reuse a proof made minutes ago. embed_each re-proves per text.
+                await require_local_model(model)
                 r = await c.post(f"{OLLAMA_URL}/api/embed",
                                  json={"model": model, "input": batch,
                                        "keep_alive": KEEP_ALIVE})
@@ -124,10 +140,64 @@ async def embed_many(texts: list[str], model: str | None = None,
     return out
 
 
+class ModelNotLocalError(OllamaError):
+    """#2545: the requested model is not proven local; nothing was sent to it."""
+
+    def __init__(self, exc: local_model.ModelNotLocal):
+        super().__init__(str(exc))
+        self.code = exc.code
+        self.model = exc.model
+
+
+_PROOF_MAX_BYTES = 4 << 20
+
+
+def _strict_json(response: httpx.Response) -> object:
+    """Metadata as the Go guard reads it (#2546 P2.3): within the size bound, one
+    document, no duplicate key at any level. Anything else is unverified."""
+    raw = response.content
+    if len(raw) > _PROOF_MAX_BYTES:
+        raise ValueError("metadata exceeds the size bound")
+
+    def no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key in metadata")
+        return dict(pairs)
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicates)
+
+
+async def require_local_model(model: str) -> None:
+    """Prove ``model`` runs on this rig before any message is sent to it (#2545).
+
+    The daemon at OLLAMA_URL also serves Ollama Cloud models, which forward the
+    prompt upstream; the connection being local proves nothing. Only the model
+    name leaves here. Fail closed: a missing, malformed or slow answer refuses.
+    """
+    try:
+        async with _local_client(10.0) as c:
+            tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
+            tags = _strict_json(tags_r) if tags_r.status_code == 200 else None
+            code = local_model.assess(model, tags, None)
+            if code not in (None, local_model.UNVERIFIED) or tags is None:
+                raise local_model.ModelNotLocal(code or local_model.UNVERIFIED, model)
+            show_r = await c.post(f"{OLLAMA_URL}/api/show", json={"model": model})
+            show = _strict_json(show_r) if show_r.status_code == 200 else None
+    except local_model.ModelNotLocal as exc:
+        raise ModelNotLocalError(exc) from None
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ModelNotLocalError(local_model.ModelNotLocal(local_model.UNVERIFIED, model)) from exc
+    code = local_model.assess(model, tags, show)
+    if code is not None:
+        raise ModelNotLocalError(local_model.ModelNotLocal(code, model))
+
+
 async def chat(messages: list[dict], model: str | None = None) -> str:
     model = model or GEN_MODEL
+    await require_local_model(model)
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/chat",
                              json={"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE})
     except httpx.HTTPError as e:
@@ -196,6 +266,10 @@ async def chat_tools(messages: list[dict], tools: list[dict],
     model = model or GEN_MODEL
     if base_url:
         _validate_cloud_url(base_url)
+    else:
+        # The local route: the conversation (history, system prompt, RAG, tool
+        # results) may go only to a model proven local (#2545).
+        await require_local_model(model)
     # keep_alive is a local-VRAM directive; don't send it to a cloud upstream
     # (same fix as chat_stream -- it can hang the cloud request).
     payload: dict = {"model": model, "messages": messages, "stream": False}
@@ -206,7 +280,8 @@ async def chat_tools(messages: list[dict], tools: list[dict],
     url = (base_url or OLLAMA_URL).rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        # Local route: the verified transport. Explicit cloud route: unchanged.
+        async with (httpx.AsyncClient(timeout=TIMEOUT) if base_url else _local_client(TIMEOUT)) as c:
             r = await c.post(f"{url}/api/chat", json=payload, headers=headers)
     except httpx.HTTPError as e:
         raise OllamaError(f"cannot reach Ollama at {url}: {e}") from e
@@ -232,6 +307,8 @@ async def chat_stream(messages: list[dict], model: str | None = None,
     model = model or GEN_MODEL
     if base_url:
         _validate_cloud_url(base_url)
+    else:
+        await require_local_model(model)  # #2545, before the first yield
     url = (base_url or OLLAMA_URL).rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     # keep_alive tells a LOCAL Ollama how long to keep the model in VRAM. Ollama
@@ -241,7 +318,7 @@ async def chat_stream(messages: list[dict], model: str | None = None,
     payload: dict = {"model": model, "messages": messages, "stream": True}
     if not base_url:
         payload["keep_alive"] = KEEP_ALIVE
-    client = httpx.AsyncClient(timeout=TIMEOUT)
+    client = httpx.AsyncClient(timeout=TIMEOUT) if base_url else _local_client(TIMEOUT)
     try:
         async with client.stream("POST", f"{url}/api/chat", headers=headers,
                                  json=payload) as r:

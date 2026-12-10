@@ -11,8 +11,10 @@ class FakeOllama(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         if self.path == "/api/tags":
+            # #2545: the backend proves a chat model local before forwarding.
             body = json.dumps({"models": [
-                {"name": "qwen2.5-coder:7b"}, {"name": "nomic-embed-text"}]}).encode()
+                {"name": "qwen2.5-coder:7b", "size": 1, "details": {"format": "gguf"}},
+                {"name": "nomic-embed-text:latest", "size": 1, "details": {"format": "gguf"}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -29,6 +31,14 @@ class FakeOllama(BaseHTTPRequestHandler):
         else:
             self.send_response(404); self.end_headers()
     def do_POST(self):
+        if self.path == "/api/show":
+            n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+            body = json.dumps({"details": {"format": "gguf"}, "modelfile": "FROM local"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+            return
         if self.path == "/api/chat":
             n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
             self.send_response(200)

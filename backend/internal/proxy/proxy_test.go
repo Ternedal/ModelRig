@@ -126,3 +126,19 @@ func TestForward_VoiceHistoryRequestBodyIsPreserved(t *testing.T) {
 		})
 	}
 }
+
+func TestReachableUsesTheDirectClient(t *testing.T) {
+	// #2546 P2.2: the health probe carries the bearer token too; it must not follow a redirect.
+	stolen := 0
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { stolen++ }))
+	defer elsewhere.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/healthz", http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	c := New(redirect.URL, time.Second).WithAuthToken("secret-token")
+	_ = c.Reachable()
+	if stolen != 0 {
+		t.Fatalf("Reachable followed a redirect with the bearer token (%d)", stolen)
+	}
+}
