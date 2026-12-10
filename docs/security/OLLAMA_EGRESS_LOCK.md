@@ -80,7 +80,7 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - A disabled rule is re-applied.
   - With a firewall profile off, the result is `not-locked` and Kaliv refuses, **with no process killed**. Turning the profile back on restores admission.
   - A non-loopback endpoint gives `endpoint-not-covered`, and Kaliv refuses.
-  - Kaliv refuses a fresh "locked" attestation that the runner user could write.
+  - Kaliv refuses a fresh "locked" attestation that the Users group can change, which stands in for a file Kaliv's own unelevated user could write. A file written by an *elevated administrator* is trusted by design (measured on the runner); that is the administrator residual below.
   - Kaliv refuses a protected but stale attestation (watchdog removed), and refuses when there is no attestation.
 - **Admission logic** (Linux, `tests/worker_ollama_egress_lock.py`, 58 checks):
   - the full refusal matrix;

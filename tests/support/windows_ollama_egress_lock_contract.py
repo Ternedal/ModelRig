@@ -461,7 +461,13 @@ try:
     os.environ[EL.MODE_ENV] = "required"
     os.environ[EL.PATH_ENV] = str(forged)
     ok, _m, reason = EL.admission(kaliv_url)
-    check(not ok, f"a fresh, 'locked' attestation the runner user could write is refused ({reason})")
+    # The runner is an elevated administrator: its file is owned by Administrators and, by
+    # design, trusted (an administrator can change the firewall anyway; documented residual).
+    print(f"  INFO: a file written by an elevated administrator: admitted={ok} ({reason})")
+    subprocess.run(["icacls", str(forged), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
+    ok, _m, reason = EL.admission(kaliv_url)
+    check(not ok and "refused" in reason, f"the same fresh 'locked' attestation, changeable by Users (as a file Kaliv's own "
+                                            f"unelevated user could write), is refused ({reason})")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
     ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone
     (watch_dir / "attestation.json").write_text(json.dumps(stale))  # in the protected directory, inherits its ACL
