@@ -187,7 +187,11 @@ def stop(p: subprocess.Popen) -> None:
 
 try:
     print("\n-- before the lock (positive controls)")
-    check(reach(fake, loop_url) and reach(fake, NET_URL) and reach(runner, NET_URL) and py_reach(daemon_exe, NET_URL),
+    def retry(probe, attempts: int = 3) -> bool:  # a positive control may flake on the internet; retry it
+        return any(probe() for _ in range(attempts))
+
+    check(reach(fake, loop_url) and retry(lambda: reach(fake, NET_URL)) and retry(lambda: reach(runner, NET_URL))
+          and retry(lambda: py_reach(daemon_exe, NET_URL)),
           "the fake daemon, app and runner reach loopback and the internet (not vacuous)")
     code, out = lock("Check", work)
     check(code == 1 and out.get("ok") is False, "Check reports not locked before Apply")
