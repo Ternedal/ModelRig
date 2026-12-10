@@ -209,6 +209,31 @@ for state in (("installed", r"C:\ProgramData\Kaliv\ollama-egress-lock\attestatio
     EL.os.environ[EL.PATH_ENV] = "/somewhere/else/attestation.json"
     check(EL.attestation_path() != "/somewhere/else/attestation.json",
           f"marker {state[0]}: the path override cannot redirect an installed lock")
+print("  (P1.15: an unreadable marker refuses unconditionally, never a fallback path)")
+EL.read_marker = lambda: ("error", None)
+check(EL.attestation_path() is None, "marker error -> no attestation path at all (no default fallback)")
+reads = {"n": 0}
+real_read_attestation, real_assess = EL.read_attestation, EL.assess
+EL.read_attestation = lambda path: (_ for _ in ()).throw(AssertionError("must not read any attestation"))
+EL.assess = lambda *a, **k: None  # even an attestation that WOULD pass must not be consulted
+for value in ("", "off", "required"):
+    EL.os.environ[EL.MODE_ENV] = value
+    v = EL.admission(URL)
+    check(v["admitted"] is False and v["mode"] == "required" and "cannot be read" in v["reason"],
+          f"marker error + env {value!r}: refused before any attestation is read ({v['reason']})")
+
+
+def counting_marker():
+    reads["n"] += 1
+    return ("installed", "/x/attestation.json") if reads["n"] == 1 else ("error", None)
+
+
+EL.read_marker = counting_marker
+EL.read_attestation = lambda path: None
+EL.os.environ[EL.MODE_ENV] = "required"
+v = EL.admission(URL)
+check(reads["n"] == 1, f"admission reads the marker exactly once (one snapshot for mode and path): {reads['n']}")
+EL.read_attestation, EL.assess = real_read_attestation, real_assess
 EL.read_marker = lambda: ("installed", r"C:\ProgramData\Kaliv\ollama-egress-lock\attestation.json")
 check(EL.attestation_path() == r"C:\ProgramData\Kaliv\ollama-egress-lock\attestation.json", "an installed marker decides the path")
 EL.read_marker = lambda: ("absent", None)

@@ -78,12 +78,7 @@ def mode() -> str:
     so the backend and the worker agree. "off" only with the env unset/"off" and the
     marker genuinely absent -- i.e. never installed, or removed by RemoveWatch, the
     administrator's explicit off switch."""
-    value = os.environ.get(MODE_ENV, "").strip().lower()
-    if value not in ("", "off", "required"):
-        return "invalid"
-    if value == "required" or watchdog_installed():
-        return "required"
-    return "off"
+    return _mode_for(read_marker())
 
 
 MARKER_KEY = r"SOFTWARE\Kaliv\OllamaEgressLock"   # HKLM; only administrators can write HKLM\SOFTWARE
@@ -115,19 +110,36 @@ def read_marker() -> tuple[str, str | None]:
         winreg.CloseKey(key)
 
 
-def attestation_path() -> str:
-    """The marker's path when the lock is installed; otherwise the override or the default.
+def _path_for(marker: tuple[str, str | None]) -> str | None:
+    """The attestation path for ONE marker snapshot; None when the marker is unreadable.
 
-    The override (KALIV_OLLAMA_EGRESS_ATTESTATION) is honoured only when no marker
-    exists: it can never point an installed lock somewhere else."""
-    state, path = read_marker()
+    Installed: the marker's path. Absent: the override (tests, dev) or the default.
+    Error: no path at all -- an unreadable marker never falls back to a default
+    location (P1.15); the caller refuses."""
+    state, path = marker
     if state == "installed" and path:
         return path
+    if state != "absent":
+        return None
     explicit = os.environ.get(PATH_ENV, "").strip()
-    if explicit and state == "absent":
+    if explicit:
         return explicit
     base = os.environ.get("ProgramData") or r"C:\ProgramData"
     return os.path.join(base, "Kaliv", "ollama-egress-lock", "attestation.json")
+
+
+def _mode_for(marker: tuple[str, str | None]) -> str:
+    value = os.environ.get(MODE_ENV, "").strip().lower()
+    if value not in ("", "off", "required"):
+        return "invalid"
+    if value == "required" or marker[0] != "absent":
+        return "required"
+    return "off"
+
+
+def attestation_path() -> str | None:
+    """See _path_for (one fresh marker read)."""
+    return _path_for(read_marker())
 
 
 def canonical_endpoint(url: object) -> str | None:
@@ -382,7 +394,8 @@ def admission(ollama_url: str, *, now: datetime | None = None, backend_endpoint:
 
     ``backend_endpoint`` is the endpoint the backend itself forwards to; it must be
     the same canonical endpoint as the worker's, or nothing is admitted."""
-    current = mode()
+    marker = read_marker()  # ONE snapshot decides both the mode and the path (P1.15)
+    current = _mode_for(marker)
     own = canonical_endpoint(ollama_url)
     result = {"mode": current, "endpoint": own}
     if current == "invalid":
@@ -391,8 +404,14 @@ def admission(ollama_url: str, *, now: datetime | None = None, backend_endpoint:
         return {**result, "admitted": True, "reason": "egress lock not required"}
     if backend_endpoint is not None and canonical_endpoint(backend_endpoint) != own:
         return {**result, "admitted": False, "reason": "the backend and the worker use different Ollama endpoints"}
+    if marker[0] == "error":
+        return {**result, "admitted": False,
+                "reason": "the egress-lock marker (HKLM) cannot be read; nothing is admitted"}
+    path = _path_for(marker)
+    if path is None:
+        return {**result, "admitted": False, "reason": "no attestation path for this marker state"}
     try:
-        raw = read_attestation(attestation_path())
+        raw = read_attestation(path)
         if sys.platform == "win32":
             from . import ollama_egress_probe_windows as probe
             reason = assess(raw, ollama_url, now or datetime.now(timezone.utc), listeners=probe.listeners,

@@ -547,6 +547,11 @@ try:
     code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
     check(code == 1 and (watch_dir / "other.txt").exists() and any("other.txt" in x for x in out.get("left_in_place", []))
           and not attestation.exists(), "RemoveWatch deletes only its own files and leaves anything else in place")
+    check(out.get("marker_kept") is True and EL.read_marker()[0] == "installed",
+          "an incomplete uninstall KEEPS the HKLM marker, so Kaliv stays required (refuses) instead of switching off")
+    os.environ[EL.MODE_ENV] = "off"
+    v = EL.admission(kaliv_url)
+    check(not v["admitted"] and v["mode"] == "required", f"env off + marker kept -> still required, refused ({v['reason']})")
     os.remove(watch_dir / "other.txt")
     code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
     present, _ = ps(f"Get-ScheduledTask -TaskName '{task}' | Out-Null")

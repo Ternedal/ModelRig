@@ -626,6 +626,13 @@ switch ($Mode) {
         $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
         $ollamaPath = Get-LongPath $OllamaDir
         if (-not $ollamaPath -or -not (Test-Path -LiteralPath $ollamaPath -PathType Container)) { Write-Result @{ ok = $false; error = "Ollama directory not found: $OllamaDir" } 2 }
+        # Existing marker keys are verified BEFORE anything is changed (P2.9).
+        foreach ($k in @((Split-Path -Parent $MarkerKey), $MarkerKey)) {
+            if (Test-Path -LiteralPath $k) {
+                $p = Get-RegistryProtectionProblem $k
+                if ($p) { Write-Result @{ ok = $false; error = "existing marker ${k} refused: $p" } 2 }
+            }
+        }
         # The task runs as SYSTEM, so what it runs must not be writable by users.
         $problem = Initialize-WatchDir
         if ($problem) { Write-Result @{ ok = $false; error = "watchdog directory refused: $problem" } 2 }
@@ -659,6 +666,7 @@ switch ($Mode) {
     }
     'RemoveWatch' {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'RemoveWatch needs an elevated PowerShell' } 2 }
+        if (-not [Environment]::Is64BitProcess) { Write-Result @{ ok = $false; error = 'RemoveWatch needs 64-bit PowerShell (the marker lives in the 64-bit registry view)' } 2 }
         $errors = @()
         try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop } catch { if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { $errors += "task: $_" } }
         # Only the watchdog's own files are deleted; anything else is reported, never removed.
@@ -674,10 +682,14 @@ switch ($Mode) {
                 if ($left.Count -eq 0) { try { Remove-Item -LiteralPath $WatchDir -Force -ErrorAction Stop } catch { $errors += "directory: $_" } }
             }
         }
-        # The marker last: removing it is the administrator's explicit off switch -- with
-        # KALIV_OLLAMA_EGRESS_LOCK=required in the env, Kaliv still refuses.
-        try { if (Test-Path -LiteralPath $MarkerKey) { Remove-Item -LiteralPath $MarkerKey -Recurse -Force -ErrorAction Stop } } catch { $errors += "marker: $_" }
+        # The marker last, and only when everything else is gone: removing it is the
+        # administrator's explicit off switch. If the uninstall is incomplete the marker
+        # stays, so Kaliv keeps refusing (no attestation) instead of switching off (P2.9).
+        $markerKept = $false
+        if ($errors.Count -eq 0 -and $left.Count -eq 0 -and -not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
+            try { if (Test-Path -LiteralPath $MarkerKey) { Remove-Item -LiteralPath $MarkerKey -Recurse -Force -ErrorAction Stop } } catch { $errors += "marker: $_" }
+        } elseif (Test-Path -LiteralPath $MarkerKey) { $markerKept = $true }
         $gone = (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) -and -not (Test-Path -LiteralPath $WatchDir) -and -not (Test-Path -LiteralPath $MarkerKey)
-        Write-Result @{ ok = $gone; task = $TaskName; errors = [object[]]$errors; left_in_place = [object[]]$left } ($(if ($gone) { 0 } else { 1 }))
+        Write-Result @{ ok = $gone; task = $TaskName; errors = [object[]]$errors; left_in_place = [object[]]$left; marker_kept = $markerKept } ($(if ($gone) { 0 } else { 1 }))
     }
 }
