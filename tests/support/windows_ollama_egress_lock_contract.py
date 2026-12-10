@@ -452,6 +452,18 @@ try:
           f"a restarted daemon (new PID) is refused within the attestation's lifetime ({reason})")
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked" and admitted()[0], "the next pass attests the new daemon -> admitted again")
+    stray_dir = base / "Stray"
+    stray_dir.mkdir()
+    shutil.copy2(CURL, stray_dir / "ollama.exe")
+    p = subprocess.Popen([str(stray_dir / "ollama.exe"), "-s", "--max-time", "60", "--noproxy", "*",
+                          f"http://127.0.0.1:{port}/slow"], stdout=subprocess.DEVNULL)
+    background.append(p)
+    time.sleep(2)
+    ok, reason = admitted()
+    check(not ok and "outside the installation" in reason,
+          f"an ollama.exe running from outside the installation is refused at once, before any pass ({reason})")
+    stop(p)
+    check(admitted()[0], "and admitted again once it is gone")
     shutil.copy2(CURL, work / "lib" / "ollama" / "new_runner.exe")
     ok, reason = admitted()
     check(not ok and "installation changed" in reason, f"a new runner executable is refused at once, before any pass ({reason})")
@@ -474,6 +486,16 @@ try:
     profile_touched = False
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked" and admitted()[0], "profile back on -> locked and admitted again")
+    stop(d)
+    d = start_daemon("0.0.0.0", wport)
+    ok, reason = admitted()
+    check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
+    stop(d)
+    d = start_daemon("127.0.0.1", wport)
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0], "back on loopback -> locked and admitted")
     for bad in ("http://10.0.0.5:11434", f"http://localhost:{wport}"):
         env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
         r = run_task(r.get("checked_at"))
@@ -515,6 +537,10 @@ try:
     check(code == 0 and not present and not watch_dir.exists(), f"then it removes the task and the directory ({out})")
     ok, reason = admitted()
     check(not ok and "no attestation" in reason, f"no attestation at all -> refused ({reason})")
+    (watch_parent / "foreign.txt").write_text("x")
+    code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
+    check(code == 2 and "unexpected content" in str(out.get("error")) and (watch_parent / "foreign.txt").exists(),
+          f"the dedicated parent with foreign content is refused, nothing deleted ({out.get('error')})")
     os.environ.pop(EL.MODE_ENV, None)
     os.environ.pop(EL.PATH_ENV, None)
 

@@ -47,7 +47,7 @@ SCHEMA = "kaliv-ollama-egress-attestation/v2"
 MODE_ENV = "KALIV_OLLAMA_EGRESS_LOCK"
 PATH_ENV = "KALIV_OLLAMA_EGRESS_ATTESTATION"
 MAX_AGE_SECONDS = 150      # the watchdog writes every 60 s; two missed passes refuse
-MAX_FUTURE_SECONDS = 30    # clock skew tolerated between SYSTEM task and worker
+MAX_FUTURE_SECONDS = 5     # same machine, same clock: only rounding is tolerated
 MAX_BYTES = 64 * 1024
 FILE_READ_EA = 0x0000_0008
 # Other principals may read the attestation, never change it.
@@ -65,12 +65,24 @@ class EgressLockUnverified(Exception):
         self.reason = reason
 
 
+def watchdog_installed() -> bool:
+    """The watchdog directory exists (Windows). Its presence makes the lock required."""
+    return sys.platform == "win32" and os.path.isdir(os.path.dirname(attestation_path()))
+
+
 def mode() -> str:
-    """'off' (unset or "off") or 'required'; anything else is a misconfiguration -> 'invalid'."""
+    """'required', 'off' or 'invalid' (a misconfiguration, which refuses).
+
+    "required" when the env says so OR when the watchdog is installed: an installed
+    lock cannot be switched off by a process's own environment (the backend and the
+    worker then agree without any shared state but the protected directory). "off"
+    only with the env unset/"off" and no watchdog installed."""
     value = os.environ.get(MODE_ENV, "").strip().lower()
-    if value in ("", "off"):
-        return "off"
-    return "required" if value == "required" else "invalid"
+    if value not in ("", "off", "required"):
+        return "invalid"
+    if value == "required" or watchdog_installed():
+        return "required"
+    return "off"
 
 
 def attestation_path() -> str:
@@ -93,8 +105,11 @@ def canonical_endpoint(url: object) -> str | None:
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme != "http" or parts.hostname != "127.0.0.1" or parts.netloc.split(":")[0] != "127.0.0.1":
+    host, _, port_text = parts.netloc.partition(":")
+    if parts.scheme != "http" or parts.hostname != "127.0.0.1" or host != "127.0.0.1":
         return None
+    if not port_text or not port_text.isascii() or not port_text.isdigit() or port_text[0] == "0" or len(port_text) > 5:
+        return None  # no leading zeros, no empty port: the same text Go accepts
     if parts.path not in ("", "/") or parts.query or parts.fragment or parts.username or parts.password:
         return None
     if port is None or not 1 <= port <= 65535:
@@ -150,6 +165,12 @@ def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _is_reparse(path: str) -> bool:
+    st = os.lstat(path)  # raises if it cannot be read: fail closed
+    attributes = getattr(st, "st_file_attributes", 0)
+    return bool(attributes & 0x400) or os.path.islink(path)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
 def installation_fingerprint(directory: str) -> tuple[str, int]:
     """(sha256 hex, count) over every *.exe below ``directory``: 'relpath|size|ticks' lines.
 
@@ -157,11 +178,23 @@ def installation_fingerprint(directory: str) -> tuple[str, int]:
     backslashes, lower-cased; size in bytes; last-write time in .NET ticks (UTC).
     Any reparse point refuses (raises), as it does in the script."""
     root = os.path.abspath(directory)
+    probe = root
+    while True:  # the root and every ancestor
+        if _is_reparse(probe):
+            raise ValueError(f"reparse point at or above the installation: {probe}")
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
     lines = []
-    for current, dirs, files in os.walk(root, followlinks=False):
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for current, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         for name in list(dirs) + list(files):
             full = os.path.join(current, name)
-            if os.path.islink(full) or getattr(os.path, "isjunction", lambda _p: False)(full):
+            if _is_reparse(full):
                 raise ValueError(f"reparse point in the installation: {full}")
         for name in files:
             if not name.lower().endswith(".exe"):
@@ -179,15 +212,35 @@ def installation_fingerprint(directory: str) -> tuple[str, int]:
 Probe = Callable[..., object]
 
 
+LOOPBACK_ADDRESSES = ("127.0.0.1", "::1")
+
+
+def _inside(path: str, directory: str) -> bool:
+    root = os.path.normcase(os.path.abspath(directory)).rstrip("\\/") + os.sep
+    return os.path.normcase(os.path.abspath(path)).startswith(root)
+
+
 def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
            listeners: Probe | None = None, created: Probe | None = None,
-           fingerprint: Probe | None = None) -> str | None:
+           fingerprint: Probe | None = None, processes: Probe | None = None,
+           image: Probe | None = None) -> str | None:
     """None when inference to ``ollama_url`` may proceed now; otherwise why not.
 
-    ``listeners(port) -> set[int]`` (PIDs listening on 127.0.0.1/0.0.0.0:port),
-    ``created(pid) -> int | None`` (process creation FILETIME) and
-    ``fingerprint(dir) -> (hex, count)`` are the live checks; on Windows they read
-    the system, in tests they are injected. A probe that raises refuses."""
+    The live checks (Windows probes; injected in tests) enforce the same runtime
+    invariant as the script's Check, at the call:
+      ``listeners(port) -> [(pid, address)]`` over IPv4 AND IPv6: every listener on
+      the port is the attested PID, on 127.0.0.1 or ::1 only (no wildcard);
+      ``created(pid)``: the attested creation time;
+      ``fingerprint(dir)``: the installation is unchanged;
+      ``processes() -> [(pid, ppid, name)]`` and ``image(pid) -> path``: every
+      ollama* process and every descendant of the daemon runs from inside the
+      attested installation (a process elsewhere has no firewall rule).
+
+    Threat model: the barrier stops Ollama's own cloud forwarding. A local program
+    running with the user's rights can read Kaliv's conversations directly and is
+    out of scope; the live checks catch the benign changes that would otherwise
+    weaken the barrier while admitted (restart, update, new runner, rebinding).
+    A probe that raises, or a path that cannot be read, refuses."""
     if raw is None:
         return "no attestation"
     if len(raw) > MAX_BYTES:
@@ -226,16 +279,39 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
     digest, count, directory = install.get("fingerprint"), _int(install.get("count")), install.get("dir")
     if not pid or not born or not isinstance(digest, str) or count is None or not isinstance(directory, str):
         return "attestation daemon or installation identity is malformed"
-    if listeners is None or created is None or fingerprint is None:
+    if None in (listeners, created, fingerprint, processes, image):
         return "no live probes on this platform"
     try:
-        live = set(listeners(port))
-        if live != {pid}:
-            return f"the process on port {port} is not the attested daemon (listening: {sorted(live)}, attested: {pid})"
+        live = list(listeners(port))
+        if not live:
+            return f"nothing listens on port {port}"
+        for owner, address in live:
+            if owner != pid:
+                return f"pid {owner} listens on port {port}, not the attested daemon {pid}"
+            if address not in LOOPBACK_ADDRESSES:
+                return f"the daemon listens on {address}, not on loopback only"
         if created(pid) != born:
             return "the attested daemon has been replaced (PID reused or restarted)"
         if tuple(fingerprint(directory)) != (digest, count):
             return "the Ollama installation changed since the attestation (new or updated executable)"
+        table = list(processes())
+        # The daemon's descendants (runners) and every ollama* process. Not the tray
+        # app's children: it may open a browser, which never talks to Ollama Cloud.
+        family = {pid}
+        grew = True
+        while grew:
+            grew = False
+            for p, parent, _name in table:
+                if parent in family and p not in family:
+                    family.add(p)
+                    grew = True
+        wanted = family | {p for p, _parent, name in table if str(name).lower().startswith("ollama")}
+        for p in sorted(wanted):
+            path = image(p)
+            if not path:
+                return f"the image of process {p} cannot be read"
+            if not _inside(path, directory):
+                return f"process {p} runs from outside the installation ({path}); it has no firewall rule"
     except Exception as exc:  # any probe failure refuses
         return f"live verification failed ({type(exc).__name__})"
     return None
@@ -276,9 +352,10 @@ def admission(ollama_url: str, *, now: datetime | None = None, backend_endpoint:
     try:
         raw = read_attestation(attestation_path())
         if sys.platform == "win32":
-            from .ollama_egress_probe_windows import listening_pids, process_created
-            reason = assess(raw, ollama_url, now or datetime.now(timezone.utc), listeners=listening_pids,
-                            created=process_created, fingerprint=installation_fingerprint)
+            from . import ollama_egress_probe_windows as probe
+            reason = assess(raw, ollama_url, now or datetime.now(timezone.utc), listeners=probe.listeners,
+                            created=probe.process_created, fingerprint=installation_fingerprint,
+                            processes=probe.processes, image=probe.image_path)
         else:
             reason = "the egress lock exists only on Windows"
     except EgressLockUnverified as exc:

@@ -1,70 +1,141 @@
 """Live probes for the egress-lock admission (#2554), Windows only.
 
-``listening_pids(port)``: the PIDs of every IPv4 TCP listener that would receive
-Kaliv's connection to 127.0.0.1:port (bound to 127.0.0.1 or 0.0.0.0), read from
-GetExtendedTcpTable. ``process_created(pid)``: the process creation FILETIME from
-GetProcessTimes, so a reused PID or a restarted daemon is not the attested one.
-Every API failure raises; the caller refuses.
+* ``listeners(port)``: every TCP listener on ``port`` in BOTH the IPv4 and the IPv6
+  table, as (pid, address) -- wildcard and dual-stack sockets included, so the
+  admission can require "only the attested daemon, on loopback only".
+* ``process_created(pid)``: the creation FILETIME (GetProcessTimes), so a reused PID
+  or a restarted daemon is not the attested one.
+* ``processes()``: (pid, parent pid, image name) of every process (Toolhelp snapshot).
+* ``image_path(pid)``: the full Win32 image path (QueryFullProcessImageNameW), or None.
+
+Every API failure raises (or returns None where the caller refuses on None).
 """
 from __future__ import annotations
 
 import ctypes
+import ipaddress
 from ctypes import wintypes
 
-AF_INET = 2
+AF_INET, AF_INET6 = 2, 23
 TCP_TABLE_OWNER_PID_LISTENER = 3
 ERROR_INSUFFICIENT_BUFFER = 122
 NO_ERROR = 0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_LOOPBACK = 0x0100007F  # 127.0.0.1 as the DWORD the table stores (network byte order)
-_ANY = 0
+TH32CS_SNAPPROCESS = 0x2
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
-class _ROW(ctypes.Structure):
+class _ROW4(ctypes.Structure):
     _fields_ = [("dwState", wintypes.DWORD), ("dwLocalAddr", wintypes.DWORD), ("dwLocalPort", wintypes.DWORD),
                 ("dwRemoteAddr", wintypes.DWORD), ("dwRemotePort", wintypes.DWORD), ("dwOwningPid", wintypes.DWORD)]
 
 
-def listening_pids(port: int) -> set[int]:
+class _ROW6(ctypes.Structure):
+    _fields_ = [("ucLocalAddr", ctypes.c_ubyte * 16), ("dwLocalScopeId", wintypes.DWORD),
+                ("dwLocalPort", wintypes.DWORD), ("ucRemoteAddr", ctypes.c_ubyte * 16),
+                ("dwRemoteScopeId", wintypes.DWORD), ("dwRemotePort", wintypes.DWORD),
+                ("dwState", wintypes.DWORD), ("dwOwningPid", wintypes.DWORD)]
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260)]
+
+
+def _port(raw: int) -> int:
+    return ((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF)
+
+
+def _table(family: int, row_type) -> list:
     iphlpapi = ctypes.WinDLL("iphlpapi.dll", use_last_error=True)
     size = wintypes.DWORD(0)
-    result = iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0)
+    result = iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, family, TCP_TABLE_OWNER_PID_LISTENER, 0)
+    buffer = None
     for _ in range(4):  # the table can grow between the two calls
         if result not in (ERROR_INSUFFICIENT_BUFFER, NO_ERROR):
-            raise OSError(f"GetExtendedTcpTable failed ({result})")
-        buffer = ctypes.create_string_buffer(size.value + 4096)
+            raise OSError(f"GetExtendedTcpTable({family}) failed ({result})")
+        buffer = ctypes.create_string_buffer(size.value + 8192)
         size = wintypes.DWORD(len(buffer))
-        result = iphlpapi.GetExtendedTcpTable(buffer, ctypes.byref(size), False, AF_INET,
-                                              TCP_TABLE_OWNER_PID_LISTENER, 0)
+        result = iphlpapi.GetExtendedTcpTable(buffer, ctypes.byref(size), False, family, TCP_TABLE_OWNER_PID_LISTENER, 0)
         if result == NO_ERROR:
             break
-    else:
-        raise OSError("GetExtendedTcpTable did not settle")
-    if result != NO_ERROR:
-        raise OSError(f"GetExtendedTcpTable failed ({result})")
+    if result != NO_ERROR or buffer is None:
+        raise OSError(f"GetExtendedTcpTable({family}) failed ({result})")
     count = wintypes.DWORD.from_buffer(buffer).value
-    if count * ctypes.sizeof(_ROW) + 4 > len(buffer):
+    if count * ctypes.sizeof(row_type) + 4 > len(buffer):
         raise OSError("TCP table larger than its buffer")
-    rows = (_ROW * count).from_buffer(buffer, 4)
-    pids = set()
-    for row in rows:
-        local_port = ((row.dwLocalPort & 0xFF) << 8) | ((row.dwLocalPort >> 8) & 0xFF)
-        if local_port == port and row.dwLocalAddr in (_LOOPBACK, _ANY):
-            pids.add(int(row.dwOwningPid))
-    return pids
+    return list((row_type * count).from_buffer(buffer, 4))
+
+
+def listeners(port: int) -> list[tuple[int, str]]:
+    found = []
+    for row in _table(AF_INET, _ROW4):
+        if _port(row.dwLocalPort) == port:
+            found.append((int(row.dwOwningPid), str(ipaddress.IPv4Address(int(row.dwLocalAddr).to_bytes(4, "little")))))
+    for row in _table(AF_INET6, _ROW6):
+        if _port(row.dwLocalPort) == port:
+            found.append((int(row.dwOwningPid), str(ipaddress.IPv6Address(bytes(row.ucLocalAddr)))))
+    return found
+
+
+def _kernel32():
+    k = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    return k
 
 
 def process_created(pid: int) -> int | None:
-    kernel32 = ctypes.WinDLL("kernel32.dll", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    k = _kernel32()
+    handle = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not handle:
         return None
     try:
         created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
-                                        ctypes.byref(kernel), ctypes.byref(user)):
+        if not k.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                 ctypes.byref(kernel), ctypes.byref(user)):
             raise OSError(f"GetProcessTimes failed ({ctypes.get_last_error()})")
         return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
     finally:
-        kernel32.CloseHandle(handle)
+        k.CloseHandle(handle)
+
+
+def processes() -> list[tuple[int, int, str]]:
+    k = _kernel32()
+    snap = k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        raise OSError(f"CreateToolhelp32Snapshot failed ({ctypes.get_last_error()})")
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        out = []
+        ok = k.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            out.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
+            ok = k.Process32NextW(snap, ctypes.byref(entry))
+        if not out:
+            raise OSError("empty process snapshot")
+        return out
+    finally:
+        k.CloseHandle(snap)
+
+
+def image_path(pid: int) -> str | None:
+    k = _kernel32()
+    handle = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not k.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        path = buffer.value
+        long_buffer = ctypes.create_unicode_buffer(32768)
+        n = k.GetLongPathNameW(path, long_buffer, 32768)
+        return long_buffer.value if 0 < n < 32768 else path
+    finally:
+        k.CloseHandle(handle)

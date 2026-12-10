@@ -8,9 +8,11 @@ package httpapi
 // the answer must name the same canonical endpoint, in the same mode.
 //
 // With the backend "required", a worker answering "off" refuses (mode mismatch).
-// With the backend "off" the path is byte-for-byte what it was before #2554: no
-// worker call (2.0.21 freeze). Both processes take the mode from the same
-// modelrig.env (the launcher sets it for both); Check -EnvFile verifies that file.
+// The mode is "required" when the env says so OR the watchdog is installed (its
+// protected directory exists), in BOTH processes: an installed lock cannot be
+// switched off by one process's environment, so they cannot silently diverge.
+// With no watchdog and the env unset/"off", the path is what it was before #2554:
+// no worker call (2.0.21 freeze).
 // Fail closed: an unreachable or non-loopback worker, a malformed answer or any
 // other mode refuses.
 
@@ -18,6 +20,8 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -30,13 +34,39 @@ const (
 	egressAdmissionTimeout = 5 * time.Second
 )
 
+// egressAttestationDir mirrors ollama_egress_lock.attestation_path()'s directory.
+func egressAttestationDir() string {
+	if p := strings.TrimSpace(os.Getenv("KALIV_OLLAMA_EGRESS_ATTESTATION")); p != "" {
+		return filepath.Dir(p)
+	}
+	base := os.Getenv("ProgramData")
+	if base == "" {
+		base = `C:\ProgramData`
+	}
+	return filepath.Join(base, "Kaliv", "ollama-egress-lock")
+}
+
+// egressWatchdogInstalled mirrors ollama_egress_lock.watchdog_installed(): on Windows,
+// the watchdog's directory exists. An installed lock cannot be switched off by a
+// process's own environment, so the backend and the worker cannot diverge.
+func egressWatchdogInstalled() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	info, err := os.Stat(egressAttestationDir())
+	return err == nil && info.IsDir()
+}
+
 // egressLockMode mirrors ollama_egress_lock.mode(): "off", "required" or "invalid".
 func egressLockMode() string {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(egressLockEnv))) {
-	case "", "off":
-		return "off"
 	case "required":
 		return "required"
+	case "", "off":
+		if egressWatchdogInstalled() {
+			return "required"
+		}
+		return "off"
 	default:
 		return "invalid"
 	}

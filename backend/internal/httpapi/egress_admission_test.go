@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +147,30 @@ func TestEgressRequiredRefusesUnreachableOrRemoteWorker(t *testing.T) {
 				t.Fatalf("code=%d chats=%d", rec.Code, len(d.chats))
 			}
 		})
+	}
+}
+
+// The same table as tests/worker_ollama_egress_lock.py reads: Go and Python must
+// canonicalise every endpoint identically (#2554 review 6280463515).
+func TestCanonicalOllamaEndpointSharedFixture(t *testing.T) {
+	raw, err := os.ReadFile("../../../tests/fixtures/ollama_endpoint_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		URL       string  `json:"url"`
+		Canonical *string `json:"canonical"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("fixture: %v", err)
+	}
+	for _, c := range cases {
+		want := ""
+		if c.Canonical != nil {
+			want = *c.Canonical
+		}
+		if got := canonicalOllamaEndpoint(c.URL); got != want {
+			t.Fatalf("%q -> %q, want %q", c.URL, got, want)
+		}
 	}
 }

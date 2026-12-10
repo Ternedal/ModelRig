@@ -432,9 +432,8 @@ function Get-WatchDirShapeProblem {
 }
 
 # A protected directory: owner Administrators; SYSTEM and Administrators full control;
-# Users read and execute; inheritance from above cut. Applied only to a directory this
-# script just created or has already verified.
-function Set-ProtectedAcl([string]$path) {
+# Users read and execute; inheritance from above cut.
+function New-ProtectedSecurity {
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
     $acl.SetOwner([Security.Principal.SecurityIdentifier]'S-1-5-32-544')
@@ -444,7 +443,18 @@ function Set-ProtectedAcl([string]$path) {
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
             [Security.Principal.SecurityIdentifier]$entry[0], [Security.AccessControl.FileSystemRights]$entry[1], $inherit, $none, 'Allow')))
     }
-    Set-Acl -LiteralPath $path -AclObject $acl
+    $acl
+}
+
+# Create the directory WITH its protected descriptor in one call (CreateDirectory with
+# security attributes): there is no moment in which it carries the inherited, user-
+# writable ACL of ProgramData. If something else created it first, this does nothing
+# and the verification after it refuses that directory.
+function New-ProtectedDirectory([string]$path) {
+    $acl = New-ProtectedSecurity
+    $info = New-Object IO.DirectoryInfo($path)
+    if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::Create($info, $acl) }
+    else { $info.Create($acl) }
 }
 
 # Problems with what is already in the watchdog directory (never deleted, only refused).
@@ -475,12 +485,15 @@ function Initialize-WatchDir {
             $p = Get-ProtectionProblem $dir
             if ($p) { return "existing $dir is not protected ($p); remove it as an administrator after checking it" }
         } else {
-            New-Item -ItemType Directory -Path $dir | Out-Null
-            Set-ProtectedAcl $dir
+            try { New-ProtectedDirectory $dir } catch { return "could not create $dir protected: $_" }
             $p = Get-ProtectionProblem $dir
             if ($p) { return "could not protect $dir ($p)" }
         }
     }
+    # The dedicated parent holds the watchdog directory and nothing else.
+    $leaf = Split-Path -Leaf ([IO.Path]::GetFullPath($WatchDir).TrimEnd('\'))
+    $extra = @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name -ne $leaf } | ForEach-Object { $_.FullName })
+    if ($extra.Count -gt 0) { return "unexpected content in ${parent}: $($extra -join '; ')" }
     $content = @(Get-WatchContentProblems)
     if ($content.Count -gt 0) { return "existing content refused: $($content -join '; ')" }
     $null

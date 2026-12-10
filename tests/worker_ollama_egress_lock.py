@@ -34,19 +34,23 @@ def check(cond: bool, label: str) -> None:
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
 URL = "http://127.0.0.1:11434"
 PID, BORN, FP = 4242, 133_700_000_000_000_000, ("ab" * 32, 3)
+INSTALL = "/opt/ollama"  # POSIX paths here; the Windows contract runs the real probes
+IMAGES = {PID: INSTALL + "/ollama.exe", 5: INSTALL + "/ollama app.exe"}
 
 
 def doc(**over) -> bytes:
     base = {"schema": EL.SCHEMA, "locked": True, "state": "locked",
             "checked_at": (NOW - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "endpoint": URL, "port": 11434,
-            "daemon": {"pid": PID, "created": BORN, "path": r"C:\\Ollama\\ollama.exe"},
-            "installation": {"dir": r"C:\\Ollama", "fingerprint": FP[0], "count": FP[1]}}
+            "daemon": {"pid": PID, "created": BORN, "path": INSTALL + "/ollama.exe"},
+            "installation": {"dir": INSTALL, "fingerprint": FP[0], "count": FP[1]}}
     base.update(over)
     return json.dumps({k: v for k, v in base.items() if v is not ...}).encode()
 
 
-LIVE = {"listeners": lambda port: {PID}, "created": lambda pid: BORN, "fingerprint": lambda d: FP}
+LIVE = {"listeners": lambda port: [(PID, "127.0.0.1")], "created": lambda pid: BORN, "fingerprint": lambda d: FP,
+        "processes": lambda: [(PID, 5, "ollama.exe"), (5, 1, "ollama app.exe"), (1, 0, "explorer.exe")],
+        "image": lambda pid: IMAGES.get(pid)}
 
 
 def judge(raw, url=URL, **probes):
@@ -64,7 +68,7 @@ REFUSE = {
     "missing state": doc(state=...),
     "old schema v1": doc(schema="kaliv-ollama-egress-attestation/v1"),
     "stale (watchdog stopped)": doc(checked_at=(NOW - timedelta(seconds=EL.MAX_AGE_SECONDS + 1)).strftime("%Y-%m-%dT%H:%M:%SZ")),
-    "dated in the future": doc(checked_at=(NOW + timedelta(seconds=EL.MAX_FUTURE_SECONDS + 5)).strftime("%Y-%m-%dT%H:%M:%SZ")),
+    "dated in the future": doc(checked_at=(NOW + timedelta(seconds=EL.MAX_FUTURE_SECONDS + 1)).strftime("%Y-%m-%dT%H:%M:%SZ")),
     "time without Z": doc(checked_at="2026-12-10T11:59:30"),
     "time not ISO": doc(checked_at="yesterdayZ"),
     "other endpoint": doc(endpoint="http://127.0.0.1:11435"),
@@ -87,9 +91,28 @@ for label, raw in REFUSE.items():
         continue
     check(verdict is not None, f"refuses: {label}")
 print("  (live binding, P1.10)")
-check(judge(doc(), listeners=lambda port: set()) is not None, "no process listens on the port now -> refused")
-check(judge(doc(), listeners=lambda port: {PID, 999}) is not None, "a second process listens on the port -> refused")
-check(judge(doc(), listeners=lambda port: {999}) is not None, "a foreign process holds the port -> refused")
+check(judge(doc(), listeners=lambda port: []) is not None, "no process listens on the port now -> refused")
+check(judge(doc(), listeners=lambda port: [(PID, "127.0.0.1"), (999, "::1")]) is not None, "a second process listens on the port -> refused")
+check(judge(doc(), listeners=lambda port: [(999, "127.0.0.1")]) is not None, "a foreign process holds the port -> refused")
+check(judge(doc(), listeners=lambda port: [(PID, "127.0.0.1"), (PID, "::1")]) is None, "the daemon on 127.0.0.1 and ::1: admitted")
+for wildcard in ("0.0.0.0", "::", "192.168.1.10"):
+    check(judge(doc(), listeners=lambda port, w=wildcard: [(PID, w)]) is not None,
+          f"the daemon listening on {wildcard} (not loopback only, P1.11) -> refused")
+check(judge(doc(), listeners=lambda port: [(PID, "127.0.0.1"), (999, "::")]) is not None,
+      "a foreign IPv6/dual-stack wildcard listener on the port -> refused")
+print("  (processes outside the installation, P1.11)")
+outside = {**IMAGES, 77: "/home/u/other/ollama.exe", 88: "/tmp/evil.exe", 6: "/usr/bin/chrome"}
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(77, 1, "ollama.exe")], image=outside.get) is not None,
+      "another ollama.exe running from outside the installation -> refused")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(88, PID, "evil.exe")], image=outside.get) is not None,
+      "a child of the daemon running from outside the installation -> refused")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(89, 88, "x.exe"), (88, PID, "runner.exe")],
+            image=lambda p: {**outside, 88: INSTALL + "/lib/runner.exe", 89: "/tmp/x.exe"}.get(p)) is not None,
+      "a grandchild of the daemon outside the installation -> refused")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(6, 5, "chrome.exe")], image=outside.get) is None,
+      "a browser opened by the tray app (not the daemon) does not refuse")
+check(judge(doc(), image=lambda p: None) is not None, "an unreadable process image -> refused")
+check(judge(doc(), processes=lambda: (_ for _ in ()).throw(OSError("snapshot"))) is not None, "a failing process snapshot -> refused")
 check(judge(doc(), created=lambda pid: BORN + 1) is not None, "same PID, different creation time (restart / PID reuse) -> refused")
 check(judge(doc(), created=lambda pid: None) is not None, "the attested daemon is gone -> refused")
 check(judge(doc(), fingerprint=lambda d: ("cd" * 32, 3)) is not None, "an executable changed since the attestation -> refused")
@@ -97,10 +120,12 @@ check(judge(doc(), fingerprint=lambda d: (FP[0], 4)) is not None, "a new executa
 check(judge(doc(), fingerprint=lambda d: (_ for _ in ()).throw(ValueError("reparse"))) is not None, "a probe that raises -> refused")
 check(EL.assess(doc(), URL, NOW) is not None, "no live probes (non-Windows) -> refused")
 print("  (endpoint canonicalisation, P1.9 / P2.5)")
-for url in ("http://10.0.0.5:11434", "https://127.0.0.1:11434", "http://127.0.0.1:11434/api", "http://user@127.0.0.1:11434",
-            "http://localhost:11434", "http://[::1]:11434", "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536"):
-    check(EL.canonical_endpoint(url) is None and judge(doc(), url=url) is not None, f"Kaliv endpoint {url} is not coverable -> refused")
-check(EL.canonical_endpoint("http://127.0.0.1:11434/") == URL, "a trailing slash is the same endpoint")
+from pathlib import Path as _P  # noqa: E402
+for case in json.loads((_P(__file__).resolve().parent / "fixtures" / "ollama_endpoint_cases.json").read_text()):
+    check(EL.canonical_endpoint(case["url"]) == case["canonical"],
+          f"canonical_endpoint({case['url']!r}) == {case['canonical']!r} (shared with Go)")
+for url in ("http://10.0.0.5:11434", "http://localhost:11434", "http://127.0.0.1:011434"):
+    check(judge(doc(), url=url) is not None, f"Kaliv endpoint {url} is not coverable -> refused")
 
 print("\n-- installation fingerprint (same algorithm as the script; equality is proven on Windows)")
 import os as _os, tempfile as _tf  # noqa: E401
@@ -112,6 +137,17 @@ for rel in ("ollama.exe", _os.path.join("lib", "ollama", "Runner.EXE"), _os.path
 fp1 = EL.installation_fingerprint(d)
 check(fp1[1] == 2, "counts only executables, case-insensitively (.EXE included, .dll not)")
 check(EL.installation_fingerprint(d) == fp1, "stable")
+try:
+    EL.installation_fingerprint(_os.path.join(d, "missing"))
+    check(False, "a missing installation refuses (os.walk errors are not ignored)")
+except OSError:
+    check(True, "a missing installation refuses (os.walk errors are not ignored)")
+_os.symlink(d, d + "-link")
+try:
+    EL.installation_fingerprint(d + "-link")
+    check(False, "an installation path that is itself a link refuses")
+except ValueError:
+    check(True, "an installation path that is itself a link refuses")
 with open(_os.path.join(d, "lib", "ollama", "new.exe"), "wb") as f:
     f.write(b"y")
 check(EL.installation_fingerprint(d) != fp1, "a new executable changes it")
@@ -148,6 +184,16 @@ for value, want in (("", "off"), ("off", "off"), ("OFF", "off"), ("required", "r
                     ("yes", "invalid"), ("1", "invalid"), ("true", "invalid")):
     EL.os.environ[EL.MODE_ENV] = value
     check(EL.mode() == want, f"{EL.MODE_ENV}={value!r} -> {want}")
+real_installed = EL.watchdog_installed
+EL.watchdog_installed = lambda: True
+for value in ("", "off", "OFF"):
+    EL.os.environ[EL.MODE_ENV] = value
+    check(EL.mode() == "required", f"watchdog installed + {EL.MODE_ENV}={value!r} -> required (cannot be switched off per process)")
+EL.os.environ[EL.MODE_ENV] = "yes"
+check(EL.mode() == "invalid", "watchdog installed + an unknown value -> still invalid (refuses)")
+EL.watchdog_installed = real_installed
+check(EL.watchdog_installed() is (sys.platform == "win32" and EL.os.path.isdir(EL.os.path.dirname(EL.attestation_path()))),
+      "watchdog_installed() is the existence of the protected directory (Windows only)")
 EL.os.environ[EL.MODE_ENV] = "yes"
 check(EL.admission(URL)["admitted"] is False, "an unknown mode refuses (fail closed), it is not 'off'")
 if sys.platform != "win32":
