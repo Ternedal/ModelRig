@@ -402,6 +402,23 @@ function Invoke-Apply {
 $TrustedSids = @('S-1-5-18', 'S-1-5-32-544')   # SYSTEM, Administrators
 $WriteRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
 $WatchFiles = @('ollama-egress-lock.ps1', 'Read-KalivEnvFile.ps1', 'attestation.json', 'watch.jsonl')
+# The machine marker Kaliv reads (HKLM, 64-bit view; administrators only). Fixed, not a
+# parameter: no process's configuration can hide an installed lock (P1.13).
+$MarkerKey = 'HKLM:\SOFTWARE\Kaliv\OllamaEgressLock'
+$RegistryWriteRights = [Security.AccessControl.RegistryRights]'SetValue, CreateSubKey, CreateLink, Delete, ChangePermissions, TakeOwnership'
+
+function Get-RegistryProtectionProblem([string]$path) {
+    try { $acl = Get-Acl -LiteralPath $path } catch { return "ACL unreadable: $_" }
+    try { $owner = ([Security.Principal.NTAccount]$acl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value } catch { return "owner unresolvable: $($acl.Owner)" }
+    if ($TrustedSids -notcontains $owner) { return "owned by $($acl.Owner)" }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow' -or ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($TrustedSids -contains $sid) { continue }
+        if ($rule.RegistryRights -band $RegistryWriteRights) { return "$sid may change it ($($rule.RegistryRights))" }
+    }
+    $null
+}
 
 # $null when only SYSTEM and Administrators own or can change $path; otherwise why not.
 function Get-ProtectionProblem([string]$path) {
@@ -580,6 +597,9 @@ switch ($Mode) {
             endpoint = $endpoint.canonical; port = $script:Port; kaliv_enforces = [bool]$endpoint.kaliv_enforces
             daemon = $(if ($locked) { $s.daemon } else { $null })
             installation = $(if ($s -and $s.installation) { $s.installation } else { $null })
+            # The executables the verified rules cover: Kaliv requires every live Ollama
+            # image to be one of these (P1.14), whatever its extension.
+            covered = $(if ($locked) { [object[]]@($s.inventory) } else { @() })
             action = $action; errors = [object[]]$errors
             runtime_problems = $(if ($s) { [object[]]@($s.runtime_problems) } else { @() })
             uncovered = $(if ($s) { [object[]]@($s.uncovered) } else { @() })
@@ -601,6 +621,7 @@ switch ($Mode) {
     }
     'InstallWatch' {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'InstallWatch needs an elevated PowerShell' } 2 }
+        if (-not [Environment]::Is64BitProcess) { Write-Result @{ ok = $false; error = 'InstallWatch needs 64-bit PowerShell (the marker lives in the 64-bit registry view)' } 2 }
         if (-not $EnvFile -or -not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-Result @{ ok = $false; error = 'InstallWatch needs an existing -EnvFile' } 2 }
         $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
         $ollamaPath = Get-LongPath $OllamaDir
@@ -626,8 +647,15 @@ switch ($Mode) {
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+        # Last: the marker that makes the lock "required" in every Kaliv process.
+        New-Item -Path $MarkerKey -Force | Out-Null
+        New-ItemProperty -Path $MarkerKey -Name 'AttestationPath' -PropertyType String -Value (Join-Path $WatchDir 'attestation.json') -Force | Out-Null
+        foreach ($k in @((Split-Path -Parent $MarkerKey), $MarkerKey)) {
+            $p = Get-RegistryProtectionProblem $k
+            if ($p) { Write-Result @{ ok = $false; error = "marker ${k}: $p" } 2 }
+        }
         Start-ScheduledTask -TaskName $TaskName
-        Write-Result @{ ok = $true; task = $TaskName; watch_dir = $WatchDir; env_file = $envPath; ollama_dir = $ollamaPath } 0
+        Write-Result @{ ok = $true; task = $TaskName; watch_dir = $WatchDir; env_file = $envPath; ollama_dir = $ollamaPath; marker = $MarkerKey } 0
     }
     'RemoveWatch' {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'RemoveWatch needs an elevated PowerShell' } 2 }
@@ -646,7 +674,10 @@ switch ($Mode) {
                 if ($left.Count -eq 0) { try { Remove-Item -LiteralPath $WatchDir -Force -ErrorAction Stop } catch { $errors += "directory: $_" } }
             }
         }
-        $gone = (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) -and -not (Test-Path -LiteralPath $WatchDir)
+        # The marker last: removing it is the administrator's explicit off switch -- with
+        # KALIV_OLLAMA_EGRESS_LOCK=required in the env, Kaliv still refuses.
+        try { if (Test-Path -LiteralPath $MarkerKey) { Remove-Item -LiteralPath $MarkerKey -Recurse -Force -ErrorAction Stop } } catch { $errors += "marker: $_" }
+        $gone = (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) -and -not (Test-Path -LiteralPath $WatchDir) -and -not (Test-Path -LiteralPath $MarkerKey)
         Write-Result @{ ok = $gone; task = $TaskName; errors = [object[]]$errors; left_in_place = [object[]]$left } ($(if ($gone) { 0 } else { 1 }))
     }
 }

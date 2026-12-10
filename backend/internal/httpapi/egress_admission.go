@@ -8,9 +8,9 @@ package httpapi
 // the answer must name the same canonical endpoint, in the same mode.
 //
 // With the backend "required", a worker answering "off" refuses (mode mismatch).
-// The mode is "required" when the env says so OR the watchdog is installed (its
-// protected directory exists), in BOTH processes: an installed lock cannot be
-// switched off by one process's environment, so they cannot silently diverge.
+// The mode is "required" when the env says so OR the machine marker (HKLM) exists or
+// cannot be read, in BOTH processes: an installed lock cannot be switched off by one
+// process's environment, so they cannot silently diverge.
 // With no watchdog and the env unset/"off", the path is what it was before #2554:
 // no worker call (2.0.21 freeze).
 // Fail closed: an unreachable or non-loopback worker, a malformed answer or any
@@ -20,8 +20,6 @@ import (
 	"context"
 	"net/url"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -34,28 +32,10 @@ const (
 	egressAdmissionTimeout = 5 * time.Second
 )
 
-// egressAttestationDir mirrors ollama_egress_lock.attestation_path()'s directory.
-func egressAttestationDir() string {
-	if p := strings.TrimSpace(os.Getenv("KALIV_OLLAMA_EGRESS_ATTESTATION")); p != "" {
-		return filepath.Dir(p)
-	}
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		base = `C:\ProgramData`
-	}
-	return filepath.Join(base, "Kaliv", "ollama-egress-lock")
-}
-
-// egressWatchdogInstalled mirrors ollama_egress_lock.watchdog_installed(): on Windows,
-// the watchdog's directory exists. An installed lock cannot be switched off by a
-// process's own environment, so the backend and the worker cannot diverge.
-func egressWatchdogInstalled() bool {
-	if runtime.GOOS != "windows" {
-		return false
-	}
-	info, err := os.Stat(egressAttestationDir())
-	return err == nil && info.IsDir()
-}
+// egressWatchdogInstalled mirrors ollama_egress_lock.watchdog_installed(): the fixed
+// machine marker exists, or cannot be read (fail closed). It does not depend on any
+// configurable path, so no process's environment can hide an installed lock.
+func egressWatchdogInstalled() bool { return readEgressMarker() != "absent" }
 
 // egressLockMode mirrors ollama_egress_lock.mode(): "off", "required" or "invalid".
 func egressLockMode() string {

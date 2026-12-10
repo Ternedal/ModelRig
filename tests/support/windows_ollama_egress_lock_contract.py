@@ -165,9 +165,29 @@ override_rule = f"KalivCI-override-{uuid.uuid4().hex[:8]}"
 watch_state: dict = {}
 
 
+DAEMON = """
+import http.server as h, socket
+keep = []
+class H(h.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        if self.path == "/bindwild":  # the SAME process adds an IPv6 wildcard listener
+            s = socket.socket(socket.AF_INET6)
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            s.bind(("::", PORT))
+            s.listen()
+            keep.append(s)
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+h.ThreadingHTTPServer((HOST, PORT), H).serve_forever()
+"""
+
+
 def start_daemon(host: str, dport: int) -> subprocess.Popen:
-    code = (f"import http.server as h; h.ThreadingHTTPServer(({host!r},{dport}),"
-            "h.SimpleHTTPRequestHandler).serve_forever()")
+    code = DAEMON.replace("HOST", repr(host)).replace("PORT", str(dport))
     p = subprocess.Popen([str(daemon_exe), "-c", code], env=PY_ENV, cwd=str(base),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     background.append(p)
@@ -422,6 +442,13 @@ try:
 
     code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
     check(code == 0 and out.get("ok") is True, f"InstallWatch creates the protected chain and registers the task ({out})")
+    watch_state["marker"] = True
+    state, marker_path = EL.read_marker()
+    check(state == "installed" and Path(marker_path) == attestation, f"the HKLM marker names the attestation ({state}, {marker_path})")
+    os.environ[EL.MODE_ENV] = "off"
+    os.environ[EL.PATH_ENV] = str(base / "nowhere" / "attestation.json")
+    check(EL.mode() == "required" and Path(EL.attestation_path()) == attestation,
+          "P1.13: env 'off' and a divergent path override cannot hide the installed lock (mode required, marker path)")
     for target in (watch_parent, watch_dir):
         ok_acl, acl = ps(f"(Get-Acl -LiteralPath '{target}').Access | Where-Object {{ $_.IdentityReference -notmatch 'SYSTEM|Administrators' "
                          f"-and $_.FileSystemRights -match 'Write|Modify|FullControl|Delete|ChangePermissions|TakeOwnership|CreateFiles|AppendData' }} | "
@@ -460,7 +487,7 @@ try:
     background.append(p)
     time.sleep(2)
     ok, reason = admitted()
-    check(not ok and "outside the installation" in reason,
+    check(not ok and "no attested firewall rule covers" in reason,
           f"an ollama.exe running from outside the installation is refused at once, before any pass ({reason})")
     stop(p)
     check(admitted()[0], "and admitted again once it is gone")
@@ -486,6 +513,10 @@ try:
     profile_touched = False
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked" and admitted()[0], "profile back on -> locked and admitted again")
+    reach(CURL, f"http://127.0.0.1:{wport}/bindwild")
+    ok, reason = admitted()
+    check(not ok and "not on loopback only" in reason,
+          f"the SAME attested PID adding an IPv6 wildcard listener is refused at once (no PID change) ({reason})")
     stop(d)
     d = start_daemon("0.0.0.0", wport)
     ok, reason = admitted()
@@ -505,7 +536,26 @@ try:
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked", "restored")
 
-    print("\n-- Kaliv's admission refuses forged and stale attestations on a real NTFS ACL")
+    print("\n-- a stale attestation and removal")
+    stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
+    ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone
+    (watch_dir / "attestation.json").write_text(json.dumps(stale))  # in the protected directory, inherits its ACL
+    ok, reason = admitted()
+    check(not ok and "stale" in reason, f"a protected but stale attestation (watchdog removed) is refused ({reason})")
+    stop(d)
+    (watch_dir / "other.txt").write_text("not the watchdog's")
+    code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
+    check(code == 1 and (watch_dir / "other.txt").exists() and any("other.txt" in x for x in out.get("left_in_place", []))
+          and not attestation.exists(), "RemoveWatch deletes only its own files and leaves anything else in place")
+    os.remove(watch_dir / "other.txt")
+    code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
+    present, _ = ps(f"Get-ScheduledTask -TaskName '{task}' | Out-Null")
+    check(code == 0 and not present and not watch_dir.exists(), f"then it removes the task and the directory ({out})")
+    state, _ = EL.read_marker()
+    check(state == "absent", "RemoveWatch removed the HKLM marker")
+    ok, reason = admitted()
+    check(not ok and "no attestation" in reason, f"no attestation at all -> refused ({reason})")
+    print("\n-- with no marker: forged attestations on a real NTFS ACL")
     forged_dir = base / "forged"
     forged_dir.mkdir()
     forged = forged_dir / "attestation.json"
@@ -521,22 +571,7 @@ try:
     v = EL.admission(kaliv_url)
     check(not v["admitted"] and "refused" in v["reason"], f"the same fresh 'locked' attestation, changeable by Users (as a file "
                                                            f"Kaliv's own unelevated user could write), is refused ({v['reason']})")
-    stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
-    ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone
-    (watch_dir / "attestation.json").write_text(json.dumps(stale))  # in the protected directory, inherits its ACL
-    ok, reason = admitted()
-    check(not ok and "stale" in reason, f"a protected but stale attestation (watchdog removed) is refused ({reason})")
-    stop(d)
-    (watch_dir / "other.txt").write_text("not the watchdog's")
-    code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
-    check(code == 1 and (watch_dir / "other.txt").exists() and any("other.txt" in x for x in out.get("left_in_place", []))
-          and not attestation.exists(), "RemoveWatch deletes only its own files and leaves anything else in place")
-    os.remove(watch_dir / "other.txt")
-    code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
-    present, _ = ps(f"Get-ScheduledTask -TaskName '{task}' | Out-Null")
-    check(code == 0 and not present and not watch_dir.exists(), f"then it removes the task and the directory ({out})")
-    ok, reason = admitted()
-    check(not ok and "no attestation" in reason, f"no attestation at all -> refused ({reason})")
+
     (watch_parent / "foreign.txt").write_text("x")
     code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
     check(code == 2 and "unexpected content" in str(out.get("error")) and (watch_parent / "foreign.txt").exists(),
@@ -557,6 +592,8 @@ finally:
     if profile_touched:
         ps("Set-NetFirewallProfile -Profile Public -Enabled True")
     ps(f"Remove-NetFirewallRule -Name '{override_rule}' -ErrorAction SilentlyContinue")
+    if watch_state.get("marker"):
+        ps("Remove-Item -LiteralPath 'HKLM:\\SOFTWARE\\Kaliv\\OllamaEgressLock' -Recurse -Force -ErrorAction SilentlyContinue")
     if watch_state:
         ps(f"Unregister-ScheduledTask -TaskName '{watch_state['task']}' -Confirm:$false -ErrorAction SilentlyContinue")
         shutil.rmtree(watch_state["dir"], ignore_errors=True)

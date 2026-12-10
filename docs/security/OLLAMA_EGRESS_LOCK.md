@@ -11,7 +11,9 @@ This adds two more parts:
 
 Firewall rules existing is not the same as documented isolation. Only the rig gate below documents isolation.
 
-## Threat model
+## Threat model (proposed; **Anders' decision**)
+
+This delimitation decides what Kaliv's security guarantee actually means. It is a **proposal for the product owner** and does not apply until Anders has approved it; Claude cannot narrow the requirement on its own.
 
 **What the barrier protects against:** a conversation leaving the machine through **Ollama's own cloud forwarding**. That happens when a cloud model is served by the local daemon, including after a name is rebound (TOCTOU). It also covers the benign changes that would weaken the barrier while Kaliv admits: an Ollama restart, an update, a new runner, another Ollama instance, or the daemon binding a wildcard address.
 
@@ -49,7 +51,8 @@ The admission lives in `worker/app/ollama_egress_lock.py` and `ollama_egress_pro
 3. `endpoint` equals Kaliv's own canonical endpoint, `http://127.0.0.1:<port>`. `localhost` and `::1` are refused.
 4. **Live:** every listener on the port, in **both the IPv4 and the IPv6 table** and including wildcard and dual-stack sockets, is the attested PID on `127.0.0.1` or `::1` **only**. Its creation time is the attested one.
 5. **Live:** the installation fingerprint is unchanged. `os.walk` errors and reparse points at or below the root refuse.
-6. **Live:** every `ollama*` process, and every descendant of the daemon, runs from **inside** the attested installation; an unreadable image refuses. The tray app's children, such as a browser, are not counted.
+6. **Live:** every `ollama*` process, and every descendant of the daemon, runs an image that is **in the attestation's `covered` list**, whatever its extension. That list holds the executables the verified rules cover; merely sitting in the directory is not enough. An image path that cannot be read or resolved refuses, and so does an incomplete process enumeration (`Process32NextW` must end with `ERROR_NO_MORE_FILES`). The tray app's children, such as a browser, are not counted.
+7. **Live:** there is at least one listener on **`127.0.0.1`**: Kaliv's endpoint is IPv4, so a daemon on `::1` alone does not count.
 
 Any error, and any mode other than `off` or `required`, refuses.
 
@@ -61,11 +64,19 @@ The backend's direct chat path (`/api/v1/chat`, Memory 4) asks the worker's `/in
 
 The worker refuses if the backend's endpoint differs from its own. If the worker is not on loopback, is unreachable or returns a malformed answer, the backend refuses with 403, and nothing reaches Ollama.
 
-**Mode:** in **both** the backend and the worker, the mode is `required` when the env says so **or** when the watchdog is installed (its protected directory exists).
-- An installed lock therefore cannot be switched off by one process's environment, a partial restart or an edited env file. The two processes cannot silently diverge. Only `RemoveWatch`, an administrator action, turns it off.
+**Mode:** in **both** the backend and the worker, the mode is `required` when the env says so **or** when the **machine marker** `HKLM\SOFTWARE\Kaliv\OllamaEgressLock` (64-bit view) exists.
+- InstallWatch writes the marker last; it is writable only by administrators, and its ACL is verified.
+- The marker also names the attestation path. While it exists, `KALIV_OLLAMA_EGRESS_ATTESTATION` is ignored, so no process's configuration can point an installed lock somewhere else.
+- Only a genuine "not found" counts as absent. Any other read error counts as installed, so it fails closed.
+- An installed lock therefore cannot be switched off by one process's environment, a partial restart or an edited env file. Only `RemoveWatch`, an administrator action, removes the marker.
 - With no watchdog and the env unset or `off`, the backend path is what it was before (no worker call; 2.0.21 freeze).
 - Backend `required` with worker `off` refuses.
 - An unknown value refuses.
+
+**Off semantics:** `RemoveWatch` is the administrator's **explicit off switch**.
+- With `KALIV_OLLAMA_EGRESS_LOCK=required` in the env, which the release gate requires, Kaliv still refuses after `RemoveWatch`: there is no attestation.
+- With the env unset or `off` and no marker, the lock is off. That is a deliberate administrator decision, not a failure.
+- A watchdog that is stopped or hangs (with the marker intact) leads to refusal once the attestation is older than 150 s.
 
 ## Model downloads (out of 2.0.21 scope, #2555)
 
@@ -100,7 +111,8 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - A **restarted daemon** (new PID) is refused at once, and admitted again after the next pass.
   - A **new runner executable** is refused at once; the next pass re-Applies and admits.
   - An `ollama.exe` running from **outside** the installation is refused at once, and admitted again once it is gone.
-  - A daemon restarted on `0.0.0.0` is refused at once, and the next pass does not attest it.
+  - The **same attested PID** adding an IPv6 wildcard listener is refused at once, with no PID change, so this proves the address check on its own. A daemon restarted on `0.0.0.0` is refused at once, and the next pass does not attest it.
+  - The HKLM marker names the attestation. Env `off` plus a divergent path override cannot hide the installed lock. `RemoveWatch` removes the marker.
   - A dedicated parent with foreign content is refused, and nothing is deleted.
   - A disabled rule is re-applied.
   - With a profile off: `not-locked` and refused, **and no process is killed**.
@@ -125,8 +137,13 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
 
 ## Residual risks (owner decision)
 
-- **Firewall policy between two passes:** an administrator can disable a rule, and Kaliv only sees it at the next pass, up to 150 s later. The live checks bind the daemon, its listeners, the processes and the installation per call, but not the firewall policy itself. A call already in progress continues.
-- **Sequential snapshots:** the live checks are snapshots taken just before the connection, not one atomic operation with it. Changing the state in between requires a deliberate local action, which is out of scope (see the threat model).
+- **Three different times:**
+  - **Maximum age at admission:** 150 s (+5 s clock rounding).
+  - **Time to detect a changed firewall policy:** the next watchdog pass, at most about 60 s plus the pass duration. Until then the previous attestation admits, within its 150 s.
+  - **Calls already admitted:** they continue for their own duration (bounded by the request timeout) even if the barrier changes meanwhile.
+
+  The live checks bind the daemon, its listeners, the processes and the installation **per call**, but not the firewall policy itself. Changing that policy requires an administrator.
+- **Sequential snapshots:** the live checks are snapshots taken just before the connection, not one atomic operation with it. A benign update or restart *can* land in that window, which is milliseconds wide. It would then take effect for at most that one call, and the next call is refused.
 - **Worker authenticity:** the backend trusts the worker on loopback with its configured token. A process impersonating it on that port would be a local program with the user's rights, which is out of scope.
 - **Administrator:** any administrator can change the firewall, forge an attestation or remove the watchdog. Removing the watchdog leads to refusal within 150 s.
 - **Local proxy:** a proxy on loopback or on the machine's own NIC address forwards traffic. Alternative daemons on other ports. WSL or containers. DNS (`svchost`).

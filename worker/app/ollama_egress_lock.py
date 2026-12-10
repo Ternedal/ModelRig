@@ -66,17 +66,18 @@ class EgressLockUnverified(Exception):
 
 
 def watchdog_installed() -> bool:
-    """The watchdog directory exists (Windows). Its presence makes the lock required."""
-    return sys.platform == "win32" and os.path.isdir(os.path.dirname(attestation_path()))
+    """The machine marker exists -- or cannot be read, which counts as installed (fail closed)."""
+    return read_marker()[0] != "absent"
 
 
 def mode() -> str:
     """'required', 'off' or 'invalid' (a misconfiguration, which refuses).
 
-    "required" when the env says so OR when the watchdog is installed: an installed
-    lock cannot be switched off by a process's own environment (the backend and the
-    worker then agree without any shared state but the protected directory). "off"
-    only with the env unset/"off" and no watchdog installed."""
+    "required" when the env says so OR when the machine marker exists (or cannot be
+    read): an installed lock cannot be switched off by a process's own environment,
+    so the backend and the worker agree. "off" only with the env unset/"off" and the
+    marker genuinely absent -- i.e. never installed, or removed by RemoveWatch, the
+    administrator's explicit off switch."""
     value = os.environ.get(MODE_ENV, "").strip().lower()
     if value not in ("", "off", "required"):
         return "invalid"
@@ -85,9 +86,45 @@ def mode() -> str:
     return "off"
 
 
+MARKER_KEY = r"SOFTWARE\Kaliv\OllamaEgressLock"   # HKLM; only administrators can write HKLM\SOFTWARE
+
+
+def read_marker() -> tuple[str, str | None]:
+    """The machine marker InstallWatch writes: ("absent", None), ("installed", path) or ("error", None).
+
+    A fixed HKLM key (64-bit view), not a configurable path, so no process's own
+    environment decides whether the lock is installed. Only a genuine "not found"
+    is absence; any other failure is "error" and the caller fails closed."""
+    if sys.platform != "win32":
+        return "absent", None
+    import winreg
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, MARKER_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:
+        return "error", None
+    try:
+        value, kind = winreg.QueryValueEx(key, "AttestationPath")
+        if kind != winreg.REG_SZ or not isinstance(value, str) or not value.strip():
+            return "error", None
+        return "installed", value.strip()
+    except OSError:
+        return "error", None
+    finally:
+        winreg.CloseKey(key)
+
+
 def attestation_path() -> str:
+    """The marker's path when the lock is installed; otherwise the override or the default.
+
+    The override (KALIV_OLLAMA_EGRESS_ATTESTATION) is honoured only when no marker
+    exists: it can never point an installed lock somewhere else."""
+    state, path = read_marker()
+    if state == "installed" and path:
+        return path
     explicit = os.environ.get(PATH_ENV, "").strip()
-    if explicit:
+    if explicit and state == "absent":
         return explicit
     base = os.environ.get("ProgramData") or r"C:\ProgramData"
     return os.path.join(base, "Kaliv", "ollama-egress-lock", "attestation.json")
@@ -215,9 +252,9 @@ Probe = Callable[..., object]
 LOOPBACK_ADDRESSES = ("127.0.0.1", "::1")
 
 
-def _inside(path: str, directory: str) -> bool:
-    root = os.path.normcase(os.path.abspath(directory)).rstrip("\\/") + os.sep
-    return os.path.normcase(os.path.abspath(path)).startswith(root)
+def _key(path: str) -> str:
+    """Comparison key for an executable path: absolute, case-folded (NTFS is case-insensitive)."""
+    return os.path.normcase(os.path.abspath(path)).lower()
 
 
 def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
@@ -233,8 +270,9 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
       ``created(pid)``: the attested creation time;
       ``fingerprint(dir)``: the installation is unchanged;
       ``processes() -> [(pid, ppid, name)]`` and ``image(pid) -> path``: every
-      ollama* process and every descendant of the daemon runs from inside the
-      attested installation (a process elsewhere has no firewall rule).
+      ollama* process and every descendant of the daemon runs an image that is IN
+      the attestation's ``covered`` list -- the executables the verified rules
+      cover -- whatever its extension (not mere containment in the directory).
 
     Threat model: the barrier stops Ollama's own cloud forwarding. A local program
     running with the user's rights can read Kaliv's conversations directly and is
@@ -279,12 +317,16 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
     digest, count, directory = install.get("fingerprint"), _int(install.get("count")), install.get("dir")
     if not pid or not born or not isinstance(digest, str) or count is None or not isinstance(directory, str):
         return "attestation daemon or installation identity is malformed"
+    covered_list = doc.get("covered")
+    if not isinstance(covered_list, list) or not covered_list or not all(isinstance(c, str) and c for c in covered_list):
+        return "attestation does not list the executables its rules cover"
+    covered = {_key(c) for c in covered_list}
     if None in (listeners, created, fingerprint, processes, image):
         return "no live probes on this platform"
     try:
         live = list(listeners(port))
-        if not live:
-            return f"nothing listens on port {port}"
+        if not any(address == "127.0.0.1" for _owner, address in live):
+            return f"nothing listens on 127.0.0.1:{port} (Kaliv's endpoint is IPv4)"
         for owner, address in live:
             if owner != pid:
                 return f"pid {owner} listens on port {port}, not the attested daemon {pid}"
@@ -310,8 +352,8 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
             path = image(p)
             if not path:
                 return f"the image of process {p} cannot be read"
-            if not _inside(path, directory):
-                return f"process {p} runs from outside the installation ({path}); it has no firewall rule"
+            if _key(path) not in covered:
+                return f"process {p} runs {path}, which no attested firewall rule covers"
     except Exception as exc:  # any probe failure refuses
         return f"live verification failed ({type(exc).__name__})"
     return None

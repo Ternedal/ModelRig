@@ -6,7 +6,8 @@
 * ``process_created(pid)``: the creation FILETIME (GetProcessTimes), so a reused PID
   or a restarted daemon is not the attested one.
 * ``processes()``: (pid, parent pid, image name) of every process (Toolhelp snapshot).
-* ``image_path(pid)``: the full Win32 image path (QueryFullProcessImageNameW), or None.
+* ``image_path(pid)``: the full long Win32 image path (QueryFullProcessImageNameW +
+  GetLongPathNameW), or None when either fails (a deleted or renamed image included).
 
 Every API failure raises (or returns None where the caller refuses on None).
 """
@@ -21,6 +22,7 @@ TCP_TABLE_OWNER_PID_LISTENER = 3
 ERROR_INSUFFICIENT_BUFFER = 122
 NO_ERROR = 0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+ERROR_NO_MORE_FILES = 18
 TH32CS_SNAPPROCESS = 0x2
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
@@ -112,12 +114,15 @@ def processes() -> list[tuple[int, int, str]]:
         entry = _PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(entry)
         out = []
-        ok = k.Process32FirstW(snap, ctypes.byref(entry))
-        while ok:
+        if not k.Process32FirstW(snap, ctypes.byref(entry)):
+            raise OSError(f"Process32FirstW failed ({ctypes.get_last_error()})")
+        while True:
             out.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
-            ok = k.Process32NextW(snap, ctypes.byref(entry))
-        if not out:
-            raise OSError("empty process snapshot")
+            if not k.Process32NextW(snap, ctypes.byref(entry)):
+                error = ctypes.get_last_error()
+                if error != ERROR_NO_MORE_FILES:  # a failure is not the end of the list
+                    raise OSError(f"Process32NextW failed ({error})")
+                break
         return out
     finally:
         k.CloseHandle(snap)
@@ -136,6 +141,6 @@ def image_path(pid: int) -> str | None:
         path = buffer.value
         long_buffer = ctypes.create_unicode_buffer(32768)
         n = k.GetLongPathNameW(path, long_buffer, 32768)
-        return long_buffer.value if 0 < n < 32768 else path
+        return long_buffer.value if 0 < n < 32768 else None  # unresolved -> the caller refuses
     finally:
         k.CloseHandle(handle)

@@ -43,7 +43,8 @@ def doc(**over) -> bytes:
             "checked_at": (NOW - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "endpoint": URL, "port": 11434,
             "daemon": {"pid": PID, "created": BORN, "path": INSTALL + "/ollama.exe"},
-            "installation": {"dir": INSTALL, "fingerprint": FP[0], "count": FP[1]}}
+            "installation": {"dir": INSTALL, "fingerprint": FP[0], "count": FP[1]},
+            "covered": [INSTALL + "/ollama.exe", INSTALL + "/ollama app.exe", INSTALL + "/lib/runner.exe"]}
     base.update(over)
     return json.dumps({k: v for k, v in base.items() if v is not ...}).encode()
 
@@ -95,6 +96,8 @@ check(judge(doc(), listeners=lambda port: []) is not None, "no process listens o
 check(judge(doc(), listeners=lambda port: [(PID, "127.0.0.1"), (999, "::1")]) is not None, "a second process listens on the port -> refused")
 check(judge(doc(), listeners=lambda port: [(999, "127.0.0.1")]) is not None, "a foreign process holds the port -> refused")
 check(judge(doc(), listeners=lambda port: [(PID, "127.0.0.1"), (PID, "::1")]) is None, "the daemon on 127.0.0.1 and ::1: admitted")
+check(judge(doc(), listeners=lambda port: [(PID, "::1")]) is not None,
+      "the daemon on ::1 only: refused (Kaliv's canonical endpoint is IPv4 127.0.0.1)")
 for wildcard in ("0.0.0.0", "::", "192.168.1.10"):
     check(judge(doc(), listeners=lambda port, w=wildcard: [(PID, w)]) is not None,
           f"the daemon listening on {wildcard} (not loopback only, P1.11) -> refused")
@@ -109,6 +112,19 @@ check(judge(doc(), processes=lambda: LIVE["processes"]() + [(88, PID, "evil.exe"
 check(judge(doc(), processes=lambda: LIVE["processes"]() + [(89, 88, "x.exe"), (88, PID, "runner.exe")],
             image=lambda p: {**outside, 88: INSTALL + "/lib/runner.exe", 89: "/tmp/x.exe"}.get(p)) is not None,
       "a grandchild of the daemon outside the installation -> refused")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(88, PID, "runner.exe")],
+            image=lambda p: {**outside, 88: INSTALL + "/lib/runner.exe"}.get(p)) is None,
+      "a runner inside the installation that the rules cover -> admitted")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(90, PID, "runner.bin")],
+            image=lambda p: {**outside, 90: INSTALL + "/lib/runner.bin"}.get(p)) is not None,
+      "a child INSIDE the installation whose image no rule covers (not .exe) -> refused (P1.14)")
+check(judge(doc(), processes=lambda: LIVE["processes"]() + [(91, PID, "new.exe")],
+            image=lambda p: {**outside, 91: INSTALL + "/new.exe"}.get(p)) is not None,
+      "a new image inside the installation, not in the attested coverage -> refused")
+check(judge(doc(), image=lambda p: {PID: INSTALL.upper() + "/OLLAMA.EXE", 5: IMAGES[5]}.get(p)) is None,
+      "path case does not matter (NTFS is case-insensitive)")
+check(judge(doc(covered=[])) is not None and judge(doc(covered=...)) is not None,
+      "an attestation without a covered list -> refused")
 check(judge(doc(), processes=lambda: LIVE["processes"]() + [(6, 5, "chrome.exe")], image=outside.get) is None,
       "a browser opened by the tray app (not the daemon) does not refuse")
 check(judge(doc(), image=lambda p: None) is not None, "an unreadable process image -> refused")
@@ -184,16 +200,28 @@ for value, want in (("", "off"), ("off", "off"), ("OFF", "off"), ("required", "r
                     ("yes", "invalid"), ("1", "invalid"), ("true", "invalid")):
     EL.os.environ[EL.MODE_ENV] = value
     check(EL.mode() == want, f"{EL.MODE_ENV}={value!r} -> {want}")
-real_installed = EL.watchdog_installed
-EL.watchdog_installed = lambda: True
-for value in ("", "off", "OFF"):
-    EL.os.environ[EL.MODE_ENV] = value
-    check(EL.mode() == "required", f"watchdog installed + {EL.MODE_ENV}={value!r} -> required (cannot be switched off per process)")
+real_marker = EL.read_marker
+for state in (("installed", r"C:\ProgramData\Kaliv\ollama-egress-lock\attestation.json"), ("error", None)):
+    EL.read_marker = lambda s=state: s
+    for value in ("", "off", "OFF"):
+        EL.os.environ[EL.MODE_ENV] = value
+        check(EL.mode() == "required", f"marker {state[0]} + {EL.MODE_ENV}={value!r} -> required (P1.13: no per-process off)")
+    EL.os.environ[EL.PATH_ENV] = "/somewhere/else/attestation.json"
+    check(EL.attestation_path() != "/somewhere/else/attestation.json",
+          f"marker {state[0]}: the path override cannot redirect an installed lock")
+EL.read_marker = lambda: ("installed", r"C:\ProgramData\Kaliv\ollama-egress-lock\attestation.json")
+check(EL.attestation_path() == r"C:\ProgramData\Kaliv\ollama-egress-lock\attestation.json", "an installed marker decides the path")
+EL.read_marker = lambda: ("absent", None)
+EL.os.environ[EL.MODE_ENV] = "off"
+check(EL.mode() == "off" and EL.attestation_path() == "/somewhere/else/attestation.json",
+      "no marker: env off is off, and the override applies (tests, dev)")
 EL.os.environ[EL.MODE_ENV] = "yes"
-check(EL.mode() == "invalid", "watchdog installed + an unknown value -> still invalid (refuses)")
-EL.watchdog_installed = real_installed
-check(EL.watchdog_installed() is (sys.platform == "win32" and EL.os.path.isdir(EL.os.path.dirname(EL.attestation_path()))),
-      "watchdog_installed() is the existence of the protected directory (Windows only)")
+EL.read_marker = lambda: ("installed", "x")
+check(EL.mode() == "invalid", "marker installed + an unknown value -> still invalid (refuses)")
+EL.read_marker = real_marker
+EL.os.environ.pop(EL.PATH_ENV, None)
+if sys.platform != "win32":
+    check(EL.read_marker() == ("absent", None), "off Windows there is no marker")
 EL.os.environ[EL.MODE_ENV] = "yes"
 check(EL.admission(URL)["admitted"] is False, "an unknown mode refuses (fail closed), it is not 'off'")
 if sys.platform != "win32":
