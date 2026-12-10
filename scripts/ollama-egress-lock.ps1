@@ -12,47 +12,49 @@
   Threat model, evidence and residual risks: docs/security/OLLAMA_EGRESS_LOCK.md.
 
   Modes:
-    Apply  Inventory the Ollama executables (installation directory plus every
-           running Ollama process and the process listening on -Port, with its
-           descendants) and give each one an outbound block rule. Fail closed:
-           new rules are created and verified BEFORE the old ones are removed;
-           on any error the old rules stay. Needs an elevated PowerShell.
-    Check  Runtime check (the release gate): the installation is locked (see
-           below) AND exactly the expected daemon (<OllamaDir>\ollama.exe)
-           listens on -Port, on loopback only. Exit 0 = locked and running.
-           -Offline checks the installation only and says so in the output.
-    Pull   Download a model from the Ollama registry WITHOUT any Ollama
-           process: PowerShell fetches the manifest and blobs, verifies every
-           blob's SHA-256 and size, and writes them atomically into the models
-           directory. Cloud-tagged names are refused. No inference server runs.
+    Apply        Inventory the Ollama executables (installation directory plus
+                 every running Ollama process and the process on the Ollama
+                 port, with its descendants) and give each one an outbound block
+                 rule. Fail closed: new rules are created and verified BEFORE
+                 the old ones are removed; on any error the old rules stay.
+    Check        Release-gate result: the installation is locked AND exactly
+                 <OllamaDir>\ollama.exe listens on the Ollama port, on loopback
+                 only. With -EnvFile the port comes from Kaliv's own
+                 MODELRIG_OLLAMA_URL. -Offline checks the installation only and
+                 says so in the output.
+    Watch        One lifecycle-gate pass (run by the watchdog task): Check
+                 against -EnvFile; if the lock is broken, re-Apply; if it still
+                 cannot be verified, stop every Ollama process so nothing can
+                 answer Kaliv until the barrier is verified again.
+    InstallWatch Install the watchdog: a copy of this script in a directory only
+                 SYSTEM and Administrators can change, run as SYSTEM at startup
+                 and every minute.
+    RemoveWatch  Remove the watchdog task and its directory.
 
-  "Installation locked" means, in the effective policy (ActiveStore): every
-  inventoried executable is covered by an unrestricted block rule; no rule in
-  the group is restricted in any filter; every firewall profile is on and
-  honours local rules; the firewall service runs; no enabled outbound allow
-  rule overrides block rules; no inventoried path has a reparse point.
-
+  Apply, Watch, InstallWatch and RemoveWatch need an elevated PowerShell.
   Every mode prints one JSON line. Exit 0 = ok, 1 = not ok, 2 = refused/error.
 
 .EXAMPLE
   .\scripts\ollama-egress-lock.ps1 -Mode Apply
-  .\scripts\ollama-egress-lock.ps1 -Mode Check
-  .\scripts\ollama-egress-lock.ps1 -Mode Pull -Model qwen3:8b
+  .\scripts\ollama-egress-lock.ps1 -Mode InstallWatch -EnvFile ..\ModelRig-appliance\modelrig.env
+  .\scripts\ollama-egress-lock.ps1 -Mode Check -EnvFile ..\ModelRig-appliance\modelrig.env
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('Apply', 'Check', 'Pull')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('Apply', 'Check', 'Watch', 'InstallWatch', 'RemoveWatch')][string]$Mode,
     [string]$OllamaDir = (Join-Path $env:LOCALAPPDATA 'Programs\Ollama'),
     [string]$Group = 'Kaliv Ollama egress lock',
-    [ValidateRange(1, 65535)][int]$Port = 11434,
+    [ValidateRange(0, 65535)][int]$Port = 0,
+    [string]$EnvFile,
     [switch]$Offline,
-    [string]$Model,
-    [string]$ModelsDir = $(if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { Join-Path $HOME '.ollama\models' }),
-    [string]$Registry = 'https://registry.ollama.ai'
+    [string]$TaskName = 'Kaliv Ollama egress watchdog',
+    [string]$WatchDir = (Join-Path $env:ProgramData 'Kaliv\ollama-egress-lock'),
+    # Test only: make Apply fail after this many new rules, to prove the old rules survive.
+    [ValidateRange(0, 1000)][int]$FailAfterRules = 0
 )
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
 $RulePrefix = 'KalivOllamaLock-'
+$DefaultOllamaUrl = 'http://127.0.0.1:11434'   # the backend's default Ollama endpoint
 
 # Every address except loopback (127.0.0.0/8 and ::1). A block rule normally wins
 # over allow rules, but not over everything: Group Policy can ignore local rules,
@@ -74,6 +76,25 @@ function Write-Result([hashtable]$value, [int]$code) {
 function Test-Elevated {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# The Ollama endpoint Kaliv actually uses: MODELRIG_OLLAMA_URL from the env file
+# the stack starts with (same parser as the appliance), else the backend default.
+function Resolve-Endpoint {
+    if (-not $EnvFile) {
+        if ($script:Port -eq 0) { $script:Port = 11434 }
+        return @{ source = 'parameter/default'; url = $null }
+    }
+    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { return @{ error = "env file not found: $EnvFile" } }
+    . (Join-Path $PSScriptRoot 'Read-KalivEnvFile.ps1')
+    $values = Read-KalivEnvFile -Path $EnvFile
+    $url = if ($values.ContainsKey('MODELRIG_OLLAMA_URL') -and $values['MODELRIG_OLLAMA_URL']) { $values['MODELRIG_OLLAMA_URL'] } else { $DefaultOllamaUrl }
+    $m = [regex]::Match($url, '^http://(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?/?$')
+    if (-not $m.Success) { return @{ error = "MODELRIG_OLLAMA_URL is not a loopback Ollama endpoint: $url"; url = $url } }
+    $p = if ($m.Groups[2].Success) { [int]$m.Groups[2].Value } else { 80 }
+    if ($script:Port -ne 0 -and $script:Port -ne $p) { return @{ error = "-Port $($script:Port) disagrees with MODELRIG_OLLAMA_URL ($url)"; url = $url } }
+    $script:Port = $p
+    @{ source = $EnvFile; url = $url }
 }
 
 # 8.3 short names (C:\Users\RUNNER~1\...) and long names must map to one key.
@@ -100,16 +121,14 @@ function Find-ReparsePoint([string]$path) {
     $null
 }
 
-function Assert-InstallDir {
-    if (-not (Test-Path -LiteralPath $OllamaDir -PathType Container)) {
-        Write-Result @{ ok = $false; error = "Ollama directory not found: $OllamaDir" } 2
-    }
+# $null when the installation directory is usable; otherwise why not.
+function Get-InstallDirProblem {
+    if (-not (Test-Path -LiteralPath $OllamaDir -PathType Container)) { return "Ollama directory not found: $OllamaDir" }
     $hit = Find-ReparsePoint $OllamaDir
-    if ($hit) { Write-Result @{ ok = $false; error = "reparse point in the Ollama path: $hit" } 2 }
+    if ($hit) { return "reparse point in the Ollama path: $hit" }
     $inside = @(Get-ChildItem -LiteralPath $OllamaDir -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop)
-    if ($inside.Count -gt 0) {
-        Write-Result @{ ok = $false; error = 'reparse point inside the Ollama directory'; paths = @($inside | ForEach-Object { $_.FullName }) } 2
-    }
+    if ($inside.Count -gt 0) { return "reparse point inside the Ollama directory: $($inside[0].FullName)" }
+    $null
 }
 
 # The executables that must be locked: what is installed, plus what actually runs.
@@ -132,7 +151,7 @@ function Get-Inventory {
     foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
-    $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $Port })
+    $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port })
     foreach ($c in $listen) {
         $id = [int]$c.OwningProcess
         if (-not $byId.ContainsKey($id)) { $script:inventoryUnknown += "listener pid $id (not in the process snapshot)" }
@@ -151,17 +170,17 @@ function Get-Inventory {
         if ($p.ExecutablePath) { & $add $p.ExecutablePath "pid $id ($($p.Name))" }
         else { $script:inventoryUnknown += "pid $id ($($p.Name)) (path not readable)" }
     }
-    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId }
+    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId; pids = @($wanted.Keys) }
 }
 
-# Runtime: exactly the expected daemon listens on -Port, on loopback only.
+# Runtime: exactly the expected daemon listens on the port, on loopback only.
 function Get-RuntimeProblems($inv) {
     $problems = @()
     $expected = Get-LongPath (Join-Path $OllamaDir 'ollama.exe')
     if (-not $expected -or -not (Test-Path -LiteralPath $expected -PathType Leaf)) {
         return @("expected daemon not found: $(Join-Path $OllamaDir 'ollama.exe')")
     }
-    if ($inv.listen.Count -eq 0) { return @("no daemon is listening on port $Port") }
+    if ($inv.listen.Count -eq 0) { return @("no daemon is listening on port $($script:Port)") }
     foreach ($c in $inv.listen) {
         if (@('127.0.0.1', '::1') -notcontains "$($c.LocalAddress)") {
             $problems += "listening on a non-loopback address: $($c.LocalAddress)"
@@ -169,7 +188,7 @@ function Get-RuntimeProblems($inv) {
         $p = $inv.byId[[int]$c.OwningProcess]
         $path = if ($p -and $p.ExecutablePath) { Get-LongPath $p.ExecutablePath } else { $null }
         if (-not $path -or $path -ne $expected) {
-            $problems += "port $Port is held by pid $($c.OwningProcess) ($path), not $expected"
+            $problems += "port $($script:Port) is held by pid $($c.OwningProcess) ($path), not $expected"
         }
     }
     $problems
@@ -258,113 +277,171 @@ function Get-Status([string]$Generation, [switch]$InstallationOnly) {
         ok = $installOk -and ($runtime.Count -eq 0)
         scope = $(if ($InstallationOnly) { 'installation only (offline; not a release-gate result)' } else { 'installation and running daemon' })
         installation_locked = $installOk; runtime_problems = [object[]]$runtime
-        executables = $inv.paths.Count; uncovered = $uncovered; restricted_rules = $gaps
-        unknown_processes = $inv.unknown; port = $Port
+        executables = $inv.paths.Count; inventory = [object[]]@($inv.paths.Values | Sort-Object)
+        uncovered = $uncovered; restricted_rules = $gaps
+        unknown_processes = $inv.unknown; port = $script:Port; pids = $inv.pids
         profile_problems = $profileProblems; firewall_service = $service
         override_block_rules = $overrides; override_check_error = $overrideError
     }
 }
 
-function Invoke-Pull {
-    if (-not $Model) { Write-Result @{ ok = $false; error = '-Model is required' } 2 }
-    $m = [regex]::Match($Model, '^(?:(?<ns>[a-z0-9][a-z0-9._-]{0,63})/)?(?<name>[a-z0-9][a-z0-9._-]{0,127})(?::(?<tag>[A-Za-z0-9][A-Za-z0-9._-]{0,127}))?$')
-    if (-not $m.Success) { Write-Result @{ ok = $false; error = 'not a model name (namespace/name:tag)' } 2 }
-    $ns = if ($m.Groups['ns'].Success) { $m.Groups['ns'].Value } else { 'library' }
-    $name = $m.Groups['name'].Value
-    $tag = if ($m.Groups['tag'].Success) { $m.Groups['tag'].Value } else { 'latest' }
-    # Same rule as the worker's is_cloud_tagged (#2546 local-model proof).
-    $lowTag = $tag.ToLowerInvariant()
-    if ($lowTag -eq 'cloud' -or $lowTag.EndsWith('-cloud') -or $name.ToLowerInvariant().EndsWith('-cloud')) {
-        Write-Result @{ ok = $false; error = 'cloud-tagged models are not pulled' } 2
+# Returns @{ result; code } and never exits, so Watch can reuse it.
+function Invoke-Apply {
+    $problem = Get-InstallDirProblem
+    if ($problem) { return @{ result = @{ ok = $false; error = $problem }; code = 2 } }
+    $inv = Get-Inventory
+    if ($inv.unknown.Count -gt 0) {
+        return @{ result = @{ ok = $false; error = 'an Ollama process cannot be resolved to a safe path'; unknown_processes = $inv.unknown }; code = 2 }
     }
-    if ($Registry -ne 'https://registry.ollama.ai' -and $Registry -notmatch '^http://127\.0\.0\.1:\d{1,5}$') {
-        Write-Result @{ ok = $false; error = 'registry must be https://registry.ollama.ai (or a loopback test registry)' } 2
-    }
-    $blobDir = Join-Path $ModelsDir 'blobs'
-    $manifestDir = Join-Path $ModelsDir (Join-Path 'manifests\registry.ollama.ai' (Join-Path $ns $name))
-    New-Item -ItemType Directory -Force -Path $blobDir, $manifestDir | Out-Null
-    $partials = @()
+    if ($inv.paths.Count -eq 0) { return @{ result = @{ ok = $false; error = 'no executables found' }; code = 2 } }
+    $generation = [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $old = @(Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    $i = 0
     try {
-        $resp = Invoke-WebRequest -UseBasicParsing -Uri "$Registry/v2/$ns/$name/manifests/$tag" `
-            -Headers @{ Accept = 'application/vnd.docker.distribution.manifest.v2+json' }
-        $raw = $resp.RawContentStream.ToArray()
-        $manifest = [Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json
-        $blobs = @($manifest.config) + @($manifest.layers)
-        if ($manifest.schemaVersion -ne 2 -or $blobs.Count -lt 2) { throw 'unexpected manifest shape' }
-        $bytes = 0
-        foreach ($b in $blobs) {
-            if ("$($b.digest)" -notmatch '^sha256:([0-9a-f]{64})$') { throw "bad digest: $($b.digest)" }
-            $hex = $Matches[1]
-            $size = [int64]$b.size
-            if ($size -lt 0) { throw "bad size for $hex" }
-            $target = Join-Path $blobDir "sha256-$hex"
-            if ((Test-Path -LiteralPath $target) -and ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ieq $hex)) { continue }
-            $part = "$target.partial-$([guid]::NewGuid().ToString('N'))"
-            $partials += $part
-            Invoke-WebRequest -UseBasicParsing -Uri "$Registry/v2/$ns/$name/blobs/sha256:$hex" -OutFile $part
-            $got = (Get-Item -LiteralPath $part).Length
-            if ($got -ne $size) { throw "size mismatch for $hex ($got != $size)" }
-            if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -ine $hex) { throw "digest mismatch for $hex" }
-            Move-Item -LiteralPath $part -Destination $target -Force
-            $bytes += $size
+        foreach ($exe in $inv.paths.Values) {
+            if ($FailAfterRules -gt 0 -and $i -ge $FailAfterRules) { throw "simulated failure after $i rules (-FailAfterRules)" }
+            $i++
+            New-NetFirewallRule -Name ("$RulePrefix$generation-$i") `
+                -DisplayName ("Kaliv: Ollama loopback only ({0})" -f [IO.Path]::GetFileName($exe)) `
+                -Group $Group -Direction Outbound -Action Block -Program $exe `
+                -RemoteAddress $NonLoopback -Profile Any -Enabled True | Out-Null
         }
-        $manifestPath = Join-Path $manifestDir $tag
-        $part = "$manifestPath.partial-$([guid]::NewGuid().ToString('N'))"
-        $partials += $part
-        [IO.File]::WriteAllBytes($part, $raw)
-        Move-Item -LiteralPath $part -Destination $manifestPath -Force
-        Write-Result @{ ok = $true; model = "$ns/$name`:$tag"; blobs = $blobs.Count; downloaded_bytes = $bytes; manifest = $manifestPath } 0
     } catch {
-        $err = "$_"
-        foreach ($p in $partials) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
-        $left = @($partials | Where-Object { Test-Path -LiteralPath $_ })
-        Write-Result @{ ok = $false; error = $err; partial_files_left = $left } 1
+        # The old rules were never touched; drop only this run's partial rules.
+        Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name.StartsWith("$RulePrefix$generation-") } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        return @{ result = @{ ok = $false; error = "creating rules failed; existing rules kept: $_"; kept_rules = $old.Count }; code = 1 }
     }
+    $new = Get-Status -Generation $generation -InstallationOnly
+    if (-not $new.ok) {
+        $new['error'] = 'new rules do not give a verified lock; old and new rules both kept'
+        return @{ result = $new; code = 1 }
+    }
+    foreach ($name in $old) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
+    # Apply verifies the installation; the daemon may legitimately be stopped while
+    # rules are written. Check (without -Offline) is the release-gate result.
+    $final = Get-Status -InstallationOnly
+    $final['rules'] = $i
+    $final['removed_old_rules'] = $old.Count
+    @{ result = $final; code = $(if ($final.ok) { 0 } else { 1 }) }
+}
+
+function Write-WatchLog([hashtable]$entry) {
+    $entry['at'] = (Get-Date).ToUniversalTime().ToString('o')
+    $line = $entry | ConvertTo-Json -Compress -Depth 5
+    try {
+        if (-not (Test-Path -LiteralPath $WatchDir)) { New-Item -ItemType Directory -Force -Path $WatchDir | Out-Null }
+        Set-Content -LiteralPath (Join-Path $WatchDir 'last.json') -Value $line -Encoding UTF8
+        if ($entry.action -ne 'none') { Add-Content -LiteralPath (Join-Path $WatchDir 'watch.jsonl') -Value $line -Encoding UTF8 }
+    } catch { }
+    $line
+}
+
+# Stop every Ollama process (and the port holder with its descendants).
+function Stop-Ollama($status) {
+    $stopped = @()
+    foreach ($id in @($status.pids)) {
+        try { Stop-Process -Id $id -Force -ErrorAction Stop; $stopped += $id } catch { }
+    }
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'ollama*' } |
+        ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction Stop; $stopped += $_.Id } catch { } }
+    [object[]]@($stopped | Sort-Object -Unique)
 }
 
 switch ($Mode) {
     'Check' {
-        Assert-InstallDir
+        $endpoint = Resolve-Endpoint
+        if ($endpoint.error) { Write-Result @{ ok = $false; error = $endpoint.error } 2 }
+        $problem = Get-InstallDirProblem
+        if ($problem) { Write-Result @{ ok = $false; error = $problem } 2 }
         $s = Get-Status -InstallationOnly:$Offline
+        $s['endpoint'] = $endpoint
+        $s.Remove('pids')
         Write-Result $s ($(if ($s.ok) { 0 } else { 1 }))
     }
     'Apply' {
         if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'Apply needs an elevated PowerShell' } 2 }
-        Assert-InstallDir
-        $inv = Get-Inventory
-        if ($inv.unknown.Count -gt 0) {
-            Write-Result @{ ok = $false; error = 'an Ollama process cannot be resolved to a safe path'; unknown_processes = $inv.unknown } 2
-        }
-        if ($inv.paths.Count -eq 0) { Write-Result @{ ok = $false; error = 'no executables found' } 2 }
-        $generation = [guid]::NewGuid().ToString('N').Substring(0, 12)
-        $old = @(Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
-        $i = 0
-        try {
-            foreach ($exe in $inv.paths.Values) {
-                $i++
-                New-NetFirewallRule -Name ("$RulePrefix$generation-$i") `
-                    -DisplayName ("Kaliv: Ollama loopback only ({0})" -f [IO.Path]::GetFileName($exe)) `
-                    -Group $Group -Direction Outbound -Action Block -Program $exe `
-                    -RemoteAddress $NonLoopback -Profile Any -Enabled True | Out-Null
-            }
-        } catch {
-            # The old rules were never touched; drop only this run's partial rules.
-            Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name.StartsWith("$RulePrefix$generation-") } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-            Write-Result @{ ok = $false; error = "creating rules failed; existing rules kept: $_"; kept_rules = $old.Count } 1
-        }
-        $new = Get-Status -Generation $generation -InstallationOnly
-        if (-not $new.ok) {
-            $new['error'] = 'new rules do not give a verified lock; old and new rules both kept'
-            Write-Result $new 1
-        }
-        foreach ($name in $old) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
-        # Apply verifies the installation; the daemon may legitimately be stopped
-        # while rules are written. Run Check for the runtime (release-gate) result.
-        $final = Get-Status -InstallationOnly
-        $final['rules'] = $i
-        $final['removed_old_rules'] = $old.Count
-        Write-Result $final ($(if ($final.ok) { 0 } else { 1 }))
+        if ($script:Port -eq 0) { $script:Port = 11434 }
+        $r = Invoke-Apply
+        $r.result.Remove('pids')
+        Write-Result $r.result $r.code
     }
-    'Pull' { Invoke-Pull }
+    'Watch' {
+        if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'Watch needs an elevated PowerShell or SYSTEM' } 2 }
+        if (-not $EnvFile) { Write-Result @{ ok = $false; error = 'Watch needs -EnvFile (the endpoint Kaliv really uses)' } 2 }
+        $endpoint = Resolve-Endpoint
+        $action = 'none'
+        $state = 'locked'
+        $detail = @{}
+        if ($endpoint.error) {
+            # Kaliv is configured for an endpoint this barrier cannot cover: no Ollama may answer.
+            if ($script:Port -eq 0) { $script:Port = 11434 }
+            $s = Get-Status -InstallationOnly
+            $detail['stopped_pids'] = Stop-Ollama $s
+            $action = 'stopped-ollama'; $state = 'endpoint-not-covered'; $detail['error'] = $endpoint.error
+        } else {
+            $problem = Get-InstallDirProblem
+            $s = if ($problem) { $null } else { Get-Status }
+            if (-not $problem -and -not $s.installation_locked) {
+                $r = Invoke-Apply
+                $action = 'reapplied'
+                $detail['apply_error'] = $r.result.error
+                $s = Get-Status
+            }
+            if ($problem -or -not $s.installation_locked) {
+                $detail['stopped_pids'] = Stop-Ollama $(if ($s) { $s } else { @{ pids = @() } })
+                $action = $(if ($action -eq 'reapplied') { 'reapply-failed-stopped-ollama' } else { 'stopped-ollama' })
+                $state = 'not-locked'
+                $detail['error'] = $(if ($problem) { $problem } else { 'installation not locked' })
+            } elseif ($s.runtime_problems.Count -gt 0) {
+                $idle = ($s.runtime_problems.Count -eq 1) -and ("$($s.runtime_problems[0])" -like 'no daemon is listening*')
+                if ($idle) { $state = 'locked-idle' }
+                else {
+                    # Something other than the locked daemon answers on Kaliv's Ollama port.
+                    $detail['stopped_pids'] = Stop-Ollama $s
+                    $action = 'stopped-ollama'; $state = 'wrong-daemon'
+                }
+            }
+            if ($s) {
+                $detail['runtime_problems'] = $s.runtime_problems; $detail['uncovered'] = $s.uncovered
+                $detail['restricted_rules'] = $s.restricted_rules; $detail['profile_problems'] = $s.profile_problems
+            }
+        }
+        $entry = @{ ok = ($state -like 'locked*'); state = $state; action = $action; port = $script:Port; endpoint = $endpoint.url; mode = 'Watch'; group = $Group }
+        foreach ($k in $detail.Keys) { $entry[$k] = $detail[$k] }
+        Write-Output (Write-WatchLog $entry)
+        exit $(if ($state -like 'locked*') { 0 } else { 1 })
+    }
+    'InstallWatch' {
+        if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'InstallWatch needs an elevated PowerShell' } 2 }
+        if (-not $EnvFile -or -not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-Result @{ ok = $false; error = 'InstallWatch needs an existing -EnvFile' } 2 }
+        $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
+        $ollamaPath = Get-LongPath $OllamaDir
+        if (-not $ollamaPath -or -not (Test-Path -LiteralPath $ollamaPath -PathType Container)) { Write-Result @{ ok = $false; error = "Ollama directory not found: $OllamaDir" } 2 }
+        # The task runs as SYSTEM, so the script it runs must not be writable by users.
+        New-Item -ItemType Directory -Force -Path $WatchDir | Out-Null
+        & icacls.exe $WatchDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Result @{ ok = $false; error = 'could not restrict the watchdog directory' } 2 }
+        Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $WatchDir 'ollama-egress-lock.ps1') -Force
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Read-KalivEnvFile.ps1') -Destination (Join-Path $WatchDir 'Read-KalivEnvFile.ps1') -Force
+        $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
+        $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
+        $taskAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments
+        $triggers = @(
+            (New-ScheduledTaskTrigger -AtStartup),
+            (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1))
+        )
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+        Start-ScheduledTask -TaskName $TaskName
+        Write-Result @{ ok = $true; task = $TaskName; watch_dir = $WatchDir; env_file = $envPath; ollama_dir = $ollamaPath } 0
+    }
+    'RemoveWatch' {
+        if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'RemoveWatch needs an elevated PowerShell' } 2 }
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $WatchDir -Recurse -Force -ErrorAction SilentlyContinue
+        $gone = -not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+        Write-Result @{ ok = ($gone -and -not (Test-Path -LiteralPath $WatchDir)); task = $TaskName } ($(if ($gone) { 0 } else { 1 }))
+    }
 }

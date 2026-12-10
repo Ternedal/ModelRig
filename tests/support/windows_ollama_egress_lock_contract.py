@@ -10,13 +10,13 @@ Every "blocked" assertion has a positive control: the unmodified system curl.exe
 Python) reaches the same URL in the same moment, so the block is attributable to the rule.
 
 A tamper that Windows itself refuses to apply is printed as SKIP with the error and is NOT
-counted as a pass. Not covered here (physical rig gate): a real Ollama daemon and runners,
-Pull against the real registry, Group Policy, and a failure in the middle of rule creation.
+counted as a pass. The watchdog (InstallWatch/Watch/RemoveWatch) runs as a real SYSTEM
+scheduled task. Not covered here (physical rig gate): a real Ollama daemon and runners, Group
+Policy, IPv6 when the runner has no route.
 """
 from __future__ import annotations
 
 import glob
-import hashlib
 import http.server
 import json
 import os
@@ -62,7 +62,7 @@ IDLE_PORT = free_port()
 
 def lock(mode: str, ollama_dir: Path, *extra: str, port: int = IDLE_PORT, offline: bool = True) -> tuple[int, dict]:
     args = ["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", mode, "-OllamaDir", str(ollama_dir),
-            "-Group", GROUP, "-Port", str(port), *extra]
+            "-Group", GROUP, *(["-Port", str(port)] if port else []), *extra]
     if mode == "Check" and offline:
         args.append("-Offline")
     proc = subprocess.run(args, capture_output=True, text=True, timeout=300)
@@ -123,23 +123,6 @@ def outside_address() -> str:
         return s.getsockname()[0]
 
 
-# --- a loopback test registry for Pull -------------------------------------------------------
-def blob(data: bytes) -> dict:
-    return {"digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data), "data": data}
-
-
-CONFIG = blob(b'{"model_format":"gguf","model_family":"test"}')
-LAYER = blob(os.urandom(4096))
-EVIL_LAYER = blob(os.urandom(4096))  # its own digest: nothing on disk can satisfy it
-EVIL_MANIFEST = json.dumps({"schemaVersion": 2, "config": {"digest": CONFIG["digest"], "size": CONFIG["size"]},
-                            "layers": [{"digest": EVIL_LAYER["digest"], "size": EVIL_LAYER["size"]}]}).encode()
-MANIFEST = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-                       "config": {"mediaType": "application/vnd.docker.container.image.v1+json",
-                                  "digest": CONFIG["digest"], "size": CONFIG["size"]},
-                       "layers": [{"mediaType": "application/vnd.ollama.image.model",
-                                   "digest": LAYER["digest"], "size": LAYER["size"]}]}).encode()
-
-
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -154,17 +137,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         p = self.path
         if p == "/slow":
             time.sleep(90)
-        if p == "/v2/library/tiny/manifests/latest":
-            return self.send(MANIFEST)
-        if p == "/v2/library/evil/manifests/latest":
-            return self.send(EVIL_MANIFEST)
-        for b in (CONFIG, LAYER):
-            if p == f"/v2/library/tiny/blobs/{b['digest']}":
-                return self.send(b["data"])
-        if p == f"/v2/library/evil/blobs/{EVIL_LAYER['digest']}":
-            return self.send(os.urandom(EVIL_LAYER["size"]))  # wrong bytes, right size
-        if p.startswith("/v2/"):
-            return self.send(b"not found", 404)
         self.send(b"ok")
 
 
@@ -180,7 +152,6 @@ fake = work / "ollama app.exe"
 runner = work / "lib" / "ollama" / "ollama_llama_server.exe"
 shutil.copy2(CURL, fake)
 shutil.copy2(CURL, runner)
-models = base / "models"
 
 server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Handler)
 port = server.server_address[1]
@@ -191,6 +162,7 @@ NET_URL = "https://www.microsoft.com/"
 background: list[subprocess.Popen] = []
 profile_touched = False
 override_rule = f"KalivCI-override-{uuid.uuid4().hex[:8]}"
+watch_state: dict = {}
 
 
 def start_daemon(host: str, dport: int) -> subprocess.Popen:
@@ -367,28 +339,94 @@ try:
     check(code == 0 and out.get("rules") == 4 and code2 == 0, f"Apply covers the running process too ({code} {out} / {code2})")
     stop(p)
 
-    print("\n-- Pull: no Ollama process, verified blobs, atomic writes")
-    registry = f"http://127.0.0.1:{port}"
-    code, out = lock("Pull", work, "-Model", "tiny", "-ModelsDir", str(models), "-Registry", registry)
-    manifest = models / "manifests" / "registry.ollama.ai" / "library" / "tiny" / "latest"
-    blobs_ok = manifest.exists() and all(
-        (models / "blobs" / ("sha256-" + b["digest"].split(":")[1])).read_bytes() == b["data"] for b in (CONFIG, LAYER))
-    check(code == 0 and blobs_ok and manifest.read_bytes() == MANIFEST,
-          f"Pull writes the manifest and both verified blobs ({out})")
-    code, out = lock("Pull", work, "-Model", "tiny", "-ModelsDir", str(models), "-Registry", registry)
-    check(code == 0 and out.get("downloaded_bytes") == 0, "a second Pull reuses verified blobs")
-    code, out = lock("Pull", work, "-Model", "evil", "-ModelsDir", str(models), "-Registry", registry)
-    evil_manifest = models / "manifests" / "registry.ollama.ai" / "library" / "evil" / "latest"
-    partials = list(models.rglob("*.partial-*"))
-    check(code == 1 and "digest mismatch" in str(out.get("error")) and not evil_manifest.exists() and not partials,
-          f"a blob with the wrong bytes -> refused, no manifest, no partial files ({out.get('error')}, {partials})")
-    for bad in ("gpt-oss:120b-cloud", "x:cloud", "qwen3-cloud"):
-        code, out = lock("Pull", work, "-Model", bad, "-ModelsDir", str(models), "-Registry", registry)
-        check(code == 2 and "cloud" in str(out.get("error")), f"Pull refuses the cloud-tagged name {bad}")
-    code, out = lock("Pull", work, "-Model", "tiny", "-ModelsDir", str(models), "-Registry", "http://example.com")
-    check(code == 2, "Pull refuses any registry other than the Ollama registry or a loopback test registry")
-    code, out = lock("Pull", work, "-Model", "../x", "-ModelsDir", str(models), "-Registry", registry)
-    check(code == 2, "Pull refuses a name that is not namespace/name:tag")
+    print("\n-- Check is bound to Kaliv's own endpoint (-EnvFile)")
+    env_file = base / "modelrig.env"
+    wport = free_port()
+    env_file.write_text(f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}  # comment, as on the rig\n")
+    code, out = lock("Check", work, "-EnvFile", str(env_file), port=0, offline=False)
+    check(code == 1 and out.get("port") == wport and any("no daemon" in p for p in out.get("runtime_problems", [])),
+          f"the port comes from MODELRIG_OLLAMA_URL ({out.get('port')} == {wport}, {out.get('runtime_problems')})")
+    check(isinstance(out.get("inventory"), list) and len(out["inventory"]) == out.get("executables"),
+          "Check lists the full inventory, not only a count")
+    code, out = lock("Check", work, "-EnvFile", str(env_file), port=wport + 1, offline=False)
+    check(code == 2 and "disagrees" in str(out.get("error")), "an explicit -Port that disagrees with the env file is refused")
+    bad_env = base / "bad.env"
+    bad_env.write_text("MODELRIG_OLLAMA_URL=http://10.0.0.5:11434\n")
+    code, out = lock("Check", work, "-EnvFile", str(bad_env), port=0, offline=False)
+    check(code == 2 and "not a loopback" in str(out.get("error")), "a non-loopback Ollama endpoint in the env file is refused")
+
+    print("\n-- Apply fails closed in the middle of rule creation")
+    names = set(rule_names())
+    code, out = lock("Apply", work, "-FailAfterRules", "1")
+    check(code == 1 and "existing rules kept" in str(out.get("error")) and set(rule_names()) == names,
+          f"a failure after the first new rule leaves exactly the old rules ({out.get('error')})")
+    check(not reach(fake, NET_URL), "and the block still holds")
+
+    print("\n-- watchdog: a real SYSTEM task enforces the lifecycle gate")
+    task = f"Kaliv egress CI {uuid.uuid4().hex[:8]}"
+    watch_dir = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / f"Kaliv-CI-{uuid.uuid4().hex[:8]}"
+    watch_state["task"], watch_state["dir"] = task, watch_dir
+    last = watch_dir / "last.json"
+
+    def last_run() -> dict:
+        try:
+            return json.loads(last.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+
+    def run_task(previous: str | None) -> dict:
+        ps(f"Start-ScheduledTask -TaskName '{task}'")
+        for _ in range(120):
+            now = last_run()
+            if now.get("at") and now.get("at") != previous:
+                return now
+            time.sleep(1)
+        return {}
+
+    code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
+    check(code == 0 and out.get("ok") is True, f"InstallWatch registers the task ({out})")
+    ok_acl, acl = ps(f"(Get-Acl -LiteralPath '{watch_dir}').Access | Where-Object {{ $_.IdentityReference -notmatch 'SYSTEM|Administrators' "
+                     f"-and $_.FileSystemRights -match 'Write|Modify|FullControl|Delete|ChangePermissions|TakeOwnership' }} | "
+                     f"ForEach-Object {{ $_.IdentityReference }}")
+    check(ok_acl and acl == "", f"only SYSTEM and Administrators can change the script the SYSTEM task runs ({acl!r})")
+    first = {}
+    for _ in range(120):
+        first = last_run()
+        if first.get("at"):
+            break
+        time.sleep(1)
+    check(first.get("state") == "locked-idle" and first.get("ok") is True,
+          f"first run as SYSTEM: locked, no daemon yet ({first})")
+    d = start_daemon("127.0.0.1", wport)
+    r = run_task(first.get("at"))
+    check(r.get("state") == "locked" and r.get("action") == "none" and d.poll() is None,
+          f"the locked daemon on Kaliv's endpoint is left running ({r})")
+    ps(f"Set-NetFirewallRule -Name '{rule_names()[0]}' -Enabled False")
+    r = run_task(r.get("at"))
+    code, _ = lock("Check", work)
+    check(r.get("action") == "reapplied" and r.get("state") == "locked" and code == 0 and d.poll() is None,
+          f"a disabled rule is repaired by re-Apply, the daemon keeps running ({r})")
+    ps("Set-NetFirewallProfile -Profile Public -Enabled False")
+    profile_touched = True
+    r = run_task(r.get("at"))
+    time.sleep(2)
+    check("stopped-ollama" in str(r.get("action")) and r.get("state") == "not-locked" and d.poll() is not None,
+          f"an unrepairable policy (profile off) stops Ollama ({r})")
+    ps("Set-NetFirewallProfile -Profile Public -Enabled True")
+    profile_touched = False
+    d = start_daemon("127.0.0.1", wport)
+    env_file.write_text("MODELRIG_OLLAMA_URL=http://10.0.0.5:11434\n")
+    r = run_task(r.get("at"))
+    time.sleep(2)
+    check(r.get("state") == "endpoint-not-covered" and d.poll() is not None,
+          f"Kaliv configured for a non-loopback endpoint -> Ollama is stopped ({r})")
+    env_file.write_text(f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\n")
+    log_file = watch_dir / "watch.jsonl"
+    log = log_file.read_text(encoding="utf-8-sig") if log_file.exists() else ""
+    check(len([x for x in log.splitlines() if x.strip()]) >= 3, "every action is appended to watch.jsonl")
+    code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
+    present, _ = ps(f"Get-ScheduledTask -TaskName '{task}' | Out-Null")
+    check(code == 0 and not present and not watch_dir.exists(), "RemoveWatch removes the task and its directory")
 
     print("\n-- missing directory")
     code, out = lock("Check", work / "nope")
@@ -400,6 +438,9 @@ finally:
     if profile_touched:
         ps("Set-NetFirewallProfile -Profile Public -Enabled True")
     ps(f"Remove-NetFirewallRule -Name '{override_rule}' -ErrorAction SilentlyContinue")
+    if watch_state:
+        ps(f"Unregister-ScheduledTask -TaskName '{watch_state['task']}' -Confirm:$false -ErrorAction SilentlyContinue")
+        shutil.rmtree(watch_state["dir"], ignore_errors=True)
     ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule")
     server.shutdown()
     leftover = rule_names()
