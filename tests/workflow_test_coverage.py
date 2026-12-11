@@ -503,11 +503,18 @@ check(
     # `use openssl_sys as _;` in cryptography-cffi, version metadata and a 3.15
     # classifier; the changelog: wheels on OpenSSL 4.0.3, abi3t wheels for 3.15+,
     # PyO3 0.29.2 (Cygwin/MSYS2 builds).
-    worker_requirements.count("cryptography==50.0.2") == 1,
+    # Reviewed 11/12/2026 for the 50.0.2 -> 51.0.1 move (supersedes #2547): both PyPI sdists
+    # verified against the PyPI JSON sha256 (50.0.2 7b46165b..., 51.0.1 1f763c5b...);
+    # hazmat/primitives/asymmetric/ed25519.py is byte-identical; src/rust/src/backend/ed25519.rs
+    # differs only by two comments and NO-COVERAGE markers. Production use here is
+    # Ed25519PublicKey.from_public_bytes + verify only. Changelog: wheels on OpenSSL 4.1.1
+    # (the Ed25519 primitive itself), no Ed25519 entry; Fernet regressions fixed in 51.0.1
+    # (Fernet unused here), DSA deprecated, *_into overlap now ValueError, stricter X.509.
+    worker_requirements.count("cryptography==51.0.1") == 1,
     "the CI/runtime environment pins the reviewed Ed25519 implementation exactly once",
 )
 check(
-    pyproject.count('"cryptography==50.0.2"') == 1,
+    pyproject.count('"cryptography==51.0.1"') == 1,
     "the DevControl package metadata pins the same Ed25519 implementation",
 )
 
