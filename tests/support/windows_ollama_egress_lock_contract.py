@@ -822,6 +822,19 @@ try:
 
     print("\n-- a stale attestation and removal")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
+    # Unregistering does not stop a pass already running (the per-minute trigger may
+    # have just fired it); let it finish so it cannot rewrite the attestation below.
+    for _ in range(240):
+        _, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        if st.strip() != "Running":
+            break
+        time.sleep(0.5)
+    ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
+    for _ in range(240):
+        _, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        if st.strip() != "Running":
+            break
+        time.sleep(0.5)
     ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone
     (watch_dir / "attestation.json").write_text(json.dumps(stale))  # in the protected directory, inherits its ACL
     ok, reason = admitted()
@@ -830,7 +843,8 @@ try:
     (watch_dir / "other.txt").write_text("not the watchdog's")
     code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
     check(code == 1 and (watch_dir / "other.txt").exists() and any("other.txt" in x for x in out.get("left_in_place", []))
-          and not attestation.exists(), "RemoveWatch deletes only its own files and leaves anything else in place")
+          and not attestation.exists(),
+          f"RemoveWatch deletes only its own files and leaves anything else in place ({code}, {out}, attestation left: {attestation.exists()})")
     check(out.get("marker_kept") is True and EL.read_marker()[0] == "installed",
           "an incomplete uninstall KEEPS the HKLM marker, so Kaliv stays required (refuses) instead of switching off")
     os.environ[EL.MODE_ENV] = "off"
