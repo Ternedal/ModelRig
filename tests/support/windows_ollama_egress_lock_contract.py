@@ -572,6 +572,9 @@ try:
           f"without the installed watchdog Pull refuses and opens nothing ({out.get('error')})")
     saved_home = os.environ.get("PYTHONHOME")
     os.environ["PYTHONHOME"] = sys.base_prefix  # the fake ollama.exe is a copied interpreter
+    # A pass started just before the Pull: Pull must wait it out. This EXERCISES the race;
+    # it cannot force the interleaving, so the in-window poll below checks the outcome.
+    ps(f"Start-ScheduledTask -TaskName '{task}'")
     pull = subprocess.Popen(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", "Pull", "-OllamaDir", str(work),
                              "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "5"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -586,6 +589,16 @@ try:
           and (in_window.get("maintenance") or {}).get("model") == "qwen3:8b" and not ok,
           f"inside the window: attested 'maintenance', Kaliv refuses ({in_window.get('state')}, {reason})")
     check(rule_names() == [], f"inside the window: the block rules are gone ({rule_names()})")
+    seen = set()
+    for _ in range(10):  # never 'locked' while the rules are gone
+        seen.add(last_run().get("state"))
+        time.sleep(1)
+    check(seen == {"maintenance"}, f"inside the window the attestation stays 'maintenance' ({seen})")
+    lease_owner = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
+    code2, out2 = lock("Pull", work, *pull_args, "-Model", "other:1b", port=0)
+    owner_after = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
+    check(code2 == 2 and "another Pull" in str(out2.get("error")) and owner_after == lease_owner and rule_names() == [],
+          f"P1.1: a second, concurrent Pull is refused and leaves the first window's lease alone ({out2.get('error')})")
     result = (work / "pull-result").read_text() if (work / "pull-result").exists() else "missing"
     check(result == "REACHED", f"inside the window: the daemon executable reaches the internet ({result})")
     r = run_task(in_window.get("checked_at"))
@@ -615,6 +628,60 @@ try:
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked" and admitted()[0], f"the next pass attests 'locked' -> admitted again ({r.get('state')})")
     for name in ("pull", "pull-started", "pull-result", "pull-release"):
+        (work / name).unlink(missing_ok=True)
+
+    print("\n-- #2555: Pull refuses a disabled watchdog and an undrained Ollama port")
+    ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
+    code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", port=0)
+    check(code == 2 and any("disabled" in e for e in out.get("errors", [])) and len(rule_names()) > 0,
+          f"P1.2: a DISABLED watchdog task does not satisfy Pull; nothing opened ({out.get('errors')})")
+    ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")
+    r = run_task(r.get("checked_at"))
+    held = socket.create_connection(("127.0.0.1", wport), timeout=5)  # a Kaliv call still talking to Ollama
+    try:
+        code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", "-DrainTimeoutSeconds", "8", port=0)
+    finally:
+        held.close()
+    check(code == 2 and "did not drain" in str(out.get("error")) and out.get("opened") is False and len(rule_names()) > 0
+          and not (watch_dir / "maintenance.json").exists(),
+          f"P1.3: an open connection to the Ollama port blocks the window; nothing opened, lease removed ({out.get('error')})")
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0], "and the next pass attests 'locked' again")
+
+    print("\n-- #2555: a Pull killed inside the window re-locks after the lease expires")
+    (work / "pull").write_text(
+        "import time\n"
+        f"open({str(work / 'pull-started')!r}, 'w').write('x')\n"
+        "time.sleep(600)\n")
+    os.environ["PYTHONHOME"] = sys.base_prefix
+    crashed = subprocess.Popen(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", "Pull", "-OllamaDir", str(work),
+                                "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "1"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    background.append(crashed)
+    for _ in range(240):
+        if (work / "pull-started").exists():
+            break
+        time.sleep(0.5)
+    started = time.time()
+    crashed.kill()  # the test's own Pull: a power cut in the middle of the window
+    crashed.wait()
+    if saved_home is None:
+        os.environ.pop("PYTHONHOME", None)
+    else:
+        os.environ["PYTHONHOME"] = saved_home
+    ps(f"Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -eq '{daemon_exe}' -and $_.CommandLine -like '*pull*' }} | "
+       f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")  # only the test's own fake pull client
+    check((watch_dir / "maintenance.json").exists() and rule_names() == [] and not admitted()[0],
+          "after the crash: lease left, rules gone, Kaliv refuses")
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "maintenance" and rule_names() == [],
+          f"a pass before the expiry keeps 'maintenance' and does not re-lock ({r.get('state')})")
+    time.sleep(max(0, started + 3 * 60 + 5 - time.time()))  # WindowMinutes 1 + 2 min grace
+    r = run_task(r.get("checked_at"))
+    check(r.get("action") == "reapplied" and r.get("state") == "locked" and len(rule_names()) > 0 and admitted()[0]
+          and not (watch_dir / "maintenance.json").exists(),
+          f"the first pass after the expiry removes the lease, re-locks and Kaliv is admitted ({r.get('action')}, {r.get('state')})")
+    for name in ("pull", "pull-started"):
         (work / name).unlink(missing_ok=True)
 
     print("\n-- #2555: the lease is honoured only while it is valid (a crash re-locks)")
