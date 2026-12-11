@@ -38,8 +38,20 @@
                  minute).
     RemoveWatch  Remove the task and the watchdog's own files; anything else in
                  the directory is reported and left in place.
+    Pull         Pull one model through a watchdog-coordinated maintenance window
+                 (#2555). One window at a time (machine-wide mutex), only with
+                 THIS enabled, alive watchdog. Write a protected lease with an
+                 owner nonce and an expiry, wait until no watchdog pass is
+                 running, attest "maintenance" (Kaliv refuses new inference),
+                 drain connections to the Ollama port, remove the block rules,
+                 run `ollama pull -Model` against the verified endpoint, then
+                 re-Apply, drop the own lease and let the watchdog attest again. While a valid lease
+                 exists the watchdog attests "maintenance" and does not re-lock; an
+                 expired or unprotected lease is ignored and removed, so a crash in
+                 the window re-locks within a minute of the expiry. Needs the
+                 installed watchdog.
 
-  Apply, Watch, InstallWatch and RemoveWatch need an elevated PowerShell.
+  Apply, Watch, InstallWatch, RemoveWatch and Pull need an elevated PowerShell.
   Every mode prints one JSON line. Exit 0 = ok, 1 = not ok, 2 = refused/error.
 
 .EXAMPLE
@@ -49,7 +61,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('Apply', 'Check', 'Watch', 'InstallWatch', 'RemoveWatch')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('Apply', 'Check', 'Watch', 'InstallWatch', 'RemoveWatch', 'Pull')][string]$Mode,
     [string]$OllamaDir = (Join-Path $env:LOCALAPPDATA 'Programs\Ollama'),
     [string]$Group = 'Kaliv Ollama egress lock',
     [ValidateRange(0, 65535)][int]$Port = 0,
@@ -57,12 +69,30 @@ param(
     [switch]$Offline,
     [string]$TaskName = 'Kaliv Ollama egress watchdog',
     [string]$WatchDir = (Join-Path $env:ProgramData 'Kaliv\ollama-egress-lock'),
+    # Pull only: the model to pull, and how long the window may stay open.
+    [string]$Model,
+    [ValidateRange(1, 240)][int]$WindowMinutes = 60,
+    # Pull only: how long Kaliv's connections to Ollama may take to drain before the window opens.
+    [ValidateRange(5, 600)][int]$DrainTimeoutSeconds = 60,
     # Test only: make Apply fail after this many new rules, to prove the old rules survive.
-    [ValidateRange(0, 1000)][int]$FailAfterRules = 0
+    [ValidateRange(0, 1000)][int]$FailAfterRules = 0,
+    # Test only: make Pull's connection inspection fail, to prove the drain fails closed.
+    [switch]$FailTcpInspection,
+    # Test only: delay Pull between opening the window and starting the client, to prove
+    # the client is held to the ABSOLUTE deadline, not to a limit counted from its start.
+    [ValidateRange(0, 120)][int]$TestDelayBeforeClientSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 if ($FailAfterRules -gt 0 -and $Mode -ne 'Apply') {
     Write-Output (@{ ok = $false; mode = $Mode; error = '-FailAfterRules is a test parameter for Apply only' } | ConvertTo-Json -Compress)
+    exit 2
+}
+if ($TestDelayBeforeClientSeconds -gt 0 -and $Mode -ne 'Pull') {
+    Write-Output (@{ ok = $false; mode = $Mode; error = '-TestDelayBeforeClientSeconds is a test parameter for Pull only' } | ConvertTo-Json -Compress)
+    exit 2
+}
+if ($FailTcpInspection -and $Mode -ne 'Pull') {
+    Write-Output (@{ ok = $false; mode = $Mode; error = '-FailTcpInspection is a test parameter for Pull only' } | ConvertTo-Json -Compress)
     exit 2
 }
 $RulePrefix = 'KalivOllamaLock-'
@@ -414,7 +444,9 @@ function Invoke-Apply {
 
 $TrustedSids = @('S-1-5-18', 'S-1-5-32-544')   # SYSTEM, Administrators
 $WriteRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
-$WatchFiles = @('ollama-egress-lock.ps1', 'Read-KalivEnvFile.ps1', 'attestation.json', 'watch.jsonl')
+$WatchFiles = @('ollama-egress-lock.ps1', 'Read-KalivEnvFile.ps1', 'attestation.json', 'watch.jsonl', 'maintenance.json')
+$LeaseSchema = 'kaliv-ollama-egress-maintenance/v1'
+$MaxLeaseMinutes = 250   # WindowMinutes (max 240) + margin; a longer lease is not trusted
 # The machine marker Kaliv reads (HKLM, 64-bit view; administrators only). Fixed, not a
 # parameter: no process's configuration can hide an installed lock (P1.13).
 $MarkerKey = 'HKLM:\SOFTWARE\Kaliv\OllamaEgressLock'
@@ -539,6 +571,72 @@ function Write-Protected([string]$name, [string]$text) {
 
 function Get-FileSha256([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
 
+# The one task action the watchdog is installed with. InstallWatch registers it and
+# Pull requires it EXACTLY (#2562 review P1.2): executable and arguments, nothing else.
+function Get-WatchExecutable { "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
+function Get-WatchArguments([string]$envPath, [string]$ollamaPath) {
+    $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
+    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
+}
+
+# Established connections to the Ollama port from processes OUTSIDE the installation.
+# Any failure to inspect throws (#2562 review P1.1): an unknown state is never "quiet".
+function Get-ForeignOllamaClients([string]$root) {
+    if ($FailTcpInspection) { throw 'connection inspection failed (-FailTcpInspection)' }
+    # All established connections, filtered here: asking the cmdlet for a port with no
+    # match is an error, which would be indistinguishable from a real failure.
+    $all = @(Get-NetTCPConnection -State Established -ErrorAction Stop)
+    @($all | Where-Object { $_.RemotePort -eq $script:Port } | Where-Object {
+        $path = $null
+        try { $path = (Get-Process -Id $_.OwningProcess -ErrorAction Stop).Path } catch { }
+        $long = $(if ($path) { Get-LongPath $path } else { $null })
+        # A process whose image cannot be resolved counts as foreign (fail closed).
+        -not ($long -and $long.StartsWith($root, [StringComparison]::OrdinalIgnoreCase))
+    })
+}
+
+function Get-UtcStamp([datetime]$t) { $t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
+
+function ConvertTo-UtcTime($value) {
+    if ($value -is [datetime]) { return $value.ToUniversalTime() }
+    try { [datetime]::ParseExact("$value", "yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal') }
+    catch { $null }
+}
+
+function ConvertTo-Stamp($value) { $t = ConvertTo-UtcTime $value; if ($t) { Get-UtcStamp $t } else { $null } }
+
+# The maintenance lease (#2555). Returns @{ active = $bool; lease = ...; problem = ... }.
+# Only a protected, well-formed lease that has not expired (and does not reach
+# implausibly far ahead) is active; anything else is reported and NOT honoured.
+function Get-MaintenanceLease {
+    $path = Join-Path $WatchDir 'maintenance.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @{ active = $false; present = $false } }
+    $p = Get-ProtectionProblem $path
+    if ($p) { return @{ active = $false; present = $true; problem = "lease unprotected: $p" } }
+    try { $lease = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return @{ active = $false; present = $true; problem = "lease unreadable: $_" } }
+    if ($lease.schema -ne $LeaseSchema) { return @{ active = $false; present = $true; problem = 'lease has an unknown schema' } }
+    # PowerShell 7's ConvertFrom-Json turns ISO strings into [datetime]; 5.1 (the task) does not.
+    $expires = ConvertTo-UtcTime $lease.expires_at
+    if (-not $expires) { return @{ active = $false; present = $true; problem = 'lease has no valid expires_at' } }
+    $now = (Get-Date).ToUniversalTime()
+    if ($expires -le $now) { return @{ active = $false; present = $true; problem = "lease expired at $($lease.expires_at)" } }
+    if ($expires -gt $now.AddMinutes($MaxLeaseMinutes)) { return @{ active = $false; present = $true; problem = 'lease reaches too far ahead' } }
+    @{ active = $true; present = $true; lease = $lease }
+}
+
+function Write-MaintenanceAttestation($lease, [string]$endpointCanonical) {
+    $line = [ordered]@{
+        schema = 'kaliv-ollama-egress-attestation/v2'; locked = $false; state = 'maintenance'
+        checked_at = (Get-UtcStamp (Get-Date)); endpoint = $endpointCanonical; port = $script:Port
+        daemon = $null; installation = $null; covered = @(); action = 'none'
+        maintenance = [ordered]@{ model = "$($lease.model)"; started_at = (ConvertTo-Stamp $lease.started_at); expires_at = (ConvertTo-Stamp $lease.expires_at) }
+        errors = @(); runtime_problems = @(); uncovered = @(); restricted_rules = @(); profile_problems = @()
+    } | ConvertTo-Json -Compress -Depth 6
+    Write-Protected 'attestation.json' $line
+    Add-Content -LiteralPath (Join-Path $WatchDir 'watch.jsonl') -Value $line -Encoding UTF8
+    $line
+}
+
 switch ($Mode) {
     'Check' {
         $endpoint = Resolve-Endpoint
@@ -578,6 +676,19 @@ switch ($Mode) {
             Write-Result @{ ok = $false; state = 'watchdog-chain-unprotected'; errors = [object[]]$chain } 1
         }
         $errors = @()
+        # A maintenance window (#2555): attest "maintenance" (Kaliv refuses) and do NOT
+        # re-lock. A lease that is not active is removed and the pass re-locks as usual.
+        $m = Get-MaintenanceLease
+        if ($m.active) {
+            $ep = Resolve-Endpoint
+            $line = Write-MaintenanceAttestation $m.lease $(if ($ep.error) { $null } else { $ep.canonical })
+            Write-Output $line
+            exit 1
+        }
+        if ($m.present) {
+            $errors += "maintenance lease ignored and removed: $($m.problem)"
+            try { Remove-Item -LiteralPath (Join-Path $WatchDir 'maintenance.json') -Force -ErrorAction Stop } catch { $errors += "lease not removed: $_" }
+        }
         $endpoint = Resolve-Endpoint
         $action = 'none'
         $state = 'locked'
@@ -657,9 +768,7 @@ switch ($Mode) {
             if ($p) { Write-Result @{ ok = $false; error = "${f}: $p" } 2 }
             if ((Get-FileSha256 $target) -ne (Get-FileSha256 $source)) { Write-Result @{ ok = $false; error = "${f}: the copy differs from its source" } 2 }
         }
-        $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
-        $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
-        $taskAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments
+        $taskAction = New-ScheduledTaskAction -Execute (Get-WatchExecutable) -Argument (Get-WatchArguments $envPath $ollamaPath)
         $triggers = @(
             (New-ScheduledTaskTrigger -AtStartup),
             (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1))
@@ -704,5 +813,186 @@ switch ($Mode) {
         } elseif (Test-Path -LiteralPath $MarkerKey) { $markerKept = $true }
         $gone = (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) -and -not (Test-Path -LiteralPath $WatchDir) -and -not (Test-Path -LiteralPath $MarkerKey)
         Write-Result @{ ok = $gone; task = $TaskName; errors = [object[]]$errors; left_in_place = [object[]]$left; marker_kept = $markerKept } ($(if ($gone) { 0 } else { 1 }))
+    }
+    'Pull' {
+        if (-not (Test-Elevated)) { Write-Result @{ ok = $false; error = 'Pull needs an elevated PowerShell' } 2 }
+        if (-not [Environment]::Is64BitProcess) { Write-Result @{ ok = $false; error = 'Pull needs 64-bit PowerShell (the marker lives in the 64-bit registry view)' } 2 }
+        if (-not $EnvFile -or -not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-Result @{ ok = $false; error = 'Pull needs an existing -EnvFile (the endpoint Kaliv really uses)' } 2 }
+        # A model reference, never an option or a path: name[:tag], optionally namespace/.
+        if (-not $Model -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*){0,2}(:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?$' -or $Model.Length -gt 200 -or $Model.Contains('..')) {
+            Write-Result @{ ok = $false; error = 'Pull needs -Model as a plain model reference (name[:tag])' } 2
+        }
+        $endpoint = Resolve-Endpoint
+        if ($endpoint.error) { Write-Result @{ ok = $false; error = $endpoint.error } 2 }
+        $problem = Get-InstallDirProblem
+        if ($problem) { Write-Result @{ ok = $false; error = $problem } 2 }
+        $ollamaPath = Get-LongPath $OllamaDir
+        $exe = Join-Path $ollamaPath 'ollama.exe'
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { Write-Result @{ ok = $false; error = "ollama.exe not found in $OllamaDir" } 2 }
+
+        # One window at a time, machine-wide (P1.1): a second Pull waits for nothing and
+        # refuses. An abandoned mutex (a Pull that died) is acquired, not trusted: the
+        # lease check below still decides.
+        $mutex = New-Object Threading.Mutex($false, 'Global\KalivOllamaEgressPull')
+        $owned = $false
+        try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (-not $owned) { Write-Result @{ ok = $false; error = 'another Pull holds the maintenance window' } 2 }
+
+        # The watchdog that will re-lock after a crash must be THIS one, enabled and alive (P1.2).
+        $chain = @()
+        foreach ($p in @((Get-WatchDirShapeProblem), (Get-ProtectionProblem $WatchDir))) { if ($p) { $chain += $p } }
+        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        if (-not $task) { $chain += "watchdog task '$TaskName' is not installed" }
+        else {
+            if ($task.State -eq 'Disabled' -or -not $task.Settings.Enabled) { $chain += 'the watchdog task is disabled' }
+            if ($task.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) { $chain += "the watchdog task does not run as SYSTEM ($($task.Principal.UserId))" }
+            # Exactly one action: the Windows PowerShell executable with exactly the
+            # arguments InstallWatch registers (P1.2), compared whole, not by substring.
+            $copy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
+            $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
+            $actions = @($task.Actions)
+            if ($actions.Count -ne 1) { $chain += "the watchdog task has $($actions.Count) actions, expected exactly 1" }
+            else {
+                $a = $actions[0]
+                if ("$($a.Execute)" -ne (Get-WatchExecutable)) { $chain += "the watchdog task runs '$($a.Execute)', not Windows PowerShell" }
+                if ("$($a.Arguments)" -ne (Get-WatchArguments $envPath $ollamaPath)) { $chain += 'the watchdog task arguments are not exactly the ones InstallWatch registers for this window' }
+                if ($a.WorkingDirectory) { $chain += 'the watchdog task sets a working directory InstallWatch does not' }
+            }
+            $p = Get-ProtectionProblem $copy
+            if ($p) { $chain += "watchdog script: $p" }
+            elseif ((Get-FileSha256 $copy) -ne (Get-FileSha256 $PSCommandPath)) { $chain += 'the installed watchdog script differs from this one (run InstallWatch first)' }
+        }
+        $attPath = Join-Path $WatchDir 'attestation.json'
+        $markerPath = $null
+        try { $markerPath = (Get-ItemProperty -LiteralPath $MarkerKey -Name 'AttestationPath' -ErrorAction Stop).AttestationPath } catch { }
+        if ($markerPath -ne $attPath) { $chain += "the HKLM marker does not name this watchdog's attestation ($markerPath)" }
+        else { foreach ($k in @((Split-Path -Parent $MarkerKey), $MarkerKey)) { $p = Get-RegistryProtectionProblem $k; if ($p) { $chain += "marker ${k}: $p" } } }
+        # Alive: its last pass is recent (Kaliv's own freshness bound).
+        try {
+            $last = Get-Content -LiteralPath $attPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $at = ConvertTo-UtcTime $last.checked_at
+            if (-not $at -or ((Get-Date).ToUniversalTime() - $at).TotalSeconds -gt 150) { $chain += 'the watchdog has not attested within 150 s' }
+        } catch { $chain += 'no readable attestation from the watchdog' }
+        $existing = Get-MaintenanceLease
+        if ($existing.active) { $chain += "a maintenance window is already open (model $($existing.lease.model), expires $($existing.lease.expires_at))" }
+        if ($chain.Count -gt 0) {
+            $mutex.ReleaseMutex(); $mutex.Dispose()
+            Write-Result @{ ok = $false; error = 'Pull needs the installed, enabled, matching watchdog'; errors = [object[]]$chain } 2
+        }
+
+        $started = Get-Date
+        $nonce = [guid]::NewGuid().ToString('N')
+        # Expiry = the pull's own limit + 2 min for re-Apply; a crash re-locks soon after.
+        $lease = [ordered]@{ schema = $LeaseSchema; owner = $nonce; model = $Model; started_at = (Get-UtcStamp $started)
+                             expires_at = (Get-UtcStamp $started.AddMinutes($WindowMinutes + 2)) }
+        $result = [ordered]@{ ok = $false; model = $Model; window_minutes = $WindowMinutes; opened = $false }
+        $leasePath = Join-Path $WatchDir 'maintenance.json'
+        $ownLease = {
+            $m = Get-MaintenanceLease
+            $m.active -and "$($m.lease.owner)" -eq $nonce
+        }
+        try {
+            Write-Protected 'maintenance.json' ($lease | ConvertTo-Json -Compress)
+            if (-not (& $ownLease)) { throw 'the lease is not this Pull''s after writing it' }
+            # A pass that started BEFORE the lease may still write "locked": wait it out.
+            # Every pass that starts later sees the lease (the task never runs twice at once).
+            $deadline = (Get-Date).AddSeconds(150)
+            while ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
+                if ((Get-Date) -gt $deadline) { throw 'a watchdog pass did not finish within 150 s' }
+                Start-Sleep -Milliseconds 500
+            }
+            $null = Write-MaintenanceAttestation $lease $endpoint.canonical
+            # Drain (P1.3): Kaliv admits per call. Wait until no process outside the
+            # installation has a connection to the Ollama port for 5 s in a row. This is
+            # evidence of quiescence, not proof: a call admitted just before the change that
+            # has not connected yet is the documented residual (D6).
+            $root = $ollamaPath.TrimEnd('\') + '\'
+            $quietSince = $null
+            $drainDeadline = (Get-Date).AddSeconds($DrainTimeoutSeconds)
+            while ($true) {
+                $busy = Get-ForeignOllamaClients $root   # throws on any inspection failure
+                if ($busy.Count -eq 0) {
+                    if (-not $quietSince) { $quietSince = Get-Date }
+                    elseif (((Get-Date) - $quietSince).TotalSeconds -ge 5) { break }
+                } else { $quietSince = $null }
+                if ((Get-Date) -gt $drainDeadline) { throw "connections to the Ollama port did not drain within $DrainTimeoutSeconds s ($($busy.Count) open)" }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not (& $ownLease)) { throw 'the lease is no longer this Pull''s; the window was not opened' }
+            # No pass may be running as the rules go: one that started before the lease
+            # was waited out above; one that started after it attests "maintenance".
+            $deadline = (Get-Date).AddSeconds(150)
+            while ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
+                if ((Get-Date) -gt $deadline) { throw 'a watchdog pass did not finish within 150 s' }
+                Start-Sleep -Milliseconds 500
+            }
+            # ONE ABSOLUTE deadline (#2562 review P1.3), set after every wait: the lease is
+            # renewed now, and the client must be gone by lease expiry minus the re-lock
+            # budget. Everything after this point -- removing the rules, starting the
+            # client, waiting -- is measured against that instant, never against a
+            # duration counted from wherever the client happened to start.
+            $relockBudget = 120
+            $lease.expires_at = (Get-UtcStamp (Get-Date).AddMinutes($WindowMinutes + 2))
+            Write-Protected 'maintenance.json' ($lease | ConvertTo-Json -Compress)
+            if (-not (& $ownLease)) { throw 'the renewed lease is not this Pull''s; the window was not opened' }
+            $null = Write-MaintenanceAttestation $lease $endpoint.canonical
+            $openedAt = (Get-Date).ToUniversalTime()
+            $leaseEnd = ConvertTo-UtcTime $lease.expires_at
+            $clientDeadline = $leaseEnd.AddSeconds(-$relockBudget)
+            $windowEnd = $openedAt.AddMinutes($WindowMinutes)
+            if ($windowEnd -lt $clientDeadline) { $clientDeadline = $windowEnd }
+            if (($clientDeadline - $openedAt).TotalSeconds -lt 30) { throw "the lease leaves too little time for the pull and the re-lock; the window was not opened" }
+            $result.lease_expires_at = $lease.expires_at
+            $result.opened_at = (Get-UtcStamp $openedAt)
+            $result.client_deadline = (Get-UtcStamp $clientDeadline)
+            $result.relock_budget_seconds = $relockBudget
+            $result.opened = $true
+            Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            if ($TestDelayBeforeClientSeconds -gt 0) { Start-Sleep -Seconds $TestDelayBeforeClientSeconds }
+            # Re-measured right before the start: past the deadline, the client never starts.
+            $remainingMs = [long][math]::Floor(($clientDeadline - (Get-Date).ToUniversalTime()).TotalMilliseconds)
+            if ($remainingMs -le 0) { throw 'the client deadline passed before the client could start; it was not started' }
+            $pi = New-Object Diagnostics.ProcessStartInfo
+            $pi.FileName = $exe
+            $pi.Arguments = "pull $Model"
+            $pi.WorkingDirectory = $ollamaPath
+            $pi.UseShellExecute = $false
+            # The CLI talks to the daemon Pull verified, not to whatever OLLAMA_HOST says.
+            $pi.EnvironmentVariables['OLLAMA_HOST'] = "127.0.0.1:$($script:Port)"
+            $proc = [Diagnostics.Process]::Start($pi)
+            $result.client_started_at = (Get-UtcStamp (Get-Date))
+            # The wait is re-derived from the absolute deadline AFTER the start, so the
+            # start's own cost is not added on top.
+            $remainingMs = [long][math]::Max(0, [math]::Floor(($clientDeadline - (Get-Date).ToUniversalTime()).TotalMilliseconds))
+            if ($proc.WaitForExit([int][math]::Min($remainingMs, [int]::MaxValue))) { $result.pull_exit = $proc.ExitCode }
+            else {
+                # Only the pull client this mode started; the daemon is never touched.
+                try { $proc.Kill(); $null = $proc.WaitForExit(10000) } catch { }
+                $result.pull_exit = $null; $result.pull_error = "stopped at the client deadline $($result.client_deadline)"
+            }
+            $result.client_ended_at = (Get-UtcStamp (Get-Date))
+        } catch {
+            $result.error = "$_"
+        } finally {
+            if ($result.opened) {
+                $r = Invoke-Apply
+                $result.relocked = ($r.code -eq 0)
+                if ($r.code -ne 0) { $result.relock_error = "$($r.result.error)" }
+            } else { $result.relocked = $true }   # the rules were never removed
+            # Only this Pull's own lease is removed. Dropping it hands control back to the
+            # watchdog: if re-Apply failed, its next pass re-applies; Kaliv refuses until a
+            # pass attests "locked".
+            try {
+                $m = Get-MaintenanceLease
+                if ($m.present -and "$($m.lease.owner)" -eq $nonce) { Remove-Item -LiteralPath $leasePath -Force -ErrorAction Stop }
+                elseif ($m.present -and $m.lease) { $result.lease_error = 'the lease belongs to someone else; left in place' }
+            } catch { $result.lease_error = "$_" }
+            try { Start-ScheduledTask -TaskName $TaskName } catch { $result.task_error = "$_" }
+            try { $mutex.ReleaseMutex() } catch { }
+            $mutex.Dispose()
+        }
+        $result.ok = ($result.opened -and $result.relocked -and ($result.pull_exit -eq 0) -and -not $result.error -and -not $result.lease_error)
+        $out = @{}; foreach ($k in $result.Keys) { $out[$k] = $result[$k] }
+        Write-Result $out ($(if ($result.ok) { 0 } elseif ($result.opened) { 1 } else { 2 }))
     }
 }

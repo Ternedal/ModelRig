@@ -425,6 +425,17 @@ try:
             time.sleep(1)
         return {}
 
+    def until_state(state: str, seconds: int = 150) -> dict:
+        """Run passes until one attests `state`. The task also fires every minute on its
+        own, so 'the next new attestation' may be an older pass; poll the outcome."""
+        deadline = time.time() + seconds
+        now = last_run()
+        while time.time() < deadline:
+            now = run_task(now.get("checked_at"))
+            if now.get("state") == state:
+                return now
+        return now
+
     def admitted(url: str = kaliv_url) -> tuple[bool, str]:
         os.environ[EL.MODE_ENV] = "required"
         os.environ[EL.PATH_ENV] = str(attestation)
@@ -539,6 +550,254 @@ try:
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked", "restored")
 
+    print("\n-- #2555: Pull opens a watchdog-coordinated maintenance window")
+    # The fake ollama.exe is a Python interpreter, so `ollama.exe pull <model>` runs the
+    # file "pull" in the working directory the script sets (the installation). It proves
+    # that the daemon's executable reaches the internet INSIDE the window, then waits for
+    # the test so the window can be inspected while it is open.
+    (work / "pull").write_text(
+        "import sys, time, urllib.request\n"
+        f"d = {str(work)!r}\n"
+        "open(d + '/pull-started', 'w').write(sys.argv[1])\n"
+        "ok = False\n"
+        "for _ in range(3):\n"
+        "    try:\n"
+        f"        urllib.request.urlopen({NET_URL!r}, timeout=8); ok = True; break\n"
+        "    except Exception:\n"
+        "        time.sleep(2)\n"
+        "open(d + '/pull-result', 'w').write('REACHED' if ok else 'FAILED')\n"
+        "for _ in range(240):\n"
+        "    try:\n"
+        "        open(d + '/pull-release'); break\n"
+        "    except OSError:\n"
+        "        time.sleep(0.5)\n"
+        "sys.exit(0 if ok else 3)\n")
+    pull_args = ["-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir)]
+    rules_before = sorted(rule_names())
+    code, out = lock("Pull", work, *pull_args, "-Model", "--insecure", port=0)
+    check(code == 2 and "plain model reference" in str(out.get("error")) and sorted(rule_names()) == rules_before,
+          f"an option as -Model is refused and nothing is opened ({out.get('error')})")
+    code, out = lock("Pull", work, "-EnvFile", str(env_file), "-TaskName", "no such task", "-WatchDir", str(watch_dir),
+                     "-Model", "qwen3:8b", port=0)
+    check(code == 2 and "watchdog" in str(out.get("error")) and sorted(rule_names()) == rules_before,
+          f"without the installed watchdog Pull refuses and opens nothing ({out.get('error')})")
+    saved_home = os.environ.get("PYTHONHOME")
+    os.environ["PYTHONHOME"] = sys.base_prefix  # the fake ollama.exe is a copied interpreter
+    # A pass started just before the Pull: Pull must wait it out. This EXERCISES the race;
+    # it cannot force the interleaving, so the in-window poll below checks the outcome.
+    ps(f"Start-ScheduledTask -TaskName '{task}'")
+    pull = subprocess.Popen(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", "Pull", "-OllamaDir", str(work),
+                             "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "5"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    background.append(pull)
+    for _ in range(240):
+        if (work / "pull-result").exists() or pull.poll() is not None:
+            break
+        time.sleep(0.5)
+    in_window = last_run()
+    ok, reason = admitted()
+    check(in_window.get("state") == "maintenance" and in_window.get("locked") is False
+          and (in_window.get("maintenance") or {}).get("model") == "qwen3:8b" and not ok,
+          f"inside the window: attested 'maintenance', Kaliv refuses ({in_window.get('state')}, {reason})")
+    check(rule_names() == [], f"inside the window: the block rules are gone ({rule_names()})")
+    seen = set()
+    for _ in range(10):  # never 'locked' while the rules are gone
+        seen.add(last_run().get("state"))
+        time.sleep(1)
+    check(seen == {"maintenance"}, f"inside the window the attestation stays 'maintenance' ({seen})")
+    lease_now = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig"))
+    lease_owner = lease_now.get("owner")
+    left = time.mktime(time.strptime(lease_now.get("expires_at", "1970-01-01T00:00:00Z"), "%Y-%m-%dT%H:%M:%SZ")) - time.mktime(time.gmtime())
+    check(left >= 5 * 60, f"P1.3: once open, the (renewed) lease outlives the pull's own 5 min limit ({left:.0f} s left)")
+    code2, out2 = lock("Pull", work, *pull_args, "-Model", "other:1b", port=0)
+    owner_after = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
+    check(code2 == 2 and "another Pull" in str(out2.get("error")) and owner_after == lease_owner and rule_names() == [],
+          f"P1.1: a second, concurrent Pull is refused and leaves the first window's lease alone ({out2.get('error')})")
+    result = (work / "pull-result").read_text() if (work / "pull-result").exists() else "missing"
+    check(result == "REACHED", f"inside the window: the daemon executable reaches the internet ({result})")
+    r = run_task(in_window.get("checked_at"))
+    check(r.get("state") == "maintenance" and r.get("action") == "none" and rule_names() == [] and not admitted()[0],
+          f"a watchdog pass inside the window attests 'maintenance' and does NOT re-lock ({r.get('state')}, {r.get('action')})")
+    (work / "pull-release").write_text("go")
+    stdout, stderr = pull.communicate(timeout=600)
+    if saved_home is None:
+        os.environ.pop("PYTHONHOME", None)
+    else:
+        os.environ["PYTHONHOME"] = saved_home
+    try:
+        out = json.loads((stdout.strip().splitlines() or ["{}"])[-1])
+    except json.JSONDecodeError:
+        out = {"raw": stdout, "stderr": stderr}
+    check(pull.returncode == 0 and out.get("ok") is True and out.get("relocked") is True and out.get("pull_exit") == 0,
+          f"Pull reports the pull and the re-lock ({pull.returncode}, {out})")
+    def _t(stamp: str | None) -> float:
+        return time.mktime(time.strptime(stamp or "1970-01-01T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ"))
+    budget = out.get("relock_budget_seconds") or 0
+    check(budget >= 120 and _t(out.get("lease_expires_at")) - _t(out.get("client_deadline")) >= budget
+          and _t(out.get("client_deadline")) - _t(out.get("opened_at")) <= 5 * 60
+          and _t(out.get("client_ended_at")) <= _t(out.get("client_deadline")),
+          f"P1.3: one absolute deadline -- the client ended by it, and the lease outlives it by the re-lock budget "
+          f"({out.get('client_ended_at')} <= {out.get('client_deadline')} = {out.get('lease_expires_at')} - {budget} s)")
+    check(not (watch_dir / "maintenance.json").exists(), "the lease is gone after the window")
+    blocked, control = True, False
+    for _ in range(3):
+        blocked = blocked and not py_reach(daemon_exe, NET_URL)
+        control = py_reach(Path(sys.executable), NET_URL)
+        if control:
+            break
+    check(len(rule_names()) > 0 and blocked and control,
+          f"after the window the daemon executable is blocked again, control gets through ({blocked}, {control})")
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0], f"the next pass attests 'locked' -> admitted again ({r.get('state')})")
+    for name in ("pull", "pull-started", "pull-result", "pull-release"):
+        (work / name).unlink(missing_ok=True)
+
+    print("\n-- #2555: Pull refuses a disabled watchdog and an undrained Ollama port")
+    ok_act, original = ps(f"$a = @((Get-ScheduledTask -TaskName '{task}').Actions)[0]; $a.Execute + '|' + $a.Arguments")
+    exe_orig, args_orig = original.split("|", 1)
+    for label, execute, arguments in (
+            ("a task that runs cmd.exe with the exact watchdog arguments", r"C:\Windows\System32\cmd.exe", args_orig),
+            ("a task whose arguments carry one more switch", exe_orig, args_orig + " -Offline")):
+        ps(f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{execute}' "
+           f"-Argument '{arguments.replace(chr(39), chr(39) * 2)}') | Out-Null")
+        code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", port=0)
+        check(code == 2 and any("watchdog task" in e for e in out.get("errors", [])) and len(rule_names()) > 0,
+              f"P1.2: {label} does not satisfy Pull ({out.get('errors')})")
+    ps(f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{exe_orig}' "
+       f"-Argument '{args_orig.replace(chr(39), chr(39) * 2)}') | Out-Null")
+    r = until_state("locked")
+    code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", "-FailTcpInspection", port=0)
+    check(code == 2 and "inspection failed" in str(out.get("error")) and out.get("opened") is False and len(rule_names()) > 0
+          and not (watch_dir / "maintenance.json").exists(),
+          f"P1.1: a FAILED connection inspection is not 'quiet': nothing opened, lease removed ({out.get('error')})")
+    r = until_state("locked")
+    ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
+    code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", port=0)
+    check(code == 2 and any("disabled" in e for e in out.get("errors", [])) and len(rule_names()) > 0,
+          f"P1.2: a DISABLED watchdog task does not satisfy Pull; nothing opened ({out.get('errors')})")
+    ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")
+    r = run_task(r.get("checked_at"))
+    held = socket.create_connection(("127.0.0.1", wport), timeout=5)  # a Kaliv call still talking to Ollama
+    try:
+        code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", "-DrainTimeoutSeconds", "8", port=0)
+    finally:
+        held.close()
+    check(code == 2 and "did not drain" in str(out.get("error")) and out.get("opened") is False and len(rule_names()) > 0
+          and not (watch_dir / "maintenance.json").exists(),
+          f"P1.3: an open connection to the Ollama port blocks the window; nothing opened, lease removed ({out.get('error')})")
+    r = until_state("locked")
+    check(r.get("state") == "locked" and admitted()[0], "and the next pass attests 'locked' again")
+
+    print("\n-- #2555: a Pull killed inside the window re-locks after the lease expires")
+    (work / "pull").write_text(
+        "import os, time\n"
+        f"open({str(work / 'pull-started')!r}, 'w').write('x')\n"
+        "for _ in range(1200):\n"
+        f"    if os.path.exists({str(work / 'pull-release')!r}):\n"
+        "        break\n"
+        "    time.sleep(0.5)\n")
+    os.environ["PYTHONHOME"] = sys.base_prefix
+    crashed = subprocess.Popen(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", "Pull", "-OllamaDir", str(work),
+                                "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "1"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    background.append(crashed)
+    for _ in range(240):
+        if (work / "pull-started").exists():
+            break
+        time.sleep(0.5)
+    started = time.time()
+    crashed.kill()  # the test's own Pull: a power cut in the middle of the window
+    crashed.wait()
+    if saved_home is None:
+        os.environ.pop("PYTHONHOME", None)
+    else:
+        os.environ["PYTHONHOME"] = saved_home
+    check((watch_dir / "maintenance.json").exists() and rule_names() == [] and not admitted()[0],
+          "after the crash: lease left, rules gone, Kaliv refuses")
+    r = run_task(last_run().get("checked_at"))
+    check(r.get("state") == "maintenance" and rule_names() == [],
+          f"a pass before the expiry keeps 'maintenance' and does not re-lock ({r.get('state')})")
+    time.sleep(max(0, started + 3 * 60 + 5 - time.time()))  # WindowMinutes 1 + 2 min grace
+    r = until_state("locked")
+    log = (watch_dir / "watch.jsonl").read_text(encoding="utf-8-sig").splitlines()
+    relock = [json.loads(x) for x in log if '"reapplied"' in x and "lease expired" in x]
+    check(r.get("state") == "locked" and relock and len(rule_names()) > 0 and admitted()[0]
+          and not (watch_dir / "maintenance.json").exists(),
+          f"after the expiry a pass removes the lease and re-locks (logged {len(relock)}), Kaliv is admitted ({r.get('state')})")
+    (work / "pull-release").write_text("go")  # lets the test's own orphaned fake pull client exit
+    for _ in range(20):
+        if not any("pull" in x for x in ps(f"Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
+                                           f"ForEach-Object {{ $_.CommandLine }}")[1].splitlines()):
+            break
+        time.sleep(0.5)
+    for name in ("pull", "pull-started", "pull-release"):
+        (work / name).unlink(missing_ok=True)
+
+    print("\n-- #2562 P1.3: a delay before the client starts is taken from the client, not from the re-lock budget")
+    (work / "pull").write_text(  # a pull that never finishes on its own
+        "import os, time\n"
+        f"open({str(work / 'pull-started')!r}, 'w').write('x')\n"
+        "for _ in range(1200):\n"
+        f"    if os.path.exists({str(work / 'pull-release')!r}):\n"
+        "        break\n"
+        "    time.sleep(0.5)\n")
+    r = until_state("locked")
+    os.environ["PYTHONHOME"] = sys.base_prefix
+    code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "1",
+                     "-TestDelayBeforeClientSeconds", "20", port=0)
+    if saved_home is None:
+        os.environ.pop("PYTHONHOME", None)
+    else:
+        os.environ["PYTHONHOME"] = saved_home
+    started_late = _t(out.get("client_started_at")) - _t(out.get("opened_at"))
+    check(out.get("opened") is True and started_late >= 20 and out.get("pull_exit") is None
+          and "client deadline" in str(out.get("pull_error")),
+          f"the client started {started_late:.0f} s after the window opened and was stopped AT the deadline ({out.get('pull_error')})")
+    check(_t(out.get("client_ended_at")) <= _t(out.get("client_deadline")) + 2
+          and _t(out.get("lease_expires_at")) - _t(out.get("client_ended_at")) >= 120 - 2,
+          f"...so the full re-lock budget is still left ({out.get('client_ended_at')} vs deadline {out.get('client_deadline')}, "
+          f"lease {out.get('lease_expires_at')})")
+    check(out.get("relocked") is True and len(rule_names()) > 0 and not (watch_dir / "maintenance.json").exists(),
+          "and the window is re-locked and the lease removed")
+    (work / "pull-release").write_text("go")
+    time.sleep(1)
+    for name in ("pull", "pull-started", "pull-release"):
+        (work / name).unlink(missing_ok=True)
+    r = until_state("locked")
+    code, out = lock("Check", work, "-TestDelayBeforeClientSeconds", "5")
+    check(code == 2 and "Pull only" in str(out.get("error")), "-TestDelayBeforeClientSeconds is refused outside Pull")
+
+    print("\n-- #2555: the lease is honoured only while it is valid (a crash re-locks)")
+
+    def stamp(offset_minutes: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset_minutes * 60))
+
+    def plant_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
+        (watch_dir / "maintenance.json").write_text(json.dumps({
+            "schema": "kaliv-ollama-egress-maintenance/v1", "model": "crashed", "started_at": stamp(-30), "expires_at": expires}))
+
+    plant_lease(stamp(-1))
+    ps(f"Get-NetFirewallRule -Group '{GROUP}' | Remove-NetFirewallRule")  # the crash left the window open
+    r = run_task(r.get("checked_at"))
+    check(r.get("action") == "reapplied" and r.get("state") == "locked" and len(rule_names()) > 0
+          and not (watch_dir / "maintenance.json").exists() and any("expired" in e for e in r.get("errors", [])),
+          f"an EXPIRED lease is removed and the pass re-locks ({r.get('action')}, {r.get('errors')})")
+    plant_lease(stamp(600))
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0] and any("too far ahead" in e for e in r.get("errors", [])),
+          f"a lease reaching implausibly far ahead is not honoured ({r.get('errors')})")
+    plant_lease(stamp(10))
+    subprocess.run(["icacls", str(watch_dir / "maintenance.json"), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0] and any("unprotected" in e for e in r.get("errors", [])),
+          f"a lease that Users can change is not honoured ({r.get('errors')})")
+    plant_lease(stamp(10))
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "maintenance" and not admitted()[0], "a valid lease: 'maintenance', Kaliv refuses")
+    (watch_dir / "maintenance.json").unlink()
+    r = run_task(r.get("checked_at"))
+    check(r.get("state") == "locked" and admitted()[0], "lease gone -> locked and admitted")
+
     print("\n-- the rig's real tree (measured 10/12): the tray app's children are not Ollama")
     tray = work / "ollama tray.exe"  # stands in for "ollama app.exe", which hosts WebView2 children
     shutil.copy2(sys.executable, tray)
@@ -563,6 +822,19 @@ try:
 
     print("\n-- a stale attestation and removal")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))
+    # Unregistering does not stop a pass already running (the per-minute trigger may
+    # have just fired it); let it finish so it cannot rewrite the attestation below.
+    for _ in range(240):
+        _, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        if st.strip() != "Running":
+            break
+        time.sleep(0.5)
+    ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
+    for _ in range(240):
+        _, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        if st.strip() != "Running":
+            break
+        time.sleep(0.5)
     ps(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false")  # the watchdog is gone
     (watch_dir / "attestation.json").write_text(json.dumps(stale))  # in the protected directory, inherits its ACL
     ok, reason = admitted()
@@ -571,7 +843,8 @@ try:
     (watch_dir / "other.txt").write_text("not the watchdog's")
     code, out = lock("RemoveWatch", work, "-TaskName", task, "-WatchDir", str(watch_dir))
     check(code == 1 and (watch_dir / "other.txt").exists() and any("other.txt" in x for x in out.get("left_in_place", []))
-          and not attestation.exists(), "RemoveWatch deletes only its own files and leaves anything else in place")
+          and not attestation.exists(),
+          f"RemoveWatch deletes only its own files and leaves anything else in place ({code}, {out}, attestation left: {attestation.exists()})")
     check(out.get("marker_kept") is True and EL.read_marker()[0] == "installed",
           "an incomplete uninstall KEEPS the HKLM marker, so Kaliv stays required (refuses) instead of switching off")
     os.environ[EL.MODE_ENV] = "off"
@@ -609,6 +882,8 @@ try:
     os.environ.pop(EL.MODE_ENV, None)
     os.environ.pop(EL.PATH_ENV, None)
 
+    code, out = lock("Check", work, "-FailTcpInspection")
+    check(code == 2 and "Pull only" in str(out.get("error")), "-FailTcpInspection is refused outside Pull")
     code, out = lock("Check", work, "-FailAfterRules", "1")
     check(code == 2 and "Apply only" in str(out.get("error")), "-FailAfterRules is refused outside Apply")
 
