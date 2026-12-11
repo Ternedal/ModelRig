@@ -28,6 +28,7 @@ Approved as product owner decisions D1–D11 (PR #2554, comments 7599509355 and 
 | D9 | `RemoveWatch` is the administrator's explicit off switch | Approved |
 | D10 | Transient fail-closed refusals are accepted | Approved |
 | D11 | Freeze exception for the inference path, for #2554 only | Approved, bound to `0f619ea4` |
+| D12b | `Pull` is an accepted way to open the lock for a model download, with the residuals below (open daemon in the window, D3; drain is evidence, not proof, D6) | Approved 2026-12-11 (PR #2562, comment 7619393699), bound to `221696e8b2022e1af5bf8c0ec9ddcf455935cec6`; no merge before the 2.0.21 manifest |
 
 **What the barrier protects against:** a conversation leaving the machine through **Ollama's own cloud forwarding**. That happens when a cloud model is served by the local daemon, including after a name is rebound (TOCTOU). It also covers the benign changes that would weaken the barrier while Kaliv admits: an Ollama restart, an update, a new runner, another Ollama instance, or the daemon binding a wildcard address.
 
@@ -95,7 +96,7 @@ The worker refuses if the backend's endpoint differs from its own. If the worker
 
 ## Model downloads (#2555)
 
-### With the installed watchdog: `Pull` (proposed, not yet approved)
+### With the installed watchdog: `Pull` (D12b)
 
 ```powershell
 .\scripts\ollama-egress-lock.ps1 -Mode Pull -EnvFile C:\Rig\ModelRig\modelrig.env -Model qwen3:8b
@@ -122,7 +123,7 @@ The worker refuses if the backend's endpoint differs from its own. If the worker
 **What Pull does not guarantee (owner decision):**
 - **Open daemon:** while the window is open, the Ollama daemon can reach the network for **any** caller on loopback, not only for the pull. Kaliv is refused throughout. Other local programs are out of scope under D3.
 - **Drain is evidence, not proof:** a call that Kaliv admitted just before the attestation changed, and that has not yet connected to Ollama when the drain check runs, can still reach Ollama inside the window. This is the D6 residual (calls already admitted are not stopped), applied to the window.
-- **Decision needed:** that Pull, not only the operator procedure, is an accepted way to open the lock.
+- **Decision D12b (approved 2026-12-11):** Pull, not only the operator procedure, is an accepted way to open the lock, with these residuals.
 
 ### Without the watchdog: operator procedure
 
