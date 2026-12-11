@@ -261,6 +261,11 @@ def _validate_cloud_url(base_url: str) -> None:
         raise OllamaError(f"cloud host does not resolve: {host}") from e
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
+        # An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is classified as the IPv4 address
+        # it carries (#2567 review): Python's classification of mapped addresses has
+        # changed between versions, and the rig (3.11) and CI (3.12) must agree.
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
         # not is_global also covers what is_private misses, e.g. the shared address
         # space 100.64.0.0/10 (carrier-grade NAT, and the range Tailscale assigns),
         # which is not "private" in Python's sense but is never a public cloud host.
