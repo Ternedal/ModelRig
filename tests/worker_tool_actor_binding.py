@@ -336,6 +336,7 @@ good_report = {
                       "grantless_confirm_chat": "required", "replayed_grant": "replayed"},
     "backend_version": "9.9.9", "expected_commit_sha": "a" * 40,
     "worker_commit_sha": "a" * 40, "checkout_commit_sha": "a" * 40, "backend_worker_url_matches": True,
+    "backend_grant_correlated": True,
     "security_review": "https://example.invalid/review", "owner_go": "Anders 2026-12-03",
 }
 check(TA.assess_activation(good_report, current_version="9.9.9")["ready"] is True,
@@ -387,6 +388,7 @@ for label, changes in [
     ("worker runs another commit", {"worker_commit_sha": "b" * 40}),
     ("checkout is another commit", {"checkout_commit_sha": "b" * 40}),
     ("worker and checkout agree but not with the evidence", {"worker_commit_sha": "b" * 40, "checkout_commit_sha": "b" * 40}),
+    ("backend grant not seen on the probed worker (#2542 P1.1)", {"backend_grant_correlated": False}),
     ("backend talks to another worker", {"backend_worker_url_matches": False}),
     ("no security review", {"security_review": None}),
     ("blank owner go", {"owner_go": "  "}),

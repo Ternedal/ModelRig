@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.21`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2026-12-10 15:17 UTC
+**Genereret:** 2026-12-11 07:39 UTC
 
 ---
 
@@ -50,7 +50,7 @@ Hver probe bygger de RIGTIGE komponenter mod engangs-databaser og injicerer fejl
 Bound mode beskytter kun workeren, hvis BÅDE backend og worker kører bound med samme hemmelighed. En bound backend foran en legacy-worker lader workerens direkte ruter stå åbne for enhver lokal proces. Det er en kendsgerning om riggen, ikke noget én proces kan bevise om den anden, så det kræver en versionsbundet aktiveringsrapport (#2508 P2.3).
 
 - **Rapport:** `validation/tool-actor-activation-latest.json` (mangler)
-- **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
+- **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med backendens grant = 409 ukendt bekræftelse og grantet forbrugt i den probede workers replay-ledger, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
 - **Proberne samles med:** `python scripts/tool_actor_activation_probe.py --env-file <modelrig.env> --expected-commit <sha fra release-evidens>` (kun loopback, deterministisk: ingen modeltur, intet udføres; skriver aldrig `security_review` eller `owner_go`, de er menneskers)
 - **Blokerende:** ingen aktiveringsrapport på disken
 

@@ -951,7 +951,8 @@ def render() -> str:
         f"({'til stede' if actor_gate.get('present') else 'mangler'})",
         "- **Kræver:** backend og worker i bound, matchende secret-fingerprints, "
         "prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden "
-        "grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt "
+        "grant = 403, med backendens grant = 409 ukendt bekræftelse og grantet forbrugt "
+        "i den probede workers replay-ledger, genbrugt grant = 403), uafhængigt "
         "sikkerhedsreview og Anders' go",
         "- **Proberne samles med:** `python scripts/tool_actor_activation_probe.py "
         "--env-file <modelrig.env> --expected-commit <sha fra release-evidens>` (kun "

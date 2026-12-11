@@ -371,6 +371,8 @@ def assess_activation(report: Any, *, current_version: str) -> dict[str, Any]:
         blockers.append("the live worker's commit and the checkout are not both the expected commit")
     if report.get("backend_worker_url_matches") is not True:
         blockers.append("the backend's configured worker is not recorded as the probed worker")
+    if report.get("backend_grant_correlated") is not True:
+        blockers.append("the backend's grant is not recorded as consumed by the probed worker (#2542 P1.1)")
     for name in ("security_review", "owner_go"):
         value = report.get(name)
         if not isinstance(value, str) or not value.strip():

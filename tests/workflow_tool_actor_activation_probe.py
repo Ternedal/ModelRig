@@ -126,8 +126,12 @@ BACKEND = f"http://127.0.0.1:{BACKEND_PORT}"
 HEAD = P.checkout_commit(ROOT)
 
 
-def run(token=TOKEN, secret=SECRET, worker=None):
-    return P.run_probes(backend=BACKEND, worker=worker or WORKER, token=token, secret=secret, timeout=10)
+LEDGER = os.environ["KALIV_TOOL_ACTOR_GRANT_DB"]
+
+
+def run(token=TOKEN, secret=SECRET, worker=None, backend=None, ledger=LEDGER):
+    return P.run_probes(backend=backend or BACKEND, worker=worker or WORKER, token=token, secret=secret,
+                        timeout=10, ledger=ledger)
 
 
 def report(r, expected=None, matches=True):
@@ -158,6 +162,9 @@ check(p["local_grant_first_use_status"] == 409 and r["reasons"]["local_grant_fir
 check(p["replayed_grant_status"] == 403 and r["reasons"]["replayed_grant"] == "replayed", "second use refused AS replay")
 check(r["worker_mode"] == "bound" and r["backend_mode"] == "bound" and r["secret_fingerprints_match"] is True,
       "modes and matching secrets read off the probes")
+check(r["backend_grant_correlated"] is True and r["correlation"] == {
+    "ledger_readable": True, "probed_worker_writes_ledger": True, "backend_grant_consumed_by_probed_worker": True},
+    f"P1.1: the backend's grant is consumed by the PROBED worker's ledger ({r['correlation']})")
 check(dict(T.GATE._pending) == pending_before and len(T.GATE.audit.recent(500)) == audit_before,
       "no proposal was made and the audit is untouched: nothing could execute")
 check(r["observed"]["backend_version"] == VERSION and r["observed"]["worker_commit_sha"] == HEAD and HEAD,
@@ -175,6 +182,51 @@ check(any("expected commit" in b for b in TA.assess_activation(report(r, expecte
 check(any("configured worker" in b for b in TA.assess_activation(report(r, matches=False),
                                                                   current_version=VERSION)["blockers"]),
       "a backend configured for another worker is refused")
+
+print("\n-- #2542 P1.1: a 409 through the backend from ANOTHER worker is not evidence")
+
+
+class LegacyWorker(http.server.BaseHTTPRequestHandler):
+    """A legacy worker: no grant check, answers an unknown deny with the exact 409."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        data = json.dumps({"detail": P.UNKNOWN_CONFIRMATION}).encode()
+        self.send_response(409)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+LEGACY_PORT = free_port()
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", LEGACY_PORT), LegacyWorker).serve_forever,
+                 daemon=True).start()
+LEGACY = f"http://127.0.0.1:{LEGACY_PORT}"
+STATE["forward_to"] = LEGACY
+r = run()
+check(r["probes"]["granted_confirm_chat_status"] == 409 and r["reasons"]["granted_confirm_chat"] == "unknown_confirmation"
+      and r["backend_grant_correlated"] is False and r["backend_mode"] == "not_proven"
+      and r["secret_fingerprints_match"] is False,
+      f"the backend forwards to a legacy worker that answers the same exact 409: NOT bound ({r['correlation']})")
+rep_legacy = report(r)
+check(any("P1.1" in b for b in TA.assess_activation(rep_legacy, current_version=VERSION)["blockers"]),
+      "and the gate names the missing correlation")
+STATE["forward_to"] = None
+r = run(ledger=None)
+check(r["backend_grant_correlated"] is False and r["backend_mode"] == "not_proven"
+      and "could not be read" in r["notes"]["backend_grant_correlated"],
+      "no readable ledger: not proven, with the reason")
+other_ledger = TA.ReplayLedger(os.path.join(_tmp, "someone-elses.db"))
+r = run(ledger=other_ledger.path)
+check(r["correlation"]["probed_worker_writes_ledger"] is False and r["backend_mode"] == "not_proven",
+      "a ledger the probed worker does not write: not proven")
+forged = dict(report(run()), backend_grant_correlated=False)
+check(any("P1.1" in b for b in TA.assess_activation(forged, current_version=VERSION)["blockers"]),
+      "a report without the correlation is refused by the gate")
 
 print("\n-- the detail must be EXACT, not a substring")
 
@@ -324,7 +376,8 @@ out = out_dir / "tool-actor-activation-latest.json"
 vf = Path(_tmp) / "VERSION"
 vf.write_text(VERSION + "\n")
 envf = Path(_tmp) / "modelrig.env"
-envf.write_text("# comment\nKALIV_TOOL_ACTOR_SECRET=\"" + FIXTURE_KEY + "\"\nMODELRIG_WORKER_URL=" + WORKER + "\n")
+envf.write_text("# comment\nKALIV_TOOL_ACTOR_SECRET=\"" + FIXTURE_KEY + "\"\nMODELRIG_WORKER_URL=" + WORKER
+                + "\nKALIV_TOOL_ACTOR_GRANT_DB=" + LEDGER + "\n")
 os.environ["MODELRIG_TOKEN"] = TOKEN
 args = ["--backend-url", BACKEND, "--worker-url", WORKER, "--env-file", str(envf), "--expected-commit", HEAD,
         "--version-file", str(vf), "--out", str(out), "--timeout", "10"]
@@ -352,6 +405,71 @@ link_dir = Path(_tmp) / "linkdir"
 link_dir.symlink_to(out_dir)
 check(P.main([*args[:-4], "--out", str(link_dir / "x.json"), "--timeout", "10"]) == 2,
       "refuses a symlinked report directory")
+
+print("\n-- #2542 P1.1: the REAL Go backend, two workers and a stale env file")
+import subprocess  # noqa: E402
+
+BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
+if not os.path.isfile(BIN):
+    build = subprocess.run(["go", "build", "-o", BIN, "./cmd/modelrig-server"], cwd=ROOT / "backend",
+                           capture_output=True, text=True, timeout=900)
+    check(build.returncode == 0, f"the Go backend builds ({build.stderr[-300:]})")
+
+
+def go_backend(mode: str, worker_url: str) -> tuple[subprocess.Popen, str, str]:
+    port = free_port()
+    data = os.path.join(_tmp, f"backend-{mode}-{port}.json")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("KALIV_", "MODELRIG_"))}
+    env.update(MODELRIG_HOST="127.0.0.1", MODELRIG_PORT=str(port), MODELRIG_DATA=data,
+               MODELRIG_OLLAMA_URL="http://127.0.0.1:9", MODELRIG_WORKER_URL=worker_url,
+               KALIV_TOOL_ACTOR_MODE=mode, KALIV_TOOL_ACTOR_SECRET=FIXTURE_KEY)
+    proc = subprocess.Popen([BIN], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            if P.get(base + "/healthz", 2)[0] == 200:
+                break
+        except OSError:
+            time.sleep(0.1)
+    _, started = P.post(base + "/api/v1/pair/start", b"{}", {}, 5)
+    _, claimed = P.post(base + "/api/v1/pair/claim",
+                        json.dumps({"device_name": "probe", "code": (started or {}).get("code")}).encode(), {}, 5)
+    return proc, base, (claimed or {}).get("token", "")
+
+
+proc, base, tok = go_backend("legacy", LEGACY)
+try:
+    stale_env = Path(_tmp) / "stale.env"  # claims the probed worker, the backend actually uses another one
+    stale_env.write_text("KALIV_TOOL_ACTOR_SECRET=" + FIXTURE_KEY + "\nMODELRIG_WORKER_URL=" + WORKER
+                         + "\nKALIV_TOOL_ACTOR_GRANT_DB=" + LEDGER + "\n")
+    r = run(token=tok, backend=base)
+    check(bool(tok) and r["probes"]["granted_confirm_chat_status"] == 409
+          and r["reasons"]["granted_confirm_chat"] == "unknown_confirmation",
+          f"real legacy backend -> legacy worker answers the same exact 409 ({r['probes']['granted_confirm_chat_status']})")
+    check(r["backend_grant_correlated"] is False and r["backend_mode"] == "not_proven"
+          and r["secret_fingerprints_match"] is False,
+          f"...and the probe does NOT record it as bound ({r['correlation']})")
+    os.environ["MODELRIG_TOKEN"] = tok
+    code = P.main(["--backend-url", base, "--worker-url", WORKER, "--env-file", str(stale_env), "--expected-commit", HEAD,
+                   "--version-file", str(vf), "--out", str(out), "--timeout", "10"])
+    written = json.loads(out.read_text())
+    check(code == 1 and written["backend_worker_url_matches"] is True and written["backend_mode"] == "not_proven"
+          and written["backend_grant_correlated"] is False,
+          "with a STALE env file that names the probed worker, the CLI still records not_proven and exits 1")
+finally:
+    proc.kill()
+    proc.wait()
+proc, base, tok = go_backend("bound", WORKER)
+try:
+    r = run(token=tok, backend=base)
+    check(bool(tok) and r["backend_grant_correlated"] is True and r["backend_mode"] == "bound"
+          and r["secret_fingerprints_match"] is True,
+          f"real bound backend -> the probed bound worker: correlated and bound ({r['probes']}, {r['notes']})")
+finally:
+    proc.kill()
+    proc.wait()
+os.environ["MODELRIG_TOKEN"] = TOKEN
 
 _server.should_exit = True
 print(f"\n===== TOOL ACTOR ACTIVATION PROBE: {'FAILED ' + str(FAILS) if FAILS else 'all passed'} =====")

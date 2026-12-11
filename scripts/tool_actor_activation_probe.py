@@ -31,6 +31,16 @@ Identity is bound to evidence from outside this checkout: ``--expected-commit``
 live worker's build commit. The backend reports only its compiled version; its
 build identity is not exposed, which the report states. Topology: the backend's
 configured ``MODELRIG_WORKER_URL`` must be the very loopback socket probed here.
+
+**Correlation (#2542 review P1.1):** a 409 through the backend alone proves
+nothing about WHICH worker answered -- a legacy backend forwarding to a legacy
+worker answers the same 409. So the probe reads the probed worker's replay
+ledger (read-only, from the env file's ``KALIV_TOOL_ACTOR_GRANT_DB`` or its
+default under the data root): the locally minted grant's nonce must appear in
+it (the ledger is the probed worker's), and the backend call must add exactly
+one new ``confirm`` use to it (the backend minted a grant and THIS worker
+verified and consumed it). Only then is ``backend_grant_correlated`` true, and
+only then are ``backend_mode`` and ``secret_fingerprints_match`` recorded.
 """
 from __future__ import annotations
 
@@ -62,6 +72,8 @@ SECRET_ENV = "KALIV_TOOL_ACTOR_SECRET"
 TOKEN_ENV = "MODELRIG_TOKEN"
 FINGERPRINT_DOMAIN = b"kaliv-tool-actor-secret-fingerprint/v1\x00"
 WORKER_URL_ENV = "MODELRIG_WORKER_URL"
+LEDGER_ENV = "KALIV_TOOL_ACTOR_GRANT_DB"
+LEDGER_DEFAULT = "./kaliv-tool-actor-grants.db"
 HUMAN_FIELDS = ("security_review", "owner_go")
 
 
@@ -182,8 +194,50 @@ def _body(value: dict) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
 
 
+def ledger_path_for(env: dict[str, str]) -> str | None:
+    """The replay ledger the worker resolves from this env file, without creating anything."""
+    explicit = env.get(LEDGER_ENV)
+    if explicit:
+        return explicit
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
+    from app import paths as _paths  # noqa: PLC0415 - the worker's own resolution rule
+    keys = [k for k in env if k.startswith(("MODELRIG_", "KALIV_"))]
+    saved = {k: os.environ.get(k) for k in keys}
+    try:
+        os.environ.update({k: env[k] for k in keys})
+        return _paths.peek_resolve(LEDGER_DEFAULT, env=LEDGER_ENV)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def ledger_uses(path: str | None) -> dict[str, str] | None:
+    """{nonce digest: action} read-only from the replay ledger; None if it cannot be read."""
+    if not path or not os.path.isfile(path):
+        return None
+    import sqlite3  # noqa: PLC0415
+    try:
+        uri = Path(path).resolve().as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as c:
+            return {row[0]: row[1] for row in c.execute("SELECT nonce_sha256, action FROM uses")}
+    except sqlite3.Error:
+        return None
+
+
+def nonce_digest(grant: str) -> str | None:
+    try:
+        payload = grant.split(".", 1)[0]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return hashlib.sha256(claims["nonce"].encode("utf-8")).hexdigest()
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | None,
-               timeout: float, now=time.time) -> dict:
+               timeout: float, now=time.time, ledger: str | None = None) -> dict:
     """Six deterministic probes. No model turn, no proposal, nothing executed (#2542 P2.3):
     every confirm is a ``deny`` of a confirmation id that does not exist."""
     probes: dict[str, int | None] = {}
@@ -213,21 +267,9 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
     probes["grantless_confirm_chat_status"] = st
     reasons["grantless_confirm_chat"] = (ans or {}).get("reason") if st == 403 else None
 
-    # Through the backend: the backend mints a grant, the worker must accept it and
-    # reach the gate, which answers the unknown id with 409. Only a bound backend
-    # with the worker's secret gets that far.
-    probes["granted_confirm_chat_status"] = None
-    if not token:
-        notes["granted_confirm_chat_status"] = f"not run: {TOKEN_ENV} is not set"
-    else:
-        st, ans = attempt("granted_confirm_chat_status", lambda: post(
-            backend + "/api/v1/tools/confirm", unknown_deny(), {"Authorization": "Bearer " + token}, timeout))
-        probes["granted_confirm_chat_status"] = st
-        if is_unknown(st, ans):
-            reasons["granted_confirm_chat"] = "unknown_confirmation"
-
     probes["local_grant_first_use_status"] = None
     probes["replayed_grant_status"] = None
+    local_digest = None
     if secret is None:
         notes["replayed_grant_status"] = f"not run: {SECRET_ENV} is not available"
     else:
@@ -236,6 +278,7 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
         grant = mint_grant(secret, device_id="activation-probe", action="confirm", request_id=rid,
                            method="POST", path="/tools/confirm/chat", query="", body=deny, now=now())
         headers = {GRANT_HEADER: grant, "X-Request-ID": rid}
+        local_digest = nonce_digest(grant)
         st, ans = attempt("local_grant_first_use_status",
                           lambda: post(worker + "/tools/confirm/chat", deny, headers, timeout))
         probes["local_grant_first_use_status"] = st
@@ -248,6 +291,43 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
         else:
             notes["replayed_grant_status"] = (
                 f"not run: the first use answered {st}, not exactly 409 unknown confirmation")
+
+    # The ledger is the probed worker's only if the grant minted HERE, used on the
+    # worker probed HERE, was consumed into it.
+    correlation = {"ledger_readable": False, "probed_worker_writes_ledger": False,
+                   "backend_grant_consumed_by_probed_worker": False}
+    before = ledger_uses(ledger)
+    correlation["ledger_readable"] = before is not None
+    if before is None:
+        notes["backend_grant_correlated"] = "the probed worker's replay ledger could not be read"
+    elif local_digest is not None and before.get(local_digest) == "confirm":
+        correlation["probed_worker_writes_ledger"] = True
+    else:
+        notes["backend_grant_correlated"] = "the locally minted grant is not in the ledger: not the probed worker's"
+
+    # Through the backend: the backend mints a grant, the worker must accept it and
+    # reach the gate, which answers the unknown id with 409. A legacy backend in front
+    # of a legacy worker answers the same 409, so the 409 alone proves nothing; the
+    # backend's grant must show up as exactly one new use in the probed worker's ledger.
+    probes["granted_confirm_chat_status"] = None
+    if not token:
+        notes["granted_confirm_chat_status"] = f"not run: {TOKEN_ENV} is not set"
+    else:
+        st, ans = attempt("granted_confirm_chat_status", lambda: post(
+            backend + "/api/v1/tools/confirm", unknown_deny(), {"Authorization": "Bearer " + token,
+                                                                "X-Request-ID": "activation-probe-" + secrets.token_hex(8)},
+            timeout))
+        probes["granted_confirm_chat_status"] = st
+        if is_unknown(st, ans):
+            reasons["granted_confirm_chat"] = "unknown_confirmation"
+        after = ledger_uses(ledger)
+        if correlation["probed_worker_writes_ledger"] and after is not None:
+            new = {d: a for d, a in after.items() if d not in before}
+            if len(new) == 1 and set(new.values()) == {"confirm"}:
+                correlation["backend_grant_consumed_by_probed_worker"] = True
+            else:
+                notes["backend_grant_correlated"] = (
+                    f"the backend call added {len(new)} uses to the probed worker's ledger, expected exactly 1 confirm")
 
     observed: dict = {"backend_version": None, "worker_commit_sha": None}
     try:
@@ -268,12 +348,15 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
     direct_closed = probes["direct_propose_status"] == 403 and probes["direct_confirm_status"] == 403
     backend_accepted = reasons["granted_confirm_chat"] == "unknown_confirmation"
     local_accepted = reasons["local_grant_first_use"] == "unknown_confirmation"
+    correlated = bool(correlation["probed_worker_writes_ledger"]
+                      and correlation["backend_grant_consumed_by_probed_worker"])
     return {
         "probes": probes, "reasons": reasons, "notes": notes, "observed": observed,
-        # Read off the probes, never off configuration.
+        "correlation": correlation, "backend_grant_correlated": correlated,
+        # Read off the probes and the probed worker's ledger, never off configuration.
         "worker_mode": "bound" if direct_closed else "not_proven",
-        "backend_mode": "bound" if direct_closed and backend_accepted else "not_proven",
-        "secret_fingerprints_match": bool(direct_closed and backend_accepted and local_accepted),
+        "backend_mode": "bound" if direct_closed and backend_accepted and correlated else "not_proven",
+        "secret_fingerprints_match": bool(direct_closed and backend_accepted and local_accepted and correlated),
     }
 
 
@@ -306,6 +389,8 @@ def build_report(result: dict, *, version: str, secret: bytes | None, collected_
         "backend_worker_url_matches": backend_worker_url_matches,
         "backend_mode": result["backend_mode"],
         "worker_mode": result["worker_mode"],
+        "backend_grant_correlated": result["backend_grant_correlated"],
+        "grant_correlation": result["correlation"],
         "secret_fingerprints_match": result["secret_fingerprints_match"],
         "secret_fingerprint": fingerprint(secret) if secret is not None else None,
         "probes": result["probes"],
@@ -372,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 2
     result = run_probes(backend=backend, worker=worker, token=os.environ.get(TOKEN_ENV) or None,
-                        secret=secret, timeout=args.timeout)
+                        secret=secret, timeout=args.timeout, ledger=ledger_path_for(env))
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     report = build_report(result, version=version, secret=secret, collected_at=stamp,
                           expected_commit=args.expected_commit,
@@ -386,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({key: report[key] for key in (
         "version", "expected_commit_sha", "checkout_commit_sha", "worker_commit_sha", "backend_version",
         "backend_worker_url_matches", "backend_mode", "worker_mode", "secret_fingerprints_match",
+        "backend_grant_correlated", "grant_correlation",
         "probes", "probe_reasons", "probe_notes")}, indent=2, sort_keys=True))
     print(f"\nwritten: {args.out}\nsecurity_review and owner_go are not set by this tool; "
           "the readiness gate stays NO until a human records them.", file=sys.stderr)
