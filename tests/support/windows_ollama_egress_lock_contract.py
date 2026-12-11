@@ -759,9 +759,20 @@ try:
           f"lease {out.get('lease_expires_at')})")
     check(out.get("relocked") is True and len(rule_names()) > 0 and not (watch_dir / "maintenance.json").exists(),
           "and the window is re-locked and the lease removed")
-    _, alive = ps(f"Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
-                  f"Where-Object {{ $_.CommandLine -like '*pull qwen3:8b*' }} | ForEach-Object {{ $_.ProcessId }}")
-    check(alive.strip() == "", f"the client is really gone after the deadline, not only reported ended (alive: {alive.strip()!r})")
+    def process_gone(pid, wql: str = "ProcessId={pid}") -> tuple[bool, str]:
+        """(gone, detail). Gone only if the inspection itself SUCCEEDED and found nothing:
+        a failed inspection with empty output is never read as 'terminated' (#2565 review)."""
+        if not isinstance(pid, int) or pid <= 0:
+            return False, f"no client pid reported ({pid!r})"
+        rc_ok, text = ps(f"$p = @(Get-CimInstance Win32_Process -Filter \"{wql.format(pid=pid)}\" -ErrorAction Stop); "
+                         f"'count=' + $p.Count")
+        return rc_ok and text.strip().endswith("count=0"), f"rc_ok={rc_ok} {text.strip()[-80:]!r}"
+
+    pid = out.get("client_pid")
+    gone, detail = process_gone(pid)
+    check(gone, f"the client (pid {pid}) is really gone after the deadline, by a successful inspection ({detail})")
+    broken, bdetail = process_gone(pid, wql="ProcessId={pid} AND NoSuchProperty=1")
+    check(not broken, f"a FAILED inspection is not read as 'gone' ({bdetail})")
     (work / "pull-release").write_text("go")
     time.sleep(1)
     for name in ("pull", "pull-started", "pull-release"):
