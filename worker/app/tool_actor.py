@@ -199,6 +199,10 @@ def _add_column(c: sqlite3.Connection, table: str, column: str) -> None:
     except sqlite3.OperationalError as exc:
         if "duplicate column" not in str(exc).lower():
             raise
+        # The other process won: confirm the column really exists now, rather than
+        # trusting the error text alone.
+        if column not in {row[1] for row in c.execute(f"PRAGMA table_info({table})")}:
+            raise
 
 
 class ReplayLedger:

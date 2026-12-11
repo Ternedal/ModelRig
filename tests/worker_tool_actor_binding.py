@@ -533,8 +533,10 @@ try:
     class _Racing:
         def __init__(self, inner):
             self.inner = inner
+            self.first = True
         def execute(self, sql, *a):
-            if sql.startswith("PRAGMA table_info"):
+            if sql.startswith("PRAGMA table_info") and self.first:
+                self.first = False  # the stale view before the other process's ALTER
                 return iter([(0, "nonce_sha256")])
             return self.inner.execute(sql, *a)
     TA._add_column(_Racing(_race), "uses", "instance")  # already exists in the real table
@@ -543,6 +545,38 @@ except Exception as _exc:  # noqa: BLE001
     check(False, f"a concurrent migration that lost the race (duplicate column) is success ({_exc!r})")
 finally:
     _race.close()
+
+
+class _Failing:
+    """Any OTHER schema error must still stop the ledger from opening."""
+
+    def execute(self, sql, *a):
+        if sql.startswith("PRAGMA table_info"):
+            return iter([(0, "nonce_sha256")])
+        raise sqlite3.OperationalError("database is locked")
+
+
+try:
+    TA._add_column(_Failing(), "uses", "instance")
+    check(False, "any other OperationalError during migration still propagates")
+except sqlite3.OperationalError as _exc:
+    check("locked" in str(_exc), "any other OperationalError during migration still propagates")
+
+
+class _Lying:
+    """'duplicate column' claimed, but the column is still not there afterwards."""
+
+    def execute(self, sql, *a):
+        if sql.startswith("PRAGMA table_info"):
+            return iter([(0, "nonce_sha256")])
+        raise sqlite3.OperationalError("duplicate column name: instance")
+
+
+try:
+    TA._add_column(_Lying(), "uses", "instance")
+    check(False, "a 'duplicate column' error is trusted only if the schema then shows the column")
+except sqlite3.OperationalError:
+    check(True, "a 'duplicate column' error is trusted only if the schema then shows the column")
 
 print(f"\n===== TOOL ACTOR BINDING: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
