@@ -526,5 +526,23 @@ try:
 except TA.ToolActorError as _exc:
     check(_exc.reason == "replayed", "replay is still refused after the migration")
 
+_race = sqlite3.connect(_old)
+try:
+    # The race, made deterministic: PRAGMA says the column is missing, but another
+    # process adds it before this ALTER runs.
+    class _Racing:
+        def __init__(self, inner):
+            self.inner = inner
+        def execute(self, sql, *a):
+            if sql.startswith("PRAGMA table_info"):
+                return iter([(0, "nonce_sha256")])
+            return self.inner.execute(sql, *a)
+    TA._add_column(_Racing(_race), "uses", "instance")  # already exists in the real table
+    check(True, "a concurrent migration that lost the race (duplicate column) is success, not a startup error")
+except Exception as _exc:  # noqa: BLE001
+    check(False, f"a concurrent migration that lost the race (duplicate column) is success ({_exc!r})")
+finally:
+    _race.close()
+
 print(f"\n===== TOOL ACTOR BINDING: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
