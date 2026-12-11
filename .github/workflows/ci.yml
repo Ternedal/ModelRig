@@ -78,7 +78,7 @@ jobs:
           $env:GITHUB_SHA = $actual
           python -m pip install -r worker/requirements.txt -r worker/requirements-release-voice.txt pyinstaller==6.22.3
           python scripts/stamp_build_identity.py
-          pyinstaller --noconfirm --onefile --name modelrig-worker-windows-x64 --paths . --paths worker --collect-all faster_whisper --collect-all ctranslate2 --collect-all soundfile --collect-all piper --collect-all onnxruntime --collect-all av --collect-all nvidia worker/run_worker.py
+          pyinstaller --noconfirm --onefile --name modelrig-worker-windows-x64 --paths . --paths worker --collect-all faster_whisper --collect-all ctranslate2 --collect-all soundfile --collect-all piper --collect-all piper_tts --collect-all onnxruntime --collect-all av --collect-all nvidia worker/run_worker.py
           python scripts/verify_frozen_voice_package.py dist/modelrig-worker-windows-x64.exe
           if ($LASTEXITCODE -ne 0) { throw "frozen voice payload verification failed" }
       - name: Boot the frozen worker outside the checkout
@@ -97,7 +97,7 @@ jobs:
           $env:MODELRIG_WORKER_PORT = "8099"
           $env:MODELRIG_OLLAMA_URL = "http://127.0.0.1:9"
           # The frozen package must synthesize, not only report TTS as installed (#2275, v2.0.19
-          # T4: piper-tts 1.8.0 inside PyInstaller). The voice is the committed offline fixture from
+          # T4: piper-tts 1.9.0 inside PyInstaller; 1.9 moved the code and espeak-ng-data to piper_tts). The voice is the committed offline fixture from
           # tests/support/make_piper_ci_voice.py: Piper's real espeak phonemizer and onnxruntime
           # run, with no download, and return a 440 Hz tone -- a package smoke test, not speech
           # quality. Piper is forced so an absent VoiceRig cannot satisfy the check.
