@@ -36,6 +36,7 @@ import json
 import math
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -49,6 +50,10 @@ from . import paths as _paths
 MODE_ENV = "KALIV_TOOL_ACTOR_MODE"
 SECRET_ENV = "KALIV_TOOL_ACTOR_SECRET"
 LEDGER_ENV = "KALIV_TOOL_ACTOR_GRANT_DB"
+# This worker process, as recorded next to every grant it consumes (#2542 review):
+# the activation probe correlates the backend's grant with THIS process, not just
+# with a ledger file two workers could share. Random per process; never a secret.
+INSTANCE = secrets.token_hex(16)
 GRANT_HEADER = "X-Kaliv-Tool-Actor-Grant"
 GRANT_SCHEMA = "kaliv-tool-actor-grant/v1"
 REQUEST_MAX_BYTES = 2 << 20
@@ -199,6 +204,13 @@ class ReplayLedger:
                       " action TEXT NOT NULL, consumed_at REAL NOT NULL, expires_at REAL NOT NULL)")
             c.execute("CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 1),"
                       " high_water REAL NOT NULL)")
+            # Evidence columns (#2542 review): which request a use belonged to (a digest
+            # of the granted request id) and which worker process consumed it. Added in
+            # place to an older ledger; replay protection never depends on them.
+            have = {row[1] for row in c.execute("PRAGMA table_info(uses)")}
+            for column in ("request_sha256", "instance"):
+                if column not in have:
+                    c.execute(f"ALTER TABLE uses ADD COLUMN {column} TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
@@ -206,7 +218,8 @@ class ReplayLedger:
         c.execute("PRAGMA synchronous=FULL")
         return c
 
-    def consume(self, nonce: str, action: str, now: float, expires_at: float) -> None:
+    def consume(self, nonce: str, action: str, now: float, expires_at: float,
+                request_id: str | None = None) -> None:
         digest = hashlib.sha256(nonce.encode("utf-8")).hexdigest()
         with self._lock:
             c = self._connect()
@@ -222,7 +235,10 @@ class ReplayLedger:
                           (high_water,))
                 c.execute("DELETE FROM uses WHERE expires_at <= ?", (high_water,))
                 try:
-                    c.execute("INSERT INTO uses VALUES (?,?,?,?)", (digest, action, now, expires_at))
+                    request_digest = (hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+                                      if request_id is not None else None)
+                    c.execute("INSERT INTO uses (nonce_sha256, action, consumed_at, expires_at, request_sha256, instance)"
+                              " VALUES (?,?,?,?,?,?)", (digest, action, now, expires_at, request_digest, INSTANCE))
                 except sqlite3.IntegrityError as exc:
                     c.execute("ROLLBACK")
                     raise ToolActorError("tool actor grant has already been used", "replayed") from exc
@@ -306,7 +322,7 @@ class Verifier:
             raise ToolActorError("tool actor grant is expired", "expired")
         if expires_at <= issued_at or expires_at - issued_at > 120.0:
             raise ToolActorError("tool actor grant lifetime is invalid")
-        self._ledger.consume(nonce, action, now, expires_at)
+        self._ledger.consume(nonce, action, now, expires_at, request_id=granted_request)
         return Actor(principal=f"device:{device_id}", action=action, request_id=granted_request)
 
 
@@ -339,16 +355,40 @@ def assess_activation(report: Any, *, current_version: str) -> dict[str, Any]:
     if report.get("secret_fingerprints_match") is not True:
         blockers.append("backend and worker secret fingerprints are not recorded as matching")
     probes = report.get("probes") if isinstance(report.get("probes"), dict) else {}
+    # #2542 review: every probe is a deterministic deny of a confirmation id that does
+    # not exist. 409 with the exact "unknown confirmation" reason means the request
+    # passed the actor boundary and reached the gate; nothing can execute.
     for name, expected in (
         ("direct_propose_status", 403),
         ("direct_confirm_status", 403),
         ("grantless_confirm_chat_status", 403),
-        ("granted_confirm_chat_status", 200),
+        ("granted_confirm_chat_status", 409),
+        ("local_grant_first_use_status", 409),
         ("replayed_grant_status", 403),
     ):
         value = probes.get(name)
         if isinstance(value, bool) or value != expected:
             blockers.append(f"probe {name} is {value!r}, expected {expected}")
+    reasons = report.get("probe_reasons") if isinstance(report.get("probe_reasons"), dict) else {}
+    for name, expected in (("granted_confirm_chat", "unknown_confirmation"),
+                           ("local_grant_first_use", "unknown_confirmation"),
+                           ("grantless_confirm_chat", "required"),
+                           ("replayed_grant", "replayed")):
+        if reasons.get(name) != expected:
+            blockers.append(f"probe reason {name} is {reasons.get(name)!r}, expected {expected!r}")
+    # The live code must be the build named by evidence from OUTSIDE the checkout.
+    if report.get("backend_version") != current_version:
+        blockers.append(f"backend_version read from the live backend is {report.get('backend_version')!r}, "
+                        f"not {current_version!r}")
+    expected_sha = report.get("expected_commit_sha")
+    if not (isinstance(expected_sha, str) and re.fullmatch(r"[0-9a-f]{40}", expected_sha)):
+        blockers.append("no expected commit from release/build evidence is recorded")
+    elif report.get("worker_commit_sha") != expected_sha or report.get("checkout_commit_sha") != expected_sha:
+        blockers.append("the live worker's commit and the checkout are not both the expected commit")
+    if report.get("backend_worker_url_matches") is not True:
+        blockers.append("the backend's configured worker is not recorded as the probed worker")
+    if report.get("backend_grant_correlated") is not True:
+        blockers.append("the backend's grant is not recorded as consumed by the probed worker (#2542 P1.1)")
     for name in ("security_review", "owner_go"):
         value = report.get(name)
         if not isinstance(value, str) or not value.strip():
