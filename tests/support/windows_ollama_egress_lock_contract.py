@@ -425,6 +425,17 @@ try:
             time.sleep(1)
         return {}
 
+    def until_state(state: str, seconds: int = 150) -> dict:
+        """Run passes until one attests `state`. The task also fires every minute on its
+        own, so 'the next new attestation' may be an older pass; poll the outcome."""
+        deadline = time.time() + seconds
+        now = last_run()
+        while time.time() < deadline:
+            now = run_task(now.get("checked_at"))
+            if now.get("state") == state:
+                return now
+        return now
+
     def admitted(url: str = kaliv_url) -> tuple[bool, str]:
         os.environ[EL.MODE_ENV] = "required"
         os.environ[EL.PATH_ENV] = str(attestation)
@@ -645,14 +656,17 @@ try:
     check(code == 2 and "did not drain" in str(out.get("error")) and out.get("opened") is False and len(rule_names()) > 0
           and not (watch_dir / "maintenance.json").exists(),
           f"P1.3: an open connection to the Ollama port blocks the window; nothing opened, lease removed ({out.get('error')})")
-    r = run_task(r.get("checked_at"))
+    r = until_state("locked")
     check(r.get("state") == "locked" and admitted()[0], "and the next pass attests 'locked' again")
 
     print("\n-- #2555: a Pull killed inside the window re-locks after the lease expires")
     (work / "pull").write_text(
-        "import time\n"
+        "import os, time\n"
         f"open({str(work / 'pull-started')!r}, 'w').write('x')\n"
-        "time.sleep(600)\n")
+        "for _ in range(1200):\n"
+        f"    if os.path.exists({str(work / 'pull-release')!r}):\n"
+        "        break\n"
+        "    time.sleep(0.5)\n")
     os.environ["PYTHONHOME"] = sys.base_prefix
     crashed = subprocess.Popen(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", "Pull", "-OllamaDir", str(work),
                                 "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "1"],
@@ -669,19 +683,25 @@ try:
         os.environ.pop("PYTHONHOME", None)
     else:
         os.environ["PYTHONHOME"] = saved_home
-    ps(f"Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -eq '{daemon_exe}' -and $_.CommandLine -like '*pull*' }} | "
-       f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")  # only the test's own fake pull client
     check((watch_dir / "maintenance.json").exists() and rule_names() == [] and not admitted()[0],
           "after the crash: lease left, rules gone, Kaliv refuses")
-    r = run_task(r.get("checked_at"))
+    r = run_task(last_run().get("checked_at"))
     check(r.get("state") == "maintenance" and rule_names() == [],
           f"a pass before the expiry keeps 'maintenance' and does not re-lock ({r.get('state')})")
     time.sleep(max(0, started + 3 * 60 + 5 - time.time()))  # WindowMinutes 1 + 2 min grace
-    r = run_task(r.get("checked_at"))
-    check(r.get("action") == "reapplied" and r.get("state") == "locked" and len(rule_names()) > 0 and admitted()[0]
+    r = until_state("locked")
+    log = (watch_dir / "watch.jsonl").read_text(encoding="utf-8-sig").splitlines()
+    relock = [json.loads(x) for x in log if '"reapplied"' in x and "lease expired" in x]
+    check(r.get("state") == "locked" and relock and len(rule_names()) > 0 and admitted()[0]
           and not (watch_dir / "maintenance.json").exists(),
-          f"the first pass after the expiry removes the lease, re-locks and Kaliv is admitted ({r.get('action')}, {r.get('state')})")
-    for name in ("pull", "pull-started"):
+          f"after the expiry a pass removes the lease and re-locks (logged {len(relock)}), Kaliv is admitted ({r.get('state')})")
+    (work / "pull-release").write_text("go")  # lets the test's own orphaned fake pull client exit
+    for _ in range(20):
+        if not any("pull" in x for x in ps(f"Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
+                                           f"ForEach-Object {{ $_.CommandLine }}")[1].splitlines()):
+            break
+        time.sleep(0.5)
+    for name in ("pull", "pull-started", "pull-release"):
         (work / name).unlink(missing_ok=True)
 
     print("\n-- #2555: the lease is honoured only while it is valid (a crash re-locks)")
