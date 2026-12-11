@@ -48,6 +48,7 @@ The fingerprint is therefore a **coverage** check, not a content integrity check
 | `InstallWatch -EnvFile` | Creates or verifies the **dedicated** chain `<ProgramData>\Kaliv\ollama-egress-lock`. New directories are created **with** their protected descriptor in one call, so there is no window with the inherited ProgramData ACL; anything that got there first is refused on verification. The parent may contain only the watchdog directory. New directories get a protected ACL: owner Administrators, SYSTEM and Administrators full control, Users read-only. An existing parent or directory must already be protected, and existing content must be the watchdog's own protected files. Otherwise InstallWatch refuses, with exit 2, and **deletes nothing**. It then copies the script and helper and verifies their ACL and SHA-256 against the source, and registers a SYSTEM task that runs at startup and every minute. |
 | `Watch` (the task) | First verifies its own trust chain: directory, script copy, helper. It refuses to run from anywhere else. It then checks against the env file, re-Applies the installation if the lock is broken, and writes `attestation.json` (see below). **It never stops or kills a process.** |
 | `RemoveWatch` | Removes the task and the watchdog's own files. Anything else in the directory is reported (`left_in_place`) and left alone. |
+| `Pull -EnvFile -Model <name[:tag]> [-WindowMinutes 60]` | A watchdog-coordinated maintenance window for one model download (#2555). Requires the installed, protected watchdog. See **Model downloads** below. |
 
 **The attestation (v2)** contains:
 - `locked` and `state`. Only `locked` admits: `locked-idle` (no daemon was running at the pass) does **not** admit.
@@ -92,7 +93,29 @@ The worker refuses if the backend's endpoint differs from its own. If the worker
 - With the env unset or `off` and no marker, the lock is off. That is a deliberate administrator decision, not a failure.
 - A watchdog that is stopped or hangs (with the marker intact) leads to refusal once the attestation is older than 150 s.
 
-## Model downloads (out of 2.0.21 scope, #2555)
+## Model downloads (#2555)
+
+### With the installed watchdog: `Pull` (proposed, not yet approved)
+
+```powershell
+.\scripts\ollama-egress-lock.ps1 -Mode Pull -EnvFile C:\Rig\ModelRig\modelrig.env -Model qwen3:8b
+```
+
+The order is the guarantee:
+
+1. **Lease.** `maintenance.json` is written in the protected watchdog directory, with `expires_at` = start + `WindowMinutes` + 5 min. `-Model` must be a plain model reference; an option or a path is refused before anything happens.
+2. **Wait out a running pass.** A watchdog pass that started before the lease could still attest `locked`. Pull waits until the task is not running (at most 150 s, otherwise it aborts and opens nothing). The task never runs twice at once, so every later pass sees the lease.
+3. **Attest `maintenance`.** `attestation.json` says `locked: false, state: maintenance`. From here Kaliv refuses every inference. Pull then waits 5 s, so a call admitted just before the change has reached Ollama before the network opens.
+4. **Open, pull, re-lock.** The block rules are removed, `<OllamaDir>\ollama.exe pull <model>` runs (killed after `WindowMinutes`; only that client process, never the daemon), and `Apply` re-locks in a `finally`.
+5. **Hand back.** The lease is removed and the task is started. Kaliv admits again only when a pass attests `locked`.
+
+**The watchdog during a window:** with an active lease it attests `maintenance` and does not re-lock. It honours a lease only if it is protected (same ACL rule as the other files), has the right schema and has not expired, and only if `expires_at` is at most 250 minutes ahead. Any other lease is reported in `errors`, removed, and the pass re-locks as usual.
+
+**A crash in the window** (power loss, killed shell) leaves the rules removed and the lease in place. Kaliv keeps refusing, because the attestation says `maintenance`. At the latest one pass after `expires_at`, the watchdog removes the lease and re-locks.
+
+**Residual (owner decision):** while the window is open, the Ollama daemon can reach the network for **any** caller on loopback, not only for the pull. Kaliv is refused throughout; other local programs that talk to Ollama are out of scope under D3, and a call already admitted before the window is D6. A new decision is still needed: that Pull, not only the operator procedure, is an accepted way to open the lock.
+
+### Without the watchdog: operator procedure
 
 Operator-enforced. Kaliv refuses throughout, because the attestation disappears or goes stale.
 
