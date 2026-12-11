@@ -759,6 +759,9 @@ try:
           f"lease {out.get('lease_expires_at')})")
     check(out.get("relocked") is True and len(rule_names()) > 0 and not (watch_dir / "maintenance.json").exists(),
           "and the window is re-locked and the lease removed")
+    _, alive = ps(f"Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
+                  f"Where-Object {{ $_.CommandLine -like '*pull qwen3:8b*' }} | ForEach-Object {{ $_.ProcessId }}")
+    check(alive.strip() == "", f"the client is really gone after the deadline, not only reported ended (alive: {alive.strip()!r})")
     (work / "pull-release").write_text("go")
     time.sleep(1)
     for name in ("pull", "pull-started", "pull-release"):
