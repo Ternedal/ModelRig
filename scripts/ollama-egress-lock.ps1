@@ -75,11 +75,17 @@ param(
     # Pull only: how long Kaliv's connections to Ollama may take to drain before the window opens.
     [ValidateRange(5, 600)][int]$DrainTimeoutSeconds = 60,
     # Test only: make Apply fail after this many new rules, to prove the old rules survive.
-    [ValidateRange(0, 1000)][int]$FailAfterRules = 0
+    [ValidateRange(0, 1000)][int]$FailAfterRules = 0,
+    # Test only: make Pull's connection inspection fail, to prove the drain fails closed.
+    [switch]$FailTcpInspection
 )
 $ErrorActionPreference = 'Stop'
 if ($FailAfterRules -gt 0 -and $Mode -ne 'Apply') {
     Write-Output (@{ ok = $false; mode = $Mode; error = '-FailAfterRules is a test parameter for Apply only' } | ConvertTo-Json -Compress)
+    exit 2
+}
+if ($FailTcpInspection -and $Mode -ne 'Pull') {
+    Write-Output (@{ ok = $false; mode = $Mode; error = '-FailTcpInspection is a test parameter for Pull only' } | ConvertTo-Json -Compress)
     exit 2
 }
 $RulePrefix = 'KalivOllamaLock-'
@@ -558,6 +564,30 @@ function Write-Protected([string]$name, [string]$text) {
 
 function Get-FileSha256([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
 
+# The one task action the watchdog is installed with. InstallWatch registers it and
+# Pull requires it EXACTLY (#2562 review P1.2): executable and arguments, nothing else.
+function Get-WatchExecutable { "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
+function Get-WatchArguments([string]$envPath, [string]$ollamaPath) {
+    $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
+    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
+}
+
+# Established connections to the Ollama port from processes OUTSIDE the installation.
+# Any failure to inspect throws (#2562 review P1.1): an unknown state is never "quiet".
+function Get-ForeignOllamaClients([string]$root) {
+    if ($FailTcpInspection) { throw 'connection inspection failed (-FailTcpInspection)' }
+    # All established connections, filtered here: asking the cmdlet for a port with no
+    # match is an error, which would be indistinguishable from a real failure.
+    $all = @(Get-NetTCPConnection -State Established -ErrorAction Stop)
+    @($all | Where-Object { $_.RemotePort -eq $script:Port } | Where-Object {
+        $path = $null
+        try { $path = (Get-Process -Id $_.OwningProcess -ErrorAction Stop).Path } catch { }
+        $long = $(if ($path) { Get-LongPath $path } else { $null })
+        # A process whose image cannot be resolved counts as foreign (fail closed).
+        -not ($long -and $long.StartsWith($root, [StringComparison]::OrdinalIgnoreCase))
+    })
+}
+
 function Get-UtcStamp([datetime]$t) { $t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
 
 function ConvertTo-UtcTime($value) {
@@ -731,9 +761,7 @@ switch ($Mode) {
             if ($p) { Write-Result @{ ok = $false; error = "${f}: $p" } 2 }
             if ((Get-FileSha256 $target) -ne (Get-FileSha256 $source)) { Write-Result @{ ok = $false; error = "${f}: the copy differs from its source" } 2 }
         }
-        $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
-        $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
-        $taskAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments
+        $taskAction = New-ScheduledTaskAction -Execute (Get-WatchExecutable) -Argument (Get-WatchArguments $envPath $ollamaPath)
         $triggers = @(
             (New-ScheduledTaskTrigger -AtStartup),
             (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1))
@@ -811,11 +839,17 @@ switch ($Mode) {
         else {
             if ($task.State -eq 'Disabled' -or -not $task.Settings.Enabled) { $chain += 'the watchdog task is disabled' }
             if ($task.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) { $chain += "the watchdog task does not run as SYSTEM ($($task.Principal.UserId))" }
-            $taskArgs = "$(@($task.Actions)[0].Arguments)"
+            # Exactly one action: the Windows PowerShell executable with exactly the
+            # arguments InstallWatch registers (P1.2), compared whole, not by substring.
             $copy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
             $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
-            foreach ($want in @("-File `"$copy`"", '-Mode Watch', "-EnvFile `"$envPath`"", "-OllamaDir `"$ollamaPath`"", "-Group `"$Group`"", "-WatchDir `"$WatchDir`"")) {
-                if (-not $taskArgs.Contains($want)) { $chain += "the watchdog task is not bound to this window ($want missing)" }
+            $actions = @($task.Actions)
+            if ($actions.Count -ne 1) { $chain += "the watchdog task has $($actions.Count) actions, expected exactly 1" }
+            else {
+                $a = $actions[0]
+                if ("$($a.Execute)" -ne (Get-WatchExecutable)) { $chain += "the watchdog task runs '$($a.Execute)', not Windows PowerShell" }
+                if ("$($a.Arguments)" -ne (Get-WatchArguments $envPath $ollamaPath)) { $chain += 'the watchdog task arguments are not exactly the ones InstallWatch registers for this window' }
+                if ($a.WorkingDirectory) { $chain += 'the watchdog task sets a working directory InstallWatch does not' }
             }
             $p = Get-ProtectionProblem $copy
             if ($p) { $chain += "watchdog script: $p" }
@@ -869,11 +903,7 @@ switch ($Mode) {
             $quietSince = $null
             $drainDeadline = (Get-Date).AddSeconds($DrainTimeoutSeconds)
             while ($true) {
-                $busy = @(Get-NetTCPConnection -RemotePort $script:Port -State Established -ErrorAction SilentlyContinue | Where-Object {
-                    $path = $null
-                    try { $path = (Get-Process -Id $_.OwningProcess -ErrorAction Stop).Path } catch { }
-                    -not ($path -and (Get-LongPath $path) -and (Get-LongPath $path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase))
-                })
+                $busy = Get-ForeignOllamaClients $root   # throws on any inspection failure
                 if ($busy.Count -eq 0) {
                     if (-not $quietSince) { $quietSince = Get-Date }
                     elseif (((Get-Date) - $quietSince).TotalSeconds -ge 5) { break }
@@ -882,6 +912,24 @@ switch ($Mode) {
                 Start-Sleep -Milliseconds 500
             }
             if (-not (& $ownLease)) { throw 'the lease is no longer this Pull''s; the window was not opened' }
+            # Renew the lease NOW (P1.3): the waits above may have used part of the first
+            # one. From here the lease outlives the pull's own limit by 2 min, which is
+            # the time re-Apply has after the client exits or is killed.
+            $opening = Get-Date
+            $lease.expires_at = (Get-UtcStamp $opening.AddMinutes($WindowMinutes + 2))
+            Write-Protected 'maintenance.json' ($lease | ConvertTo-Json -Compress)
+            if (-not (& $ownLease)) { throw 'the renewed lease is not this Pull''s; the window was not opened' }
+            # No pass may be running as the rules go: one that started before the lease
+            # was waited out above; one that started after it attests "maintenance".
+            if ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
+                $deadline = (Get-Date).AddSeconds(150)
+                while ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
+                    if ((Get-Date) -gt $deadline) { throw 'a watchdog pass did not finish within 150 s' }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+            $null = Write-MaintenanceAttestation $lease $endpoint.canonical
+            $result.lease_expires_at = $lease.expires_at
             $result.opened = $true
             Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
             $pi = New-Object Diagnostics.ProcessStartInfo

@@ -605,7 +605,10 @@ try:
         seen.add(last_run().get("state"))
         time.sleep(1)
     check(seen == {"maintenance"}, f"inside the window the attestation stays 'maintenance' ({seen})")
-    lease_owner = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
+    lease_now = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig"))
+    lease_owner = lease_now.get("owner")
+    left = time.mktime(time.strptime(lease_now.get("expires_at", "1970-01-01T00:00:00Z"), "%Y-%m-%dT%H:%M:%SZ")) - time.mktime(time.gmtime())
+    check(left >= 5 * 60, f"P1.3: once open, the (renewed) lease outlives the pull's own 5 min limit ({left:.0f} s left)")
     code2, out2 = lock("Pull", work, *pull_args, "-Model", "other:1b", port=0)
     owner_after = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
     check(code2 == 2 and "another Pull" in str(out2.get("error")) and owner_after == lease_owner and rule_names() == [],
@@ -642,6 +645,24 @@ try:
         (work / name).unlink(missing_ok=True)
 
     print("\n-- #2555: Pull refuses a disabled watchdog and an undrained Ollama port")
+    ok_act, original = ps(f"$a = @((Get-ScheduledTask -TaskName '{task}').Actions)[0]; $a.Execute + '|' + $a.Arguments")
+    exe_orig, args_orig = original.split("|", 1)
+    for label, execute, arguments in (
+            ("a task that runs cmd.exe with the exact watchdog arguments", r"C:\Windows\System32\cmd.exe", args_orig),
+            ("a task whose arguments carry one more switch", exe_orig, args_orig + " -Offline")):
+        ps(f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{execute}' "
+           f"-Argument '{arguments.replace(chr(39), chr(39) * 2)}') | Out-Null")
+        code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", port=0)
+        check(code == 2 and any("watchdog task" in e for e in out.get("errors", [])) and len(rule_names()) > 0,
+              f"P1.2: {label} does not satisfy Pull ({out.get('errors')})")
+    ps(f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{exe_orig}' "
+       f"-Argument '{args_orig.replace(chr(39), chr(39) * 2)}') | Out-Null")
+    r = until_state("locked")
+    code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", "-FailTcpInspection", port=0)
+    check(code == 2 and "inspection failed" in str(out.get("error")) and out.get("opened") is False and len(rule_names()) > 0
+          and not (watch_dir / "maintenance.json").exists(),
+          f"P1.1: a FAILED connection inspection is not 'quiet': nothing opened, lease removed ({out.get('error')})")
+    r = until_state("locked")
     ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
     code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", port=0)
     check(code == 2 and any("disabled" in e for e in out.get("errors", [])) and len(rule_names()) > 0,
@@ -805,6 +826,8 @@ try:
     os.environ.pop(EL.MODE_ENV, None)
     os.environ.pop(EL.PATH_ENV, None)
 
+    code, out = lock("Check", work, "-FailTcpInspection")
+    check(code == 2 and "Pull only" in str(out.get("error")), "-FailTcpInspection is refused outside Pull")
     code, out = lock("Check", work, "-FailAfterRules", "1")
     check(code == 2 and "Apply only" in str(out.get("error")), "-FailAfterRules is refused outside Apply")
 
