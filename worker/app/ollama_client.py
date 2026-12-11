@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from . import local_model
+from . import ollama_egress_lock
 
 OLLAMA_URL = os.getenv("MODELRIG_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("MODELRIG_EMBED_MODEL", "nomic-embed-text")
@@ -149,6 +150,16 @@ class ModelNotLocalError(OllamaError):
         self.model = exc.model
 
 
+class EgressLockUnverifiedError(OllamaError):
+    """#2554: the egress lock is required and not verified; nothing was sent to Ollama."""
+
+    def __init__(self, exc: ollama_egress_lock.EgressLockUnverified, model: str = ""):
+        super().__init__(str(exc))
+        self.code = exc.code
+        self.reason = exc.reason
+        self.model = model
+
+
 _PROOF_MAX_BYTES = 4 << 20
 
 
@@ -174,7 +185,15 @@ async def require_local_model(model: str) -> None:
     The daemon at OLLAMA_URL also serves Ollama Cloud models, which forward the
     prompt upstream; the connection being local proves nothing. Only the model
     name leaves here. Fail closed: a missing, malformed or slow answer refuses.
+
+    First, when the egress lock is required (#2554), the watchdog's attestation must
+    show the firewall barrier verified for this very endpoint; otherwise nothing,
+    not even the model name, is sent.
     """
+    try:
+        ollama_egress_lock.require(OLLAMA_URL)
+    except ollama_egress_lock.EgressLockUnverified as exc:
+        raise EgressLockUnverifiedError(exc, model) from None
     try:
         async with _local_client(10.0) as c:
             tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
@@ -217,12 +236,17 @@ def _validate_cloud_url(base_url: str) -> None:
     10/172.16/192.168, ...). Public cloud hosts (Ollama Cloud) are unaffected.
 
     Set KALIV_CLOUD_ALLOW_PRIVATE=1 to bypass -- e.g. a trusted Ollama upstream
-    on your own LAN. NOTE: the check resolves the host at validation time; it is
+    on your own LAN -- but only while the Ollama egress lock is off (#2554). NOTE: the check resolves the host at validation time; it is
     not a defence against DNS-rebinding between here and httpx's own connect.
     That residual is accepted for a single-user, token-gated platform.
     """
     if os.getenv("KALIV_CLOUD_ALLOW_PRIVATE", "0") == "1":
-        return
+        # #2554 P1.17: a "private cloud" upstream can be the local Ollama itself, reached
+        # without the egress admission and the local-model proof. While the egress lock is
+        # required (or misconfigured) the override has no effect: private and loopback hosts
+        # are refused as for everyone else, and public cloud hosts keep working.
+        if ollama_egress_lock.mode() == "off":
+            return
     parsed = urlparse(base_url)
     if parsed.scheme not in ("http", "https"):
         raise OllamaError(f"cloud url scheme not allowed: {parsed.scheme or '(none)'!r}")

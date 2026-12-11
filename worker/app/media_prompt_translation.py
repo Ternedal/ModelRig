@@ -45,6 +45,7 @@ import urllib.request
 from typing import Callable
 
 from . import local_model
+from . import ollama_egress_lock
 from .netguard import is_loopback
 
 MODEL_ENV = "KALIV_MEDIA_TRANSLATE_MODEL"      # set -> translation on; unset -> prompts pass through
@@ -159,7 +160,17 @@ class PromptTranslator:
 
     def rewrite(self, prompt: str, *, max_chars: int) -> tuple[str, str]:
         """Return (prompt to render, outcome). outcome is 'translated', 'unchanged' or 'fallback:<code>';
-        on any fallback the prompt is the original. Never raises, never logs the prompt."""
+        on any fallback the prompt is the original. Never raises, never logs the prompt.
+
+        First the egress-lock admission (#2554), for THIS translator's own endpoint: when the
+        lock is required and not verified, nothing at all -- not even the model name for the
+        local-model proof -- goes to Ollama, and the original prompt is rendered."""
+        try:
+            verdict = ollama_egress_lock.admission(self.url)
+        except Exception:  # admission never raises; if it ever did, refuse rather than send
+            return prompt, f"fallback:{ollama_egress_lock.UNVERIFIED}"
+        if not verdict.get("admitted"):
+            return prompt, f"fallback:{ollama_egress_lock.UNVERIFIED}"
         try:
             self._require_local_model()
             text = self._ask(prompt)

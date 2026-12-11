@@ -311,6 +311,14 @@ func (s *server) guardChatModel(w http.ResponseWriter, r *http.Request) bool {
 		})
 		return false
 	}
+	if reason, ok := s.admitEgress(r.Context()); !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error":  "the Ollama egress lock is not verified; nothing was sent",
+			"reason": "egress_lock_unverified",
+			"detail": reason,
+		})
+		return false
+	}
 	if code := s.proveLocalModel(r.Context(), model); code != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error":  "the model is not verified as local; nothing was sent",
