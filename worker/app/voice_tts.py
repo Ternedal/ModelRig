@@ -106,11 +106,23 @@ def _voicerig_status(timeout: float = 1.5) -> dict:
         return {"ok": False, "detail": f"VoiceRig unavailable: {exc}"}
 
 
+def _piper_voice_class():
+    """PiperVoice from piper_tts (1.9+), falling back to the old `piper` name.
+
+    piper-tts 1.9 renamed the package to piper_tts and keeps `piper` only as a
+    deprecated alias that piper 2.0 removes; 1.8 has only `piper`."""
+    try:
+        from piper_tts import PiperVoice
+    except ImportError:
+        from piper import PiperVoice
+    return PiperVoice
+
+
 def _piper_available() -> bool:
     if _voice is not None:
         return True
     try:
-        import piper  # noqa: F401
+        _piper_voice_class()
         return True
     except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).info(
@@ -174,7 +186,7 @@ def _get_voice():
         if _voice is not None:
             return _voice
         try:
-            from piper import PiperVoice
+            PiperVoice = _piper_voice_class()
         except Exception as e:
             _load_error = (
                 "piper-tts is not installed. Kaliv Voice TTS is optional; install "
@@ -188,7 +200,7 @@ def _get_voice():
         if not os.path.exists(model_path):
             _load_error = (
                 f"Piper voice '{_voice_name()}' not found in {vdir}. Download it once with:\n"
-                f"  python -m piper.download_voices {_voice_name()}\n"
+                f"  python -m piper_tts.download_voices {_voice_name()}\n"
                 f"(run from {vdir}, or set TTS_VOICES_DIR)"
             )
             raise RuntimeError(_load_error)
