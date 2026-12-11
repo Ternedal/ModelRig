@@ -630,6 +630,13 @@ try:
         out = {"raw": stdout, "stderr": stderr}
     check(pull.returncode == 0 and out.get("ok") is True and out.get("relocked") is True and out.get("pull_exit") == 0,
           f"Pull reports the pull and the re-lock ({pull.returncode}, {out})")
+    def _t(stamp: str | None) -> float:
+        return time.mktime(time.strptime(stamp or "1970-01-01T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ"))
+    limit, budget = out.get("client_limit_seconds") or 0, out.get("relock_budget_seconds") or 0
+    check(0 < limit <= 5 * 60 and budget >= 120
+          and _t(out.get("lease_expires_at")) - _t(out.get("opened_at")) >= limit + budget,
+          f"P1.3: one deadline -- the lease outlives the client's limit plus the re-lock budget "
+          f"({out.get('opened_at')} + {limit} s + {budget} s <= {out.get('lease_expires_at')})")
     check(not (watch_dir / "maintenance.json").exists(), "the lease is gone after the window")
     blocked, control = True, False
     for _ in range(3):
