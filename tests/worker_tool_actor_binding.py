@@ -504,5 +504,27 @@ if TestClient is not None:
         os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
         TA.reset_for_tests()
 
+print("\n-- #2542 review: each use records its request digest and the consuming worker process")
+import sqlite3  # noqa: E402
+
+_old = os.path.join(tempfile.mkdtemp(prefix="kaliv-old-ledger-"), "grants.db")
+with sqlite3.connect(_old) as _c:  # a ledger written before the evidence columns existed
+    _c.execute("CREATE TABLE uses (nonce_sha256 TEXT PRIMARY KEY, action TEXT NOT NULL, consumed_at REAL NOT NULL,"
+               " expires_at REAL NOT NULL)")
+    _c.execute("INSERT INTO uses VALUES ('old', 'confirm', 1.0, 9e9)")
+_led = TA.ReplayLedger(_old)
+_led.consume("n" * 43, "confirm", 1000.0, 1100.0, request_id="req-1")
+with sqlite3.connect(_old) as _c:
+    _rows = {r[0]: r[1:] for r in _c.execute("SELECT nonce_sha256, request_sha256, instance FROM uses")}
+_new = hashlib.sha256(("n" * 43).encode()).hexdigest()
+check(_rows.get(_new) == (hashlib.sha256(b"req-1").hexdigest(), TA.INSTANCE),
+      "an older ledger gains the columns in place; a new use names its request digest and this process")
+check(_rows.get("old") == (None, None), "older uses are kept as they were (no evidence invented)")
+try:
+    _led.consume("n" * 43, "confirm", 1001.0, 1100.0, request_id="req-2")
+    check(False, "replay is still refused after the migration")
+except TA.ToolActorError as _exc:
+    check(_exc.reason == "replayed", "replay is still refused after the migration")
+
 print(f"\n===== TOOL ACTOR BINDING: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

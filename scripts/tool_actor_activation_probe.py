@@ -34,13 +34,21 @@ configured ``MODELRIG_WORKER_URL`` must be the very loopback socket probed here.
 
 **Correlation (#2542 review P1.1):** a 409 through the backend alone proves
 nothing about WHICH worker answered -- a legacy backend forwarding to a legacy
-worker answers the same 409. So the probe reads the probed worker's replay
-ledger (read-only, from the env file's ``KALIV_TOOL_ACTOR_GRANT_DB`` or its
-default under the data root): the locally minted grant's nonce must appear in
-it (the ledger is the probed worker's), and the backend call must add exactly
-one new ``confirm`` use to it (the backend minted a grant and THIS worker
-verified and consumed it). Only then is ``backend_grant_correlated`` true, and
-only then are ``backend_mode`` and ``secret_fingerprints_match`` recorded.
+worker answers the same 409. Every grant a worker consumes is recorded in its
+replay ledger with a digest of the granted request id and the consuming worker
+PROCESS (``tool_actor.INSTANCE``). The probe reads the ledger read-only (the env
+file's ``KALIV_TOOL_ACTOR_GRANT_DB`` or its default under the data root):
+
+- the grant minted HERE and sent to the probed worker names that worker's
+  process (the probed instance);
+- the backend call carries a fresh, unguessable request id; the backend binds
+  its grant to it. Exactly one use must carry that request id, be a
+  ``confirm``, and name the probed instance.
+
+So other traffic (other request ids) cannot be mistaken for the backend's grant,
+and a second worker sharing the ledger and the secret is told apart by its
+process. Only then is ``backend_grant_correlated`` true, and only then are
+``backend_mode`` and ``secret_fingerprints_match`` recorded.
 """
 from __future__ import annotations
 
@@ -214,17 +222,23 @@ def ledger_path_for(env: dict[str, str]) -> str | None:
                 os.environ[k] = v
 
 
-def ledger_uses(path: str | None) -> dict[str, str] | None:
-    """{nonce digest: action} read-only from the replay ledger; None if it cannot be read."""
+def ledger_uses(path: str | None) -> dict[str, tuple[str, str | None, str | None]] | None:
+    """{nonce digest: (action, request digest, instance)} read-only; None if it cannot be
+    read or predates the evidence columns (a worker too old to correlate)."""
     if not path or not os.path.isfile(path):
         return None
     import sqlite3  # noqa: PLC0415
     try:
         uri = Path(path).resolve().as_uri() + "?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as c:
-            return {row[0]: row[1] for row in c.execute("SELECT nonce_sha256, action FROM uses")}
+            return {row[0]: (row[1], row[2], row[3]) for row in
+                    c.execute("SELECT nonce_sha256, action, request_sha256, instance FROM uses")}
     except sqlite3.Error:
         return None
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def nonce_digest(grant: str) -> str | None:
@@ -298,12 +312,17 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
                    "backend_grant_consumed_by_probed_worker": False}
     before = ledger_uses(ledger)
     correlation["ledger_readable"] = before is not None
+    probed_instance = None
+    local_row = before.get(local_digest) if (before is not None and local_digest is not None) else None
     if before is None:
-        notes["backend_grant_correlated"] = "the probed worker's replay ledger could not be read"
-    elif local_digest is not None and before.get(local_digest) == "confirm":
+        notes["backend_grant_correlated"] = ("the probed worker's replay ledger could not be read "
+                                             "(or has no request/instance evidence)")
+    elif local_row and local_row[0] == "confirm" and local_row[1] == _sha(rid) and local_row[2]:
         correlation["probed_worker_writes_ledger"] = True
+        probed_instance = local_row[2]
     else:
-        notes["backend_grant_correlated"] = "the locally minted grant is not in the ledger: not the probed worker's"
+        notes["backend_grant_correlated"] = ("the locally minted grant is not in the ledger with its request "
+                                             "and a worker instance: not the probed worker's")
 
     # Through the backend: the backend mints a grant, the worker must accept it and
     # reach the gate, which answers the unknown id with 409. A legacy backend in front
@@ -313,21 +332,24 @@ def run_probes(*, backend: str, worker: str, token: str | None, secret: bytes | 
     if not token:
         notes["granted_confirm_chat_status"] = f"not run: {TOKEN_ENV} is not set"
     else:
+        backend_rid = "activation-probe-" + secrets.token_hex(16)  # unguessable: only this call carries it
         st, ans = attempt("granted_confirm_chat_status", lambda: post(
             backend + "/api/v1/tools/confirm", unknown_deny(), {"Authorization": "Bearer " + token,
-                                                                "X-Request-ID": "activation-probe-" + secrets.token_hex(8)},
-            timeout))
+                                                                "X-Request-ID": backend_rid}, timeout))
         probes["granted_confirm_chat_status"] = st
         if is_unknown(st, ans):
             reasons["granted_confirm_chat"] = "unknown_confirmation"
         after = ledger_uses(ledger)
-        if correlation["probed_worker_writes_ledger"] and after is not None:
-            new = {d: a for d, a in after.items() if d not in before}
-            if len(new) == 1 and set(new.values()) == {"confirm"}:
+        if probed_instance and after is not None:
+            mine = [row for row in after.values() if row[1] == _sha(backend_rid)]
+            if len(mine) == 1 and mine[0][0] == "confirm" and mine[0][2] == probed_instance:
                 correlation["backend_grant_consumed_by_probed_worker"] = True
+            elif len(mine) == 1:
+                notes["backend_grant_correlated"] = (
+                    "the backend's grant was consumed by ANOTHER worker process sharing the ledger")
             else:
                 notes["backend_grant_correlated"] = (
-                    f"the backend call added {len(new)} uses to the probed worker's ledger, expected exactly 1 confirm")
+                    f"{len(mine)} uses carry the backend call's request id, expected exactly 1 on the probed worker")
 
     observed: dict = {"backend_version": None, "worker_commit_sha": None}
     try:

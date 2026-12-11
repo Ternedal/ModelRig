@@ -36,6 +36,7 @@ import json
 import math
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -49,6 +50,10 @@ from . import paths as _paths
 MODE_ENV = "KALIV_TOOL_ACTOR_MODE"
 SECRET_ENV = "KALIV_TOOL_ACTOR_SECRET"
 LEDGER_ENV = "KALIV_TOOL_ACTOR_GRANT_DB"
+# This worker process, as recorded next to every grant it consumes (#2542 review):
+# the activation probe correlates the backend's grant with THIS process, not just
+# with a ledger file two workers could share. Random per process; never a secret.
+INSTANCE = secrets.token_hex(16)
 GRANT_HEADER = "X-Kaliv-Tool-Actor-Grant"
 GRANT_SCHEMA = "kaliv-tool-actor-grant/v1"
 REQUEST_MAX_BYTES = 2 << 20
@@ -199,6 +204,13 @@ class ReplayLedger:
                       " action TEXT NOT NULL, consumed_at REAL NOT NULL, expires_at REAL NOT NULL)")
             c.execute("CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 1),"
                       " high_water REAL NOT NULL)")
+            # Evidence columns (#2542 review): which request a use belonged to (a digest
+            # of the granted request id) and which worker process consumed it. Added in
+            # place to an older ledger; replay protection never depends on them.
+            have = {row[1] for row in c.execute("PRAGMA table_info(uses)")}
+            for column in ("request_sha256", "instance"):
+                if column not in have:
+                    c.execute(f"ALTER TABLE uses ADD COLUMN {column} TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
@@ -206,7 +218,8 @@ class ReplayLedger:
         c.execute("PRAGMA synchronous=FULL")
         return c
 
-    def consume(self, nonce: str, action: str, now: float, expires_at: float) -> None:
+    def consume(self, nonce: str, action: str, now: float, expires_at: float,
+                request_id: str | None = None) -> None:
         digest = hashlib.sha256(nonce.encode("utf-8")).hexdigest()
         with self._lock:
             c = self._connect()
@@ -222,7 +235,10 @@ class ReplayLedger:
                           (high_water,))
                 c.execute("DELETE FROM uses WHERE expires_at <= ?", (high_water,))
                 try:
-                    c.execute("INSERT INTO uses VALUES (?,?,?,?)", (digest, action, now, expires_at))
+                    request_digest = (hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+                                      if request_id is not None else None)
+                    c.execute("INSERT INTO uses (nonce_sha256, action, consumed_at, expires_at, request_sha256, instance)"
+                              " VALUES (?,?,?,?,?,?)", (digest, action, now, expires_at, request_digest, INSTANCE))
                 except sqlite3.IntegrityError as exc:
                     c.execute("ROLLBACK")
                     raise ToolActorError("tool actor grant has already been used", "replayed") from exc
@@ -306,7 +322,7 @@ class Verifier:
             raise ToolActorError("tool actor grant is expired", "expired")
         if expires_at <= issued_at or expires_at - issued_at > 120.0:
             raise ToolActorError("tool actor grant lifetime is invalid")
-        self._ledger.consume(nonce, action, now, expires_at)
+        self._ledger.consume(nonce, action, now, expires_at, request_id=granted_request)
         return Actor(principal=f"device:{device_id}", action=action, request_id=granted_request)
 
 

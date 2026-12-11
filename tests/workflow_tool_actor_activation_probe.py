@@ -77,7 +77,7 @@ for _ in range(200):
 WORKER = f"http://127.0.0.1:{WORKER_PORT}"
 TOKEN = "device-token-probe"
 DEVICE = "dev-probe"
-STATE = {"backend_secret": SECRET, "forward_to": None}
+STATE = {"backend_secret": SECRET, "forward_to": None, "concurrent": False}
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
@@ -102,7 +102,21 @@ class FakeBackend(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             return self._send(401, b'{"error":"unauthorized"}')
         if self.path == "/api/v1/tools/confirm":
-            rid = "rid-" + os.urandom(6).hex()
+            # Like tool_actor_grants.go: the grant is bound to the client's X-Request-ID.
+            rid = self.headers.get("X-Request-ID") or "rid-" + os.urandom(6).hex()
+            if STATE["concurrent"]:
+                # Legitimate traffic to the PROBED worker at the same moment: one confirm
+                # with a valid grant of its own (another request id).
+                other = "rid-other-" + os.urandom(6).hex()
+                deny = json.dumps({"confirmation_id": "other-" + os.urandom(8).hex(), "decision": "deny"}).encode()
+                g = P.mint_grant(SECRET, device_id=DEVICE, action="confirm", request_id=other, method="POST",
+                                 path="/tools/confirm/chat", query="", body=deny, now=time.time())
+                try:
+                    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(
+                        WORKER + "/tools/confirm/chat", data=deny, method="POST",
+                        headers={"Content-Type": "application/json", P.GRANT_HEADER: g, "X-Request-ID": other}), timeout=10)
+                except urllib.error.HTTPError:
+                    pass
             grant = P.mint_grant(STATE["backend_secret"], device_id=DEVICE, action="confirm", request_id=rid,
                                  method="POST", path="/tools/confirm/chat", query="", body=body,
                                  now=time.time())
@@ -162,6 +176,9 @@ check(p["local_grant_first_use_status"] == 409 and r["reasons"]["local_grant_fir
 check(p["replayed_grant_status"] == 403 and r["reasons"]["replayed_grant"] == "replayed", "second use refused AS replay")
 check(r["worker_mode"] == "bound" and r["backend_mode"] == "bound" and r["secret_fingerprints_match"] is True,
       "modes and matching secrets read off the probes")
+rows = P.ledger_uses(LEDGER)
+check(rows and all(row[2] == TA.INSTANCE for row in rows.values()) and len({row[1] for row in rows.values()}) == len(rows),
+      "every use in the ledger names this worker process and its own request")
 check(r["backend_grant_correlated"] is True and r["correlation"] == {
     "ledger_readable": True, "probed_worker_writes_ledger": True, "backend_grant_consumed_by_probed_worker": True},
     f"P1.1: the backend's grant is consumed by the PROBED worker's ledger ({r['correlation']})")
@@ -215,7 +232,19 @@ check(r["probes"]["granted_confirm_chat_status"] == 409 and r["reasons"]["grante
 rep_legacy = report(r)
 check(any("P1.1" in b for b in TA.assess_activation(rep_legacy, current_version=VERSION)["blockers"]),
       "and the gate names the missing correlation")
+STATE["concurrent"] = True
+r = run()
+check(r["backend_grant_correlated"] is False and r["backend_mode"] == "not_proven"
+      and "0 uses carry" in r["notes"].get("backend_grant_correlated", ""),
+      f"review 6295991503: legacy forward + ONE concurrent legitimate confirm on the probed worker -> NOT bound "
+      f"({r['notes'].get('backend_grant_correlated')})")
+STATE["concurrent"] = False
 STATE["forward_to"] = None
+STATE["concurrent"] = True
+r = run()
+check(r["backend_grant_correlated"] is True and r["backend_mode"] == "bound",
+      "concurrent legitimate traffic does not break a correct bound topology")
+STATE["concurrent"] = False
 r = run(ledger=None)
 check(r["backend_grant_correlated"] is False and r["backend_mode"] == "not_proven"
       and "could not be read" in r["notes"]["backend_grant_correlated"],
@@ -469,6 +498,35 @@ try:
 finally:
     proc.kill()
     proc.wait()
+
+print("\n-- review 6295991503: a SECOND bound worker sharing the secret AND the ledger")
+B_PORT = free_port()
+worker_b = subprocess.Popen(
+    [sys.executable, "-c", "import uvicorn; from app import main_impl as M; "
+     f"uvicorn.run(M.app, host='127.0.0.1', port={B_PORT}, log_level='warning')"],
+    cwd=str(ROOT / "worker"), env={**os.environ, "PYTHONPATH": str(ROOT / "worker")},
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+WORKER_B = f"http://127.0.0.1:{B_PORT}"
+for _ in range(200):
+    try:
+        if P.get(WORKER_B + "/healthz", 2)[0] == 200:
+            break
+    except OSError:
+        time.sleep(0.1)
+proc, base, tok = go_backend("bound", WORKER_B)
+try:
+    r = run(token=tok, backend=base)
+    check(bool(tok) and r["probes"]["granted_confirm_chat_status"] == 409
+          and r["reasons"]["granted_confirm_chat"] == "unknown_confirmation",
+          "the real bound backend -> worker B (same secret, same ledger) answers the exact 409")
+    check(r["backend_grant_correlated"] is False and r["backend_mode"] == "not_proven"
+          and "ANOTHER worker process" in r["notes"].get("backend_grant_correlated", ""),
+          f"...but the probe of worker A tells the processes apart: NOT bound ({r['notes'].get('backend_grant_correlated')})")
+finally:
+    proc.kill()
+    proc.wait()
+    worker_b.kill()
+    worker_b.wait()
 os.environ["MODELRIG_TOKEN"] = TOKEN
 
 _server.should_exit = True
