@@ -231,9 +231,10 @@ def _validate_cloud_url(base_url: str) -> None:
 
     A client passes cloud_base_url and the worker makes a server-side request to
     it. Reject non-http(s) schemes and any host that resolves to a
-    loopback/private/link-local/reserved address, so a caller cannot turn the
-    worker into a proxy for internal services (127.0.0.1, 169.254.169.254,
-    10/172.16/192.168, ...). Public cloud hosts (Ollama Cloud) are unaffected.
+    loopback/private/link-local/reserved or otherwise non-global address, so a
+    caller cannot turn the worker into a proxy for internal services (127.0.0.1,
+    169.254.169.254, 10/172.16/192.168, 100.64/10, ...). Public cloud hosts
+    (Ollama Cloud) are unaffected.
 
     Set KALIV_CLOUD_ALLOW_PRIVATE=1 to bypass -- e.g. a trusted Ollama upstream
     on your own LAN -- but only while the Ollama egress lock is off (#2554). NOTE: the check resolves the host at validation time; it is
@@ -260,7 +261,10 @@ def _validate_cloud_url(base_url: str) -> None:
         raise OllamaError(f"cloud host does not resolve: {host}") from e
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_loopback or ip.is_private or ip.is_link_local
+        # not is_global also covers what is_private misses, e.g. the shared address
+        # space 100.64.0.0/10 (carrier-grade NAT, and the range Tailscale assigns),
+        # which is not "private" in Python's sense but is never a public cloud host.
+        if (ip.is_loopback or ip.is_private or ip.is_link_local or not ip.is_global
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
             raise OllamaError(
                 f"cloud host {host} resolves to a non-public address ({ip}); "

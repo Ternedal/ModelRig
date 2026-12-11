@@ -455,7 +455,17 @@ except oc.OllamaError as exc:
     check("only while the Ollama egress lock is off" in str(exc), f"the refusal message says the override needs the lock off ({exc})")
 # Review 6292744548 (non-blocking): the override must not open a private LAN address either,
 # not only loopback. Every refusing configuration is checked against a LAN literal too.
-LAN = "http://192.168.1.20:11434"
+# Review 6294733739 (non-blocking): every private class, not one example -- RFC 1918
+# 10/8, 172.16/12 and 192.168/16, link-local, CGNAT, and IPv6 ULA and link-local.
+LANS = {
+    "http://10.0.0.5:11434": "10.0.0.5",
+    "http://172.16.4.2:11434": "172.16.4.2",
+    "http://192.168.1.20:11434": "192.168.1.20",
+    "http://169.254.10.10:11434": "169.254.10.10",
+    "http://100.64.0.7:11434": "100.64.0.7",
+    "http://[fd00::5]:11434": "fd00::5",
+    "http://[fe80::5]:11434": "fe80::5",
+}
 lan_cases = (("required", None, "required"), ("yes", None, "INVALID mode"),
              ("off", ("installed", r"C:\\ProgramData\\Kaliv\\ollama-egress-lock\\attestation.json"),
               "HKLM marker installed + env off"))
@@ -463,16 +473,18 @@ for mode_value, marker, label in lan_cases:
     EL.os.environ[EL.MODE_ENV] = mode_value
     if marker:
         EL.read_marker = lambda m=marker: m
-    for name, fn in CLOUD_CALLS.items():
-        lan = cloud(fn, LAN)
-        check(lan.startswith("refused") and sent == [],
-              f"{name}: {label} + override + private LAN address -> refused, no request ({lan})")
+    for url in LANS:
+        for name, fn in CLOUD_CALLS.items():
+            lan = cloud(fn, url)
+            check(lan.startswith("refused") and sent == [],
+                  f"{name}: {label} + override + {url} -> refused, no request ({lan})")
     EL.read_marker = real_marker
 EL.os.environ[EL.MODE_ENV] = "off"
-for name, fn in CLOUD_CALLS.items():
-    lan = cloud(fn, LAN)
-    check(lan == "sent" and sent and sent[0].url.host == "192.168.1.20",
-          f"{name}: lock off + override + private LAN address -> the old behaviour is unchanged (control) ({lan})")
+for url, host in LANS.items():
+    for name, fn in CLOUD_CALLS.items():
+        lan = cloud(fn, url)
+        check(lan == "sent" and sent and sent[0].url.host == host,
+              f"{name}: lock off + override + {url} -> the old behaviour is unchanged (control) ({lan})")
 oc.socket.getaddrinfo = real_getaddrinfo
 EL.os.environ.pop("KALIV_CLOUD_ALLOW_PRIVATE", None)
 EL.os.environ.pop(EL.MODE_ENV, None)
