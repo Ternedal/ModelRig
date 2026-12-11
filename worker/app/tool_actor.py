@@ -53,6 +53,13 @@ LEDGER_ENV = "KALIV_TOOL_ACTOR_GRANT_DB"
 # This worker process, as recorded next to every grant it consumes (#2542 review):
 # the activation probe correlates the backend's grant with THIS process, not just
 # with a ledger file two workers could share. Random per process; never a secret.
+#
+# PROCESS CORRELATION, NOT PROCESS IDENTITY (#2542 review 6296534739): INSTANCE is
+# not a cryptographic attestation. Anyone who can write the replay ledger can write
+# any INSTANCE -- and can equally defeat replay protection, so the ledger's
+# integrity is already inside the worker's trust boundary (protected state, like
+# the grant secret). It tells two honest worker processes apart; it proves nothing
+# against an attacker who controls the ledger file.
 INSTANCE = secrets.token_hex(16)
 GRANT_HEADER = "X-Kaliv-Tool-Actor-Grant"
 GRANT_SCHEMA = "kaliv-tool-actor-grant/v1"
@@ -181,6 +188,23 @@ def _claims(payload: bytes) -> dict[str, Any]:
     return value
 
 
+def _add_column(c: sqlite3.Connection, table: str, column: str) -> None:
+    """Add a TEXT column if it is missing. Two processes migrating the same ledger at
+    once can both see it missing; the loser's 'duplicate column' is success, not an
+    error (#2542 review, non-blocking)."""
+    if column in {row[1] for row in c.execute(f"PRAGMA table_info({table})")}:
+        return
+    try:
+        c.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+        # The other process won: confirm the column really exists now, rather than
+        # trusting the error text alone.
+        if column not in {row[1] for row in c.execute(f"PRAGMA table_info({table})")}:
+            raise
+
+
 class ReplayLedger:
     """Each nonce is consumed once, durably (survives a worker restart).
 
@@ -207,10 +231,8 @@ class ReplayLedger:
             # Evidence columns (#2542 review): which request a use belonged to (a digest
             # of the granted request id) and which worker process consumed it. Added in
             # place to an older ledger; replay protection never depends on them.
-            have = {row[1] for row in c.execute("PRAGMA table_info(uses)")}
             for column in ("request_sha256", "instance"):
-                if column not in have:
-                    c.execute(f"ALTER TABLE uses ADD COLUMN {column} TEXT")
+                _add_column(c, "uses", column)
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
