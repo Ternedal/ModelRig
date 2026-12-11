@@ -632,11 +632,12 @@ try:
           f"Pull reports the pull and the re-lock ({pull.returncode}, {out})")
     def _t(stamp: str | None) -> float:
         return time.mktime(time.strptime(stamp or "1970-01-01T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ"))
-    limit, budget = out.get("client_limit_seconds") or 0, out.get("relock_budget_seconds") or 0
-    check(0 < limit <= 5 * 60 and budget >= 120
-          and _t(out.get("lease_expires_at")) - _t(out.get("opened_at")) >= limit + budget,
-          f"P1.3: one deadline -- the lease outlives the client's limit plus the re-lock budget "
-          f"({out.get('opened_at')} + {limit} s + {budget} s <= {out.get('lease_expires_at')})")
+    budget = out.get("relock_budget_seconds") or 0
+    check(budget >= 120 and _t(out.get("lease_expires_at")) - _t(out.get("client_deadline")) >= budget
+          and _t(out.get("client_deadline")) - _t(out.get("opened_at")) <= 5 * 60
+          and _t(out.get("client_ended_at")) <= _t(out.get("client_deadline")),
+          f"P1.3: one absolute deadline -- the client ended by it, and the lease outlives it by the re-lock budget "
+          f"({out.get('client_ended_at')} <= {out.get('client_deadline')} = {out.get('lease_expires_at')} - {budget} s)")
     check(not (watch_dir / "maintenance.json").exists(), "the lease is gone after the window")
     blocked, control = True, False
     for _ in range(3):
@@ -731,6 +732,40 @@ try:
         time.sleep(0.5)
     for name in ("pull", "pull-started", "pull-release"):
         (work / name).unlink(missing_ok=True)
+
+    print("\n-- #2562 P1.3: a delay before the client starts is taken from the client, not from the re-lock budget")
+    (work / "pull").write_text(  # a pull that never finishes on its own
+        "import os, time\n"
+        f"open({str(work / 'pull-started')!r}, 'w').write('x')\n"
+        "for _ in range(1200):\n"
+        f"    if os.path.exists({str(work / 'pull-release')!r}):\n"
+        "        break\n"
+        "    time.sleep(0.5)\n")
+    r = until_state("locked")
+    os.environ["PYTHONHOME"] = sys.base_prefix
+    code, out = lock("Pull", work, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "1",
+                     "-TestDelayBeforeClientSeconds", "20", port=0)
+    if saved_home is None:
+        os.environ.pop("PYTHONHOME", None)
+    else:
+        os.environ["PYTHONHOME"] = saved_home
+    started_late = _t(out.get("client_started_at")) - _t(out.get("opened_at"))
+    check(out.get("opened") is True and started_late >= 20 and out.get("pull_exit") is None
+          and "client deadline" in str(out.get("pull_error")),
+          f"the client started {started_late:.0f} s after the window opened and was stopped AT the deadline ({out.get('pull_error')})")
+    check(_t(out.get("client_ended_at")) <= _t(out.get("client_deadline")) + 2
+          and _t(out.get("lease_expires_at")) - _t(out.get("client_ended_at")) >= 120 - 2,
+          f"...so the full re-lock budget is still left ({out.get('client_ended_at')} vs deadline {out.get('client_deadline')}, "
+          f"lease {out.get('lease_expires_at')})")
+    check(out.get("relocked") is True and len(rule_names()) > 0 and not (watch_dir / "maintenance.json").exists(),
+          "and the window is re-locked and the lease removed")
+    (work / "pull-release").write_text("go")
+    time.sleep(1)
+    for name in ("pull", "pull-started", "pull-release"):
+        (work / name).unlink(missing_ok=True)
+    r = until_state("locked")
+    code, out = lock("Check", work, "-TestDelayBeforeClientSeconds", "5")
+    check(code == 2 and "Pull only" in str(out.get("error")), "-TestDelayBeforeClientSeconds is refused outside Pull")
 
     print("\n-- #2555: the lease is honoured only while it is valid (a crash re-locks)")
 

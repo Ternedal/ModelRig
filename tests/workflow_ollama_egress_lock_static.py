@@ -49,10 +49,18 @@ renew = pull.index("$lease.expires_at = (Get-UtcStamp (Get-Date).AddMinutes($Win
 last_wait = pull.rindex("while ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running')", 0, renew)
 opened = pull.index("$result.opened = $true")
 check(last_wait < renew < opened, "the lease is renewed after the last wait and before the window opens")
-check("WaitForExit($clientLimit * 1000)" in pull and "WaitForExit($WindowMinutes" not in pull,
-      "the client's limit is derived from the renewed lease, not from WindowMinutes alone")
-check(re.search(r"\$clientLimit = \[math\]::Min\(\$WindowMinutes \* 60, \$leaseLeft - \$relockBudget\)", pull) is not None,
-      "client limit = min(window, lease left - re-lock budget)")
+check("$clientDeadline = $leaseEnd.AddSeconds(-$relockBudget)" in pull,
+      "the client deadline is an absolute instant: lease end minus the re-lock budget")
+start = pull.index("[Diagnostics.Process]::Start($pi)")
+wait = pull.index("$proc.WaitForExit(", start)
+between = pull[start:wait]
+check("$remainingMs = " in between and "$clientDeadline - (Get-Date)" in between,
+      "the wait is re-measured from the absolute deadline AFTER the client starts")
+check("WaitForExit($WindowMinutes" not in pull and "clientLimit" not in pull,
+      "no relative limit counted from the client's start remains")
+before_start = pull[pull.index("Remove-NetFirewallRule", pull.index("$result.opened = $true")):start]
+check("$remainingMs -le 0" in before_start and "throw" in before_start,
+      "past the deadline before the start, the client never starts")
 
 print(f"\n===== OLLAMA EGRESS LOCK STATIC: {'FAILED ' + str(FAILS) if FAILS else 'all passed'} =====")
 sys.exit(1 if FAILS else 0)

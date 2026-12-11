@@ -77,11 +77,18 @@ param(
     # Test only: make Apply fail after this many new rules, to prove the old rules survive.
     [ValidateRange(0, 1000)][int]$FailAfterRules = 0,
     # Test only: make Pull's connection inspection fail, to prove the drain fails closed.
-    [switch]$FailTcpInspection
+    [switch]$FailTcpInspection,
+    # Test only: delay Pull between opening the window and starting the client, to prove
+    # the client is held to the ABSOLUTE deadline, not to a limit counted from its start.
+    [ValidateRange(0, 120)][int]$TestDelayBeforeClientSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 if ($FailAfterRules -gt 0 -and $Mode -ne 'Apply') {
     Write-Output (@{ ok = $false; mode = $Mode; error = '-FailAfterRules is a test parameter for Apply only' } | ConvertTo-Json -Compress)
+    exit 2
+}
+if ($TestDelayBeforeClientSeconds -gt 0 -and $Mode -ne 'Pull') {
+    Write-Output (@{ ok = $false; mode = $Mode; error = '-TestDelayBeforeClientSeconds is a test parameter for Pull only' } | ConvertTo-Json -Compress)
     exit 2
 }
 if ($FailTcpInspection -and $Mode -ne 'Pull') {
@@ -919,24 +926,32 @@ switch ($Mode) {
                 if ((Get-Date) -gt $deadline) { throw 'a watchdog pass did not finish within 150 s' }
                 Start-Sleep -Milliseconds 500
             }
-            # ONE deadline (#2562 review P1.3), set after every wait: the lease is renewed
-            # now, and the client's limit is derived from the lease's ACTUAL remaining life
-            # minus the re-lock budget, so the lease always outlives client + re-Apply.
+            # ONE ABSOLUTE deadline (#2562 review P1.3), set after every wait: the lease is
+            # renewed now, and the client must be gone by lease expiry minus the re-lock
+            # budget. Everything after this point -- removing the rules, starting the
+            # client, waiting -- is measured against that instant, never against a
+            # duration counted from wherever the client happened to start.
             $relockBudget = 120
             $lease.expires_at = (Get-UtcStamp (Get-Date).AddMinutes($WindowMinutes + 2))
             Write-Protected 'maintenance.json' ($lease | ConvertTo-Json -Compress)
             if (-not (& $ownLease)) { throw 'the renewed lease is not this Pull''s; the window was not opened' }
             $null = Write-MaintenanceAttestation $lease $endpoint.canonical
             $openedAt = (Get-Date).ToUniversalTime()
-            $leaseLeft = [int][math]::Floor(((ConvertTo-UtcTime $lease.expires_at) - $openedAt).TotalSeconds)
-            $clientLimit = [math]::Min($WindowMinutes * 60, $leaseLeft - $relockBudget)
-            if ($clientLimit -lt 30) { throw "the lease leaves only $leaseLeft s; not enough for the pull and the re-lock; the window was not opened" }
+            $leaseEnd = ConvertTo-UtcTime $lease.expires_at
+            $clientDeadline = $leaseEnd.AddSeconds(-$relockBudget)
+            $windowEnd = $openedAt.AddMinutes($WindowMinutes)
+            if ($windowEnd -lt $clientDeadline) { $clientDeadline = $windowEnd }
+            if (($clientDeadline - $openedAt).TotalSeconds -lt 30) { throw "the lease leaves too little time for the pull and the re-lock; the window was not opened" }
             $result.lease_expires_at = $lease.expires_at
             $result.opened_at = (Get-UtcStamp $openedAt)
-            $result.client_limit_seconds = $clientLimit
+            $result.client_deadline = (Get-UtcStamp $clientDeadline)
             $result.relock_budget_seconds = $relockBudget
             $result.opened = $true
             Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            if ($TestDelayBeforeClientSeconds -gt 0) { Start-Sleep -Seconds $TestDelayBeforeClientSeconds }
+            # Re-measured right before the start: past the deadline, the client never starts.
+            $remainingMs = [long][math]::Floor(($clientDeadline - (Get-Date).ToUniversalTime()).TotalMilliseconds)
+            if ($remainingMs -le 0) { throw 'the client deadline passed before the client could start; it was not started' }
             $pi = New-Object Diagnostics.ProcessStartInfo
             $pi.FileName = $exe
             $pi.Arguments = "pull $Model"
@@ -945,12 +960,17 @@ switch ($Mode) {
             # The CLI talks to the daemon Pull verified, not to whatever OLLAMA_HOST says.
             $pi.EnvironmentVariables['OLLAMA_HOST'] = "127.0.0.1:$($script:Port)"
             $proc = [Diagnostics.Process]::Start($pi)
-            if ($proc.WaitForExit($clientLimit * 1000)) { $result.pull_exit = $proc.ExitCode }
+            $result.client_started_at = (Get-UtcStamp (Get-Date))
+            # The wait is re-derived from the absolute deadline AFTER the start, so the
+            # start's own cost is not added on top.
+            $remainingMs = [long][math]::Max(0, [math]::Floor(($clientDeadline - (Get-Date).ToUniversalTime()).TotalMilliseconds))
+            if ($proc.WaitForExit([int][math]::Min($remainingMs, [int]::MaxValue))) { $result.pull_exit = $proc.ExitCode }
             else {
                 # Only the pull client this mode started; the daemon is never touched.
-                try { $proc.Kill() } catch { }
-                $result.pull_exit = $null; $result.pull_error = "timed out after $clientLimit s"
+                try { $proc.Kill(); $null = $proc.WaitForExit(10000) } catch { }
+                $result.pull_exit = $null; $result.pull_error = "stopped at the client deadline $($result.client_deadline)"
             }
+            $result.client_ended_at = (Get-UtcStamp (Get-Date))
         } catch {
             $result.error = "$_"
         } finally {
