@@ -206,6 +206,40 @@ class DesktopTimersTest {
     }
 
     @Test
+    fun anUnarmedTimerCanBeCancelledAndIsThenNotRetried() {
+        val f = tmp()
+        timers(f).set(DesktopTimerAction(id, 600, ""))
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        refused.failSavesForTest = true
+        assertFalse(refused.cancel(id), "an unsaved cancel is not reported as done")
+        assertEquals(listOf(id), refused.unarmed.value.map { it.id }, "still listed")
+        refused.failSavesForTest = false
+        assertTrue(refused.cancel(id))
+        assertTrue(refused.unarmed.value.isEmpty())
+        assertFalse(f.readText().contains("\"id\":\"$id\",\"label\""), "gone from the stored timers")
+        scheduleFails = false
+        restart()
+        assertTrue(timers(f).active.value.isEmpty(), "not retried at the next start")
+    }
+
+    @Test
+    fun unarmedTimersCountAgainstTheLimit() {
+        val f = tmp()
+        val t0 = timers(f)
+        repeat(DesktopTimers.MAX_ACTIVE) { assertTrue(t0.set(DesktopTimerAction("%032x".format(it), 600, "")) is DesktopTimers.Outcome.Set) }
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        assertEquals(DesktopTimers.MAX_ACTIVE, refused.unarmed.value.size)
+        scheduleFails = false
+        assertEquals(DesktopTimers.Outcome.Failed("too_many_timers"), refused.set(DesktopTimerAction(id, 60, "")))
+        assertTrue(refused.cancel("%032x".format(0)))
+        assertTrue(refused.set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set)
+    }
+
+    @Test
     fun fiveHundredPersistedIdsFromAnEarlierProcessAllStayDuplicates() {
         val f = tmp()
         f.parentFile.mkdirs()
