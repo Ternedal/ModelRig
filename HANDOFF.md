@@ -848,7 +848,63 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 26/11)
+## 9. Kø — hvem har bolden (16/7, opdateret 12/12)
+
+### 10–12/12: Ollama-egress-låsen er på `main`; 2.0.21 kan fryses, men står på HOLD
+
+**[12/12 — main = `3040f174` (#2557), VERSION 2.0.21, Android `versionCode` 301.
+Landet 11/12, hver på Anders' go bundet til fuld SHA efter SHA-bundet ACCEPT fra
+ChatGPT og med hver sin freeze-undtagelse: #2554 (`5f10f708`, D11) og #2557
+(`3040f174`, D12). Tagget `v2.0.21` findes ikke. Intet er udgivet eller aktiveret.]**
+
+**Hvad der er nyt på `main`:**
+- **Ollama-egress-låsen og Kalivs admission** (#2545, beslutning F option A):
+  `docs/security/OLLAMA_EGRESS_LOCK.md`. Windows Firewall-regler pr. Ollama-exe, en
+  SYSTEM-watchdog der attesterer hvert minut, HKLM-markøren
+  `SOFTWARE\Kaliv\OllamaEgressLock`, og en admission i workeren, som backendens
+  direkte chat-sti spørger. Bevist på Windows-runneren med en stand-in-daemon.
+  **Ikke** kørt på riggen, **ikke** slået til.
+
+**Hvor 2.0.21 står (målt 12/12 på `3040f174`):**
+- `scripts/candidate_freeze_check.py --expected-sha <fuld sha>` i et rent worktree:
+  `FROZEN PRE-RELEASE CANDIDATE`. CI og exact-head-qualification er grønne på SHA'en.
+- V1-gate-tavlen med ModelRig `3040f174`, BodyRig `597ed0be`, VisionRig `1969682e`,
+  VoiceRig `6067684a`: `software_exact_green` er STALE (ref'en fra 20/11 binder til
+  en ældre ModelRig-pin), de seks andre er MISSING.
+- **HOLD på release**, indtil to ting er sket: rig-gaten for låsen (inkl. D7 og
+  reboot) og den menneskelige sikkerhedsgennemgang. Pakken til gennemgangen ligger
+  på #2545 (kommentar 7656719125). Hvem der gennemgår er en åben ejerbeslutning.
+
+**Rækkefølgen — to rigsessioner med en release imellem:**
+1. **Session A, før tag**, på dev-appliancen på den frosne SHA: låsens rig-gate,
+   og de nye 2.0.21-funktioner (timere, ASR-forvarmning, #2106, #2274) med en
+   kandidat-APK fra `candidate-apk.yml`.
+2. **Release:** sikkerhedsgennemgang, gate 10-verdict for ModelRig mens main står
+   på pinnen, Anders' release-go, tag, build-and-release (9 assets), grenen
+   `physical-proof/2.0.21`.
+3. **Session B, efter release:** Stage A, V1-gate 2/3/8 på valideringsstakken, soak
+   med Stage B 2.0.20 → 2.0.21, gate 5, gate 1, manifestet.
+
+Stage A og Stage B er ikke en forudsætning for tagget (§4, `RIGDAG_SIMPEL.md`).
+
+**Parkeret til efter 2.0.21-manifestet** — alle draft, hver kræver Anders' go bundet
+til fuld SHA. ACCEPT fra ChatGPT på de nævnte heads, undtagen #2568:
+- Uafhængige: #2563 (`29302975`), #2566 (`9544dcb1`), #2561 (`800bab92`), #2559
+  (`a139b353`), derefter #2560 (`817b6335`, kræver Anders' godkendelse af
+  Ed25519-pinnen).
+- Stakke, bunden først: #2558 (`401d8de8`) → #2567 (`d6509d25`); #2542
+  (`2d44c325`) → #2564 (`4b0d9a4e`); #2562 (`221696e8`, D12b) → #2565 (`ab9602a0`).
+  En stablet PR skal pege på `main`, når bunden er landet: ny SHA, delta-review.
+- #2568: kontrakten for låsen kørt mod den **frosne** worker. Ingen ACCEPT endnu.
+
+**Tre ting, vi lærte:**
+- **Freeze-guard-tjekket håndhæver intet**, så længe `KALIV_FREEZE` ikke er `1`.
+  Et grønt freeze-guard er ikke en freeze-undtagelse; den giver Anders.
+- **Workeren har ingen token.** Dens eneste adgangskontrol er loopback. D7 var
+  godkendt med ordene "loopback and the existing token"; ordlyden er rettet i
+  dokumentet og venter på Anders' fornyede godkendelse.
+- **Grøn CI på kildekoden siger intet om den frosne worker.** Låsens admission
+  var kun kørt fra kildekode, også i dev-kanalen på riggen. #2568 lukker hullet i CI.
 
 ### 23–26/11: puljen ryddet, Stage B fra ca. 200 til ca. 150 minutter — og hvad målingerne lærte os
 
