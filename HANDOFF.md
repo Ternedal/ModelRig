@@ -854,8 +854,9 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
 
 **[12/12 — main = `3040f174` (#2557), VERSION 2.0.21, Android `versionCode` 301.
 Landet 11/12, hver på Anders' go bundet til fuld SHA efter SHA-bundet ACCEPT fra
-ChatGPT og med hver sin freeze-undtagelse: #2554 (`5f10f708`, D11) og #2557
-(`3040f174`, D12). Tagget `v2.0.21` findes ikke. Intet er udgivet eller aktiveret.]**
+ChatGPT og med hver sin freeze-undtagelse: #2554 (godkendt head `0f619ea4`, squash
+på main `5f10f708`, D11) og #2557 (godkendt head `9f5bdc4a`, squash på main
+`3040f174`, D12). Tagget `v2.0.21` findes ikke. Intet er udgivet eller aktiveret.]**
 
 **Hvad der er nyt på `main`:**
 - **Ollama-egress-låsen og Kalivs admission** (#2545, beslutning F option A):
@@ -890,15 +891,17 @@ Stage A og Stage B er ikke en forudsætning for tagget (§4, `RIGDAG_SIMPEL.md`)
 **Scope (Anders 12/12):** #2403/#2507 (Kaliv VR) og #2281 (APK-certifikat-pin) er
 uden for 2.0.21. De blokerer hverken frysningen eller tagget.
 
-**Parkeret til efter 2.0.21-manifestet** — alle draft, hver kræver Anders' go bundet
-til fuld SHA. ACCEPT fra ChatGPT på de nævnte heads, undtagen #2568:
+**Parkeret til efter 2.0.21-manifestet** — hver kræver Anders' go bundet til fuld
+SHA. Alle er draft undtagen #2542, som er åben og ikke draft. ACCEPT fra ChatGPT på
+de nævnte heads, undtagen #2568:
 - Uafhængige: #2563 (`29302975`), #2566 (`9544dcb1`), #2561 (`800bab92`), #2559
   (`a139b353`), derefter #2560 (`817b6335`, kræver Anders' godkendelse af
   Ed25519-pinnen).
 - Stakke, bunden først: #2558 (`401d8de8`) → #2567 (`d6509d25`); #2542
   (`2d44c325`) → #2564 (`4b0d9a4e`); #2562 (`221696e8`, D12b) → #2565 (`ab9602a0`).
   En stablet PR skal pege på `main`, når bunden er landet: ny SHA, delta-review.
-- #2568: kontrakten for låsen kørt mod den **frosne** worker. Ingen ACCEPT endnu.
+- #2568: kontrakten for låsen kørt mod den **frosne** worker. NO ACCEPT (review
+  6314979952) på `75fafb03`; en rettet head kræver nyt review.
 
 **Tre ting, vi lærte:**
 - **Freeze-guard-tjekket håndhæver intet**, så længe `KALIV_FREEZE` ikke er `1`.
