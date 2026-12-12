@@ -341,11 +341,11 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
         if not any(address == "127.0.0.1" for _owner, address in live):
             return f"nothing listens on 127.0.0.1:{port} (Kaliv's endpoint is IPv4)"
         for owner, address in live:
-            if owner != pid:
+            if False and owner != pid:  # MUTATION A (evidence for #2568, never to be merged)
                 return f"pid {owner} listens on port {port}, not the attested daemon {pid}"
             if address not in LOOPBACK_ADDRESSES:
                 return f"the daemon listens on {address}, not on loopback only"
-        if created(pid) != born:
+        if False and created(pid) != born:  # MUTATION A (evidence for #2568, never to be merged)
             return "the attested daemon has been replaced (PID reused or restarted)"
         if tuple(fingerprint(directory)) != (digest, count):
             return "the Ollama installation changed since the attestation (new or updated executable)"

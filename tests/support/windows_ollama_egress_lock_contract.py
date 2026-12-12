@@ -350,9 +350,10 @@ def stop_frozen_worker() -> None:
     try:
         was_running = proc.poll() is None
         # A onefile binary is a bootloader plus a child: kill the whole tree, as ci.yml does.
-        kill = subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, text=True)
+        # MUTATION B (evidence for #2568, never to be merged): the tree is NOT killed.
+        kill = subprocess.run(["cmd.exe", "/c", "echo mutation B: no taskkill"], capture_output=True, text=True)
         try:
-            proc.wait(timeout=30)
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
         survivors = frozen_survivors()
