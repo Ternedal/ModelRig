@@ -23,7 +23,7 @@ Approved as product owner decisions D1–D11 (PR #2554, comments 7599509355 and 
 | D4 | Firewall changes between watchdog passes are a residual risk | Approved |
 | D5 | Sequential snapshots and concurrent calls are a residual risk | Approved |
 | D6 | Calls already admitted are not stopped when the security state changes | Approved |
-| D7 | Worker authenticity rests on loopback and the existing token | Approved, **subject to verification on the rig** |
+| D7 | Worker authenticity rests on loopback alone. Approved on 2026-12-10 as "loopback and the existing token"; the worker has no token, so that wording was wrong (see "Worker authenticity" below) | **Re-approval of the corrected wording pending**; then subject to verification on the rig |
 | D8 | Local proxies, alternative daemons, WSL, containers and DNS are not covered | Approved, as an explicit delimitation |
 | D9 | `RemoveWatch` is the administrator's explicit off switch | Approved |
 | D10 | Transient fail-closed refusals are accepted | Approved |
@@ -162,7 +162,9 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - **Not gated: management calls without conversation content.** These are model list and health (`/api/tags`: worker health, control center, tools, capability probe; backend `/api/v1/models`), `/api/ps`, unload (`/api/generate` with an empty prompt and `keep_alive: 0`), `/api/delete`, and the backend's `/api/pull`. They carry no conversation content. They can carry **management metadata**: user-chosen model names, and whatever the backend's generic proxy forwards in the body and query. `/api/pull` is a model download, and the firewall blocks it while the lock is on; see #2555.
   - **Private cloud override (P1.17):** `KALIV_CLOUD_ALLOW_PRIVATE=1` has **no effect** while the lock is required. A "private cloud" upstream could be the local daemon itself, reached past the admission. Private and loopback cloud URLs are then refused as for everyone else; public cloud hosts keep working (D1).
 - **Unreadable marker:** when the HKLM marker cannot be read, Kaliv refuses unconditionally. Mode and path come from **one** marker snapshot per admission, with no fallback path (P1.15).
-- **Worker authenticity:** the backend trusts the worker on loopback with its configured token. A process impersonating it on that port would be a local program with the user's rights, which is out of scope.
+- **Worker authenticity (D7):** the backend trusts whatever answers on the worker's loopback address. There is **no worker token**: the worker's only access control is `_loopback_only` (`worker/app/main_impl.py`), the backend builds its worker client without a token (`backend/cmd/modelrig-server/main.go`), and `admitEgress` refuses a worker URL that is not loopback (`loopbackHTTP`). A process impersonating the worker on that port would be a local program with the user's rights, which is out of scope (D3).
+  - What the rig gate verifies for D7: `MODELRIG_WORKER_URL` points at `127.0.0.1`; `KALIV_WORKER_ALLOW_LAN` is not `1`; port 8099 listens on `127.0.0.1` only.
+  - With `KALIV_WORKER_ALLOW_LAN=1` the worker also answers non-loopback callers. The backend's own check is unchanged, but the worker is then no longer loopback-only.
 - **Administrator:** any administrator can change the firewall, forge an attestation or remove the watchdog. What removing the watchdog leads to depends on how (#2556):
   - **A stopped or hung watchdog, marker kept:** the attestation expires, and Kaliv refuses once it is older than 150 s.
   - **`RemoveWatch` with `KALIV_OLLAMA_EGRESS_LOCK=required` in the env:** Kaliv keeps refusing, because there is no attestation.
