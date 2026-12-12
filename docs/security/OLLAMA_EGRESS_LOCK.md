@@ -23,7 +23,7 @@ Approved as product owner decisions D1–D11 (PR #2554, comments 7599509355 and 
 | D4 | Firewall changes between watchdog passes are a residual risk | Approved |
 | D5 | Sequential snapshots and concurrent calls are a residual risk | Approved |
 | D6 | Calls already admitted are not stopped when the security state changes | Approved |
-| D7 | Worker authenticity rests on loopback alone. Approved on 2026-12-10 as "loopback and the existing token"; the worker has no token, so that wording was wrong (see "Worker authenticity" below) | **Re-approval of the corrected wording pending**; then subject to verification on the rig |
+| D7 | Worker authenticity rests on loopback alone. Approved on 2026-12-10 as "loopback and the existing token"; the worker has no token, so that wording was wrong (see "Worker authenticity" below) | Re-approved in the corrected wording by Anders on 2026-12-12, **subject to verification on the rig** |
 | D8 | Local proxies, alternative daemons, WSL, containers and DNS are not covered | Approved, as an explicit delimitation |
 | D9 | `RemoveWatch` is the administrator's explicit off switch | Approved |
 | D10 | Transient fail-closed refusals are accepted | Approved |

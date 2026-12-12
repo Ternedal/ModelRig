@@ -887,6 +887,9 @@ ChatGPT og med hver sin freeze-undtagelse: #2554 (`5f10f708`, D11) og #2557
 
 Stage A og Stage B er ikke en forudsætning for tagget (§4, `RIGDAG_SIMPEL.md`).
 
+**Scope (Anders 12/12):** #2403/#2507 (Kaliv VR) og #2281 (APK-certifikat-pin) er
+uden for 2.0.21. De blokerer hverken frysningen eller tagget.
+
 **Parkeret til efter 2.0.21-manifestet** — alle draft, hver kræver Anders' go bundet
 til fuld SHA. ACCEPT fra ChatGPT på de nævnte heads, undtagen #2568:
 - Uafhængige: #2563 (`29302975`), #2566 (`9544dcb1`), #2561 (`800bab92`), #2559
@@ -902,7 +905,7 @@ til fuld SHA. ACCEPT fra ChatGPT på de nævnte heads, undtagen #2568:
   Et grønt freeze-guard er ikke en freeze-undtagelse; den giver Anders.
 - **Workeren har ingen token.** Dens eneste adgangskontrol er loopback. D7 var
   godkendt med ordene "loopback and the existing token"; ordlyden er rettet i
-  dokumentet og venter på Anders' fornyede godkendelse.
+  dokumentet, og Anders genbekræftede D7 i den rettede ordlyd 12/12.
 - **Grøn CI på kildekoden siger intet om den frosne worker.** Låsens admission
   var kun kørt fra kildekode, også i dev-kanalen på riggen. #2568 lukker hullet i CI.
 
