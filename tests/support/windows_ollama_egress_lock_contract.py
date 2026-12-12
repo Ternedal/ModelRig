@@ -12,7 +12,9 @@ Python) reaches the same URL in the same moment, so the block is attributable to
 With ``KALIV_FROZEN_WORKER_EXE`` set (the windows-worker-package job), the FROZEN worker --
 the binary a release ships -- is started against the same attested daemon and must give the
 same admission over HTTP, from the HKLM marker alone. ``KALIV_EGRESS_CONTRACT_ONLY_FROZEN=1``
-stops the run after those checks (the full contract runs in the Windows tool-isolation job).
+stops the run after those checks (the full contract runs in the Windows tool-isolation job)
+and skips the public-internet controls, which the admission does not depend on: they are
+neither run nor counted there.
 
 A tamper that Windows itself refuses to apply is printed as SKIP with the error and is NOT
 counted as a pass. The watchdog (InstallWatch/Watch/RemoveWatch) runs as a real SYSTEM
@@ -293,9 +295,22 @@ try:
     def retry(probe, attempts: int = 3) -> bool:  # a positive control may flake on the internet; retry it
         return any(probe() for _ in range(attempts))
 
-    check(reach(fake, loop_url) and retry(lambda: reach(fake, NET_URL)) and retry(lambda: reach(runner, NET_URL))
-          and retry(lambda: py_reach(daemon_exe, NET_URL)),
-          "the fake daemon, app and runner reach loopback and the internet (not vacuous)")
+    if ONLY_FROZEN:
+        # The frozen-only run proves the packaged binary's admission, which never touches the
+        # internet: the watchdog attests from the firewall policy, and the binary probes local
+        # sockets and processes. The egress block and its internet controls are proven by the
+        # full run of this contract (tool-isolation job); a flaky public endpoint must not fail
+        # the package job, and must not be counted as a pass here either.
+        print("  INFO (not counted): internet controls are skipped in the frozen-only run; "
+              "the full contract proves the egress block with its controls")
+        check(reach(fake, loop_url), "the fake app reaches loopback")
+    else:
+        pre = {"app -> loopback": reach(fake, loop_url),
+               "app -> internet": retry(lambda: reach(fake, NET_URL)),
+               "runner -> internet": retry(lambda: reach(runner, NET_URL)),
+               "daemon executable -> internet": retry(lambda: py_reach(daemon_exe, NET_URL))}
+        check(all(pre.values()),
+              f"the fake daemon, app and runner reach loopback and the internet (not vacuous) ({pre})")
     code, out = lock("Check", work)
     check(code == 1 and out.get("ok") is False, "Check reports not locked before Apply")
 
@@ -306,22 +321,23 @@ try:
     check(code == 0 and out.get("installation_locked") is True and "offline" in out.get("scope", ""),
           f"Check -Offline: installation locked, and the output says it is offline only ({out})")
     check(reach(fake, loop_url), "locked: loopback still works (Kaliv -> Ollama)")
-    for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
-        blocked, control = blocked_with_control(exe, NET_URL)
-        check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
-    blocked, control = True, False
-    for _ in range(3):
-        daemon_blocked = not py_reach(daemon_exe, NET_URL)
-        blocked = blocked and daemon_blocked
-        control = py_reach(Path(sys.executable), NET_URL)
-        if control:
-            break
-    check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
-    if reach(CURL, NET_URL, "-6"):
-        blocked, control = blocked_with_control(fake, NET_URL, "-6")
-        check(blocked and control, "locked: IPv6 internet blocked, IPv6 control gets through")
-    else:
-        print("  SKIP (not counted): the runner has no IPv6 route; IPv6 is a rig-gate item")
+    if not ONLY_FROZEN:
+        for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
+            blocked, control = blocked_with_control(exe, NET_URL)
+            check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
+        blocked, control = True, False
+        for _ in range(3):
+            daemon_blocked = not py_reach(daemon_exe, NET_URL)
+            blocked = blocked and daemon_blocked
+            control = py_reach(Path(sys.executable), NET_URL)
+            if control:
+                break
+        check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
+        if reach(CURL, NET_URL, "-6"):
+            blocked, control = blocked_with_control(fake, NET_URL, "-6")
+            check(blocked and control, "locked: IPv6 internet blocked, IPv6 control gets through")
+        else:
+            print("  SKIP (not counted): the runner has no IPv6 route; IPv6 is a rig-gate item")
     print(f"  INFO: own NIC address reachable while locked: {reach(fake, lan_url)} (control: {reach(CURL, lan_url)})")
 
     print("\n-- runtime: Check (no -Offline) binds to the daemon that actually listens")
