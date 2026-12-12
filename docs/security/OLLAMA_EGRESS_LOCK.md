@@ -133,6 +133,11 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - A non-loopback endpoint and `localhost` in the env file give `endpoint-not-covered`.
   - A forged attestation that the Users group can change is refused. A stale one (watchdog removed) is refused, and so is a missing one.
   - `RemoveWatch` leaves foreign files in place.
+- **The frozen worker (the binary a release ships), in the `windows-worker-package` job:** the same contract starts the packaged `modelrig-worker-windows-x64.exe` against the attested stand-in daemon, with no lock configuration of its own, and asks it the backend's question over HTTP (`/internal/ollama-egress/admission`).
+  - It reports mode `required` from the HKLM marker alone, and admits the attested daemon.
+  - It refuses a backend on another endpoint.
+  - It refuses a restarted daemon (new PID) by its own live probe, and admits it again after the next pass.
+  - The run fails unless all five frozen checks actually executed.
 - **Measured:**
   - Connections to the machine's own NIC address are not blocked; that traffic is local to the host.
   - A file written by an *elevated administrator* is trusted, by design: an administrator can change the firewall anyway.
@@ -144,6 +149,7 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
 
 - IPv6, if the runner has no route (logged as SKIP). IPv4-mapped IPv6.
 - A real Ollama daemon, its runners and the tray app.
+- The frozen worker inside an installed appliance (supervisor, installed env file, the user's session). CI runs the packaged exe on its own, started by the test.
 - Group Policy.
 - The `OverrideBlockRules` check: Windows refuses to create an outbound override rule on the runner, so CI logs SKIP.
 - `Package`, `Owner`, `DynamicTarget`, `Authentication`/`Encryption` and the mapping flags are checked but not tampered with in CI.
