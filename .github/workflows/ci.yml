@@ -65,7 +65,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # bodyrig/ is bundled into the frozen worker (build_identity fingerprints it)
-        run: python scripts/ci_pr_scope.py --scope worker/ --scope bodyrig/ --scope scripts/ --scope deploy/ --scope VERSION --scope backend/ --scope tests/fixtures/piper/ --scope tests/support/check_wav.py
+        run: python scripts/ci_pr_scope.py --scope worker/ --scope bodyrig/ --scope scripts/ --scope deploy/ --scope VERSION --scope backend/ --scope tests/fixtures/piper/ --scope tests/support/check_wav.py --scope tests/support/windows_ollama_egress_lock_contract.py
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.scope.outputs.relevant == 'true'
         with:
@@ -228,6 +228,26 @@ jobs:
               if (Test-Path $stderr) { Get-Content $stderr }
             }
           }
+
+      # The Ollama egress lock (#2554) decides whether a conversation may reach Ollama, and on an
+      # installed appliance that decision is made by THIS binary: the HKLM marker, the SYSTEM
+      # watchdog's attestation and a live ctypes probe of the listening daemon. Every other test
+      # of that path imports the worker from source, and so does the rig gate in the dev channel.
+      #
+      # The same real-Windows contract (real firewall rules, a real SYSTEM task, the real HKLM
+      # marker) is run here with the frozen exe started against the attested daemon, with no lock
+      # configuration of its own. It must report mode "required" from the marker alone, admit the
+      # attested daemon, refuse another endpoint and refuse a restarted daemon by its own probe.
+      # The daemon is a stand-in, not Ollama: a real daemon and runners remain the rig gate.
+      - name: Frozen worker enforces the Ollama egress lock admission (#2554)
+        if: steps.scope.outputs.relevant == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:KALIV_FROZEN_WORKER_EXE = (Resolve-Path dist/modelrig-worker-windows-x64.exe).Path
+          $env:KALIV_EGRESS_CONTRACT_ONLY_FROZEN = "1"
+          python tests/support/windows_ollama_egress_lock_contract.py
+          if ($LASTEXITCODE -ne 0) { throw "the frozen worker did not enforce the Ollama egress lock admission" }
 
       - name: Delayed frozen worker survives supervisor and updater readiness
         if: steps.scope.outputs.relevant == 'true'

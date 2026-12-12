@@ -9,6 +9,11 @@ The fake Ollama directory holds:
 Every "blocked" assertion has a positive control: the unmodified system curl.exe (or this
 Python) reaches the same URL in the same moment, so the block is attributable to the rule.
 
+With ``KALIV_FROZEN_WORKER_EXE`` set (the windows-worker-package job), the FROZEN worker --
+the binary a release ships -- is started against the same attested daemon and must give the
+same admission over HTTP, from the HKLM marker alone. ``KALIV_EGRESS_CONTRACT_ONLY_FROZEN=1``
+stops the run after those checks (the full contract runs in the Windows tool-isolation job).
+
 A tamper that Windows itself refuses to apply is printed as SKIP with the error and is NOT
 counted as a pass. The watchdog (InstallWatch/Watch/RemoveWatch) runs as a real SYSTEM
 scheduled task. Not covered here (physical rig gate): a real Ollama daemon and runners, Group
@@ -27,6 +32,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -34,6 +41,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ollama-egress-lock.ps1"
 GROUP = f"Kaliv Ollama egress lock CI {uuid.uuid4().hex[:8]}"
 passed = failed = 0
+FROZEN_WORKER = os.environ.get("KALIV_FROZEN_WORKER_EXE", "").strip()
+ONLY_FROZEN = os.environ.get("KALIV_EGRESS_CONTRACT_ONLY_FROZEN", "") == "1"
+frozen_state: dict = {"checks": 0}
+
+
+class _FrozenOnlyDone(Exception):
+    """The frozen-worker checks are done and only they were asked for."""
 
 
 def check(condition: bool, name: str) -> None:
@@ -205,6 +219,73 @@ def start_daemon(host: str, dport: int) -> subprocess.Popen:
 def stop(p: subprocess.Popen) -> None:
     p.kill()
     p.wait()
+
+
+def start_frozen_worker(ollama_url: str) -> str | None:
+    """Start the frozen worker (#2554) with NO lock configuration of its own: no KALIV_* or
+    MODELRIG_* from this process, only its endpoint. The installed HKLM marker alone must
+    make it require the lock. Returns its base URL, or None if it never answered."""
+    cwd = Path(tempfile.mkdtemp(prefix="kaliv-frozen-worker-"))
+    fport = free_port()
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("KALIV_", "MODELRIG_", "PYTHON"))}
+    env.update(MODELRIG_WORKER_HOST="127.0.0.1", MODELRIG_WORKER_PORT=str(fport), MODELRIG_OLLAMA_URL=ollama_url)
+    out = open(cwd / "stdout.log", "wb")
+    err = open(cwd / "stderr.log", "wb")
+    proc = subprocess.Popen([FROZEN_WORKER], cwd=str(cwd), env=env, stdout=out, stderr=err)
+    frozen_state.update(proc=proc, cwd=cwd, logs=(out, err))
+    base_url = f"http://127.0.0.1:{fport}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(180):
+        if proc.poll() is not None:
+            return None
+        try:
+            with opener.open(base_url + "/healthz", timeout=2) as r:
+                if json.loads(r.read()).get("service") == "modelrig-worker":
+                    return base_url
+        except (OSError, ValueError):
+            time.sleep(1)
+    return None
+
+
+def frozen_verdict(base_url: str, endpoint: str) -> tuple[object, str, str]:
+    """(admitted, mode, reason) as the frozen worker itself answers the backend's question."""
+    url = base_url + "/internal/ollama-egress/admission?backend_endpoint=" + urllib.parse.quote(endpoint, safe="")
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=20) as r:
+            body = json.loads(r.read())
+        return body.get("admitted"), str(body.get("mode")), str(body.get("reason"))
+    except (OSError, ValueError) as exc:
+        return None, "", f"{type(exc).__name__}: {exc}"
+
+
+def frozen_check(condition: bool, name: str) -> None:
+    frozen_state["checks"] += 1
+    check(condition, name)
+
+
+def stop_frozen_worker() -> None:
+    proc = frozen_state.pop("proc", None)
+    if proc is None:
+        return
+    # A onefile binary is a bootloader plus a child: kill the whole tree, as ci.yml does.
+    subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+    try:
+        proc.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        pass
+    for handle in frozen_state.pop("logs", ()):
+        handle.close()
+    cwd = frozen_state.pop("cwd", None)
+    if cwd is not None:
+        if failed:
+            for name in ("stdout.log", "stderr.log"):
+                try:
+                    tail = (cwd / name).read_text(encoding="utf-8", errors="replace")[-3000:]
+                    print(f"  frozen worker {name} (tail):\n{tail}")
+                except OSError:
+                    pass
+        shutil.rmtree(cwd, ignore_errors=True)
 
 
 try:
@@ -471,6 +552,20 @@ try:
     ok, reason = admitted()
     check(r.get("state") == "locked" and (r.get("daemon") or {}).get("pid") == d.pid and ok,
           f"the locked daemon is attested by PID and admitted -- the script's fingerprint equals Kaliv's ({reason})")
+    frozen_url = None
+    if FROZEN_WORKER:
+        print("\n-- #2554: the FROZEN worker (what a release ships) answers the same admission")
+        frozen_url = start_frozen_worker(kaliv_url)
+        frozen_check(frozen_url is not None, "the frozen worker starts with no lock configuration of its own and answers /healthz")
+    if frozen_url:
+        r = run_task(r.get("checked_at"))  # a fresh attestation: the binary may have taken a while to start
+        f_ok, f_mode, f_reason = frozen_verdict(frozen_url, kaliv_url)
+        frozen_check(f_ok is True and f_mode == "required" and admitted()[0],
+                     f"FROZEN: the HKLM marker alone makes the lock required, and the attested daemon is admitted "
+                     f"({f_ok}, {f_mode}, {f_reason})")
+        f_ok, _, f_reason = frozen_verdict(frozen_url, f"http://127.0.0.1:{wport + 1}")
+        frozen_check(f_ok is False and "different Ollama endpoints" in f_reason,
+                     f"FROZEN: a backend on another endpoint is not admitted ({f_reason})")
     ok, reason = admitted(f"http://127.0.0.1:{wport + 1}")
     check(not ok, f"Kaliv on another endpoint is not admitted ({reason})")
     ok, reason = admitted(f"http://localhost:{wport}")
@@ -480,8 +575,22 @@ try:
     ok, reason = admitted()
     check(not ok and ("attested daemon" in reason or "replaced" in reason),
           f"a restarted daemon (new PID) is refused within the attestation's lifetime ({reason})")
+    if frozen_url:
+        f_ok, _, f_reason = frozen_verdict(frozen_url, kaliv_url)
+        # The per-minute trigger may already have attested the new daemon; that is the only other honest answer.
+        raced = f_ok is True and (last_run().get("daemon") or {}).get("pid") == d.pid
+        frozen_check((f_ok is False and ("attested daemon" in f_reason or "replaced" in f_reason)) or raced,
+                     f"FROZEN: the binary's own live probe refuses a restarted daemon (new PID) "
+                     f"({f_ok}, {f_reason}{', a pass had already attested it' if raced else ''})")
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked" and admitted()[0], "the next pass attests the new daemon -> admitted again")
+    if frozen_url:
+        f_ok, _, f_reason = frozen_verdict(frozen_url, kaliv_url)
+        frozen_check(f_ok is True, f"FROZEN: admitted again after the next pass ({f_reason})")
+    if FROZEN_WORKER:
+        stop_frozen_worker()
+        if ONLY_FROZEN:
+            raise _FrozenOnlyDone
     stray_dir = base / "Stray"
     stray_dir.mkdir()
     shutil.copy2(CURL, stray_dir / "ollama.exe")
@@ -615,7 +724,11 @@ try:
     print("\n-- missing directory")
     code, out = lock("Check", work / "nope")
     check(code == 2 and out.get("ok") is False, "a missing Ollama directory is an error, not 'locked'")
+except _FrozenOnlyDone:
+    print("\n  INFO: stopped after the frozen-worker checks (KALIV_EGRESS_CONTRACT_ONLY_FROZEN=1); "
+          "the full contract runs in the Windows tool-isolation job")
 finally:
+    stop_frozen_worker()
     for p in background:
         if p.poll() is None:
             p.kill()
@@ -635,5 +748,7 @@ finally:
     check(not leftover, f"cleanup: all test rules removed ({leftover})")
     check(not base.exists(), "cleanup: the temporary directory is removed")
 
+if FROZEN_WORKER:
+    check(frozen_state["checks"] >= 5, f"the frozen-worker checks actually ran ({frozen_state['checks']} of 5)")
 print(f"\n===== OLLAMA EGRESS LOCK (Windows): {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

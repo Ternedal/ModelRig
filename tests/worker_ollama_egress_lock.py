@@ -472,5 +472,22 @@ out = main_impl.ollama_egress_admission()
 check(out["admitted"] is False and out["mode"] == "invalid", "an invalid mode -> not admitted")
 EL.os.environ.pop(EL.MODE_ENV, None)
 
+print("\n-- the frozen worker (what a release ships) is held to the same real-Windows contract")
+from pathlib import Path  # noqa: E402
+
+_root = Path(__file__).resolve().parents[1]
+_ci = (_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+_job = _ci.split("\n  windows-worker-package:\n", 1)[-1].split("\n  browser-use-runtime-contract:\n", 1)[0]
+_step = _job.split("- name: Frozen worker enforces the Ollama egress lock admission (#2554)", 1)[-1].split("\n      - name:", 1)[0]
+check("KALIV_FROZEN_WORKER_EXE = (Resolve-Path dist/modelrig-worker-windows-x64.exe).Path" in _step
+      and "python tests/support/windows_ollama_egress_lock_contract.py" in _step
+      and "if ($LASTEXITCODE -ne 0) { throw" in _step and "continue-on-error" not in _step,
+      "ci.yml: the worker-package job runs the Windows contract against the frozen exe, and a failure fails the job")
+check("--scope tests/support/windows_ollama_egress_lock_contract.py" in _job,
+      "ci.yml: a PR that changes only the contract still runs it against the frozen exe")
+_contract = (_root / "tests" / "support" / "windows_ollama_egress_lock_contract.py").read_text(encoding="utf-8")
+check('frozen_state["checks"] >= 5' in _contract and "if not k.upper().startswith((\"KALIV_\", \"MODELRIG_\"" in _contract,
+      "the contract cannot pass vacuously with the exe set, and starts it with no lock configuration of its own")
+
 print(f"\n===== OLLAMA EGRESS ADMISSION: {PASSES} passed, {FAILS} failed =====")
 sys.exit(1 if FAILS else 0)
