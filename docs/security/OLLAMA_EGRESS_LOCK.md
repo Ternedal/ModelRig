@@ -134,10 +134,11 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - A forged attestation that the Users group can change is refused. A stale one (watchdog removed) is refused, and so is a missing one.
   - `RemoveWatch` leaves foreign files in place.
 - **The frozen worker (the binary a release ships), in the `windows-worker-package` job:** the same contract starts the packaged `modelrig-worker-windows-x64.exe` against the attested stand-in daemon, with no lock configuration of its own, and asks it the backend's question over HTTP (`/internal/ollama-egress/admission`).
+  - The port that answers is owned by the process tree the test started, running the frozen exe (asked of Windows, not of the worker's own probe).
   - It reports mode `required` from the HKLM marker alone, and admits the attested daemon.
   - It refuses a backend on another endpoint.
-  - It refuses a restarted daemon (new PID) by its own live probe, and admits it again after the next pass.
-  - The run fails unless all five frozen checks actually executed.
+  - It refuses a restarted daemon (new PID) by its own live probe. The watchdog is paused across the restart and the attestation is compared before and after, so the refusal is observed against a fresh attestation that still names the old daemon; nothing else counts. It admits the daemon again after the next pass.
+  - The run fails unless all six frozen checks executed, and unless the process tree and its working directory are gone afterwards.
 - **Measured:**
   - Connections to the machine's own NIC address are not blocked; that traffic is local to the host.
   - A file written by an *elevated administrator* is trusted, by design: an administrator can change the firewall anyway.
