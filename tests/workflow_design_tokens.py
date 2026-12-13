@@ -156,7 +156,15 @@ def expected_palette() -> dict[str, tuple]:
     return want
 
 
-GENERIC_FAMILY = {"Inter": "sans-serif", "EB Garamond": "serif"}
+# The fallback stack is not in the JSON: it belongs to the web target, and it is
+# what a page shows wherever the family itself is not installed. This is where
+# it is approved. The generator carries its own copy, so a change has to be made
+# in both places, on purpose; a stack that only agrees with the generator is not
+# held by anything.
+FONT_STACK = {
+    "Inter": ['"Inter"', "ui-sans-serif", "system-ui", "-apple-system", "BlinkMacSystemFont", '"Segoe UI"', "sans-serif"],
+    "EB Garamond": ['"EB Garamond"', "Georgia", '"Times New Roman"', "serif"],
+}
 NUMBER = re.compile(r"(-?\d+(?:\.\d+)?)([a-z%]*)")
 
 
@@ -168,12 +176,7 @@ def holds(expectation: tuple, value: str) -> bool:
         match = NUMBER.fullmatch(value)
         return bool(match) and float(match.group(1)) == float(expectation[1]) and match.group(2) == expectation[2]
     if kind == "font":
-        stack = [part.strip() for part in value.split(",")]
-        return (
-            all(stack)
-            and stack[0] == f'"{expectation[1]}"'
-            and stack[-1] == GENERIC_FAMILY.get(expectation[1])
-        )
+        return [part.strip() for part in value.split(",")] == FONT_STACK.get(expectation[1])
     return False
 
 
@@ -186,7 +189,7 @@ def compare(found: list[tuple[str, str]], want: dict[str, tuple], what: str) -> 
     check(not missing, f"{what}: nothing the JSON holds is missing" + (f" (missing: {', '.join(missing[:4])})" if missing else ""))
     check(not extra, f"{what}: nothing is there that the JSON does not hold" + (f" (extra: {', '.join(extra[:4])})" if extra else ""))
     wrong = [f"{name}: {value}" for name, value in found if name in want and not holds(want[name], value)]
-    check(not wrong, f"{what}: every value and unit is the JSON's" + (f" (wrong: {'; '.join(wrong[:3])})" if wrong else ""))
+    check(not wrong, f"{what}: every value and unit is the JSON's, and every font stack the approved one" + (f" (wrong: {'; '.join(wrong[:3])})" if wrong else ""))
 
 
 blocks = parse_css(css)
@@ -195,6 +198,12 @@ SELECTORS = [":root", ':root, [data-theme="dark"]', '[data-theme="light"]']
 selectors = [selector for selector, _ in blocks or []]
 check(selectors == SELECTORS,
       "the CSS is exactly three rules in this order: the palette, the dark theme with :root, the light theme")
+
+families = sorted({spec["family"] for spec in tok["typography"].values() if "family" in spec})
+unapproved = [family for family in families if family not in FONT_STACK]
+check(not unapproved,
+      "every font family in the JSON has a fallback stack approved in this file"
+      + (f" (none for: {', '.join(unapproved)})" if unapproved else ""))
 
 if blocks is not None and selectors == SELECTORS:
     compare(blocks[0][1], expected_palette(), "palette")

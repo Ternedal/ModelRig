@@ -33,6 +33,12 @@ python3 scripts/design_tokens.py --check   # exit 1 ved drift
 `tests/workflow_design_tokens.py` kører `--check` i CI og kontrollerer desuden, at
 CSS-filen siger det samme som JSON'en, rolle for rolle.
 
+Ét sted står noget i CSS-filen, som ikke kommer fra JSON'en: de skrifter, en side
+falder tilbage på, når Inter eller EB Garamond ikke er installeret. Stakken er
+godkendt i `FONT_STACK` i `tests/workflow_design_tokens.py`, og generatoren har sin
+egen kopi i `CSS_FONT_FALLBACK`. Den ændres begge steder eller ingen af dem; testen
+bliver rød, hvis de to er uenige.
+
 En rolle hedder det samme på alle platforme: `color.dark.surfaceDim` i JSON'en er
 `KalivTokens.Dark.surfaceDim` i Kotlin og `--kaliv-dark-surface-dim` i CSS. Et
 stylesheet bør bruge de tematiserede navne (`--kaliv-canvas`, `--kaliv-text`,
