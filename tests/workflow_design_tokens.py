@@ -75,13 +75,14 @@ for g, canvas in GENERATED.items():
 
 check(run_check() == 0, "with the files restored, the check returns to green")
 
-# The web file has to say what the JSON says, role by role. The --check above
-# proves the file is the generator's output; this proves the generator's output
-# is the JSON, so a generator that wrote the wrong value for a role goes red
-# here and not on somebody's screen.
+# The web file has to say what the JSON says. The --check above proves the file
+# is the generator's output; everything below proves the generator's output is
+# the JSON. The expectation is derived here, from the JSON, without the
+# generator: a generator that doubles every length, writes seconds for
+# milliseconds, drops a role, adds one, or lets a later rule win the cascade
+# stays green under --check and has to go red here.
 tok = json.loads(TOKENS.read_text(encoding="utf-8"))
 css = CSS.read_text(encoding="utf-8")
-declared = dict(re.findall(r"(--kaliv-[a-z0-9-]+):\s*([^;]+);", css))
 
 
 def kebab(key: str) -> str:
@@ -93,38 +94,151 @@ def css_color(hexv: str) -> str:
     return f"#{h[2:]}{h[:2]}" if len(h) == 8 else f"#{h}"
 
 
-missing = wrong = 0
-for group, roles in tok["color"].items():
-    for role, hexv in roles.items():
-        name = f"--kaliv-{group}-{kebab(role)}"
-        if name not in declared:
-            missing += 1
-            print(f"    mangler: {name}")
-        elif declared[name] != css_color(hexv):
-            wrong += 1
-            print(f"    forkert: {name} = {declared[name]}, JSON siger {css_color(hexv)}")
-check(missing == 0, "every colour role in the JSON is a custom property in the CSS")
-check(wrong == 0, "every colour custom property carries the JSON value")
-check(declared.get("--kaliv-dark-scrim") == "#050403A3",
-      "an AARRGGBB token is written alpha-last, as CSS reads it")
+def parse_css(text: str) -> list[tuple[str, list[tuple[str, str]]]] | None:
+    """Blocks in source order as (selector, [(property, value), ...]).
 
-for theme in ("dark", "light"):
-    block = re.search(
-        r'\[data-theme="%s"\]\s*\{([^}]*)\}' % theme, css)
-    check(block is not None, f"the {theme} theme block exists")
-    if block:
-        aliases = dict(re.findall(r"(--kaliv-[a-z0-9-]+):\s*var\((--kaliv-[a-z0-9-]+)\);", block.group(1)))
-        check(
-            aliases == {f"--kaliv-{kebab(r)}": f"--kaliv-{theme}-{kebab(r)}" for r in tok["color"][theme]},
-            f"the {theme} theme aliases every role to its own palette and nothing else",
+    None when the file is anything but a flat list of `selector { declarations }`:
+    an at-rule, a nested block, text outside a block or a declaration without a
+    colon. The cascade check below is exact only for a flat file.
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    blocks: list[tuple[str, list[tuple[str, str]]]] = []
+    position = 0
+    while True:
+        open_at = text.find("{", position)
+        if open_at == -1:
+            return blocks if not text[position:].strip() else None
+        close_at = text.find("}", open_at)
+        if close_at == -1 or "{" in text[open_at + 1:close_at]:
+            return None
+        selector = " ".join(text[position:open_at].split())
+        if not selector or "@" in selector or "}" in selector:
+            return None
+        declarations: list[tuple[str, str]] = []
+        for part in text[open_at + 1:close_at].split(";"):
+            if not part.strip():
+                continue
+            name, colon, value = part.partition(":")
+            if not colon or not name.strip() or not value.strip():
+                return None
+            declarations.append((name.strip(), " ".join(value.split())))
+        blocks.append((selector, declarations))
+        position = close_at + 1
+
+
+def expected_palette() -> dict[str, tuple]:
+    """Every custom property the first block must hold, from the JSON alone."""
+    want: dict[str, tuple] = {}
+    for group, roles in tok["color"].items():
+        for role, hexv in roles.items():
+            want[f"--kaliv-{group}-{kebab(role)}"] = ("literal", css_color(hexv))
+    for group, prefix in (("spacing", "space"), ("radius", "radius"), ("layout", "layout")):
+        for key, value in tok[group].items():
+            want[f"--kaliv-{prefix}-{kebab(key)}"] = ("number", value, "px")
+    for key, value in tok["motion"].items():
+        assert key.endswith("Ms"), f"motion token without a unit in its name: {key}"
+        want[f"--kaliv-motion-{kebab(key[:-2])}"] = ("number", value, "ms")
+    suffix = {
+        "size": ("size", "px"),
+        "weight": ("weight", ""),
+        "trackingEm": ("tracking", "em"),
+        "lineHeight": ("line-height", ""),
+        "lineHeightSp": ("line-height", "px"),
+    }
+    for role, spec in tok["typography"].items():
+        for key, value in spec.items():
+            base = f"--kaliv-type-{kebab(role)}"
+            if key == "family":
+                want[f"{base}-family"] = ("font", value)
+            else:
+                name, unit = suffix[key]
+                want[f"{base}-{name}"] = ("number", value, unit)
+    return want
+
+
+GENERIC_FAMILY = {"Inter": "sans-serif", "EB Garamond": "serif"}
+NUMBER = re.compile(r"(-?\d+(?:\.\d+)?)([a-z%]*)")
+
+
+def holds(expectation: tuple, value: str) -> bool:
+    kind = expectation[0]
+    if kind == "literal":
+        return value == expectation[1]
+    if kind == "number":
+        match = NUMBER.fullmatch(value)
+        return bool(match) and float(match.group(1)) == float(expectation[1]) and match.group(2) == expectation[2]
+    if kind == "font":
+        stack = [part.strip() for part in value.split(",")]
+        return (
+            all(stack)
+            and stack[0] == f'"{expectation[1]}"'
+            and stack[-1] == GENERIC_FAMILY.get(expectation[1])
         )
-check(re.search(r':root,\s*\[data-theme="dark"\]', css) is not None,
-      "a document without data-theme gets the dark theme")
+    return False
 
-colour_literals = set(re.findall(r"#[0-9A-Fa-f]{6,8}\b", css))
-allowed = {css_color(v) for roles in tok["color"].values() for v in roles.values()}
-check(colour_literals <= allowed,
-      "the CSS carries no colour that is not in the JSON")
+
+def compare(found: list[tuple[str, str]], want: dict[str, tuple], what: str) -> None:
+    names = [name for name, _ in found]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    check(not repeated, f"{what}: no property is declared twice" + (f" (twice: {', '.join(repeated[:4])})" if repeated else ""))
+    missing = sorted(set(want) - set(names))
+    extra = sorted(set(names) - set(want))
+    check(not missing, f"{what}: nothing the JSON holds is missing" + (f" (missing: {', '.join(missing[:4])})" if missing else ""))
+    check(not extra, f"{what}: nothing is there that the JSON does not hold" + (f" (extra: {', '.join(extra[:4])})" if extra else ""))
+    wrong = [f"{name}: {value}" for name, value in found if name in want and not holds(want[name], value)]
+    check(not wrong, f"{what}: every value and unit is the JSON's" + (f" (wrong: {'; '.join(wrong[:3])})" if wrong else ""))
+
+
+blocks = parse_css(css)
+check(blocks is not None, "the CSS is a flat list of rules: no at-rule, no nesting, nothing outside a rule")
+SELECTORS = [":root", ':root, [data-theme="dark"]', '[data-theme="light"]']
+selectors = [selector for selector, _ in blocks or []]
+check(selectors == SELECTORS,
+      "the CSS is exactly three rules in this order: the palette, the dark theme with :root, the light theme")
+
+if blocks is not None and selectors == SELECTORS:
+    compare(blocks[0][1], expected_palette(), "palette")
+    check(dict(blocks[0][1]).get("--kaliv-dark-scrim") == "#050403A3",
+          "an AARRGGBB token is written alpha-last, as CSS reads it")
+    for (_, found), theme in zip(blocks[1:], ("dark", "light")):
+        want = {"color-scheme": ("literal", theme)}
+        for role in tok["color"][theme]:
+            want[f"--kaliv-{kebab(role)}"] = ("literal", f"var(--kaliv-{theme}-{kebab(role)})")
+        compare(found, want, f"{theme} theme")
+
+    # What a browser ends up with. Every selector above is one pseudo-class or
+    # one attribute selector, so all three rules have the same specificity and
+    # the later rule wins; with the file held to those three rules, this is the
+    # whole cascade.
+    def effective(theme_attribute: str | None) -> dict[str, str]:
+        applied: dict[str, str] = {}
+        for selector, declarations in blocks:
+            matches = any(
+                part == ":root" or part == f'[data-theme="{theme_attribute}"]'
+                for part in (item.strip() for item in selector.split(","))
+            )
+            if matches:
+                applied.update(declarations)
+
+        def resolve(value: str, depth: int = 0) -> str:
+            reference = re.fullmatch(r"var\((--[a-z0-9-]+)\)", value)
+            if not reference or depth > 8:
+                return value
+            return resolve(applied.get(reference.group(1), "<undefined>"), depth + 1)
+
+        return {name: resolve(value) for name, value in applied.items()}
+
+    for attribute, theme in ((None, "dark"), ("dark", "dark"), ("light", "light")):
+        seen = effective(attribute)
+        wrong = [
+            f"--kaliv-{kebab(role)} is {seen.get(f'--kaliv-{kebab(role)}')}, not {css_color(hexv)}"
+            for role, hexv in tok["color"][theme].items()
+            if seen.get(f"--kaliv-{kebab(role)}") != css_color(hexv)
+        ]
+        described = "no data-theme" if attribute is None else f'data-theme="{attribute}"'
+        check(not wrong and seen.get("color-scheme") == theme,
+              f"a document with {described} resolves every role to the {theme} palette"
+              + (f" ({wrong[0]})" if wrong else ""))
 
 print(f"design token contracts: {passed} passed, {failed} failed")
 if failed:
