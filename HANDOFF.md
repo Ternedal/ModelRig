@@ -848,7 +848,76 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 13/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 13/12 aften)
+
+### 13/12 aften: v2.0.21 er udgivet; gate 10 for ModelRig er taget; tilbage er Session B
+
+**[13/12 kl. 22:15 — main = `10e11594` (#2575, kun docs, D15), VERSION 2.0.21.
+Tagget `v2.0.21` og grenen `physical-proof/2.0.21` peger begge på samme commit.
+`v2.0.21` er publiceret 13/12 kl. 20:52 med ni assets. Det er ikke en fysisk
+godkendelse, og intet er aktiveret.]**
+
+**Hvad der skete 13/12 efter blokken nedenfor** (hver beslutning er Anders' egen,
+gengivet ordret på GitHub):
+- **#2575** landede på D15 og go bundet til den godkendte head `dcc8e411`
+  (ACCEPT 6320486426 efter fire rettelsesrunder); squash `10e11594`.
+- **Rig-beslutningen blev udvidet** til punkt 9d og Ollama-opdateringen, noteret
+  som ikke bestået og som betingelser før aktivering (#2545, kommentar
+  7676397924). Dermed er alle rig-gatens fysiske punkter enten bestået eller
+  dækket af en ejerbeslutning for tagget.
+- **Sikkerhedsgennemgangen er underskrevet af Anders:** godkendt med betingelser
+  for udgivelse med låsen slået fra, ikke en aktivering (#2545, kommentar
+  7676419052).
+- **Release-go** bundet til `10e11594` (#2390, kommentar 7676461308).
+  `candidate_freeze_check.py` gav FROZEN på den SHA, og exact-head-kæden
+  (Stage B) blev grøn på main samme aften.
+- **Tagget blev pushet af Anders fra riggen.** Denne sessions `git push` af et
+  tag afvises med 403, og afvisningen er ikke omgået ad API-vejen. Grene kan
+  pushes herfra.
+- **`build-and-release`** (kørsel 49142622348) blev grøn i første forsøg, 20 af
+  20 jobs. Releasen er verificeret via REST: ikke kladde, `releases/latest` er
+  `v2.0.21`, ni assets, og `SHA256SUMS.txt` stemmer med GitHubs digests for alle
+  otte binærfiler. Hashes: #2390, kommentar 7679291570. Binærfilerne er ikke
+  hentet og hashet herfra, og signaturer er ikke kontrolleret.
+- **Gate 10 for ModelRig** er taget af Anders på pinnen: PASS, `classic`, fra
+  admin-klonen `C:\Users\an001\ModelRig-main` (#2390, kommentar 7680423793).
+  BodyRig, VisionRig og VoiceRig mangler, og assembleren køres til sidst.
+
+**Landingspause på main** (#2275, kommentar 7676477882): intet lander, før
+V1-manifestet er samlet, uden Anders' egen SHA-bundne undtagelse. De 12
+parkerede PR'er venter.
+
+**Bannerne øverst i `RIGDAG_SIMPEL.md` og `STAGED_PHYSICAL_PROMOTION.md` siger
+stadig "endnu ikke tagget eller publiceret".** Det er forældet, men de må ikke
+rettes nu: de to filer er beskyttede dokumenter under ADR-SYS-002 og tæller som
+kode, så en rettelse på main ville bryde frysningen, og Stage A kunne ikke køres
+på `v2.0.21`. Kandidatgrenen står desuden på tag-SHA'en og ville ikke få
+rettelsen. De følger med næste versionsbump, som efter 2.0.20.
+
+**Næste skridt er Session B på riggen** (`docs/RIGDAG_V1.md`,
+`RIGDAG_SIMPEL.md`): Stage A på `physical-proof/2.0.21`, V1-gate 2, 3 og 8 på
+valideringsstakken, soak på mindst seks timer omkring Stage B (2.0.20 → 2.0.21),
+gate 5, gate 10 for de tre andre repos, gate 1 og manifestet.
+
+**Ikke en del af 2.0.21:** `KALIV_OLLAMA_EGRESS_LOCK` og
+`KALIV_TOOL_ACTOR_MODE=bound` er slået fra. Låsen aktiveres først efter de otte
+betingelser i "Before activation" (`docs/security/OLLAMA_EGRESS_LOCK.md`) og
+Anders' særskilte go. Åbne fund derfra: #2573, #2574, #2576.
+
+**Tre ting, aftenen lærte os:**
+- **Release-kørslen bar udgivelsen med 234 sekunders margin.**
+  `rsi_pilot_exact_task_post_release_attestation_contract.py` tog 3366 s af
+  grænsen på 3600 s i tag-kørslen og 1893 s på samme commit to timer før
+  (#1682). Slicen holdt alle build-jobs tilbage i 1 t 56 min. Rammer den
+  grænsen, bliver releasen stående som kladde, og "Re-run failed jobs" kræver
+  Anders.
+- **Verifieren til gate 10 kræver et helt rent checkout.** En usporet
+  `payload.json` fra 19/11 stoppede første forsøg, og `>` efterlod en tom
+  verdictfil. Efter et `throw` er `$LASTEXITCODE` ikke verifierens; sæt den til
+  en kendt værdi før kørslen.
+- **En ejerbeslutning dækker kun det, der stod, da den blev givet.** To punkter
+  i rig-evidensen blev omklassificeret efter Anders' første "ja" og krævede en ny
+  beslutning. Review-runderne på #2575 handlede om netop det.
 
 ### 13/12: egress-låsens rig-gate er kørt med afvigelser; tilbage er Anders' afgørelse om to af dem, gennemgang, frysning og release-go
 
