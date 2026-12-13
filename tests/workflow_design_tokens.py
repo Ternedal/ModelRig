@@ -94,6 +94,13 @@ def css_color(hexv: str) -> str:
     return f"#{h[2:]}{h[:2]}" if len(h) == 8 else f"#{h}"
 
 
+# What CSS counts as whitespace: space, tab, line feed, carriage return, form
+# feed. Python's isspace(), strip() and split() count more: a no-break space,
+# an em space, a vertical tab, a line separator. To a browser those are part
+# of the name they stand next to, so outside a string they are refused.
+CSS_WHITESPACE = " \t\n\r\f"
+
+
 def without_comments(text: str) -> tuple[str, str] | None:
     """(the text with comments blanked, the same with the inside of strings blanked too).
 
@@ -104,7 +111,8 @@ def without_comments(text: str) -> tuple[str, str] | None:
     declarations and between rules, and strings are left as they are.
 
     None when a comment stands anywhere else, when a string is not closed on
-    its line, and when a backslash stands outside a string.
+    its line, when a backslash stands outside a string, and when a character
+    that Python takes for whitespace and CSS does not stands outside a string.
     """
     clean: list[str] = []
     shape: list[str] = []
@@ -130,7 +138,7 @@ def without_comments(text: str) -> tuple[str, str] | None:
             clean.append(" " * (end + 2 - position))
             shape.append(" " * (end + 2 - position))
             position = end + 2
-        elif char == "\\":
+        elif char == "\\" or (char.isspace() and char not in CSS_WHITESPACE):
             return None
         else:
             clean.append(char)
@@ -164,7 +172,7 @@ def parse_css(text: str) -> list[tuple[str, list[tuple[str, str]]]] | None:
         close_at = shape.find("}", open_at)
         if close_at == -1 or "{" in shape[open_at + 1:close_at]:
             return None
-        selector = " ".join(text[position:open_at].split())
+        selector = squeezed(text[position:open_at], shape[position:open_at])
         if not selector or "@" in selector or "}" in selector:
             return None
         declarations: list[tuple[str, str]] = []
@@ -190,7 +198,7 @@ def squeezed(text: str, shape: str) -> str:
     """A value with runs of whitespace made one space, except inside strings: "Segoe  UI" is another family."""
     out: list[str] = []
     for char, kind in zip(text, shape):
-        if kind != "\0" and char.isspace():
+        if kind != "\0" and char in CSS_WHITESPACE:
             if out and out[-1] != " ":
                 out.append(" ")
         else:
@@ -265,7 +273,7 @@ def compare(found: list[tuple[str, str]], want: dict[str, tuple], what: str) -> 
 
 
 blocks = parse_css(css)
-check(blocks is not None, "the CSS is a flat list of rules: no at-rule, no nesting, nothing outside a rule, no comment inside a declaration")
+check(blocks is not None, "the CSS is a flat list of rules: no at-rule, no nesting, nothing outside a rule, no comment inside a declaration, no whitespace that CSS does not count as whitespace")
 SELECTORS = [":root", ':root, [data-theme="dark"]', '[data-theme="light"]']
 selectors = [selector for selector, _ in blocks or []]
 check(selectors == SELECTORS,
