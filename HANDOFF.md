@@ -860,7 +860,11 @@ head `18c66303`, squash `d93ff5e0`, D13) og #2568 (godkendt head `03454e89`, squ
 **Rig-gaten for Ollama-egress-låsen** blev kørt af Anders på riggen 13/12 kl.
 10:15–11:18 i dev-kanalen, på træet `cfc3e0c4` (det samme træ som main `cc44ebeb`).
 Resultat pr. punkt, afvigelser og fund: #2545, kommentar 7670448672. Låsen blev
-fjernet igen bagefter.
+fjernet igen bagefter. **Ikke beståede punkter:** cloud-videresendelsen (punkt 2
+og 6; riggen har ingen cloud-model, `ollama pull` var kun en netværkskontrol),
+IPv4-mapped IPv6, Kalivs første minut efter reboot og Kalivs svar under en
+Ollama-opdatering. Punkt 9d viste watchdoggens reparation, ikke chat-kald. Se
+"Run on the rig" i `docs/security/OLLAMA_EGRESS_LOCK.md`.
 
 **Ejerbeslutninger 13/12 (#2545, kommentar 7670538487):**
 - Dev-kørslen er nok til rig-gaten før tagget, med afvigelserne noteret.
@@ -869,16 +873,39 @@ fjernet igen bagefter.
 - Ollamas selvopgradering skrives ind i driftsafsnittet før releasen.
 - De fysiske tjek af timere, ASR-forvarmning, #2106 og #2274 køres ikke nu.
 
-**Tilbage før tagget:** sikkerhedsgennemgangen med Anders' underskrift (pakke:
-#2545, kommentar 7656719125), frysning af main, og release-go.
+**Den fælles sikkerhedsgennemgang** (pakke: #2545, kommentar 7656719125): bidrag
+fra Claude (kommentar 7670576524; ikke uafhængigt, Claude har implementeret
+låsen) og fra ChatGPT (kommentar 7670725065). Begge anbefaler godkendelse med
+betingelser for en release, hvor mekanismen er slået fra, og ikke for aktivering.
+Det er input og ikke en godkendelse. Anders' underskrift udestår.
 
-**Tre ting, riggen lærte os:**
+**Tilbage før tagget:** #2575 (driftsproceduren for Ollama-opdatering og
+præciseringerne af administrations- og tidsgrænser) landet med egen
+freeze-undtagelse og SHA-bundet go; Anders' underskrift; frysning af den nye
+main-SHA med `scripts/candidate_freeze_check.py`; release-go.
+
+**Før aktivering, ikke før tagget:** de otte betingelser i "Before activation" i
+`docs/security/OLLAMA_EGRESS_LOCK.md`. Låsen er slået fra i 2.0.21.
+
+**`stage-b-verdict` er rød på main `cc44ebeb`.** `stage-b-downstream-3` ramte
+grænsen på 3600 s i `rsi_pilot_exact_task_post_release_attestation_contract.py`
+(exit 124). Det samme træ var grønt på PR-headen `03454e89` (1889 s). På de to
+foregående main-kørsler tog kontrakten 3339 s og 3416 s, så marginen var i
+forvejen under 8 %. Observation i #1682; kæden hører ikke til denne session.
+`candidate_freeze_check.py` gav FROZEN på `cc44ebeb` 13/12; den kræver `ci`,
+`agent3-diagnostics`, `agent3-full-diagnostics` og `codeql`, ikke Stage B-kæden.
+
+**Fire ting, riggen og gennemgangen lærte os:**
 - **Ollama opgraderer sig selv ved opstart**, også med låsen på, og kan med låsen
   på ikke hente en ny installer. En opgradering, der blev afbrudt under
   reboot-testen, efterlod Ollama uden `lib\ollama` (#2574).
 - **Den installerede appliance starter selv efter reboot** og tager portene, så en
   reboot-test i dev-kanalen ser ikke Kalivs første minut. Det hører til Stage B.
 - **En afvisning er 403 på backend-stien, men 502 på worker-stien** (#2573).
+- **Klienternes cloud-fallback kører efter en afvisning fra låsen** (læst i koden,
+  ikke kørt; #2576). Med tilvalget slået til og en cloud-nøgle gemt sender Android
+  og desktop den aktuelle besked til Ollama Cloud ved enhver rig-fejl før output.
+  Tilvalget er slået fra som standard. Betingelse før aktivering.
 
 ### 10–12/12: Ollama-egress-låsen er på `main`; 2.0.21 kan fryses, men står på HOLD
 
