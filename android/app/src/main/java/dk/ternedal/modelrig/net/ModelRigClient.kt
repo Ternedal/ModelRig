@@ -159,6 +159,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         http.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
+                RigRefusal.fromErrorBody(resp.code, text)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("chat failed (${resp.code})")
             }
             return JSONObject(text).optJSONObject("message")?.optString("content").orEmpty()
@@ -332,6 +333,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
+                // A refusal is a few short fields: one byte past the bound is read so
+                // that a longer body is seen as longer, and is then not read as one.
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
