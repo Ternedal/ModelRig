@@ -94,36 +94,108 @@ def css_color(hexv: str) -> str:
     return f"#{h[2:]}{h[:2]}" if len(h) == 8 else f"#{h}"
 
 
+def without_comments(text: str) -> tuple[str, str] | None:
+    """(the text with comments blanked, the same with the inside of strings blanked too).
+
+    A browser does not see a comment inside a quoted string: "In/*x*/ter" is
+    a family called In/*x*/ter. And where it does see one, the comment still
+    separates what stands on either side of it: 1/**/6px is not 16px. So a
+    comment is only taken out where it cannot change a value, between
+    declarations and between rules, and strings are left as they are.
+
+    None when a comment stands anywhere else, when a string is not closed on
+    its line, and when a backslash stands outside a string.
+    """
+    clean: list[str] = []
+    shape: list[str] = []
+    position = 0
+    while position < len(text):
+        char = text[position]
+        if char in "\"'":
+            end = position + 1
+            while end < len(text) and text[end] != char:
+                if text[end] == "\n":
+                    return None
+                end += 2 if text[end] == "\\" else 1
+            if end >= len(text):
+                return None
+            clean.append(text[position:end + 1])
+            shape.append(char + "\0" * (end - position - 1) + char)
+            position = end + 1
+        elif text.startswith("/*", position):
+            end = text.find("*/", position + 2)
+            before = "".join(shape).rstrip()
+            if end == -1 or (before and before[-1] not in "{;}"):
+                return None
+            clean.append(" " * (end + 2 - position))
+            shape.append(" " * (end + 2 - position))
+            position = end + 2
+        elif char == "\\":
+            return None
+        else:
+            clean.append(char)
+            shape.append(char)
+            position += 1
+    return "".join(clean), "".join(shape)
+
+
 def parse_css(text: str) -> list[tuple[str, list[tuple[str, str]]]] | None:
     """Blocks in source order as (selector, [(property, value), ...]).
 
     None when the file is anything but a flat list of `selector { declarations }`:
-    an at-rule, a nested block, text outside a block or a declaration without a
-    colon. The cascade check below is exact only for a flat file.
+    an at-rule, a nested block, text outside a block, a declaration without a
+    colon, or a comment where it could change a value. The cascade check below
+    is exact only for a flat file.
+
+    Braces, semicolons and colons are found in a copy where the inside of
+    every string is blanked, so a string cannot pose as structure; the values
+    are taken from the text itself.
     """
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    read = without_comments(text)
+    if read is None:
+        return None
+    text, shape = read
     blocks: list[tuple[str, list[tuple[str, str]]]] = []
     position = 0
     while True:
-        open_at = text.find("{", position)
+        open_at = shape.find("{", position)
         if open_at == -1:
-            return blocks if not text[position:].strip() else None
-        close_at = text.find("}", open_at)
-        if close_at == -1 or "{" in text[open_at + 1:close_at]:
+            return blocks if not shape[position:].strip() else None
+        close_at = shape.find("}", open_at)
+        if close_at == -1 or "{" in shape[open_at + 1:close_at]:
             return None
         selector = " ".join(text[position:open_at].split())
         if not selector or "@" in selector or "}" in selector:
             return None
         declarations: list[tuple[str, str]] = []
-        for part in text[open_at + 1:close_at].split(";"):
-            if not part.strip():
-                continue
-            name, colon, value = part.partition(":")
-            if not colon or not name.strip() or not value.strip():
-                return None
-            declarations.append((name.strip(), " ".join(value.split())))
+        start = open_at + 1
+        while start < close_at:
+            stop = shape.find(";", start, close_at)
+            stop = close_at if stop == -1 else stop
+            if shape[start:stop].strip():
+                colon = shape.find(":", start, stop)
+                if colon == -1:
+                    return None
+                name = text[start:colon].strip()
+                value = squeezed(text[colon + 1:stop], shape[colon + 1:stop])
+                if not name or not value:
+                    return None
+                declarations.append((name, value))
+            start = stop + 1
         blocks.append((selector, declarations))
         position = close_at + 1
+
+
+def squeezed(text: str, shape: str) -> str:
+    """A value with runs of whitespace made one space, except inside strings: "Segoe  UI" is another family."""
+    out: list[str] = []
+    for char, kind in zip(text, shape):
+        if kind != "\0" and char.isspace():
+            if out and out[-1] != " ":
+                out.append(" ")
+        else:
+            out.append(char)
+    return "".join(out).strip()
 
 
 def expected_palette() -> dict[str, tuple]:
@@ -193,7 +265,7 @@ def compare(found: list[tuple[str, str]], want: dict[str, tuple], what: str) -> 
 
 
 blocks = parse_css(css)
-check(blocks is not None, "the CSS is a flat list of rules: no at-rule, no nesting, nothing outside a rule")
+check(blocks is not None, "the CSS is a flat list of rules: no at-rule, no nesting, nothing outside a rule, no comment inside a declaration")
 SELECTORS = [":root", ':root, [data-theme="dark"]', '[data-theme="light"]']
 selectors = [selector for selector, _ in blocks or []]
 check(selectors == SELECTORS,
