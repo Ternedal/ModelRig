@@ -70,6 +70,60 @@ async def _loopback_only(request: Request, call_next):
     return await call_next(request)
 
 
+class GuardRefusal(HTTPException):
+    """#2573: the Ollama egress lock refused; nothing was sent to Ollama.
+
+    The lock (#2554) refuses before any prompt leaves the worker. That is a
+    decision, not an upstream failure: it answers 403 with the body the backend's
+    chat path writes (``local_model_guard.go``) -- ``error``, a machine-readable
+    ``reason`` and ``detail`` -- so a client can tell "refused, do not send this
+    anywhere" from "the rig is unavailable" on either path.
+
+    Only the lock. The local-model proof (#2545) also raises an OllamaError when
+    it refuses, but on this path that covers a daemon that is simply down
+    (``model_unverified``), and an outage answers 502 here by contract
+    (``tests/worker_unit.py``). Whether those refusals should move too is a
+    separate decision; every OllamaError other than the lock's stays as it was.
+    """
+
+    def __init__(self, reason: str, error: str, detail: str):
+        super().__init__(status_code=403, detail=detail)
+        self.reason = reason
+        self.error = error
+
+    def body(self) -> dict:
+        return {"error": self.error, "reason": self.reason, "detail": self.detail}
+
+
+_EGRESS_REFUSED = "the Ollama egress lock is not verified; nothing was sent"
+
+
+def _guard_refusal(e: Exception) -> "GuardRefusal | None":
+    """The lock's refusal behind ``e``, or None for every other Ollama failure."""
+    if isinstance(e, oc.EgressLockUnverifiedError):
+        return GuardRefusal(e.code, _EGRESS_REFUSED, e.reason)
+    return None
+
+
+def _ollama_http_error(e: Exception) -> HTTPException:
+    """What an OllamaError answers over HTTP: 403 for the lock's refusal, else 502."""
+    return _guard_refusal(e) or HTTPException(status_code=502, detail=str(e))
+
+
+def _ollama_stream_error(e: Exception) -> dict:
+    """The same decision for a response whose headers are already sent: the line
+    carries ``reason`` and ``status`` 403 for a refusal, and the text as before."""
+    refusal = _guard_refusal(e)
+    if refusal is None:
+        return {"error": str(e)}
+    return {**refusal.body(), "status": 403}
+
+
+@app.exception_handler(GuardRefusal)
+async def _guard_refusal_response(_request: Request, exc: GuardRefusal) -> JSONResponse:
+    return JSONResponse(status_code=403, content=exc.body())
+
+
 from . import tool_actor as _tool_actor  # noqa: E402
 
 
@@ -439,7 +493,7 @@ async def ingest(req: IngestReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {"documents": len(req.documents), "chunks_added": chunks, "replaced": replaced, "total": store.count()}
 
 
@@ -495,7 +549,7 @@ async def ingest_pdf(req: IngestPdfReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "pages": extracted["pages"],
@@ -573,7 +627,7 @@ async def ingest_image(req: IngestImageReq) -> dict:
             [{"role": "user", "content": _VISION_PROMPT,
               "images": [req.image_base64]}], model=model)
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     text = (text or "").strip()
     if not text:
         # Mirrors the honest 422 for unextractable PDFs: say so, index nothing.
@@ -584,7 +638,7 @@ async def ingest_image(req: IngestImageReq) -> dict:
         chunks, replaced = await rag.ingest(store, [{"text": text, "source": src}],
                                   chunk_size=req.chunk_size, overlap=req.overlap)
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {"source": src, "model": model, "extracted_chars": len(text),
             "chunks_added": chunks, "replaced": replaced, "total": store.count()}
 
@@ -620,7 +674,7 @@ async def ingest_docx(req: IngestDocxReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "paragraphs": extracted["paragraphs"],
@@ -910,7 +964,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             kept = _keep_queued("model_unavailable")
             if kept is not None:
                 return kept
-            raise HTTPException(status_code=502, detail=str(e))
+            raise _ollama_http_error(e)
         calls = msg.get("tool_calls") or []
         _logger.info("level=info tool_loop step=%d has_calls=%s", step, bool(calls))
         if not calls:
@@ -988,7 +1042,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         kept = _keep_queued("model_unavailable")
         if kept is not None:
             return kept
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
             "tools_used": tools_used, "answer": answer, "origin": origin,
             "tool_result": last_result, "steps_exhausted": True,
@@ -1074,7 +1128,7 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
             res = await rag.query(store, req.message, top_k=req.rag_top_k,
                                   synthesize=False, source=req.rag_source)
         except oc.OllamaError as e:
-            raise HTTPException(status_code=502, detail=str(e))
+            raise _ollama_http_error(e)
         matches = res.get("matches", [])
         sources = sorted({m["source"] or str(m["id"]) for m in matches})
         # Citat-grundlaget: hvilke udsnit blev hentet, hvor godt matchede de,
@@ -1225,7 +1279,10 @@ async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type:
             # Et gate-afslag eller en Ollama-fejl er en HTTP-status i den
             # request/response-verden loopet stammer fra. Headers er sendt her,
             # saa den skal baere sin GRUND ud som en linje i stedet.
-            yield (json.dumps({"error": e.detail, "status": e.status_code}) + "\n").encode()
+            line = {"error": e.detail, "status": e.status_code}
+            if isinstance(e, GuardRefusal):
+                line = {**e.body(), "status": e.status_code}
+            yield (json.dumps(line) + "\n").encode()
         except Exception as e:  # efterlad aldrig konsumenten i tvivl
             _logger.exception("level=error tools_chat_stream unexpected=%r", str(e))
             yield (json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n").encode()
@@ -1327,7 +1384,7 @@ async def query(req: QueryReq) -> dict:
             min_score=req.min_score,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
 
 
 @app.post("/rag/chat")
@@ -1361,7 +1418,7 @@ async def rag_chat(req: QueryReq):
                 source=req.source, min_score=req.min_score,
             ))["matches"]
         except oc.OllamaError as e:
-            yield (json.dumps({"error": str(e)}) + "\n").encode()
+            yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
             return
 
         context = "\n\n".join(f"[{m['source'] or m['id']}] {m['text']}" for m in matches)
@@ -1410,7 +1467,7 @@ async def rag_chat(req: QueryReq):
             async for chunk in oc.chat_stream(messages, model=req.model):
                 yield chunk
         except oc.OllamaError as e:
-            yield (json.dumps({"error": str(e)}) + "\n").encode()
+            yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
         except asyncio.CancelledError:
             # The client hung up. Nothing to report to nobody; let the
             # cancellation propagate so the response closes cleanly.
@@ -1524,7 +1581,7 @@ async def ingest_pptx(req: IngestPptxReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "slides": extracted["slides"],
@@ -1576,7 +1633,7 @@ async def ingest_html(req: IngestHtmlReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "title": extracted["title"],
@@ -1716,6 +1773,10 @@ async def voice_converse(req: ConverseReq) -> dict:
         # A missing Voice backend (ASR/TTS not installed) -> honest 501.
         _logger.info("level=warn voice=converse backend_missing=%r", str(e))
         raise HTTPException(status_code=501, detail=str(e))
+    except oc.EgressLockUnverifiedError as e:
+        # The lock's refusal is a decision, not a pipeline failure (#2573). It is
+        # caught here, before RuntimeError, because an OllamaError is one.
+        raise _ollama_http_error(e)
     except RuntimeError as e:
         # Backend IS installed but failed at load/run time (voice model file
         # not found, wrong voices dir, CUDA DLLs, ...) -> 503, and the full
@@ -1772,6 +1833,8 @@ async def voice_converse_upload(req: ConverseUploadReq) -> dict:
     except voice_pipeline.VoiceBackendMissing as e:
         _logger.info("level=warn voice=converse_upload backend_missing=%r", str(e))
         raise HTTPException(status_code=501, detail=str(e))
+    except oc.EgressLockUnverifiedError as e:
+        raise _ollama_http_error(e)  # before RuntimeError; see /voice/converse (#2573)
     except RuntimeError as e:
         # Installed-but-broken (model load, voices dir, CUDA) -> 503 + the real
         # cause with traceback in the worker console. See /voice/converse.
@@ -1876,6 +1939,12 @@ async def voice_converse_stream(req: ConverseUploadReq):
         except voice_pipeline.VoiceBackendMissing as e:
             _logger.info("level=warn voice=converse_stream backend_missing=%r", str(e))
             await queue.put({"type": "error", "status": 501, "detail": str(e)})
+        except oc.EgressLockUnverifiedError as e:
+            # Before RuntimeError; see /voice/converse (#2573). Headers are sent,
+            # so the refusal travels as the error event, with its reason.
+            refusal = _guard_refusal(e)
+            await queue.put({"type": "error", "status": 403, "reason": refusal.reason,
+                             "detail": refusal.error})
         except RuntimeError as e:
             _logger.exception("level=error voice=converse_stream pipeline_failure=%r", str(e))
             await queue.put({"type": "error", "status": 503, "detail": str(e)})
