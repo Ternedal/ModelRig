@@ -1,68 +1,70 @@
+/* GENERERET af scripts/design_tokens.py fra
+   assets/design/kaliv-ui-guide/kaliv-ui-tokens.json -- rediger ikke i haanden.
+   Aendr JSON'en og koer generatoren; CI fejler paa drift. */
+
 :root {
-  /* Legacy aliases retained for existing web/design consumers. */
-  --kaliv-bronze: #B08A3E;
-  --kaliv-gold: #D4AB52;
-  --kaliv-gold-highlight: #F2D28B;
-  --kaliv-success: #2ECC71;
-  --kaliv-warning: #F5A623;
-  --kaliv-danger: #FF5A5F;
-  --kaliv-info: #64B5F6;
-
-  /* DDR-001 / token schema v2: shared gold roles. */
-  --kaliv-gold-fill: #B08A3E;
-  --kaliv-gold-on: #2B1C05;
-  --kaliv-gold-accent-dark: #D4AB52;
-  --kaliv-gold-accent-light: #7E621C;
-  --kaliv-gold-outline: #7E621C;
-
-  /* Dark theme color mirror. */
+  /* Kaliv UI tokens, skema 2.0 */
+  /* color.dark */
   --kaliv-dark-canvas: #0B0A09;
-  --kaliv-dark-deep: #0E0B08;
   --kaliv-dark-surface: #171411;
-  --kaliv-dark-sheet: #120E0A;
-  --kaliv-dark-surface-dim: #14110E;
-  --kaliv-dark-surface-elevated: #211D19;
+  --kaliv-dark-elevated: #211B16;
   --kaliv-dark-border: #2A2521;
-  --kaliv-dark-drawer-hairline: #312A23;
+  --kaliv-dark-text: #F3EFE6;
+  --kaliv-dark-muted: #A89D90;
+  --kaliv-dark-surface-dim: #14110E;
+  --kaliv-dark-sheet: #120E0A;
   --kaliv-dark-divider: #1C1611;
-  --kaliv-dark-text-primary: #F3EFE6;
-  --kaliv-dark-text-secondary: #A89D90;
-  --kaliv-dark-text-muted: #8A8073;
+  --kaliv-dark-user-bubble: #211D18;
+  --kaliv-dark-user-bubble-border: #2F2A24;
+  --kaliv-dark-faint: #8A8073;
   --kaliv-dark-caps: #857A6C;
-  --kaliv-dark-section-label: #B8A691;
-  --kaliv-dark-gold-fill: #B08A3E;
-  --kaliv-dark-gold-accent: #D4AB52;
-  --kaliv-dark-ok: #32C76C;
-  --kaliv-dark-warn: #D8A43A;
-  --kaliv-dark-danger: #F05A54;
-  --kaliv-dark-status-live: #26E48F;
-  --kaliv-dark-status-paused: #F2A33A;
-  --kaliv-dark-status-done: #34D67A;
-  --kaliv-dark-status-blocked: #FF6262;
-  --kaliv-dark-gold-soft: #201A12;
-  --kaliv-dark-warn-soft: #4B2F12;
-  --kaliv-dark-danger-soft: #3B1212;
-
-  /* Light theme color mirror. */
+  --kaliv-dark-accent: #D4AB52;
+  --kaliv-dark-ok: #77836D;
+  --kaliv-dark-warn: #A08050;
+  --kaliv-dark-danger: #C96B5D;
+  --kaliv-dark-scrim: #050403A3;
+  --kaliv-dark-text-soft: #E9DFCA;
+  --kaliv-dark-text-body: #EEE6D8;
+  --kaliv-dark-user-bubble-text: #ECE3D5;
+  --kaliv-dark-accent-soft: #E2C06A;
+  --kaliv-dark-selected-tint: #191410;
+  /* color.light */
   --kaliv-light-canvas: #F7F3EC;
   --kaliv-light-surface: #FFFDF9;
+  --kaliv-light-elevated: #EDE5D8;
+  --kaliv-light-border: #D7C9B4;
+  --kaliv-light-text: #231E19;
+  --kaliv-light-muted: #6F665C;
   --kaliv-light-surface-dim: #EFE8DB;
-  --kaliv-light-surface-elevated: #EDE5D8;
-  --kaliv-light-border: #D8CCBC;
-  --kaliv-light-hairline: #CFC3B3;
-  --kaliv-light-text-primary: #231E19;
-  --kaliv-light-text-secondary: #6F665C;
-  --kaliv-light-text-faint: #776D62;
+  --kaliv-light-sheet: #FFFDF9;
+  --kaliv-light-divider: #E3DACB;
+  --kaliv-light-user-bubble: #EDE5D8;
+  --kaliv-light-user-bubble-border: #DCD2C2;
+  --kaliv-light-faint: #776D62;
   --kaliv-light-caps: #776D62;
-  --kaliv-light-gold-fill: #B08A3E;
-  --kaliv-light-gold-accent: #7E621C;
-  --kaliv-light-accent: #9A7427;
-  --kaliv-light-danger: #B83A3A;
-  --kaliv-light-ok: #1F9E5A;
-  --kaliv-light-warn: #B87618;
-  --kaliv-light-selected: #F7E8C2;
-  --kaliv-light-neutral: #6F665C;
-
+  --kaliv-light-accent: #7E621C;
+  --kaliv-light-ok: #5F6B52;
+  --kaliv-light-warn: #957620;
+  --kaliv-light-danger: #A8503F;
+  --kaliv-light-scrim: #231E1952;
+  --kaliv-light-text-soft: #231E19;
+  --kaliv-light-text-body: #231E19;
+  --kaliv-light-user-bubble-text: #231E19;
+  --kaliv-light-accent-soft: #7E621C;
+  --kaliv-light-selected-tint: #F5EFE4;
+  /* color.gold */
+  --kaliv-gold-fill: #B08A3E;
+  --kaliv-gold-on: #2B1C05;
+  --kaliv-gold-tint: #D4AB5229;
+  /* color.brand -- deprecated (DDR-001): brug gold.* og de tematiserede ok/warn/danger */
+  --kaliv-brand-bronze: #9A7136;
+  --kaliv-brand-gold: #C69A4B;
+  --kaliv-brand-highlight: #D8B66B;
+  /* color.semantic -- deprecated (DDR-001): brug gold.* og de tematiserede ok/warn/danger */
+  --kaliv-semantic-success: #6F8A63;
+  --kaliv-semantic-warning: #AA773A;
+  --kaliv-semantic-danger: #9C564C;
+  /* spacing */
   --kaliv-space-1: 4px;
   --kaliv-space-2: 8px;
   --kaliv-space-3: 12px;
@@ -72,35 +74,144 @@
   --kaliv-space-8: 32px;
   --kaliv-space-10: 40px;
   --kaliv-space-12: 48px;
+  /* radius */
   --kaliv-radius-control: 14px;
   --kaliv-radius-button: 16px;
   --kaliv-radius-bubble: 16px;
   --kaliv-radius-panel: 20px;
+  --kaliv-radius-round: 999px;
+  --kaliv-radius-card: 15px;
+  --kaliv-radius-popover: 16px;
+  --kaliv-radius-bubble-user: 17px;
+  --kaliv-radius-composer: 20px;
+  --kaliv-radius-sheet: 22px;
+  /* layout */
+  --kaliv-layout-desktop-padding: 24px;
+  --kaliv-layout-header-height: 96px;
+  --kaliv-layout-control-height: 40px;
+  --kaliv-layout-composer-min-height: 88px;
+  --kaliv-layout-assistant-max-width: 780px;
+  --kaliv-layout-user-max-width: 620px;
+  --kaliv-layout-fab-send: 46px;
+  --kaliv-layout-mic-button: 90px;
+  --kaliv-layout-ankh-empty: 78px;
+  --kaliv-layout-ankh-topbar: 40px;
+  --kaliv-layout-switch-track-width: 51px;
+  --kaliv-layout-switch-track-height: 29px;
+  --kaliv-layout-switch-knob: 24px;
+  --kaliv-layout-drag-handle-width: 46px;
+  --kaliv-layout-drag-handle-height: 5px;
+  --kaliv-layout-cursor-width: 8.5px;
+  --kaliv-layout-cursor-height: 18px;
+  --kaliv-layout-hairline: 1px;
+  --kaliv-layout-min-touch: 48px;
+  /* motion */
   --kaliv-motion-fast: 140ms;
   --kaliv-motion-normal: 180ms;
   --kaliv-motion-panel: 220ms;
+  --kaliv-motion-thinking-loop: 1280ms;
+  /* typography */
+  --kaliv-type-body-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-body-size: 16px;
+  --kaliv-type-body-line-height: 1.55;
+  --kaliv-type-control-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-control-weight: 500;
+  --kaliv-type-control-size: 14px;
+  --kaliv-type-meta-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-meta-weight: 500;
+  --kaliv-type-meta-size: 12px;
+  --kaliv-type-wordmark-family: "EB Garamond", Georgia, "Times New Roman", serif;
+  --kaliv-type-wordmark-size: 30px;
+  --kaliv-type-wordmark-tracking: 0.22em;
+  --kaliv-type-title-family: "EB Garamond", Georgia, "Times New Roman", serif;
+  --kaliv-type-title-weight: 500;
+  --kaliv-type-title-size: 26px;
+  --kaliv-type-title-tracking: 0.01em;
+  --kaliv-type-sheet-title-family: "EB Garamond", Georgia, "Times New Roman", serif;
+  --kaliv-type-sheet-title-weight: 500;
+  --kaliv-type-sheet-title-size: 24px;
+  --kaliv-type-sheet-title-tracking: 0.01em;
+  --kaliv-type-row-title-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-row-title-weight: 600;
+  --kaliv-type-row-title-size: 16.5px;
+  --kaliv-type-secondary-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-secondary-weight: 400;
+  --kaliv-type-secondary-size: 13.5px;
+  --kaliv-type-sub-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-sub-weight: 400;
+  --kaliv-type-sub-size: 13px;
+  --kaliv-type-caps-label-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-caps-label-weight: 700;
+  --kaliv-type-caps-label-size: 11.5px;
+  --kaliv-type-caps-label-tracking: 0.18em;
+  --kaliv-type-brand-line-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-brand-line-weight: 700;
+  --kaliv-type-brand-line-size: 12px;
+  --kaliv-type-brand-line-tracking: 0.2em;
+  --kaliv-type-empty-title-family: "EB Garamond", Georgia, "Times New Roman", serif;
+  --kaliv-type-empty-title-weight: 600;
+  --kaliv-type-empty-title-size: 30.5px;
+  --kaliv-type-empty-title-line-height: 38px;
+  --kaliv-type-wordmark-mobile-family: "EB Garamond", Georgia, "Times New Roman", serif;
+  --kaliv-type-wordmark-mobile-weight: 600;
+  --kaliv-type-wordmark-mobile-size: 23px;
+  --kaliv-type-wordmark-mobile-tracking: 0.22em;
+  --kaliv-type-chip-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --kaliv-type-chip-weight: 500;
+  --kaliv-type-chip-size: 15px;
 }
 
+:root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --kaliv-canvas: var(--kaliv-dark-canvas);
   --kaliv-surface: var(--kaliv-dark-surface);
-  --kaliv-elevated: var(--kaliv-dark-surface-elevated);
+  --kaliv-elevated: var(--kaliv-dark-elevated);
   --kaliv-border: var(--kaliv-dark-border);
-  --kaliv-text: var(--kaliv-dark-text-primary);
-  --kaliv-muted: var(--kaliv-dark-text-secondary);
-  --kaliv-faint: var(--kaliv-dark-text-muted);
+  --kaliv-text: var(--kaliv-dark-text);
+  --kaliv-muted: var(--kaliv-dark-muted);
+  --kaliv-surface-dim: var(--kaliv-dark-surface-dim);
+  --kaliv-sheet: var(--kaliv-dark-sheet);
+  --kaliv-divider: var(--kaliv-dark-divider);
+  --kaliv-user-bubble: var(--kaliv-dark-user-bubble);
+  --kaliv-user-bubble-border: var(--kaliv-dark-user-bubble-border);
+  --kaliv-faint: var(--kaliv-dark-faint);
   --kaliv-caps: var(--kaliv-dark-caps);
-  --kaliv-accent: var(--kaliv-dark-gold-accent);
+  --kaliv-accent: var(--kaliv-dark-accent);
+  --kaliv-ok: var(--kaliv-dark-ok);
+  --kaliv-warn: var(--kaliv-dark-warn);
+  --kaliv-danger: var(--kaliv-dark-danger);
+  --kaliv-scrim: var(--kaliv-dark-scrim);
+  --kaliv-text-soft: var(--kaliv-dark-text-soft);
+  --kaliv-text-body: var(--kaliv-dark-text-body);
+  --kaliv-user-bubble-text: var(--kaliv-dark-user-bubble-text);
+  --kaliv-accent-soft: var(--kaliv-dark-accent-soft);
+  --kaliv-selected-tint: var(--kaliv-dark-selected-tint);
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --kaliv-canvas: var(--kaliv-light-canvas);
   --kaliv-surface: var(--kaliv-light-surface);
-  --kaliv-elevated: var(--kaliv-light-surface-elevated);
+  --kaliv-elevated: var(--kaliv-light-elevated);
   --kaliv-border: var(--kaliv-light-border);
-  --kaliv-text: var(--kaliv-light-text-primary);
-  --kaliv-muted: var(--kaliv-light-text-secondary);
-  --kaliv-faint: var(--kaliv-light-text-faint);
+  --kaliv-text: var(--kaliv-light-text);
+  --kaliv-muted: var(--kaliv-light-muted);
+  --kaliv-surface-dim: var(--kaliv-light-surface-dim);
+  --kaliv-sheet: var(--kaliv-light-sheet);
+  --kaliv-divider: var(--kaliv-light-divider);
+  --kaliv-user-bubble: var(--kaliv-light-user-bubble);
+  --kaliv-user-bubble-border: var(--kaliv-light-user-bubble-border);
+  --kaliv-faint: var(--kaliv-light-faint);
   --kaliv-caps: var(--kaliv-light-caps);
-  --kaliv-accent: var(--kaliv-light-gold-accent);
+  --kaliv-accent: var(--kaliv-light-accent);
+  --kaliv-ok: var(--kaliv-light-ok);
+  --kaliv-warn: var(--kaliv-light-warn);
+  --kaliv-danger: var(--kaliv-light-danger);
+  --kaliv-scrim: var(--kaliv-light-scrim);
+  --kaliv-text-soft: var(--kaliv-light-text-soft);
+  --kaliv-text-body: var(--kaliv-light-text-body);
+  --kaliv-user-bubble-text: var(--kaliv-light-user-bubble-text);
+  --kaliv-accent-soft: var(--kaliv-light-accent-soft);
+  --kaliv-selected-tint: var(--kaliv-light-selected-tint);
 }
