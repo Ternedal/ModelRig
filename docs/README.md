@@ -140,5 +140,6 @@ Agent 4-dokumenterne ejes af Sol (se [AGENT_4_IDENTITY.md](AGENT_4_IDENTITY.md))
 ## Design
 
 - [design/DDR-001_KALIV_REDESIGN_FASE0.md](design/DDR-001_KALIV_REDESIGN_FASE0.md) — DDR-001: Kaliv-redesign fase 0 — palette, skala og scope (12/8-2026). *Beslutning (ADR).*
+- [design/DDR-002_ET_UDTRYK_PAA_TVAERS_AF_FLADER.md](design/DDR-002_ET_UDTRYK_PAA_TVAERS_AF_FLADER.md) — DDR-002: ét udtryk på tværs af Kalivs flader — måling af alle brugerflader og forslag til beslutninger (13/12-2026). *Forslag; ikke besluttet.*
 - [design/FONT_LICENSES.md](design/FONT_LICENSES.md) — fontlicenser for Kaliv-redesignet (SIL OFL 1.1).
 - `design/fonts/` — fulde OFL-licenstekster for EB Garamond og Inter.
