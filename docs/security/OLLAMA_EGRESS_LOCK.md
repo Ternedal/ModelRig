@@ -200,17 +200,29 @@ The rig gate's items 2–11 were run on the rig by Anders. Evidence and every ob
 
 - **Binding:** checkout `03454e8920db2ea958e75d2417b4147917f4f9ac`, tree `cfc3e0c4686bf82d82cb8ca2e8a6f4ad55c131aa`, which is the tree of main `cc44ebeb0613ca16cb53f9a59b00b2d330e12464`.
 - **Channel:** dev appliance (worker from source, backend built from HEAD), against a real Ollama 0.40.21 and, after the update, 0.40.22. The firewall and watchdog half does not depend on the channel. The packaged worker is covered by CI only.
-- **Passed as written:**
-  - Items 3, 4, 5, 8 and 10.
-  - Item 9a–9c (Public profile off, watchdog disabled, daemon restarted): refusal and re-admission were observed on **both** chat paths, over HTTP.
-- **Not passed as written.** These are substituted, partial or not observed, and **none of them is a verified pass:**
-  - Items 2 and 6: there is no cloud model on the rig, so Ollama's cloud forwarding was not exercised. Observed instead: `ollama pull` succeeded before the lock and failed on the socket with the lock on, while a control process (`curl`) reached the internet; and a local model answered through Kaliv with HTTP 200 on both paths. That is a network control for the installation's executables. It is not a test of cloud forwarding.
-  - Item 7: an external IPv4 LAN address was blocked for Ollama while PowerShell reached it. The rig has no IPv6. The IPv4-mapped attempt never reached a socket (Ollama rejected the address as `invalid model name`), so it says nothing about the firewall.
-  - Item 9d (a disabled rule): the gate asks for each step to be confirmed by a Kaliv chat on both paths, and **no chat call was made for 9d.** Observed: the watchdog re-applied the rule about 40 s later (`watch.jsonl`: `locked`, `reapplied`), and `Check` gave exit 0 with all five rules. That shows the watchdog's repair. It does not show Kaliv's answers on either path.
-  - Item 9, "through the app": the worker path was exercised through its HTTP route, not through the app's screen.
-  - Item 11, reboot: the watchdog attested `locked-idle` (no daemon) 45 s after boot. Kaliv's refusal after boot was not observed, because the installed 2.0.20 appliance started by itself and answered. The attestation does not show that Kaliv refused before it.
-  - Item 11, Ollama update: seen once, during the manual repair, with Kaliv 2.0.21 not running. The watchdog attested `not-locked` twice and `locked` afterwards, and Kaliv was admitted when it was started after that. "Kaliv is refused until a pass gives `locked`" was not observed (see "Ollama's own updater").
-- **Owner decision:** Anders accepted the run as the rig gate before the tag on 2026-12-13, with the four deviations recorded at that time: items 2 and 6, IPv4-mapped IPv6, the app's screen, and Kaliv's first minute after boot (#2545, comment 7670538487). **Item 9d and the Ollama update were listed as passed when he decided.** The review moved them here afterwards, so that decision does not cover them until Anders says so. The decision is about the tag of a release that ships the mechanism off by default. Switching the lock on in an installed appliance is a separate activation; see "Before activation". Item 12 is still open.
+
+**Passed as written:**
+
+- Items 3, 4, 5, 8 and 10.
+- Item 9a–9c (Public profile off, watchdog disabled, daemon restarted): refusal and re-admission were observed on **both** chat paths, over HTTP.
+
+**Not passed as written, and carried before the tag by Anders' decision of 2026-12-13** (#2545, comment 7670538487, which names these four deviations). The decision carries them before the tag. It does not turn them into passes: they are substituted, partial or not observed.
+
+- Items 2 and 6: there is no cloud model on the rig, so Ollama's cloud forwarding was not exercised. Observed instead: `ollama pull` succeeded before the lock and failed on the socket with the lock on, while a control process (`curl`) reached the internet; and a local model answered through Kaliv with HTTP 200 on both paths. That is a network control for the installation's executables. It is not a test of cloud forwarding.
+- Item 7: an external IPv4 LAN address was blocked for Ollama while PowerShell reached it. The rig has no IPv6. The IPv4-mapped attempt never reached a socket (Ollama rejected the address as `invalid model name`), so it says nothing about the firewall.
+- Item 9, "through the app": the worker path was exercised through its HTTP route, not through the app's screen.
+- Item 11, reboot: the watchdog attested `locked-idle` (no daemon) 45 s after boot. Kaliv's refusal after boot was not observed, because the installed 2.0.20 appliance started by itself and answered. The attestation does not show that Kaliv refused before it.
+
+**Not passed as written, and not carried by any owner decision. Outstanding before the tag:**
+
+- Item 9d (a disabled rule): the gate asks for each step to be confirmed by a Kaliv chat on both paths, and **no chat call was made for 9d.** Observed: the watchdog re-applied the rule about 40 s later (`watch.jsonl`: `locked`, `reapplied`), and `Check` gave exit 0 with all five rules. That shows the watchdog's repair. It does not show Kaliv's answers on either path.
+- Item 11, Ollama update: seen once, during the manual repair, with Kaliv 2.0.21 not running. The watchdog attested `not-locked` twice and `locked` afterwards, and Kaliv was admitted when it was started after that. "Kaliv is refused until a pass gives `locked`" was not observed (see "Ollama's own updater").
+
+Both were listed as passed when Anders decided on 2026-12-13, and the review moved them here afterwards, so his decision does not cover them. The question is put to him in #2545, comment 7673406383. A question is not a decision. Each of the two needs either a pass as written or a decision from Anders that names it, recorded on #2545; while neither exists, it keeps the release on HOLD.
+
+**What the decision of 2026-12-13 is, and is not.** It accepts the dev-channel run as the rig gate before the tag, with the four deviations named in it. It concerns the tag of a release that ships the mechanism off by default. It is not a pass for those four items, it does not cover the two outstanding ones, and it is not an activation decision; see "Before activation".
+
+**Also open:** item 12, the human security approval and the release go.
 
 Two observations that are not part of the gate:
 
@@ -263,7 +275,7 @@ Two observations that are not part of the gate:
 
 ## Before activation (conditions from the joint review, 2026-12-13)
 
-2.0.21 ships the mechanism **off**: no bootstrap or appliance script calls `InstallWatch`, `deploy/modelrig.env.example` does not set `KALIV_OLLAMA_EGRESS_LOCK`, and `ACTIVATION_READINESS.md` lists it as unset (read on `cc44ebeb`). The rig run above was accepted for the tag. Switching the lock on in an installed appliance is a separate decision with its own go from Anders, and the joint review asks for the following first (#2545, comments 7670576524 and 7670725065). This list is review input; it binds once Anders has signed the review.
+2.0.21 ships the mechanism **off**: no bootstrap or appliance script calls `InstallWatch`, `deploy/modelrig.env.example` does not set `KALIV_OLLAMA_EGRESS_LOCK`, and `ACTIVATION_READINESS.md` lists it as unset (read on `cc44ebeb`). On 2026-12-13 Anders accepted the rig run for the tag with four named deviations. Two further deviations (item 9d and the Ollama update) were classified after that decision and are not covered by it; they are outstanding before the tag (see "Run on the rig"). Switching the lock on in an installed appliance is a separate decision with its own go from Anders, and the joint review asks for the following first (#2545, comments 7670576524 and 7670725065). This list is review input; it binds once Anders has signed the review.
 
 1. **Stage B on the published bytes:** the installed appliance (supervisor, installed env file, the user's session) passes the same `KALIV_OLLAMA_EGRESS_LOCK` to the backend and the worker, and both chat paths refuse and recover.
 2. **A real cloud model** with a synthetic prompt: it answers before the lock and fails with the lock on, with a positive control (rig gate items 2 and 6 as written).
@@ -276,7 +288,9 @@ Two observations that are not part of the gate:
 
 Until then the lock stays off in installed appliances, and nothing may claim verified cloud isolation.
 
-## Rig gate (mandatory; release 2.0.21 stays on HOLD until all items pass)
+## Rig gate (mandatory; release 2.0.21 stays on HOLD until every item is passed or carried by a recorded owner decision)
+
+Every item is a requirement as written. An item that is not met as written is **not passed**, and it is never recorded as a pass. Before the tag, a departure can be carried only by a decision from Anders that names the item and is recorded on #2545. Anders set that practice on 2026-12-13, when he accepted the dev-channel run with four named deviations (comment 7670538487). An item that is neither passed nor carried by such a decision keeps the release on HOLD. The status of each item after the run of 2026-12-13 is in "Run on the rig". Activation has its own conditions; see "Before activation".
 
 1. An independent SHA-bound ACCEPT on this PR. CI and the Windows contract are green. Anders gives a freeze exception for the inference path.
 2. Before the lock, as a positive control: a cloud model (`*-cloud`) answers a synthetic test prompt through `127.0.0.1:11434`.

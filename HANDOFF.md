@@ -850,7 +850,7 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
 
 ## 9. Kø — hvem har bolden (16/7, opdateret 13/12)
 
-### 13/12: egress-låsens rig-gate er kørt; tilbage er gennemgang, frysning og release-go
+### 13/12: egress-låsens rig-gate er kørt med afvigelser; tilbage er Anders' afgørelse om to af dem, gennemgang, frysning og release-go
 
 **[13/12 — main = `cc44ebeb` (#2568), VERSION 2.0.21. Landet 12–13/12, hver på
 Anders' go bundet til fuld SHA og med hver sin freeze-undtagelse: #2569 (godkendt
@@ -883,10 +883,24 @@ låsen) og fra ChatGPT (kommentar 7670725065). Begge anbefaler godkendelse med
 betingelser for en release, hvor mekanismen er slået fra, og ikke for aktivering.
 Det er input og ikke en godkendelse. Anders' underskrift udestår.
 
-**Tilbage før tagget:** #2575 (driftsproceduren for Ollama-opdatering og
-præciseringerne af administrations- og tidsgrænser) landet med egen
-freeze-undtagelse og SHA-bundet go; Anders' underskrift; frysning af den nye
-main-SHA med `scripts/candidate_freeze_check.py`; release-go.
+**Rig-gatens status før tagget** (detaljer: "Run on the rig" i dokumentet):
+- **Bestået som skrevet:** punkt 3, 4, 5, 8, 10 og 9a–9c.
+- **Ikke bestået, men båret af Anders' beslutning 13/12:** punkt 2/6,
+  IPv4-mapped IPv6, appens skærm (9) og første minut efter boot (11).
+- **Ikke bestået og ikke båret af nogen ejerbeslutning:** punkt 9d og
+  Ollama-opdateringen (11).
+
+**Tilbage før tagget:**
+- #2575 (driftsproceduren for Ollama-opdatering og præciseringerne af
+  administrations- og tidsgrænser) landet med egen freeze-undtagelse og
+  SHA-bundet go.
+- **Anders' afgørelse om punkt 9d og Ollama-opdateringen.** Hvert punkt skal
+  enten bestås som skrevet eller accepteres udtrykkeligt af Anders. Spørgsmålet
+  står i #2545, kommentar 7673406383; afgørelsen registreres på #2545. Findes
+  den ikke dér, udestår den, og 2.0.21 bliver på HOLD.
+- Anders' underskrift på sikkerhedsgennemgangen.
+- Frysning af den nye main-SHA med `scripts/candidate_freeze_check.py`.
+- Release-go.
 
 **Før aktivering, ikke før tagget:** de otte betingelser i "Before activation" i
 `docs/security/OLLAMA_EGRESS_LOCK.md`. Låsen er slået fra i 2.0.21.
