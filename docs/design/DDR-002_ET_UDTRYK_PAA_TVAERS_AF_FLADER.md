@@ -1,7 +1,7 @@
 # DDR-002 — Ét udtryk på tværs af Kalivs flader
 
-**Status:** FORESLÅET 13/12-2026, revision 4 samme dag. Intet i dette dokument er besluttet. B1–B5 afgøres af Anders.
-**Kilde:** Anders' opgave 13/12-2026 ("gennemgå alle brugerflader i Kaliv-universet og ensart dem"), en måling af default-branchen i de ni repositories, og ChatGPT's reviews 6319063272 (revision 1), 6319193116 (revision 2) og 6320238051 (revision 3).
+**Status:** Besluttet af Anders 13/12-2026 (B1–B5; spørgsmål og svar står ordret under "Afgørelse"). Revision 5 samme dag; revision 1–4 var forslag. Beslutningen er ikke en tilladelse til merge, og intet af det, dokumentet beskriver på gren, er landet.
+**Kilde:** Anders' opgave 13/12-2026 ("gennemgå alle brugerflader i Kaliv-universet og ensart dem"), en måling af default-branchen i de ni repositories, og ChatGPT's reviews 6319063272 (revision 1), 6319193116 (revision 2), 6320238051 (revision 3) og 6320494657 (revision 4, ACCEPT som beslutningsgrundlag).
 
 DDR-001 gav Android-klienten én tokenkilde og en gate, der holder den. Denne DDR handler om de flader, DDR-001 ikke nåede: Windows-klienten, VR, webfladerne i søsterrepoerne, Cast-modtageren og kaliv.dk.
 
@@ -10,11 +10,12 @@ DDR-001 gav Android-klienten én tokenkilde og en gate, der holder den. Denne DD
 | Ord | Betyder |
 | --- | --- |
 | **På main** | Ligger på default-branchen på den SHA, der står nedenfor |
-| **På gren** | Ligger på en draft-PR. Ikke reviewet til ACCEPT, ikke merget |
+| **På gren** | Ligger på en draft-PR. Ikke merget. Om en head har ACCEPT, står under "Rækkefølge" |
 | **Holdt af test** | En test på grenen bliver rød, hvis det brydes, og det er prøvet ved at bryde det |
 | **Set** | Tegnet i headless Chrome på Linux og sammenlignet før/efter med øjne, af Claude |
 | **Ikke set** | Hverken på Windows, Pixel, Quest, Nest Hub eller riggen, og ikke af Anders |
 | **Foreslået** | Står kun i dette dokument |
+| **Afgjort** | Anders har svaret; svaret står ordret under "Afgørelse". Ikke det samme som gennemført |
 
 ## Hvad der er målt
 
@@ -82,9 +83,46 @@ Tokenfilen når kun de to Kotlin-moduler. `scripts/design_tokens.py` skriver `Ka
 - Windows-klienten har `KalivTokens.kt`, men 136 literaler ved siden af. DDR-001 konsekvens 2 udskød netop den migrering.
 - kaliv.dk, modtageren og VR-pakken er bygget uden reference til tokenfilen. Bannerne i `brand/05_handoff-docs/` siger: "Der er ingen blå i det gældende system." Planen for sitet (Kaliv issue #6, læst 13/12) omtaler blå som brandfarven.
 
-## Forslag til beslutninger
+## Afgørelse (Anders, 13/12-2026)
+
+Anders afgjorde B1–B5 den 13/12-2026 om aftenen i Claude-sessionen (svaret kom mellem kl. 18:05 og 18:46 dansk tid), efter at ChatGPT havde givet ACCEPT på revision 4 som beslutningsgrundlag (review 6320494657 på `ed94c900a6650eb0955d4f818c76c5b441f715e3`). Han fik fire spørgsmål med faste svarmuligheder. I hvert spørgsmål stod forslaget først og var mærket "Anbefalet"; han valgte det i alle fire. Spørgsmål og svar, ordret:
+
+| | Spørgsmål | Svar | Svarmulighedens egen beskrivelse |
+| --- | --- | --- | --- |
+| B1 | "B1: Hvilken farveidentitet skal Kaliv have på tværs af alle flader?" Hjælpelinje: "B3 (BodyRigs blå Signal-rolle) følger automatisk dit svar her." | "Guld + blå for live (Anbefalet)" | "Mulighed 3: guld er identitet; blå bliver fælles rolle for "kører nu" på alle flader og kommer ind i tokenfilen." |
+| B2 | "B2: Hvordan skal farveværdierne nå søsterrepoerne (BodyRig, VoiceRig m.fl.)?" Hjælpelinje: "Ulempe ved forslaget: indtil #2571 er på main, opdager afskriften ikke, hvis ModelRig ændrer en værdi." | "To trin (Anbefalet)" | "Nu: afskrift + kontrakttest. Når #2571 er på main: den genererede CSS-fil hentes ind, bundet til commit og SHA-256." |
+| B4 | "B4: Skal Windows-klienten levere EB Garamond og Inter ligesom Android, mens webfladerne i BodyRig og VoiceRig bliver på systemskrift?" Hjælpelinje: "Om kaliv.dk skal levere skrifterne, står fortsat åbent." | "Ja, som foreslået (Anbefalet)" | "Windows får de to skrifter (efter V1-tagget); værktøjsfladerne får ingen skriftfiler." |
+| B5 | "B5: Skal statusfarverne (ok/warn/danger) i BodyRig og VoiceRig blive stående, til de er set på riggen?" Hjælpelinje: "Kendt svaghed: kontrasten faldt til ca. 5:1 for tre tilstande, og ok ligger tæt på neutral grå." | "Ja, vent på riggen (Anbefalet)" | "Er de ikke tydelige nok dér, tilføjes stærkere statusroller i tokenfilen." |
+
+De andre svarmuligheder var: for B1 "Guld, blå kun i BodyRig" (mulighed 1) og "Blå identitet" (mulighed 2); for B2 "Udsæt B2"; for B4 "Systemskrift overalt" og "Udsæt B4"; for B5 "Stærkere roller nu".
+
+Hvad det afgør:
+
+- **B1 er mulighed 3**, som den er beskrevet nedenfor: guld er identitet, mærke og primær handling; blå er fælles rolle for det, der kører. Reglen under B1 gælder på alle flader.
+- **B3 følger B1:** Signal flyttes ind i tokenfilen som Kalivs anden rolle, og BodyRig, VR-panelet og modtageren læser den derfra.
+- **B2 er de to trin.** Ulempen i mellemtiden er accepteret: afskriften opdager ikke, at ModelRig ændrer en værdi.
+- **B4 er som foreslået.** Windows-klienten leverer EB Garamond og Inter; webfladerne i søsterrepoerne bliver på systemskrift.
+- **B5 er at vente.** Statusfarverne bliver stående, til de er set på riggen. De fire svagheder under B5 er stadig åbne.
+
+Hvad afgørelsen ikke er:
+
+- Ikke en tilladelse til merge. Hver PR lander på Anders' "`Kør merge <fuld sha>`" efter ACCEPT af den head, der landes.
+- Ikke en godkendelse af noget, der ikke er set. Intet er set på Windows, Pixel, Quest, Nest Hub eller riggen.
+- Ikke gennemført. Tokenfilen har ingen Signal-rolle endnu, og ingen flade er flyttet af afgørelsen.
+
+Åbent efter afgørelsen (ikke spurgt, ikke afgjort):
+
+- **Signal-rollens værdier.** Der findes tre udgaver af blå uden fælles kilde: BodyRigs fire på main (`#48C7FF`, `#73D6FF`, `#159FDB`, `#0B5F8C`), VR-panelets `#20B9FF` og `#65E5FF` i #2403, og modtagerens egne. Forslag: BodyRigs fire, fordi de er på main og holdt af test. Værdier for hvert tema i tokenfilen sættes i samme arbejde og holdes af kontrastgaten.
+- **Om kaliv.dk skal levere skrifterne** (B4).
+- **Brandpakkens sætning "Der er ingen blå i det gældende system"** (fire filer under `brand/05_handoff-docs/`) er sand om tokenfilen, indtil Signal er i den. Den rettes i samme arbejde som tokenfilen, ikke før.
+
+## Beslutningerne og grundlaget for dem
+
+Afsnittene B1–B5 står, som de blev foreslået i revision 4, med afgørelsen skrevet ind øverst i hvert.
 
 ### B1 — Hvilken identitet
+
+**Afgjort 13/12-2026: mulighed 3.** Guld er identitet; blå er fælles rolle for det, der kører.
 
 Hvad der har autoritet i dag:
 
@@ -134,11 +172,13 @@ Under mulighed 1 er mærket guld på samme måde. Under mulighed 2 er det blåt.
 
 Forskellen på 1 og 3 er ét spørgsmål: må andre flader end BodyRig vise "det kører nu" med blå? Identitet, primær handling og mærke er guld i begge, og sitet og modtageren skal flyttes i begge. Under 1 er svaret nej: VR-panelet og modtageren mister deres blå, og BodyRigs Signal bliver stående som den ene undtagelse, der skal passes ved siden af tokenfilen. Under 3 er svaret ja: blå får et navn og en værdi i tokenfilen, og de tre flader bruger den samme. Den mindst mulige beslutning er 1.
 
-Revisionerne har ikke sagt det samme, og det skal stå her. Revision 1 foreslog 1, fordi brandpakken siger guld; det er sandt. Revision 2 foreslog 3, fordi "det senest godkendte materiale er blåt"; det var forkert læst. Revision 3 foreslog 3 af de fire grunde ovenfor, men beskrev mulighed 1 som to forskellige politikker på én gang: blå kun i BodyRig, og hver flade med sin egen blå (review 6320238051). Revision 4 gør mulighed 1 til én politik. Ingen af revisionerne er en beslutning.
+Revisionerne har ikke sagt det samme, og det skal stå her. Revision 1 foreslog 1, fordi brandpakken siger guld; det er sandt. Revision 2 foreslog 3, fordi "det senest godkendte materiale er blåt"; det var forkert læst. Revision 3 foreslog 3 af de fire grunde ovenfor, men beskrev mulighed 1 som to forskellige politikker på én gang: blå kun i BodyRig, og hver flade med sin egen blå (review 6320238051). Revision 4 gør mulighed 1 til én politik. Ingen af de fire revisioner var en beslutning. Revision 5 skriver Anders' afgørelse ind og ændrer ikke mulighederne.
 
-Om blå er den retning, Anders har valgt siden august, kan kun Anders sige. Intet af det, der er gennemgået, siger det. Er svaret ja, er det mulighed 2.
+Om blå er den retning, Anders har valgt siden august, kunne kun Anders sige. Intet af det, der er gennemgået, siger det. Han har svaret 13/12-2026: identiteten er guld, og blå er rollen for det, der kører (mulighed 3).
 
 ### B2 — Hvordan værdierne når de andre repositories
+
+**Afgjort 13/12-2026: de to trin.** Ulempen i mellemtiden er accepteret.
 
 **Forslag, to trin:**
 
@@ -151,19 +191,25 @@ For ikke at få tre systemer bruger BodyRig og VoiceRig den samme CSS-læser, or
 
 ### B3 — Roller, tokenfilen ikke har
 
+**Afgjort 13/12-2026 (følger B1):** Signal flyttes ind i JSON'en som Kalivs anden rolle. Hvilke værdier er åbent; se "Afgørelse".
+
 BodyRig bruger en blå Signal-rolle til live tracking, inferens og runtime-aktivitet (`--signal`, `#48C7FF`). Den findes ikke i tokenfilen.
 
 **Forslag:** følger B1. Under mulighed 3 flyttes Signal ind i JSON'en som Kalivs anden rolle, og BodyRig, VR og modtageren læser den derfra. Under mulighed 1 forbliver den BodyRigs egen, som en navngiven undtagelse, og ingen anden flade bruger blå; BodyRigs test tillader i dag de fire Signal-værdier og ingen andre blå. Under mulighed 2 bliver den accenten.
 
 ### B4 — Skrift uden for Android
 
+**Afgjort 13/12-2026: som foreslået.**
+
 **Forslag:** Windows-klienten leverer EB Garamond og Inter, ligesom Android gør. Licenserne er allerede dokumenteret i `docs/design/FONT_LICENSES.md`. Webfladerne i søsterrepoerne bliver på systemskrift.
 
 Det, der tipper valget: Windows-klienten er en af Kalivs tre klienter, og dens titler falder i dag tilbage på en systemserif. Værktøjsfladerne i VoiceRig og BodyRig har ingen titler i Garamond, og to skriftfiler i hvert repo er mere vægt end gevinst.
 
-Åbent under B1: om kaliv.dk skal levere skrifterne.
+Stadig åbent: om kaliv.dk skal levere skrifterne.
 
 ### B5 — Statusfarver i værktøjsflader
+
+**Afgjort 13/12-2026: de bliver stående, til de er set på riggen.**
 
 Kalivs `ok`, `warn` og `danger` er afdæmpede med vilje. I en operatørflade skal en tilstand kunne ses med det samme.
 
@@ -189,19 +235,33 @@ Fire svagheder, der er set og ikke løst:
 
 | # | Flade | Arbejde | På gren | Holdt af test | Set | Kan lande |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Tokenkilden | `kaliv-ui-tokens.css` genereres fra JSON'en og gates | ModelRig #2571 | Ja: alle tokenfamilier med enheder, eksakte deklarationer, effektiv kaskade, hele fallback-stakken for skrifterne; strenge læses som de står, og en kommentar inde i en deklaration afvises | Beregnede værdier læst i Chrome for de tre temaer | Efter 2.0.21-manifestet (`scripts/` og `tests/` er i release-fingeraftrykket) |
-| 2 | BodyRig Person Studio | Control room-laget erklærer ikke længere rollerne; alle farver er en Kaliv-rolle, Signal eller sort/hvid | BodyRig #1421 | Ja: roller én gang, ingen farve uden for listen, scripts kun gennem en lukket liste, kun filer i mappen indlæses; sider læses af en HTML-parser og som tekst | Syv faner med tom testperson; tilstande på syntetisk side | Efter manifestet (`597ed0be` er pinnet) |
+| 1 | Tokenkilden | `kaliv-ui-tokens.css` genereres fra JSON'en og gates | ModelRig #2571 | Ja: alle tokenfamilier med enheder, eksakte deklarationer, effektiv kaskade, hele fallback-stakken for skrifterne; strenge læses som de står, og en kommentar inde i en deklaration afvises; kun CSS' eget whitespace tæller som whitespace | Beregnede værdier læst i Chrome for de tre temaer | Efter 2.0.21-manifestet (`scripts/` og `tests/` er i release-fingeraftrykket) |
+| 2 | BodyRig Person Studio | Control room-laget erklærer ikke længere rollerne; alle farver er en Kaliv-rolle, Signal eller sort/hvid | BodyRig #1421 | Ja: roller én gang, ingen farve uden for listen, scripts kun gennem en lukket liste, kun filer i mappen indlæses; sider læses af en HTML-parser og som tekst; en regels egne deklarationer læses, også når den har indlejrede regler | Syv faner med tom testperson; tilstande på syntetisk side | Efter manifestet (`597ed0be` er pinnet) |
 | 3 | VoiceRig | Stylesheet på 17 roller; guld primærknap | VoiceRig #44 | Ja: samme kontrakt og samme læser | Komponenter med statisk markup; den kørende service på Linux (kun `warn`) | Efter manifestet (`6067684a` er pinnet) |
 | 4 | Windows-klienten | 136 literaler i 7 filer fra messing til `gold.*`; derefter fjernes `brand.*` og `semantic.*` fra JSON'en, som DDR-001 foreskriver. Skrifter efter B4 | — | — | — | Efter V1-tagget. Kotlin kan kun kompileres i CI, og resultatet skal ses på Windows |
 | 5 | Android | De 5 literaler uden for `ui/theme/` til roller | — | — | — | Efter V1-tagget |
-| 6 | Kaliv VR | Afventer B1. #2403 og tokenfilen skal sige det samme, og `vr/Design/docs/design-tokens.*` må ikke være en anden kilde | — | — | — | Sammen med #2403 |
-| 7 | Nest Hub | Afventer B1. Tre åbne draft-PR'er ændrer samme fil (KalivHub-Receiver #1, #4, #8); det bør lægges oven på den, der bliver hovedlinjen | — | — | — | Efter B1 |
-| 8 | kaliv.dk | Afventer B1. Palette, og under mulighed 1 og 3 også logo og ikoner; hero-billedet under mulighed 1 | — | — | — | Efter B1 |
+| 6 | Kaliv VR | B1 = 3: panelets bund til varm sort; mærke og primær handling i guld; blå bliver som live-farve, med tokenfilens Signal-værdi i stedet for `#20B9FF` og `#65E5FF`. #2403 og tokenfilen skal sige det samme, og `vr/Design/docs/design-tokens.*` må ikke være en anden kilde | — | — | — | Sammen med #2403; Signal-værdien efter punkt 10 |
+| 7 | Nest Hub | B1 = 3: bund og identitet til varm sort og guld, ankh-mærket i guld; blå kun til det, der kører, med Signal-værdien. Tre åbne draft-PR'er ændrer samme fil (KalivHub-Receiver #1, #4, #8); det bør lægges oven på den, der bliver hovedlinjen | — | — | — | Når hovedlinjen er valgt; Signal-værdien efter punkt 10 |
+| 8 | kaliv.dk | B1 = 3: palette til guld og varm sort; logo og ikoner i guld. Hero-billedet kan blive. Skrifter: åbent (B4) | — | — | — | Kan begynde nu; er ikke i 2.0.21-pinnen |
 | 9 | LanguageRig | Fire farver i rapporten til roller | — | — | — | Når som helst |
+| 10 | Signal i tokenfilen | B1 = 3 og B3: en Signal-familie i JSON'en med værdier for hvert tema, skrevet ud af generatoren til Kotlin og CSS; reglen under B1 holdt af test; brandpakkens sætning om blå rettes. Derefter læser BodyRig, VR-panelet og modtageren værdien derfra (B2, trin 2) | — | — | — | Efter punkt 1 og efter V1-manifestet. Værdierne er åbne; se "Afgørelse" |
 
-Punkt 1 er uafhængigt af B1. Punkt 2 og 3 gælder under mulighed 1 og 3. Under mulighed 2 skal de omtones: VoiceRig har værdierne ét sted, BodyRig har dem som literaler i 24 filer.
+Punkt 1 er uafhængigt af B1. Med B1 = 3 gælder punkt 2 og 3, som de står; ingen af dem skal omtones. BodyRigs fire Signal-værdier bliver stående i #1421, til punkt 10 giver dem en kilde.
 
-Ingen af de tre PR'er har ACCEPT. Tre runder review var NO ACCEPT: 6319062986, 6319063081 og 6319063170 på de første heads; 6319192745, 6319192866 og 6319193008 på de næste; 6320237508, 6320237696 og 6320237862 på de tredje. Fundene fra tredje runde er lukket på nye heads, som ikke er reviewet.
+**Landing er sat på pause 13/12-2026:** ModelRigs `main` står på `10e11594bfab0a48070dcf62b6318ecafbdb2c4c` som pin for 2.0.21, og intet lander, før V1-manifestet er samlet, undtagen det Anders godkender med eget SHA-bundet go (#2275, kommentar 7676477882). Det gælder også dette dokument.
+
+**Reviewstatus 13/12-2026.** Fem runder review. De fire første var NO ACCEPT på kode-PR'erne: 6319062986, 6319063081 og 6319063170 på de første heads; 6319192745, 6319192866 og 6319193008 på de næste; 6320237508, 6320237696 og 6320237862 på de tredje; 6320494214, 6320494378 og 6320494523 på de fjerde. Femte runde gav ACCEPT, hver bundet til fuld SHA:
+
+| PR | ACCEPT på | Review |
+| --- | --- | --- |
+| ModelRig #2571 | `c1ead978bfb8c352c6a0fbfc9b1d3de6127b7532` | 6320889910 |
+| BodyRig #1421 | `0bbfcfc142356268cc75488beb6a2c94bf0c5608` | 6320890015 |
+| VoiceRig #44 | `f2f95b3dfc9f48207f0fc31657a8d66cff074393` | 6320890153 |
+| Dette dokument, revision 4 | `ed94c900a6650eb0955d4f818c76c5b441f715e3` | 6320494657 |
+
+Revision 5 af dette dokument er ikke reviewet. En ACCEPT gælder den SHA, den er bundet til, og er ikke en tilladelse til merge. De to ModelRig-grene skal flettes med main før landing, og hver ny head skal reviewes. ChatGPT har læst koden og CI; mutationskørslerne og forsøgene i Chrome er Claudes og er ikke kørt igen af reviewet.
+
+Fjerde rundes to fund: et hårdt mellemrum blev læst som CSS-whitespace (#2571), og en regel med en indlejret regel fik ikke sine egne deklarationer læst (BodyRig og VoiceRig). Begge er lukket. Med femte runde er hærdningen af læseren afsluttet: den er testens egen og ikke en browsers, den er fælles for BodyRig og VoiceRig, og den bygges ikke ud til en CSS-parser.
 
 I tredje runde skrev reviewet desuden: at det er rimeligt at fastlægge webbets fallback-skrifter i testen frem for i JSON'en; at det tilbageværende HUD-par kan stå som designforslag, når tilstandene også skilles af andet end farve; og at `good` og `bad` i VoiceRig på Windows er en senere fysisk validering, ikke en hindring for kodereviewet. Det er reviewets vurderinger, ikke beslutninger.
 
@@ -209,7 +269,7 @@ Hvad testene ikke kan se, og ikke lover: et navn, der først sættes sammen, nå
 
 ## Hvad denne DDR ikke ændrer
 
-- DDR-001 står, indtil B1 er afgjort. Tokenværdierne er uændrede.
+- DDR-001 står. B1 = 3 ændrer ingen af dens værdier; tokenfilen får en rolle mere ved siden af dem (punkt 10). Tokenværdierne er uændrede, og ingen er tilføjet endnu.
 - Ingen flade lægges om. Det er farveroller, primærknap og mærke, ikke layout.
 - Radier, afstande og skriftstørrelser er ikke målt på tværs og er ikke en del af forslaget.
 
