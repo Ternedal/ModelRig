@@ -848,7 +848,37 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 12/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 13/12)
+
+### 13/12: egress-låsens rig-gate er kørt; tilbage er gennemgang, frysning og release-go
+
+**[13/12 — main = `cc44ebeb` (#2568), VERSION 2.0.21. Landet 12–13/12, hver på
+Anders' go bundet til fuld SHA og med hver sin freeze-undtagelse: #2569 (godkendt
+head `18c66303`, squash `d93ff5e0`, D13) og #2568 (godkendt head `03454e89`, squash
+`cc44ebeb`, D14). Tagget `v2.0.21` findes ikke. Intet er udgivet eller aktiveret.]**
+
+**Rig-gaten for Ollama-egress-låsen** blev kørt af Anders på riggen 13/12 kl.
+10:15–11:18 i dev-kanalen, på træet `cfc3e0c4` (det samme træ som main `cc44ebeb`).
+Resultat pr. punkt, afvigelser og fund: #2545, kommentar 7670448672. Låsen blev
+fjernet igen bagefter.
+
+**Ejerbeslutninger 13/12 (#2545, kommentar 7670538487):**
+- Dev-kørslen er nok til rig-gaten før tagget, med afvigelserne noteret.
+- Den menneskelige sikkerhedsgennemgang laves i fællesskab; Anders er mennesket i
+  den, og underskriften er hans. Den er ikke gennemført endnu.
+- Ollamas selvopgradering skrives ind i driftsafsnittet før releasen.
+- De fysiske tjek af timere, ASR-forvarmning, #2106 og #2274 køres ikke nu.
+
+**Tilbage før tagget:** sikkerhedsgennemgangen med Anders' underskrift (pakke:
+#2545, kommentar 7656719125), frysning af main, og release-go.
+
+**Tre ting, riggen lærte os:**
+- **Ollama opgraderer sig selv ved opstart**, også med låsen på, og kan med låsen
+  på ikke hente en ny installer. En opgradering, der blev afbrudt under
+  reboot-testen, efterlod Ollama uden `lib\ollama` (#2574).
+- **Den installerede appliance starter selv efter reboot** og tager portene, så en
+  reboot-test i dev-kanalen ser ikke Kalivs første minut. Det hører til Stage B.
+- **En afvisning er 403 på backend-stien, men 502 på worker-stien** (#2573).
 
 ### 10–12/12: Ollama-egress-låsen er på `main`; 2.0.21 kan fryses, men står på HOLD
 

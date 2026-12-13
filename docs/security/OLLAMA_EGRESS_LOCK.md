@@ -105,6 +105,23 @@ Operator-enforced. Kaliv refuses throughout, because the attestation disappears 
 7. `Check -EnvFile …` gives exit 0.
 8. Start Kaliv.
 
+## Ollama's own updater (rig finding 2026-12-13, #2574)
+
+Ollama updates itself. With the lock on, that has three consequences.
+
+- **A staged update is still applied.** An installer that Ollama downloaded before the lock was applied (`%LOCALAPPDATA%\Ollama\OllamaSetup.exe`) is run by `ollama app.exe` at start. The executables change without the operator doing anything.
+- **A new update cannot be downloaded, and Ollama cannot repair itself.** The app's own requests are blocked like every other request from the installation.
+- **The lock follows the update by itself.** While the installer runs, the watchdog attests `not-locked` (the installer's processes are `uncovered`), so Kaliv refuses. It then re-applies the rules for the new executables and attests `locked` again. No manual `Apply` is needed.
+
+Rules for the operator:
+
+1. Do not start `ollama app.exe` by hand right after login. Windows starts it a minute or two later, and two instances made the upgrade abort and roll back on the rig, leaving the installation without `lib\ollama` (`llama-server binary not found`).
+2. To update Ollama on purpose, download the installer with a browser and run it. The installer is not one of the blocked executables, so the lock can stay on.
+3. To repair a broken installation: stop every `ollama*` process, run the installer, wait for the next watchdog pass, and confirm `Check -EnvFile …` gives exit 0.
+4. After any update, `ollama pull` must fail again with the socket error. If it succeeds, the lock is not on.
+
+Not investigated: whether Ollama's automatic update can and should be turned off while the lock is on.
+
 ## Verified on the Windows CI runner
 
 Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound to the PR head's CI run.
@@ -146,15 +163,35 @@ Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound t
   - `tests/worker_ollama_egress_lock.py`: the assessment matrix including live binding, endpoint canonicalisation, the fingerprint, the ACL judgment and the modes. It also shows that nothing reaches Ollama on any of the 5 call paths when not admitted.
   - `egress_admission_test.go`: endpoint binding and mode matrix, 403 with nothing sent.
 
+## Run on the rig (2026-12-13, dev channel)
+
+The rig gate's items 2–11 were run on the rig by Anders. Evidence and every observed value: #2545, comment 7670448672.
+
+- **Binding:** checkout `03454e8920db2ea958e75d2417b4147917f4f9ac`, tree `cfc3e0c4686bf82d82cb8ca2e8a6f4ad55c131aa`, which is the tree of main `cc44ebeb0613ca16cb53f9a59b00b2d330e12464`.
+- **Channel:** dev appliance (worker from source, backend built from HEAD), against a real Ollama 0.40.21 and, after the update, 0.40.22. The firewall and watchdog half does not depend on the channel. The packaged worker is covered by CI only.
+- **Passed:** items 3, 4, 5, 8, 9 (all four breaks, on both chat paths) and 10; item 7 for IPv4; item 11 for an Ollama update.
+- **Deviations:**
+  - Items 2 and 6: there is no cloud model on the rig. `ollama pull` was the egress control instead: it succeeds before the lock and fails on the socket with the lock on, while a control process reaches the internet.
+  - Item 7: the rig has no IPv6. IPv4-mapped IPv6 could not be tested (Ollama rejects the address as a model name).
+  - Item 9: the worker path was exercised through its HTTP route, not through the app's screen.
+  - Item 11, reboot: the watchdog attested 45 s after boot (`locked-idle`, no daemon). Kaliv's refusal in the first minute after boot was not observed, because the installed 2.0.20 appliance started by itself and answered.
+- **Owner decision:** Anders accepted the run as the rig gate before the tag, with these deviations recorded (2026-12-13; #2545, comment 7670538487). Item 12 is still open.
+
+Two observations that are not part of the gate:
+
+- A refusal is HTTP 403 on the backend path and HTTP 502 on the worker path, with `egress_lock_unverified` in the body of both (#2573).
+- Removing the lock does not switch a running Kaliv off: a worker started with `KALIV_OLLAMA_EGRESS_LOCK=required` keeps refusing (`no attestation`) until it is restarted.
+
 ## Not verified
 
-- IPv6, if the runner has no route (logged as SKIP). IPv4-mapped IPv6.
-- A real Ollama daemon, its runners and the tray app.
+- IPv6, if the runner has no route (logged as SKIP), and on the rig, which has none. IPv4-mapped IPv6.
+- Ollama's cloud forwarding with a real cloud model (the rig has none; see the deviations above).
+- Kaliv in the first minute after a reboot, and how the app presents a refusal.
 - The frozen worker inside an installed appliance (supervisor, installed env file, the user's session). CI runs the packaged exe on its own, started by the test.
 - Group Policy.
 - The `OverrideBlockRules` check: Windows refuses to create an outbound override rule on the runner, so CI logs SKIP.
 - `Package`, `Owner`, `DynamicTarget`, `Authentication`/`Encryption` and the mapping flags are checked but not tampered with in CI.
-- Whether the release appliance passes the same `KALIV_OLLAMA_EGRESS_LOCK` to the backend and the worker (rig gate).
+- Whether the release appliance passes the same `KALIV_OLLAMA_EGRESS_LOCK` to the backend and the worker. The rig run used the dev appliance; this belongs to Stage B on the published bytes.
 
 ## Residual risks (owner decision)
 
