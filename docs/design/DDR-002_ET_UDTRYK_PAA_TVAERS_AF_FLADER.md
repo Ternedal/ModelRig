@@ -1,7 +1,7 @@
 # DDR-002 — Ét udtryk på tværs af Kalivs flader
 
-**Status:** FORESLÅET 13/12-2026, revision 3 samme dag. Intet i dette dokument er besluttet. B1–B5 afgøres af Anders.
-**Kilde:** Anders' opgave 13/12-2026 ("gennemgå alle brugerflader i Kaliv-universet og ensart dem"), en måling af default-branchen i de ni repositories, og ChatGPT's reviews 6319063272 (revision 1) og 6319193116 (revision 2).
+**Status:** FORESLÅET 13/12-2026, revision 4 samme dag. Intet i dette dokument er besluttet. B1–B5 afgøres af Anders.
+**Kilde:** Anders' opgave 13/12-2026 ("gennemgå alle brugerflader i Kaliv-universet og ensart dem"), en måling af default-branchen i de ni repositories, og ChatGPT's reviews 6319063272 (revision 1), 6319193116 (revision 2) og 6320238051 (revision 3).
 
 DDR-001 gav Android-klienten én tokenkilde og en gate, der holder den. Denne DDR handler om de flader, DDR-001 ikke nåede: Windows-klienten, VR, webfladerne i søsterrepoerne, Cast-modtageren og kaliv.dk.
 
@@ -95,21 +95,32 @@ Hvad der har autoritet i dag:
 | VR-pakken v2.1 (på gren, #2403) | Et godkendt visuelt splash-koncept | Ét billede med en blå hologramfigur. Pakken siger selv, at farverne er konceptbaserede |
 | BodyRigs Ember og Signal (på main, holdt af test) | En rollefordeling i ét repository | Guld er identitet, blå er det, der er live |
 
-Den eneste beslutning om Kalivs farveidentitet er altså guld. Blå findes på to flader på main, på VR-panelet i en åben PR og i ét godkendt billede, men intet dokument, der er fundet, beslutter blå som identitet.
+Den eneste beslutning om Kalivs farveidentitet, der er fundet i det gennemgåede materiale, er altså guld. Blå findes på to flader på main, på VR-panelet i en åben PR og i ét godkendt billede, men intet af det, der er gennemgået, beslutter blå som identitet. Gennemgået er default-branchen i de ni repositories, de åbne PR'er i fem af dem og Kaliv issue #6. At en beslutning ikke er fundet dér, er ikke det samme som, at den ikke findes.
 
-Valget har to led. Første led: er identiteten guld eller blå? Andet led, kun hvis guld: er blå en fælles rolle i tokenfilen, eller kun BodyRigs lokale undtagelse?
+Valget har to led. Første led: er identiteten guld eller blå? Andet led, kun hvis guld: må andre flader end BodyRig bruge blå til at vise, at noget kører?
 
 | | Hvad det betyder | Hvad det koster |
 | --- | --- | --- |
-| **1. Guld, og blå kun lokalt** | Tokenfilen som den er gælder alle flader. Blå findes kun som BodyRigs Signal (B3) | Sitets logo, ikoner og hero-billede (ti billedfiler) laves om. Modtageren flyttes. VR-panelet i #2403 flyttes. Hver flade, der vil vise "live", finder selv en blå eller lader være |
+| **1. Guld, og blå kun i BodyRig** | Tokenfilen som den er gælder alle flader. Blå findes ét sted: BodyRigs Signal, som en navngiven undtagelse (B3). Ingen anden flade bruger blå, heller ikke til at vise "live" | Sitets logo, ikoner og hero-billede (ti billedfiler) laves om. Modtageren flyttes. VR-panelets blå glød og bund i #2403 fjernes. En flade, der vil vise "live", gør det med de roller, tokenfilen har, eller uden farve. Det godkendte splash-billede står uden for systemet: det får en skrevet undtagelse eller tegnes om |
 | **2. Blå** | Tokenfilens værdier skiftes til sitets. DDR-001 afløses | Android-redesignet (Roborazzi-baselines) og Windows-klienten flyttes. #1421 og #44 skal omtones. App-ikonerne laves om |
-| **3. Guld, og blå som fælles rolle** | Guld er identitet, mærke og primær handling. Blå er det levende: live-tilstand, inferens, stream, kroppen som hologram. Begge står i JSON'en | Det samme som 1 for sitet, modtageren og VR-panelets bund. Dertil en ny tokenfamilie og en regel, der skal holdes |
+| **3. Guld, og blå som fælles rolle** | Guld er identitet, mærke og primær handling. Blå er det levende: live-tilstand, inferens, stream, kroppen som hologram. Begge står i JSON'en, og alle flader bruger samme blå | Det samme som 1 for sitets identitet, modtagerens identitet og VR-panelets bund. VR-panelet og modtageren beholder blå som live-farve, med tokenfilens værdi. Dertil en ny tokenfamilie og en regel, der skal holdes på alle flader |
+
+De tre muligheder som politik:
+
+| | Mulighed 1 | Mulighed 2 | Mulighed 3 |
+| --- | --- | --- | --- |
+| Identitet, navn og primær handling | Guld | Blå | Guld |
+| Ankh-mærket | Guld | Blå | Guld |
+| Blå til "det kører nu" | Kun BodyRig, som navngiven undtagelse. Ingen andre flader | Blå er accenten; en farve til "kører" skal findes | Fælles rolle på alle flader |
+| Tokenkilden | Som den er | Værdierne skiftes | Udvides med Signal |
+| Hvad der flyttes | Sitet, modtageren og VR-panelet til guld og varm sort; blå fjernes fra VR-panelet og modtageren | Android, Windows, BodyRig og VoiceRig til blå | Som 1 for bund og identitet; VR-panelet, modtageren og BodyRig får samme blå fra tokenfilen |
+| Hvad der skal holdes bagefter | Én undtagelse i BodyRigs test, ved siden af tokenfilen | Én palet | Én palet og én regel: blå aldrig til identitet, guld aldrig til "kører" |
 
 **Forslag: 3.** Begrundelsen er funktion, ikke autoritet:
 
 - Identitet og "det kører nu" er to forskellige ting at vise. Har de hver sin farve, kan en operatør se forskel på "tryk her" og "den arbejder".
 - Fordelingen er prøvet ét sted. BodyRig har den på main, og en test holder den.
-- Uden en fælles rolle findes blå alligevel, i tre udgaver: BodyRigs `#48C7FF`, VR-panelets `#20B9FF` og `#65E5FF` i #2403, og modtagerens egne. En fælles rolle gør dem til én.
+- I dag findes blå i tre udgaver uden fælles kilde: BodyRigs `#48C7FF`, VR-panelets `#20B9FF` og `#65E5FF` i #2403, og modtagerens egne. Mulighed 1 fjerner to af dem og lader BodyRigs stå alene som undtagelse. Mulighed 3 gør de tre til én rolle med én værdi.
 - Det godkendte splash-koncept kan blive, som det er. Det er en følge af forslaget, ikke en grund til det.
 
 Reglen, mulighed 3 kræver:
@@ -121,11 +132,11 @@ Reglen, mulighed 3 kræver:
 
 Under mulighed 1 er mærket guld på samme måde. Under mulighed 2 er det blåt.
 
-Forskellen på 1 og 3 er lille: identiteten er guld i begge, og sitet og modtageren skal flyttes i begge. Mulighed 3 lægger én ting til, nemlig at blå får et navn og en værdi i tokenfilen. Den mindst mulige beslutning er 1 med Signal som navngiven undtagelse (B3); ulempen er tre blå uden fælles kilde.
+Forskellen på 1 og 3 er ét spørgsmål: må andre flader end BodyRig vise "det kører nu" med blå? Identitet, primær handling og mærke er guld i begge, og sitet og modtageren skal flyttes i begge. Under 1 er svaret nej: VR-panelet og modtageren mister deres blå, og BodyRigs Signal bliver stående som den ene undtagelse, der skal passes ved siden af tokenfilen. Under 3 er svaret ja: blå får et navn og en værdi i tokenfilen, og de tre flader bruger den samme. Den mindst mulige beslutning er 1.
 
-Tre revisioner har givet tre begrundelser, og det skal stå her. Revision 1 foreslog 1, fordi brandpakken siger guld; det er sandt. Revision 2 foreslog 3, fordi "det senest godkendte materiale er blåt"; det var forkert læst. Revision 3 foreslår 3 af de fire grunde ovenfor. Ingen af dem er en beslutning.
+Revisionerne har ikke sagt det samme, og det skal stå her. Revision 1 foreslog 1, fordi brandpakken siger guld; det er sandt. Revision 2 foreslog 3, fordi "det senest godkendte materiale er blåt"; det var forkert læst. Revision 3 foreslog 3 af de fire grunde ovenfor, men beskrev mulighed 1 som to forskellige politikker på én gang: blå kun i BodyRig, og hver flade med sin egen blå (review 6320238051). Revision 4 gør mulighed 1 til én politik. Ingen af revisionerne er en beslutning.
 
-Om blå er den retning, Anders har valgt siden august, kan kun Anders sige. Intet dokument siger det. Er svaret ja, er det mulighed 2.
+Om blå er den retning, Anders har valgt siden august, kan kun Anders sige. Intet af det, der er gennemgået, siger det. Er svaret ja, er det mulighed 2.
 
 ### B2 — Hvordan værdierne når de andre repositories
 
@@ -142,7 +153,7 @@ For ikke at få tre systemer bruger BodyRig og VoiceRig den samme CSS-læser, or
 
 BodyRig bruger en blå Signal-rolle til live tracking, inferens og runtime-aktivitet (`--signal`, `#48C7FF`). Den findes ikke i tokenfilen.
 
-**Forslag:** følger B1. Under mulighed 3 flyttes Signal ind i JSON'en som Kalivs anden rolle, og BodyRig, VR og modtageren læser den derfra. Under mulighed 1 forbliver den BodyRigs egen, som en navngiven undtagelse; BodyRigs test tillader i dag de fire Signal-værdier og ingen andre blå. Under mulighed 2 bliver den accenten.
+**Forslag:** følger B1. Under mulighed 3 flyttes Signal ind i JSON'en som Kalivs anden rolle, og BodyRig, VR og modtageren læser den derfra. Under mulighed 1 forbliver den BodyRigs egen, som en navngiven undtagelse, og ingen anden flade bruger blå; BodyRigs test tillader i dag de fire Signal-værdier og ingen andre blå. Under mulighed 2 bliver den accenten.
 
 ### B4 — Skrift uden for Android
 
@@ -160,10 +171,10 @@ Hvad der er gjort på grenene, og hvor langt det er prøvet:
 
 | | På gren | Holdt af test | Set | Ikke set |
 | --- | --- | --- | --- | --- |
-| VoiceRig: `good`/`warn`/`bad` har hver sin rolle på kant og bjælke; teksten har én farve | #44 | Ja | Med statisk markup | Med rigtige statusbeskeder fra en kørende service |
+| VoiceRig: `good`/`warn`/`bad` har hver sin rolle på kant og bjælke; teksten har én farve | #44 | Ja | Alle tre med statisk markup. `warn` desuden fra en kørende service: startet lokalt på Linux uden `[voice]` og uden ModelRig, hvor servicen selv melder to `warn` på System-fanen | `good` og `bad` fra en kørende service. Windows |
 | BodyRig: aktiv er guld, godkendt er `ok`, forældet er `warn`, "kræver handling" er `danger` | #1421 | Rollerne ja. At tilstande kan skelnes: for HUD-signalet og gemmetilstanden ja, ellers nej | Tilstandsklasserne sat i hånden på en side med de rigtige stylesheets. HUD-signalet og gemmetilstanden desuden på den rigtige side i en kørende service, med og uden `prefers-reduced-motion` | En rigtig person med fidelity-tilstande, gallerier og kørende jobs |
 
-To par af tilstande for samme komponent havde mistet forskellen i tekstfarve på de første heads. Review 6319192866 fandt det ene (HUD-signalet: set drift og ny drift). En mekanisk gennemgang af alle par, pr. egenskab og med alpha, fandt det andet (personlighedsmatricen: "gemmer" og "gemt"). Begge er skilt igen og holdt af test. Ét par er tilbage med vilje: ny drift og et almindeligt aktivt signal har samme tekstfarve og skilles af kantens og prikkens farve.
+To par af tilstande for samme komponent havde mistet forskellen i tekstfarve på de første heads. Review 6319192866 fandt det ene (HUD-signalet: set drift og ny drift). En mekanisk gennemgang af alle par, pr. egenskab og med alpha, fandt det andet (personlighedsmatricen: "gemmer" og "gemt"). Begge er skilt igen og holdt af test. Ét par er tilbage med vilje: ny drift og et almindeligt aktivt signal har samme tekstfarve. De skilles ikke af farve alene: signalet siger "NY" og antallet i tekst, og ny drift har glød; dertil kommer kantens og prikkens farve. Testen holder teksten og farverne.
 
 Fire svagheder, der er set og ikke løst:
 
@@ -178,9 +189,9 @@ Fire svagheder, der er set og ikke løst:
 
 | # | Flade | Arbejde | På gren | Holdt af test | Set | Kan lande |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Tokenkilden | `kaliv-ui-tokens.css` genereres fra JSON'en og gates | ModelRig #2571 | Ja: alle tokenfamilier med enheder, eksakte deklarationer, effektiv kaskade, hele fallback-stakken for skrifterne | Beregnede værdier læst i Chrome for de tre temaer | Efter 2.0.21-manifestet (`scripts/` og `tests/` er i release-fingeraftrykket) |
-| 2 | BodyRig Person Studio | Control room-laget erklærer ikke længere rollerne; alle farver er en Kaliv-rolle, Signal eller sort/hvid | BodyRig #1421 | Ja: roller én gang, ingen farve uden for listen, scripts kun gennem en lukket liste, kun filer i mappen indlæses | Syv faner med tom testperson; tilstande på syntetisk side | Efter manifestet (`597ed0be` er pinnet) |
-| 3 | VoiceRig | Stylesheet på 17 roller; guld primærknap | VoiceRig #44 | Ja: samme kontrakt | Komponenter med statisk markup | Efter manifestet (`6067684a` er pinnet) |
+| 1 | Tokenkilden | `kaliv-ui-tokens.css` genereres fra JSON'en og gates | ModelRig #2571 | Ja: alle tokenfamilier med enheder, eksakte deklarationer, effektiv kaskade, hele fallback-stakken for skrifterne; strenge læses som de står, og en kommentar inde i en deklaration afvises | Beregnede værdier læst i Chrome for de tre temaer | Efter 2.0.21-manifestet (`scripts/` og `tests/` er i release-fingeraftrykket) |
+| 2 | BodyRig Person Studio | Control room-laget erklærer ikke længere rollerne; alle farver er en Kaliv-rolle, Signal eller sort/hvid | BodyRig #1421 | Ja: roller én gang, ingen farve uden for listen, scripts kun gennem en lukket liste, kun filer i mappen indlæses; sider læses af en HTML-parser og som tekst | Syv faner med tom testperson; tilstande på syntetisk side | Efter manifestet (`597ed0be` er pinnet) |
+| 3 | VoiceRig | Stylesheet på 17 roller; guld primærknap | VoiceRig #44 | Ja: samme kontrakt og samme læser | Komponenter med statisk markup; den kørende service på Linux (kun `warn`) | Efter manifestet (`6067684a` er pinnet) |
 | 4 | Windows-klienten | 136 literaler i 7 filer fra messing til `gold.*`; derefter fjernes `brand.*` og `semantic.*` fra JSON'en, som DDR-001 foreskriver. Skrifter efter B4 | — | — | — | Efter V1-tagget. Kotlin kan kun kompileres i CI, og resultatet skal ses på Windows |
 | 5 | Android | De 5 literaler uden for `ui/theme/` til roller | — | — | — | Efter V1-tagget |
 | 6 | Kaliv VR | Afventer B1. #2403 og tokenfilen skal sige det samme, og `vr/Design/docs/design-tokens.*` må ikke være en anden kilde | — | — | — | Sammen med #2403 |
@@ -190,9 +201,11 @@ Fire svagheder, der er set og ikke løst:
 
 Punkt 1 er uafhængigt af B1. Punkt 2 og 3 gælder under mulighed 1 og 3. Under mulighed 2 skal de omtones: VoiceRig har værdierne ét sted, BodyRig har dem som literaler i 24 filer.
 
-Ingen af de tre PR'er har ACCEPT. To runder review var NO ACCEPT: 6319062986, 6319063081 og 6319063170 på de første heads, og 6319192745, 6319192866 og 6319193008 på de næste. Fundene fra anden runde er lukket på nye heads, som ikke er reviewet.
+Ingen af de tre PR'er har ACCEPT. Tre runder review var NO ACCEPT: 6319062986, 6319063081 og 6319063170 på de første heads; 6319192745, 6319192866 og 6319193008 på de næste; 6320237508, 6320237696 og 6320237862 på de tredje. Fundene fra tredje runde er lukket på nye heads, som ikke er reviewet.
 
-Hvad testene ikke kan se, og ikke lover: et script, der skjuler ordet `style` (`element["st" + "yle"]`), eller kode, der hentes og køres under kørslen. Kontrakten læser teksten i filerne. Den er sat for at stoppe en ny palet, der kommer af vane.
+I tredje runde skrev reviewet desuden: at det er rimeligt at fastlægge webbets fallback-skrifter i testen frem for i JSON'en; at det tilbageværende HUD-par kan stå som designforslag, når tilstandene også skilles af andet end farve; og at `good` og `bad` i VoiceRig på Windows er en senere fysisk validering, ikke en hindring for kodereviewet. Det er reviewets vurderinger, ikke beslutninger.
+
+Hvad testene ikke kan se, og ikke lover: et navn, der først sættes sammen, når scriptet kører (`element["st" + "yle"]`, en streng-escape, et navn fra data), eller kode, der hentes og køres under kørslen. Kontrakten læser teksten i filerne. Den er sat for at stoppe en ny palet, der kommer af vane.
 
 ## Hvad denne DDR ikke ændrer
 
