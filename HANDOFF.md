@@ -862,12 +862,16 @@ head `18c66303`, squash `d93ff5e0`, D13) og #2568 (godkendt head `03454e89`, squ
 Resultat pr. punkt, afvigelser og fund: #2545, kommentar 7670448672. Låsen blev
 fjernet igen bagefter. **Ikke beståede punkter:** cloud-videresendelsen (punkt 2
 og 6; riggen har ingen cloud-model, `ollama pull` var kun en netværkskontrol),
-IPv4-mapped IPv6, Kalivs første minut efter reboot og Kalivs svar under en
-Ollama-opdatering. Punkt 9d viste watchdoggens reparation, ikke chat-kald. Se
-"Run on the rig" i `docs/security/OLLAMA_EGRESS_LOCK.md`.
+IPv4-mapped IPv6, punkt 9d (watchdoggens reparation blev set, men der blev ikke
+lavet chat-kald), Kalivs første minut efter reboot og Kalivs svar under en
+Ollama-opdatering. Se "Run on the rig" i `docs/security/OLLAMA_EGRESS_LOCK.md`.
 
 **Ejerbeslutninger 13/12 (#2545, kommentar 7670538487):**
-- Dev-kørslen er nok til rig-gaten før tagget, med afvigelserne noteret.
+- Dev-kørslen er nok til rig-gaten før tagget, med de fire afvigelser, der var
+  noteret dengang (punkt 2/6, IPv4-mapped, appens skærm, første minut efter
+  boot). Punkt 9d og Ollama-opdateringen stod som bestået, da han svarede;
+  gennemgangen har siden flyttet dem til ikke bestået, og beslutningen dækker
+  dem først, når Anders siger det.
 - Den menneskelige sikkerhedsgennemgang laves i fællesskab; Anders er mennesket i
   den, og underskriften er hans. Den er ikke gennemført endnu.
 - Ollamas selvopgradering skrives ind i driftsafsnittet før releasen.

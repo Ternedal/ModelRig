@@ -7,7 +7,7 @@
 This adds two more parts:
 
 - **A network barrier.** Windows Firewall blocks every executable in the Ollama installation from every address except loopback.
-- **Kaliv's own admission.** When `KALIV_OLLAMA_EGRESS_LOCK=required`, Kaliv sends no **inference request** (nothing with conversation content) to Ollama unless the barrier is verified, both by an attestation and live, when the call is admitted. Management calls are not gated; see "Residual risks".
+- **Kaliv's own admission.** When `KALIV_OLLAMA_EGRESS_LOCK=required`, Kaliv sends no **inference request** to the local Ollama daemon unless the barrier is verified, both by an attestation and live, when the call is admitted. The admission covers nothing else. Management calls are not gated and can carry whatever a client puts in them, and Kaliv's explicit cloud route does not pass this admission (D1); see "Residual risks".
 
 Firewall rules existing is not the same as documented isolation. Only the rig gate below documents isolation.
 
@@ -137,8 +137,9 @@ Operator-enforced, like model downloads. The lock stays installed. **Kaliv is st
 
 **If step 4, 5 or 6 fails, Kaliv stays stopped.**
 
-- Read `watch.jsonl` in the same directory for the reason, then run `Apply -EnvFile …` and `Check -EnvFile …` by hand.
-- If `Check` still does not give exit 0, the lock is not on. Leave Kaliv stopped until it is.
+- Read `watch.jsonl` in the same directory for the reason, then run `Apply -EnvFile …` by hand.
+- Then repeat steps 4, 5 **and** 6 in full. Exit 0 from `Check` alone is not enough to start Kaliv: the fresh attestation and the egress test with its control are required as well.
+- If any of the three still fails, the lock is not on. Leave Kaliv stopped until all three pass.
 - Switching the lock off instead is the administrator's explicit decision (see "Off semantics" and D9). It is not a recovery step.
 - Do not start Kaliv on the assumption that the watchdog will catch up.
 
@@ -146,7 +147,7 @@ Operator-enforced, like model downloads. The lock stays installed. **Kaliv is st
 
 Ollama can apply a staged update at start, as it did on the rig, and Kaliv may be running when it does.
 
-- **What the design does:** per call, Kaliv's live checks refuse a changed installation fingerprint, a daemon with a new PID and an `ollama*` process that is not covered; the watchdog attests `not-locked` while uncovered processes run. Each of these was observed on its own (rig gate item 9; CI). Their combination during a real update was not observed.
+- **What the design does:** per call, Kaliv's live checks refuse a changed installation fingerprint, a daemon with a new PID and an `ollama*` process that is not covered; the watchdog attests `not-locked` while uncovered processes run. Each of these was observed on its own: the new PID on the rig (item 9c) and in CI, the changed fingerprint and the uncovered process in CI, and `not-locked` with uncovered processes during the installation on the rig. Their combination during a real update, with Kaliv running, was not observed.
 - **What the operator does on noticing it** (a new Ollama version, refusals in Kaliv, or `not-locked` in `watch.jsonl`): stop Kaliv, let the installation finish, and follow the procedure above from step 4. If the installation is broken, follow it from step 2. Do not assume that Kaliv refused throughout, and do not wait for the lock to come back by itself.
 - **Residual risk:** the live checks are snapshots, and calls already admitted are not stopped (D5, D6).
 
@@ -202,14 +203,14 @@ The rig gate's items 2–11 were run on the rig by Anders. Evidence and every ob
 - **Passed as written:**
   - Items 3, 4, 5, 8 and 10.
   - Item 9a–9c (Public profile off, watchdog disabled, daemon restarted): refusal and re-admission were observed on **both** chat paths, over HTTP.
-  - Item 9d (a disabled rule): the watchdog re-applied the rule about 40 s later (`watch.jsonl`: `locked`, `reapplied`), and `Check` gave exit 0 with all five rules. **No chat call was made for 9d,** so it shows the watchdog's repair and not Kaliv's answers on either path.
 - **Not passed as written.** These are substituted, partial or not observed, and **none of them is a verified pass:**
   - Items 2 and 6: there is no cloud model on the rig, so Ollama's cloud forwarding was not exercised. Observed instead: `ollama pull` succeeded before the lock and failed on the socket with the lock on, while a control process (`curl`) reached the internet; and a local model answered through Kaliv with HTTP 200 on both paths. That is a network control for the installation's executables. It is not a test of cloud forwarding.
   - Item 7: an external IPv4 LAN address was blocked for Ollama while PowerShell reached it. The rig has no IPv6. The IPv4-mapped attempt never reached a socket (Ollama rejected the address as `invalid model name`), so it says nothing about the firewall.
+  - Item 9d (a disabled rule): the gate asks for each step to be confirmed by a Kaliv chat on both paths, and **no chat call was made for 9d.** Observed: the watchdog re-applied the rule about 40 s later (`watch.jsonl`: `locked`, `reapplied`), and `Check` gave exit 0 with all five rules. That shows the watchdog's repair. It does not show Kaliv's answers on either path.
   - Item 9, "through the app": the worker path was exercised through its HTTP route, not through the app's screen.
   - Item 11, reboot: the watchdog attested `locked-idle` (no daemon) 45 s after boot. Kaliv's refusal after boot was not observed, because the installed 2.0.20 appliance started by itself and answered. The attestation does not show that Kaliv refused before it.
   - Item 11, Ollama update: seen once, during the manual repair, with Kaliv 2.0.21 not running. The watchdog attested `not-locked` twice and `locked` afterwards, and Kaliv was admitted when it was started after that. "Kaliv is refused until a pass gives `locked`" was not observed (see "Ollama's own updater").
-- **Owner decision:** Anders accepted the run as the rig gate before the tag, with these deviations recorded (2026-12-13; #2545, comment 7670538487). The decision is about the tag of a release that ships the mechanism off by default. Switching the lock on in an installed appliance is a separate activation; see "Before activation". Item 12 is still open.
+- **Owner decision:** Anders accepted the run as the rig gate before the tag on 2026-12-13, with the four deviations recorded at that time: items 2 and 6, IPv4-mapped IPv6, the app's screen, and Kaliv's first minute after boot (#2545, comment 7670538487). **Item 9d and the Ollama update were listed as passed when he decided.** The review moved them here afterwards, so that decision does not cover them until Anders says so. The decision is about the tag of a release that ships the mechanism off by default. Switching the lock on in an installed appliance is a separate activation; see "Before activation". Item 12 is still open.
 
 Two observations that are not part of the gate:
 
@@ -236,7 +237,7 @@ Two observations that are not part of the gate:
   - **Time to detect a changed firewall policy:** normally the next watchdog pass, about 60 s plus the pass duration. **This assumes the watchdog actually runs and finishes.** If it does not, the attestation goes stale and Kaliv refuses once it is older than 150 s. Until then the previous attestation admits.
   - **Calls already admitted:** they continue for their own duration even if the barrier changes meanwhile. No running call is stopped.
 
-  **150 s is not an upper bound on exposure.** It is the largest age an attestation may have when an admission starts. After a change that only the watchdog can see (the firewall policy), content can still be sent for up to that age, plus the time the live probes and the #2546 proof take, plus the duration of the admitted call. On the backend path the whole exchange is bounded by `RequestTimeout` (120 s by default). On the worker path `MODELRIG_OLLAMA_TIMEOUT` (600 s by default) is an httpx timeout: it bounds each connect, read and write, not the call as a whole, so a stream that keeps producing has no fixed upper bound. `checked_at` is also written when a pass has finished its checks, not when it began, so the state it describes is older than the timestamp by the duration of the pass. D4–D6 accept this.
+  **150 s is not an upper bound on exposure.** It is the largest age an attestation may have when an admission starts. After a change that only the watchdog can see (the firewall policy), content can still be sent for up to that age, plus the time the live probes and the #2546 proof take, plus the duration of the admitted call. On the backend path the exchange with Ollama is bounded by `RequestTimeout` (120 s by default); the admission call that precedes it has its own bound (5 s) and is not inside that figure. On the worker path `MODELRIG_OLLAMA_TIMEOUT` (600 s by default) is an httpx timeout: it bounds each connect, read, write and pool wait, not the call as a whole, so a stream that keeps producing has no fixed upper bound. `checked_at` is also written when a pass has finished its checks, not when it began, so the state it describes is older than the timestamp by the duration of the pass. D4–D6 accept this.
 
   The live checks bind the daemon, its listeners, the processes and the installation **per call**, but not the firewall policy itself. Changing that policy requires an administrator.
 - **Sequential snapshots:** the live checks are a series of snapshots taken before the connection, not one atomic operation with it. A benign update or restart *can* land between the last snapshot and the connection. The width of that window has not been measured. It applies to every call that is being admitted at that moment, which can be several concurrent ones. Each later admission sees the change and refuses.
@@ -246,7 +247,7 @@ Two observations that are not part of the gate:
     - `/api/delete` and the backend's `/api/pull`.
     - Unload (`/api/generate` with an empty prompt and `keep_alive: 0`). The backend builds this body itself from Ollama's own model list.
 
-    For the model list, `/api/ps`, pull and delete, the route fixes the method and the upstream path, and the backend's proxy forwards the client's query string and body **unchanged** (`backend/internal/proxy/proxy.go`). So these routes carry whatever an authenticated client puts there, not only model names. No conversation path was found that uses them (read on `cc44ebeb`, 2026-12-13), but Kaliv does not enforce that. `/api/pull` is a model download, and the firewall blocks it while the lock is on; see #2555. Accepting this boundary, or narrowing it, is a condition before activation.
+    For the model list, `/api/ps`, pull and delete, the route fixes the method (a `GET` route also matches `HEAD`) and the upstream path, and the backend's proxy forwards the client's query string and body **unchanged** (`backend/internal/proxy/proxy.go`). So these routes carry whatever an authenticated client puts there, not only model names. No conversation path was found that uses them (read on `cc44ebeb`, 2026-12-13), but Kaliv does not enforce that. `/api/pull` is a model download, and the firewall blocks it while the lock is on; see #2555. Accepting this boundary, or narrowing it, is a condition before activation.
   - **Private cloud override (P1.17):** `KALIV_CLOUD_ALLOW_PRIVATE=1` has **no effect** while the lock is required. A "private cloud" upstream could be the local daemon itself, reached past the admission. Private and loopback cloud URLs are then refused as for everyone else; public cloud hosts keep working (D1).
 - **Unreadable marker:** when the HKLM marker cannot be read, Kaliv refuses unconditionally. Mode and path come from **one** marker snapshot per admission, with no fallback path (P1.15).
 - **Worker authenticity (D7):** the backend trusts whatever answers on the worker's loopback address. There is **no worker token**: the worker's only access control is `_loopback_only` (`worker/app/main_impl.py`), the backend builds its worker client without a token (`backend/cmd/modelrig-server/main.go`), and `admitEgress` refuses a worker URL that is not loopback (`loopbackHTTP`). Loopback limits who can reach the worker; it does not authenticate the process that answers. A process impersonating the worker on that port would be a local program with the user's rights, which is out of scope (D3). Such a process could give the backend a false positive admission. That does not change the firewall rules, but the backend's gate is no barrier against that process, and this document claims no protection against local impersonation.
