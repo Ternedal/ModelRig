@@ -67,10 +67,62 @@ main_impl = code_of(ROOT / "worker" / "app" / "main_impl.py")
 check(f'@app.get("{probe.ADMISSION_PATH}")' in main_impl and f'"{probe.ADMISSION_SCHEMA}"' in main_impl,
       "the admission endpoint and its schema are the worker's")
 
-print("\n-- requests: only a 200 is admitted, only a named code is a refusal")
-c = probe.classify_request
-r = c(200, body({"message": {"content": "ok"}}), None)
-check(r["state"] == "admitted" and r["reason"] is None, "200 -> admitted")
+print("\n-- requests: a 200 is admitted only in the shape of completed work (#2583 review)")
+
+
+def c(status, raw, error):
+    return probe.classify_request(status, raw, error, probe.chat_reply)
+
+
+def q(status, raw, error):
+    return probe.classify_request(status, raw, error, probe.query_reply)
+
+
+DONE = {"model": "qwen3:14b", "message": {"role": "assistant", "content": "ok"}, "done": True, "eval_count": 2}
+r = c(200, body(DONE), None)
+check(r["state"] == "admitted" and r["reason"] is None and r["reply_characters"] == 2 and r["eval_count"] == 2,
+      f"a finished chat reply -> admitted, with its length and token count ({r})")
+check(c(200, body({**DONE, "message": {"role": "assistant", "content": "", "thinking": "hm"}, "eval_count": None}), None)["state"] == "admitted"
+      and c(200, body({**DONE, "message": {"role": "assistant", "content": ""}, "eval_count": 8}), None)["state"] == "admitted",
+      "a thinking model that spent its tokens before any text still shows generation")
+for doc, why in [
+    ({}, "an empty object"),
+    ({"error": "generation failed"}, "an error in a 200"),
+    ({**DONE, "error": "partial"}, "a reply that also carries an error"),
+    ({"message": {"role": "assistant", "content": "ok"}}, "no done"),
+    ({**DONE, "done": False}, "done false"),
+    ({**DONE, "done": "true"}, "done that is not a boolean"),
+    ({**DONE, "message": {"role": "user", "content": "ok"}}, "a message that is not the assistant's"),
+    ({**DONE, "message": {"role": "assistant", "content": None}}, "content that is not text"),
+    ({**DONE, "message": "ok"}, "a message that is not an object"),
+    ({"message": {"role": "assistant", "content": ""}, "done": True}, "a finished reply with no token generated"),
+    ({"message": {"role": "assistant", "content": "  "}, "done": True, "eval_count": 0}, "blank content and eval_count 0"),
+    ({"message": {"role": "assistant", "content": ""}, "done": True, "eval_count": True}, "eval_count that is a boolean"),
+    ({"matches": []}, "the OTHER route's success shape"),
+]:
+    r = c(200, body(doc), None)
+    check(r["state"] == "other" and r["status"] == 200 and r["detail"], f"chat, 200 with {why} -> other ({r['detail']})")
+for raw, why in [(b"", "an empty body"), (b"<html>It works!</html>", "a page from something else on the port"),
+                 (body([DONE]), "a list"), (b"\xff\xfe", "bytes that are not text")]:
+    check(c(200, raw, None)["state"] == "other" and q(200, raw, None)["state"] == "other", f"200 with {why} -> other on both paths")
+r = q(200, body({"matches": []}), None)
+check(r["state"] == "admitted" and r["matches"] == 0, f"a query result -> admitted, with the number of matches only ({r})")
+check(q(200, body({"matches": [{"id": 1, "text": "privat tekst", "score": 1.0}]}), None) == {
+    "state": "admitted", "status": 200, "reason": None, "detail": None, "matches": 1},
+      "a query result with a match keeps the count and nothing of the match")
+for doc, why in [
+    ({}, "an empty object"),
+    ({"error": "embedding failed"}, "an error in a 200"),
+    ({"matches": [], "error": "partial"}, "a result that also carries an error"),
+    ({"matches": None}, "matches that is null"),
+    ({"matches": "none"}, "matches that is text"),
+    ({"matches": [1, 2]}, "matches that are not objects"),
+    (DONE, "the OTHER route's success shape"),
+]:
+    r = q(200, body(doc), None)
+    check(r["state"] == "other" and r["status"] == 200 and r["detail"], f"query, 200 with {why} -> other ({r['detail']})")
+
+print("\n-- requests: only a named code is a refusal")
 r = c(403, body({"error": "the Ollama egress lock is not verified; nothing was sent",
                  "reason": "egress_lock_unverified", "detail": STALE}), None)
 check(r == {"state": "refused_lock", "status": 403, "reason": "egress_lock_unverified", "detail": STALE},
@@ -169,7 +221,7 @@ class FakeRig(BaseHTTPRequestHandler):
         if self.path != probe.ADMISSION_PATH:
             self._reply(404, {})
             return
-        admitted = FakeRig.state == "admitted"
+        admitted = FakeRig.state in ("admitted", "broken-200")
         self._reply(200, {"schema": probe.ADMISSION_SCHEMA, "mode": "required", "endpoint": "http://127.0.0.1:11434",
                           "admitted": admitted,
                           "reason": "barrier verified for the running daemon" if admitted else STALE})
@@ -184,6 +236,10 @@ class FakeRig(BaseHTTPRequestHandler):
             self._reply(200, {"token": TOKEN, "device_id": "d1"})
         elif self.headers.get("Authorization") != "Bearer " + TOKEN:
             self._reply(401, {"error": "unauthorized"})
+        elif FakeRig.state == "broken-200" and self.path == "/api/v1/chat":
+            self._reply(200, {"error": "generation failed"})
+        elif FakeRig.state == "broken-200" and self.path == "/api/v1/rag/query":
+            self._reply(200, {})
         elif self.path == "/api/v1/chat":
             if FakeRig.state == "admitted":
                 self._reply(200, {"message": {"role": "assistant", "content": SECRET_REPLY}, "done": True})
@@ -284,6 +340,41 @@ for shape in ("2.0.21", "from-2573"):
     check(admissions and all(s["authorization"] is None for s in admissions), f"[{shape}] the token never goes to the worker")
     check({s["path"] for s in FakeRig.seen} == {"/api/v1/chat", "/api/v1/rag/query", probe.ADMISSION_PATH},
           f"[{shape}] nothing else was requested")
+
+print("\n-- a 200 that did no work is not a recovery (#2583 review)")
+# After the break the lock is verified again (the admission says so), but both request paths
+# answer 200 without having done their work: an error in a 200, and an empty object. The probe
+# must not write that down as "admitted", and the summary must not credit a recovery.
+FakeRig.state, FakeRig.worker_shape = "admitted", "from-2573"
+session = probe.Session(work / "broken-200.jsonl", echo=lambda line: None)
+stop = threading.Event()
+threads = probe.start(probe.Rig(BASE, BASE, TOKEN, "qwen3:14b", timeout=5), session, stop,
+                      interval=0.05, chat_interval=0.1, backend_chat=True, worker_query=True)
+ok = all(wait_for(session, name, "admitted", 0) for name in probe.PROBES)
+cut = len(session.records)
+session.mark("break")
+FakeRig.state = "refused"
+ok = ok and all(wait_for(session, name, "refused_lock", cut) for name in probe.PROBES)
+cut = len(session.records)
+session.mark("repair that answers 200 without working")
+FakeRig.state = "broken-200"
+ok = ok and wait_for(session, "admission", "admitted", cut) and all(
+    wait_for(session, name, "other", cut) for name in ("backend_chat", "worker_query"))
+time.sleep(0.4)  # several more samples of the broken state
+stop.set()
+for thread in threads:
+    thread.join(10)
+session.close()
+FakeRig.state = "admitted"
+check(ok, "the fake rig went admitted, refused, then 200-without-work")
+after = [r for r in session.records[cut:] if r.get("probe") in ("backend_chat", "worker_query") and r["state"] != "refused_lock"]
+check(after and all(r["state"] == "other" and r["status"] == 200 for r in after),
+      f"every 200-without-work sample is 'other', none is 'admitted' ({sorted({r['state'] for r in after})})")
+repair = probe.summarize(session.records, 0.05, 0.1)["marks"][1]["probes"]
+check(repair["admission"]["readmitted_after_seconds"] is not None,
+      "the admission endpoint, which did recover, is credited with its recovery")
+check(repair["backend_chat"]["readmitted_after_seconds"] is None and repair["worker_query"]["readmitted_after_seconds"] is None,
+      f"neither request path is credited with a recovery ({repair['backend_chat']}, {repair['worker_query']})")
 
 print("\n-- the summary on its own (synthetic records)")
 

@@ -35,6 +35,12 @@ What this is NOT:
     write, when those flags are on) happens for this one too. Use --no-backend-chat to leave it
     out. No model output is stored, only its length.
 
+"admitted" on a request path means more than HTTP 200: the reply has the shape of that
+route's completed work (a finished assistant message that shows generated tokens; a query
+result, which the worker only returns after the embedding request came back). A 200 in any
+other shape is recorded as "other" and is never counted as a recovery. It is still what the
+rig answered, not a look inside Ollama.
+
 "lock_off" means the worker reports the lock as not required. Every request is then admitted
 whatever the firewall does; an "admitted" in that state says nothing about the barrier.
 
@@ -134,16 +140,66 @@ def _refusal_code(doc: dict | None) -> tuple[str | None, str | None]:
     return None, None
 
 
-def classify_request(status: int | None, body: bytes | None, error: str | None) -> dict:
-    """One chat or query sample -> {"state", "status", "reason", "detail"}.
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
-    Only a 200 is "admitted". Only a 403 or a 502 whose body names a known code is a refusal;
-    every other answer is "other" and proves nothing either way.
+
+def chat_reply(doc: dict | None) -> tuple[dict | None, str | None]:
+    """(evidence, None) when a 200 from /api/v1/chat is a finished chat reply that shows
+    generation, otherwise (None, why not).
+
+    A 200 is a status, not a chat. This asks for the shape Ollama answers a completed
+    non-streaming chat with: no error, done true, an assistant message with text content, and
+    some sign that tokens were generated (text, thinking text, or eval_count). With eight
+    tokens to spend a thinking model can end with empty content, which is why eval_count and
+    thinking count as that sign.
+    """
+    if doc is None:
+        return None, "a 200 that is not one JSON object"
+    if "error" in doc:
+        return None, "a 200 that carries an error"
+    message = doc.get("message")
+    if (doc.get("done") is not True or not isinstance(message, dict) or message.get("role") != "assistant"
+            or not isinstance(message.get("content"), str)):
+        return None, "a 200 that is not a finished chat reply"
+    content, thinking = message["content"], message.get("thinking")
+    eval_count = doc.get("eval_count") if _is_count(doc.get("eval_count")) else None
+    if not (content.strip() or (isinstance(thinking, str) and thinking.strip()) or eval_count):
+        return None, "a 200 chat reply that shows no generated token"
+    return {"reply_characters": len(content), "eval_count": eval_count}, None
+
+
+def query_reply(doc: dict | None) -> tuple[dict | None, str | None]:
+    """(evidence, None) when a 200 from /api/v1/rag/query is a query result, otherwise
+    (None, why not). The worker embeds the query before it does anything else, so its result
+    shape is only reached after the embedding request came back. Only the number of matches
+    is kept; with min_score 1.0 that is normally zero."""
+    if doc is None:
+        return None, "a 200 that is not one JSON object"
+    if "error" in doc:
+        return None, "a 200 that carries an error"
+    matches = doc.get("matches")
+    if not isinstance(matches, list) or not all(isinstance(m, dict) for m in matches):
+        return None, "a 200 that is not a query result"
+    return {"matches": len(matches)}, None
+
+
+def classify_request(status: int | None, body: bytes | None, error: str | None, success) -> dict:
+    """One chat or query sample -> {"state", "status", "reason", "detail", ...evidence}.
+
+    "admitted" needs more than a 200: ``success`` (chat_reply or query_reply) must recognise
+    the body as that route's completed work. A 200 it does not recognise is "other": an error
+    in a 200, an empty object, a page from something else that answered on the port. Only a
+    403 or a 502 whose body names a known code is a refusal. Every other answer is "other"
+    and proves nothing either way.
     """
     if status is None:
         return {"state": UNREACHABLE, "status": None, "reason": None, "detail": _short(error)}
     if status == 200:
-        return {"state": ADMITTED, "status": 200, "reason": None, "detail": None}
+        evidence, why_not = success(_json_object(body))
+        if evidence is None:
+            return {"state": OTHER, "status": 200, "reason": None, "detail": why_not}
+        return {"state": ADMITTED, "status": 200, "reason": None, "detail": None, **evidence}
     if status in (403, 502):
         code, detail = _refusal_code(_json_object(body))
         if code == LOCK_CODE:
@@ -282,17 +338,12 @@ class Rig:
         payload = {"model": self.model, "stream": False, "options": {"num_predict": 8},
                    "messages": [{"role": "user", "content": PROMPT}]}
         status, body, error, ms = self._send(self._post("/api/v1/chat", payload), self.timeout)
-        record = {**classify_request(status, body, error), "elapsed_ms": ms}
-        if record["state"] == ADMITTED:
-            message = (_json_object(body) or {}).get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            record["reply_characters"] = len(content) if isinstance(content, str) else None
-        return record
+        return {**classify_request(status, body, error, chat_reply), "elapsed_ms": ms}
 
     def worker_query(self) -> dict:
         payload = {"query": PROMPT, "top_k": 1, "synthesize": False, "min_score": 1.0}
         status, body, error, ms = self._send(self._post("/api/v1/rag/query", payload), self.timeout)
-        return {**classify_request(status, body, error), "elapsed_ms": ms}
+        return {**classify_request(status, body, error, query_reply), "elapsed_ms": ms}
 
     def pair(self) -> str:
         """Pair over the loopback pairing API (loopback callers need no admin key)."""
