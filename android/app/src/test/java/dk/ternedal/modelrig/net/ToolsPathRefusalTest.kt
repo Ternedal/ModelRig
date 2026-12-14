@@ -28,6 +28,11 @@ import java.io.File
  *    so the turn stands and carries `refusal`. Nothing read it; the user saw only "Billedet er
  *    på vej".
  *
+ * For 3 the refusal is part of the turn's words, not a notice beside them: the words are what
+ * the chat screen saves, so the refusal is still there when the conversation is opened again
+ * (#2586 review, P2). Save and reload through the real database is in
+ * `data/RefusedFollowUpPersistenceTest` (Robolectric).
+ *
  * The real client against a MockWebServer, as [ToolTurnMediaJobsTest] does.
  */
 class ToolsPathRefusalTest {
@@ -177,44 +182,90 @@ class ToolsPathRefusalTest {
     }
 
     @Test
-    fun `the notice says what happened and that the queued work goes on`() {
+    fun `the words of the turn say what happened and that the queued work goes on`() {
         enqueue(200, answered(carried))
         val turn = client().toolsChat("lav et billede")
-        val notice = TurnNotices.text(turn)
-        assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, notice)
-        assertFalse(notice.orEmpty().contains("super-secret"))
-        assertFalse("'nothing was sent' would be false here", notice.orEmpty().contains("Intet blev sendt"))
-        assertEquals(notice, TurnNotices.followUp(turn))
+        val words = TurnNotices.answerText(turn)
+        assertEquals(
+            "Billedet er på vej — det vises her, når det er færdigt.\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP,
+            words,
+        )
+        assertFalse(words.contains("super-secret"))
+        assertFalse("'nothing was sent' would be false here", words.contains("Intet blev sendt"))
+        assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, TurnNotices.followUp(turn))
     }
 
     @Test
-    fun `the notices of a turn do not hide each other`() {
-        val refusedPicture = MediaRefusal(MediaJobRef.Kind.IMAGE, "owner_limit")
+    fun `an ordinary turn's words are exactly its answer`() {
         val plain = ToolTurn("answered", "ok", null, null, null, 0)
-        assertNull(TurnNotices.text(plain))
+        assertEquals("ok", TurnNotices.answerText(plain))
         assertNull(TurnNotices.followUp(plain))
         assertNull(TurnNotices.followUp(null))
-        val mediaOnly = plain.copy(mediaRefusals = listOf(refusedPicture))
-        assertEquals(MediaRefusalNotice.text(listOf(refusedPicture), 0), TurnNotices.text(mediaOnly))
-        val both = mediaOnly.copy(refusal = RigRefusal.EGRESS_LOCK)
-        assertEquals(
-            MediaRefusalNotice.text(listOf(refusedPicture), 0) + "\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP,
-            TurnNotices.text(both),
-        )
+        assertEquals("", TurnNotices.answerText(plain.copy(answer = "")))
+        assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, TurnNotices.answerText(plain.copy(answer = " ", refusal = RigRefusal.EGRESS_LOCK)))
+    }
+
+    @Test
+    fun `a media notice and the refusal do not hide each other`() {
+        val refusedPicture = MediaRefusal(MediaJobRef.Kind.IMAGE, "owner_limit")
+        val both = ToolTurn("answered", "ok", null, null, null, 0, mediaRefusals = listOf(refusedPicture), refusal = RigRefusal.EGRESS_LOCK)
+        // The media notice stays where it was, beside the answer; the refusal is in the words.
+        assertEquals(MediaRefusalNotice.text(listOf(refusedPicture), 0), MediaRefusalNotice.text(both.mediaRefusals, both.mediaJobs.size))
+        assertEquals("ok\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, TurnNotices.answerText(both))
     }
 
     // ---- the chat screen uses them ----------------------------------------------------------
 
+    /**
+     * After a confirm the screen passes the refused follow-up as one of the policy's notices.
+     * The real policy, with a host that records: the line is shown under the answer AND handed
+     * to persistence for the proposing conversation. (Through the real database:
+     * `data/RefusedFollowUpPersistenceTest`.)
+     */
     @Test
-    fun `the chat screen shows every notice of the turn on both tools turns and after a confirm`() {
+    fun `after a confirm the refusal is shown and handed to persistence`() = kotlinx.coroutines.runBlocking {
+        val next = ToolTurn("executed", "Timeren er sendt til enheden.", "set_timer", null, null, 0, refusal = RigRefusal.EGRESS_LOCK)
+        val shown = mutableListOf<String>()
+        val persisted = mutableListOf<Pair<Long, String>>()
+        dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
+            cid = "c1", ownerConv = 7L, next = next, error = null, carried = emptyList(),
+            notices = listOfNotNull(TurnNotices.followUp(next)),
+            host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                override fun currentConv() = 7L
+                override fun currentCardId() = "c1"
+                override fun show(text: String, media: List<MediaJobRef>) { shown.add(text) }
+                override fun setCard(card: ToolTurn?) {}
+                override fun setCardError(text: String) {}
+                override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) { persisted.add(conv to text) }
+            },
+        )
+        val lines = listOf("Timeren er sendt til enheden.", RigRefusalText.EGRESS_LOCK_FOLLOW_UP)
+        assertEquals(lines, shown)
+        assertEquals(lines.map { 7L to it }, persisted)
+    }
+
+    /**
+     * The chat screen shows a tools answer by handing its words to `onDelta`, and saves the
+     * bubble's text (`finalText`) with `db.addMessage`. So what goes to `onDelta` is what is
+     * shown AND what is saved; both tools turns (send and retry) must hand it the full words.
+     */
+    @Test
+    fun `the chat screen shows and saves the full words on both tools turns and after a confirm`() {
         val source = File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
         assertEquals(
-            "both tools turns (send and retry) take every notice of the turn",
-            2, Regex(Regex.escape("TurnNotices.text(turn)?.let { notice ->")).findAll(source).count(),
+            "both tools turns (send and retry) put the full words in the bubble",
+            2, Regex(Regex.escape("onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))")).findAll(source).count(),
         )
-        assertFalse(
-            "no tools turn reads the media notice alone any more",
-            source.contains("MediaRefusalNotice.text(turn.mediaRefusals"),
+        assertFalse("no tools turn puts the bare answer in the bubble", source.contains("onDelta(turn.answer)"))
+        assertEquals(
+            "the bubble's text is what both turns save",
+            2, Regex(Regex.escape("val finalText = messages[")).findAll(source).count(),
+        )
+        assertTrue(source.contains("db.addMessage(cid, \"assistant\", finalText, jobs)"))
+        assertTrue(source.contains("db.addMessage(cidNow, \"assistant\", finalText, jobs)"))
+        assertEquals(
+            "the media notice stays beside the answer on both turns",
+            2, Regex(Regex.escape("MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->")).findAll(source).count(),
         )
         val start = source.indexOf("val decide: (Boolean) -> Unit")
         assertTrue("decide lambda not found", start >= 0)

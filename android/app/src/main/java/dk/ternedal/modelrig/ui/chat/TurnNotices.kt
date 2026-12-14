@@ -4,23 +4,25 @@ import dk.ternedal.modelrig.net.RigRefusalText
 import dk.ternedal.modelrig.net.ToolTurn
 
 /**
- * Every line that belongs under an answered turn's answer (#2585).
+ * What an answered turn says when the rig refused a later model call of it (#2585).
  *
- * Two things can be true of a turn that still has an answer: the rig refused a picture or a
- * clip ([MediaRefusalNotice]), and the rig refused a later model call of the turn after work
- * was already queued (the turn's `refusal`). Neither may disappear behind the answer, and the
- * second must not hide the first.
+ * Work was already queued, so the turn stands with its answer and its job. The refusal is
+ * a security decision of the rig and must not be less durable than the job it sits next to:
+ * it is part of the turn's WORDS, not a line beside them. The words of a turn are what the
+ * chat screen shows and what it saves, so the refusal is still there when the conversation
+ * is opened again (#2586 review, P2: as a notice beside the answer it was shown once and
+ * never saved).
  *
- * Pure: no Compose, no network. The sentences are the app's own; the rig contributes a code.
+ * Pure: no Compose, no network. The sentence is the app's own; the rig contributes a code.
  */
 object TurnNotices {
-    /** Null when there is nothing to say. */
-    fun text(turn: ToolTurn): String? =
-        listOfNotNull(
-            MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size),
-            followUp(turn),
-        ).joinToString("\n").ifEmpty { null }
-
-    /** The line for a refused later model call alone, or null. Used where media lines are handled apart. */
+    /** The line for a refused later model call, or null. */
     fun followUp(turn: ToolTurn?): String? = turn?.refusal?.let(RigRefusalText::followUp)
+
+    /**
+     * The words of an answered turn, as shown and as saved: the rig's answer and, under it,
+     * the line for a refused later model call. Exactly the answer when nothing was refused.
+     */
+    fun answerText(turn: ToolTurn): String =
+        listOfNotNull(turn.answer.takeIf { it.isNotBlank() }, followUp(turn)).joinToString("\n\n")
 }

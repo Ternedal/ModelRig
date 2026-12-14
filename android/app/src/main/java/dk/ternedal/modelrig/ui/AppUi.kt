@@ -1762,7 +1762,7 @@ private fun ChatScreen(
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobs(turn.mediaJobs)
-                            dk.ternedal.modelrig.ui.chat.TurnNotices.text(turn)?.let { notice ->
+                            dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
                                 scope.launch { val cur = messages.getOrNull(idx) ?: return@launch; messages[idx] = cur.copy(mediaNotice = notice) }
                             }
                             turn.personName?.let { name ->
@@ -1771,7 +1771,9 @@ private fun ChatScreen(
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
-                                onDelta(turn.answer)
+                                // The answer and, under it, a refused later model call of the turn
+                                // (#2585). Part of the words, so it is saved with them.
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
                         // RAG: single-shot retrieval over the current question, not the
@@ -1946,7 +1948,7 @@ private fun ChatScreen(
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobsRetry(turn.mediaJobs)
-                            dk.ternedal.modelrig.ui.chat.TurnNotices.text(turn)?.let { notice ->
+                            dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
                                 scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(mediaNotice = notice) }
                             }
                             turn.personName?.let { name ->
@@ -1955,7 +1957,9 @@ private fun ChatScreen(
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
-                                onDelta(turn.answer)
+                                // The answer and, under it, a refused later model call of the turn
+                                // (#2585). Part of the words, so it is saved with them.
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
                         useRag -> ModelRigClient(store.baseUrl ?: "", store.token)

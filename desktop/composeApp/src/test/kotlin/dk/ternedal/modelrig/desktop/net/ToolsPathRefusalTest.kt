@@ -2,8 +2,11 @@ package dk.ternedal.modelrig.desktop.net
 
 import com.sun.net.httpserver.HttpServer
 import dk.ternedal.modelrig.desktop.ClientErrorCopy
+import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import java.io.File
 import java.net.InetSocketAddress
+import java.nio.file.Files
+import kotlin.io.path.deleteIfExists
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -24,6 +27,10 @@ import kotlin.test.assertTrue
  *    it became "tools chat failed (remote error)".
  * 3. On an ANSWERED turn (#2579): work was already queued when a later model call was refused,
  *    so the turn stands and carries `refusal`. Nothing read it.
+ *
+ * For 3 the refusal is part of the turn's words, not a notice beside them: the words are what
+ * the screens save, so the refusal is still there when the conversation is opened again
+ * (#2586 review, P2). The last section saves and reloads through the real conversation store.
  *
  * The real client against a local HTTP server.
  */
@@ -53,6 +60,9 @@ class ToolsPathRefusalTest {
 
     private fun stream(status: Int, body: String): ToolTurn =
         Fake(status, body).use { it.client.toolsChatStream("hvad er klokken", "qwen3:14b", emptyList(), null) }
+
+    private fun confirm(body: String): ToolTurn =
+        Fake(200, body).use { it.client.toolsConfirm("c0ffee", approve = true) }
 
     private fun assertRefusal(e: RigRefusedException) {
         assertSame(RigRefusal.EGRESS_LOCK, e.refusal)
@@ -133,9 +143,11 @@ class ToolsPathRefusalTest {
             assertEquals("Billedet er på vej.", turn.answer)
             assertEquals(1, turn.mediaJobRefs().size)
             assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, turn.refusalNotice())
-            assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, turn.notice(), "a queued job has no media notice; the refusal still shows")
-            assertFalse(turn.notice().orEmpty().contains("super-secret"))
-            assertFalse(turn.notice().orEmpty().contains("Intet blev sendt"), "'nothing was sent' would be false here")
+            val words = turn.answerText("(tomt svar)")
+            assertEquals("Billedet er på vej.\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, words, "the refusal is under the answer, in the words")
+            assertNull(turn.mediaRefusalNotice(), "and not a second time in the notice beside them")
+            assertFalse(words.contains("super-secret"))
+            assertFalse(words.contains("Intet blev sendt"), "'nothing was sent' would be false here")
         }
     }
 
@@ -155,7 +167,7 @@ class ToolsPathRefusalTest {
         for (extra in extras) {
             val turn = chat(200, answered(extra))
             assertNull(turn.refusalNotice(), extra)
-            assertNull(turn.notice(), extra)
+            assertEquals("Billedet er på vej.", turn.answerText("(tomt svar)"), "exactly the answer: $extra")
             assertEquals(1, turn.mediaJobRefs().size, "a malformed refusal never costs the turn: $extra")
         }
     }
@@ -166,9 +178,69 @@ class ToolsPathRefusalTest {
         val base = """{"status":"answered","answer":"ok","tool":"image_generate"$refusedPicture"""
         val mediaOnly = chat(200, "$base}")
         val media = assertNotNull(mediaOnly.mediaRefusalNotice(), "the fixture must produce a media notice")
-        assertEquals(media, mediaOnly.notice())
+        assertEquals("ok", mediaOnly.answerText("(tomt svar)"))
         val both = chat(200, """$base,"refusal":{"reason":"egress_lock_unverified"}}""")
-        assertEquals(media + "\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, both.notice())
+        assertEquals(media, both.mediaRefusalNotice(), "the media notice is where it was")
+        assertEquals("ok\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, both.answerText("(tomt svar)"))
+    }
+
+    @Test
+    fun aBlankAnswerStillSaysTheRefusal() {
+        val turn = chat(200, """{"status":"answered","answer":"","refusal":{"reason":"egress_lock_unverified"}}""")
+        assertEquals("Udført.\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, turn.answerText("Udført."))
+        assertEquals("Udført.", chat(200, """{"status":"answered","answer":""}""").answerText("Udført."))
+    }
+
+    // ---- 4. it survives save and reload (#2586 review, P2) ---------------------------------
+
+    /**
+     * What the chat screen does with a finished tools turn, and with the answer to a confirm:
+     * the words it shows are the words it saves (`ans` and `text` in App.kt, pinned below).
+     * Here they go through the real conversation store, the file is closed, opened again, and
+     * read the way a reopened conversation is.
+     */
+    private fun savedAndReloaded(words: String, turn: ToolTurn): DesktopChatDb.MsgRow {
+        val path = Files.createTempFile("modelrig-refusal-reload-", ".db")
+        try {
+            val conv = DesktopChatDb(path.toString()).use { db ->
+                val id = db.newConversation(source = "tools", model = "qwen3:14b", title = "billede")
+                db.addMessage(id, "user", "lav et billede af en sø og fortæl om den")
+                db.addMessage(id, "assistant", words, DesktopMediaContract.encodeRefs(turn.mediaJobRefs()))
+                id
+            }
+            return DesktopChatDb(path.toString()).use { db -> db.loadMessages(conv).last() }
+        } finally {
+            path.deleteIfExists()
+        }
+    }
+
+    private fun assertRefusalSurvived(row: DesktopChatDb.MsgRow, answer: String) {
+        assertEquals("assistant", row.role)
+        assertEquals(answer + "\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, row.content)
+        assertEquals(1, Regex(Regex.escape(RigRefusalText.EGRESS_LOCK_FOLLOW_UP)).findAll(row.content).count(), "once, not duplicated")
+        assertEquals(1, Regex(Regex.escape(answer)).findAll(row.content).count(), "the answer is not duplicated either")
+        assertFalse(row.content.contains("super-secret"), "the rig's detail is not stored")
+        assertEquals(listOf(jobId), DesktopMediaContract.decodeRefs(row.mediaJobs).map { it.jobId }, "the job is still the conversation's")
+    }
+
+    @Test
+    fun aRefusedFollowUpSurvivesSaveAndReloadOnAnOrdinaryTurn() {
+        val turn = stream(200, "{\"phase\":\"tool_run\"}\n{\"result\":${answered(carried)}}\n")
+        assertRefusalSurvived(savedAndReloaded(turn.answerText("(tomt svar, status: ${turn.status})"), turn), "Billedet er på vej.")
+    }
+
+    @Test
+    fun aRefusedFollowUpSurvivesSaveAndReloadAfterAConfirm() {
+        val next = confirm(answered(carried).replace("\"status\":\"answered\"", "\"status\":\"executed\""))
+        assertEquals("executed", next.status)
+        assertRefusalSurvived(savedAndReloaded(next.answerText("Udført."), next), "Billedet er på vej.")
+    }
+
+    @Test
+    fun anOrdinaryTurnIsSavedExactlyAsBefore() {
+        val turn = chat(200, answered(""))
+        val row = savedAndReloaded(turn.answerText("(tomt svar, status: ${turn.status})"), turn)
+        assertEquals("Billedet er på vej.", row.content)
     }
 
     // ---- the screens use them ---------------------------------------------------------------
@@ -177,13 +249,23 @@ class ToolsPathRefusalTest {
     fun theChatAndAgentScreensShowTheRefusal() {
         val root = File("src/main/kotlin/dk/ternedal/modelrig/desktop")
         val app = File(root, "App.kt").readText()
-        assertTrue(app.contains("mediaNotice = turn.notice(),"), "a tools turn takes every notice of the turn")
-        assertTrue(app.contains("mediaNotice = next.notice(),"), "and so does the answer after a confirm")
-        assertFalse(app.contains("mediaRefusalNotice()"), "no turn reads the media notice alone any more")
+        // An ordinary tools turn: the words shown are the words saved.
+        val ordinary = app.indexOf("val ans = turn.answerText(\"(tomt svar, status: \${turn.status})\")")
+        assertTrue(ordinary >= 0, "an ordinary tools turn takes its words from answerText")
+        val ordinaryBlock = app.substring(ordinary, app.indexOf("}.onFailure { e ->", ordinary))
+        assertTrue(ordinaryBlock.contains("text = ans, streaming = false, mediaJobs = jobs,"), "shown")
+        assertTrue(ordinaryBlock.contains("db.addMessage(cid, \"assistant\", ans, DesktopMediaContract.encodeRefs(jobs))"), "and saved")
+        // The answer to a confirm: the same.
+        val confirmed = app.indexOf("val text = next.answerText(if (approve) \"Udført.\" else \"Afvist.\")")
+        assertTrue(confirmed >= 0, "the answer to a confirm takes its words from answerText")
+        val confirmedBlock = app.substring(confirmed, app.indexOf("}.onFailure { e ->", confirmed))
+        assertTrue(confirmedBlock.contains("messages.add(UiMessage(\"assistant\", text, mediaJobs = jobs,"), "shown")
+        assertTrue(confirmedBlock.contains("db.addMessage(cid, \"assistant\", text, DesktopMediaContract.encodeRefs(jobs))"), "and saved")
+        assertEquals(0, Regex("""\.answer\.ifBlank""").findAll(app).count(), "no tools answer bypasses answerText")
         val screens = File(root, "KalivScreens.kt").readText()
         val start = screens.indexOf("fun applyTurn(turn: ToolTurn) {")
         assertTrue(start >= 0, "applyTurn not found")
         val applyTurn = screens.substring(start, screens.indexOf("fun startTask()", start))
-        assertTrue(applyTurn.contains("turn.refusalNotice()"), "the agent screen says a refused follow-up under the answer")
+        assertTrue(applyTurn.contains("turn.answerText(\"Opgave afsluttet.\")"), "the agent screen says a refused follow-up under the answer")
     }
 }

@@ -1,0 +1,119 @@
+package dk.ternedal.modelrig.data
+
+import android.content.Context
+import dk.ternedal.modelrig.logic.ToolConfirmationPolicy
+import dk.ternedal.modelrig.net.MediaJobRef
+import dk.ternedal.modelrig.net.RigRefusal
+import dk.ternedal.modelrig.net.RigRefusalText
+import dk.ternedal.modelrig.net.ToolTurn
+import dk.ternedal.modelrig.ui.chat.TurnNotices
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * #2586 review (P2): a refused follow-up is still in the conversation after it is closed
+ * and opened again.
+ *
+ * The rig refused a later model call of a turn that had already queued work. The job is saved
+ * with the turn; the refusal was only a notice beside the bubble and was gone on reload, so a
+ * reopened conversation showed the work and not the security decision that followed it.
+ *
+ * The chat screen saves the bubble's text. The refusal is now part of that text
+ * ([TurnNotices.answerText]); after a confirm it is one of the policy's notices, which the
+ * policy saves as a line of its own. Both go through the real database here: written, the
+ * database closed and opened again, and read the way a reopened conversation is.
+ * Real SQLite under Robolectric, as [MediaJobsPersistenceTest].
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class RefusedFollowUpPersistenceTest {
+    private lateinit var context: Context
+    private lateinit var chatDb: ChatDb
+    private val job = MediaJobRef("0123456789abcdef0123456789abcdef", MediaJobRef.Kind.IMAGE)
+    private val answer = "Billedet er på vej — det vises her, når det er færdigt."
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("modelrig.db")
+        chatDb = ChatDb(context)
+    }
+
+    @After
+    fun tearDown() {
+        chatDb.close()
+        context.deleteDatabase("modelrig.db")
+    }
+
+    private fun reopen() {
+        chatDb.close()
+        chatDb = ChatDb(context)
+    }
+
+    private fun count(text: String, part: String) = Regex(Regex.escape(part)).findAll(text).count()
+
+    @Test
+    fun anOrdinaryTurnKeepsItsRefusalAcrossAReload() {
+        val turn = ToolTurn("answered", answer, "image_generate", null, null, 0,
+            mediaJobs = listOf(job), refusal = RigRefusal.EGRESS_LOCK)
+        val conv = chatDb.newConversation("rig", "local", "billede")
+        chatDb.addMessage(conv, "user", "lav et billede af en sø og fortæl om den")
+        // What the chat screen does: the words go to the bubble, the bubble's text is saved.
+        chatDb.addMessage(conv, "assistant", TurnNotices.answerText(turn), turn.mediaJobs)
+
+        reopen()
+        val row = chatDb.loadMessagesWithMedia(conv).last()
+        assertEquals("assistant", row.role)
+        assertEquals(answer + "\n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP, row.content)
+        assertEquals("once, not duplicated", 1, count(row.content, RigRefusalText.EGRESS_LOCK_FOLLOW_UP))
+        assertEquals("the answer is not duplicated either", 1, count(row.content, answer))
+        assertEquals("the job is still the conversation's", listOf(job), row.mediaJobs)
+        assertEquals("the text-only view carries it too", "assistant" to row.content, chatDb.loadMessages(conv).last())
+    }
+
+    @Test
+    fun anOrdinaryTurnWithoutARefusalIsSavedExactlyAsBefore() {
+        val turn = ToolTurn("answered", answer, "image_generate", null, null, 0, mediaJobs = listOf(job))
+        val conv = chatDb.newConversation("rig", "local", "billede")
+        chatDb.addMessage(conv, "assistant", TurnNotices.answerText(turn), turn.mediaJobs)
+        reopen()
+        assertEquals(answer, chatDb.loadMessagesWithMedia(conv).last().content)
+    }
+
+    @Test
+    fun theAnswerToAConfirmKeepsItsRefusalAcrossAReload() = kotlinx.coroutines.runBlocking {
+        val conv = chatDb.newConversation("rig", "local", "timer")
+        chatDb.addMessage(conv, "user", "sæt en timer på fem minutter og fortæl en vittighed")
+        val next = ToolTurn("executed", "Timeren er sendt til enheden.", "set_timer", null, null, 0,
+            refusal = RigRefusal.EGRESS_LOCK)
+        val shown = mutableListOf<String>()
+        ToolConfirmationPolicy.apply(
+            cid = "c1", ownerConv = conv, next = next, error = null, carried = emptyList(),
+            // What the chat screen passes: its own lines plus the refused follow-up.
+            notices = listOfNotNull(TurnNotices.followUp(next)),
+            host = object : ToolConfirmationPolicy.Host {
+                override fun currentConv() = conv
+                override fun currentCardId() = "c1"
+                override fun show(text: String, media: List<MediaJobRef>) { shown.add(text) }
+                override fun setCard(card: ToolTurn?) {}
+                override fun setCardError(text: String) {}
+                override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) {
+                    chatDb.addMessage(conv, "assistant", text, media)
+                }
+            },
+        )
+        assertEquals(listOf("Timeren er sendt til enheden.", RigRefusalText.EGRESS_LOCK_FOLLOW_UP), shown)
+
+        reopen()
+        val saved = chatDb.loadMessages(conv).filter { it.first == "assistant" }.map { it.second }
+        assertEquals("what was shown is what a reopened conversation holds", shown, saved)
+        assertFalse(saved.joinToString("\n").contains("Intet blev sendt"))
+    }
+}

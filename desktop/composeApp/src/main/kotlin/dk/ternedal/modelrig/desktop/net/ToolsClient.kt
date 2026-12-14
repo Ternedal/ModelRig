@@ -104,8 +104,18 @@ data class ToolTurn(
     /** The line for a refused later model call of this turn (#2585); else null. The app's own sentence. */
     fun refusalNotice(): String? = RigRefusal.fromTurn(refusal)?.let(RigRefusalText::followUp)
 
-    /** Every line that belongs under this turn's answer; null when there is nothing to say. */
-    fun notice(): String? = listOfNotNull(mediaRefusalNotice(), refusalNotice()).joinToString("\n").ifEmpty { null }
+    /**
+     * The words of this turn, as shown and as saved: the answer ([ifBlank] when the rig sent
+     * none) and, under it, the line for a refused later model call. Exactly the answer when
+     * nothing was refused.
+     *
+     * The refusal is a security decision of the rig and must not be less durable than the job
+     * it sits next to. As a notice beside the answer it was shown once and never saved
+     * (#2586 review, P2); as part of the words it is in the stored conversation, because the
+     * words are what every screen saves.
+     */
+    fun answerText(ifBlank: String): String =
+        listOfNotNull(answer.ifBlank { ifBlank }, refusalNotice()).joinToString("\n\n")
 }
 
 @Serializable
