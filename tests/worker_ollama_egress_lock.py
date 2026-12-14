@@ -455,7 +455,21 @@ except oc.OllamaError as exc:
     check("only while the Ollama egress lock is off" in str(exc), f"the refusal message says the override needs the lock off ({exc})")
 # Review 6292744548 (non-blocking): the override must not open a private LAN address either,
 # not only loopback. Every refusing configuration is checked against a LAN literal too.
-LAN = "http://192.168.1.20:11434"
+# Review 6294733739 (non-blocking): every private class, not one example -- RFC 1918
+# 10/8, 172.16/12 and 192.168/16, link-local, CGNAT, and IPv6 ULA and link-local.
+LANS = {
+    "http://10.0.0.5:11434": "10.0.0.5",
+    "http://172.16.4.2:11434": "172.16.4.2",
+    "http://192.168.1.20:11434": "192.168.1.20",
+    "http://169.254.10.10:11434": "169.254.10.10",
+    "http://100.64.0.7:11434": "100.64.0.7",
+    "http://[fd00::5]:11434": "fd00::5",
+    "http://[fe80::5]:11434": "fe80::5",
+    # IPv4-mapped IPv6 (#2567 review): classified as the IPv4 address inside.
+    "http://[::ffff:100.64.0.7]:11434": "::ffff:100.64.0.7",
+    "http://[::ffff:192.168.1.20]:11434": "::ffff:192.168.1.20",
+    "http://[::ffff:127.0.0.1]:11434": "::ffff:127.0.0.1",
+}
 lan_cases = (("required", None, "required"), ("yes", None, "INVALID mode"),
              ("off", ("installed", r"C:\\ProgramData\\Kaliv\\ollama-egress-lock\\attestation.json"),
               "HKLM marker installed + env off"))
@@ -463,16 +477,63 @@ for mode_value, marker, label in lan_cases:
     EL.os.environ[EL.MODE_ENV] = mode_value
     if marker:
         EL.read_marker = lambda m=marker: m
-    for name, fn in CLOUD_CALLS.items():
-        lan = cloud(fn, LAN)
-        check(lan.startswith("refused") and sent == [],
-              f"{name}: {label} + override + private LAN address -> refused, no request ({lan})")
+    for url in LANS:
+        for name, fn in CLOUD_CALLS.items():
+            lan = cloud(fn, url)
+            check(lan.startswith("refused") and sent == [],
+                  f"{name}: {label} + override + {url} -> refused, no request ({lan})")
     EL.read_marker = real_marker
 EL.os.environ[EL.MODE_ENV] = "off"
-for name, fn in CLOUD_CALLS.items():
-    lan = cloud(fn, LAN)
-    check(lan == "sent" and sent and sent[0].url.host == "192.168.1.20",
-          f"{name}: lock off + override + private LAN address -> the old behaviour is unchanged (control) ({lan})")
+for url, host in LANS.items():
+    for name, fn in CLOUD_CALLS.items():
+        lan = cloud(fn, url)
+        check(lan == "sent" and sent and sent[0].url.host == host,
+              f"{name}: lock off + override + {url} -> the old behaviour is unchanged (control) ({lan})")
+# Positive controls for the non-global rule (#2567 review): public addresses, including
+# a public IPv4 mapped into IPv6, still go through with the lock REQUIRED.
+EL.os.environ[EL.MODE_ENV] = "required"
+for url, host in {"http://8.8.8.8:11434": "8.8.8.8", "http://[::ffff:8.8.8.8]:11434": "::ffff:8.8.8.8",
+                  "http://[2606:4700::1111]:11434": "2606:4700::1111"}.items():
+    for name, fn in CLOUD_CALLS.items():
+        pub = cloud(fn, url)
+        check(pub == "sent" and sent and sent[0].url.host == host,
+              f"{name}: lock required, a PUBLIC address {url} is not refused by the non-global rule ({pub})")
+for raw, refused in (("100.64.0.7", True), ("::ffff:100.64.0.7", True), ("::ffff:192.168.1.20", True),
+                     ("::ffff:127.0.0.1", True), ("::ffff:8.8.8.8", False), ("2606:4700::1111", False)):
+    real_gai = oc.socket.getaddrinfo
+    fam = oc.socket.AF_INET6 if ":" in raw else oc.socket.AF_INET
+    oc.socket.getaddrinfo = lambda *a, _r=raw, _f=fam, **k: [(_f, 1, 6, "", (_r, 443))]
+    try:
+        oc._validate_cloud_url("https://cloud.example")
+        got = False
+    except oc.OllamaError:
+        got = True
+    finally:
+        oc.socket.getaddrinfo = real_gai
+    check(got == refused, f"a resolver answering {raw} for a NAME is {'refused' if refused else 'allowed'} ({got})")
+# Older Python patch releases classify every ::ffff:0:0/96 address as private and
+# non-global. Simulate that classification: with the normalisation the verdicts do not
+# change, so the rig's Python and CI's cannot disagree (#2567 review).
+import ipaddress as _ipa  # noqa: E402
+_mapped = _ipa.ip_network("::ffff:0:0/96")
+_saved = (_ipa.IPv6Address.is_private, _ipa.IPv6Address.is_global)
+_ipa.IPv6Address.is_private = property(lambda self: self in _mapped or _saved[0].fget(self))
+_ipa.IPv6Address.is_global = property(lambda self: False if self in _mapped else _saved[1].fget(self))
+try:
+    for raw, refused in (("::ffff:8.8.8.8", False), ("::ffff:100.64.0.7", True), ("::ffff:127.0.0.1", True)):
+        real_gai = oc.socket.getaddrinfo
+        oc.socket.getaddrinfo = lambda *a, _r=raw, **k: [(oc.socket.AF_INET6, 1, 6, "", (_r, 443))]
+        try:
+            oc._validate_cloud_url("https://cloud.example")
+            got = False
+        except oc.OllamaError:
+            got = True
+        finally:
+            oc.socket.getaddrinfo = real_gai
+        check(got == refused, f"with the OLD mapped-address classification, {raw} is still "
+                              f"{'refused' if refused else 'allowed'} ({got})")
+finally:
+    _ipa.IPv6Address.is_private, _ipa.IPv6Address.is_global = _saved
 oc.socket.getaddrinfo = real_getaddrinfo
 EL.os.environ.pop("KALIV_CLOUD_ALLOW_PRIVATE", None)
 EL.os.environ.pop(EL.MODE_ENV, None)
