@@ -25,6 +25,14 @@ raise the real error classes, and assert:
 5. Parity with the backend: the sentence and the reason code are read from
    ``local_model_guard.go`` as code, not copied by hand.
 
+One case is tested where its scaffolding lives, not here: a tools turn that has
+already queued a job or a client action when a later model call is refused. The
+queued work stands, the turn ends answered, and the refusal is on the turn as
+``answer_fallback`` and ``refusal`` (#2579 review). See section 7b of
+``tests/worker_image_generate_turn.py`` (``/tools/chat``, ``/tools/chat/stream``,
+and the closing answer after the step budget) and section 5b of
+``tests/worker_timer_tool.py`` (``/tools/confirm/chat``).
+
 Run: PYTHONPATH=worker python3 tests/worker_guard_refusal_status.py
 """
 from __future__ import annotations

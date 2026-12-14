@@ -226,7 +226,7 @@ Both were listed as passed when Anders decided on 2026-12-13, and the review mov
 
 Two observations that are not part of the gate:
 
-- A refusal is HTTP 403 on the backend path and HTTP 502 on the worker path, with `egress_lock_unverified` in the body of both (#2573).
+- On that run a refusal was HTTP 403 on the backend path and HTTP 502 on the worker path, with `egress_lock_unverified` in the body of both (#2573). In code the worker path answers 403 since #2573; that has not been run on the rig.
 - Removing the lock does not switch a running Kaliv off: a worker started with `KALIV_OLLAMA_EGRESS_LOCK=required` keeps refusing (`no attestation`) until it is restarted.
 
 ## Not verified
@@ -235,7 +235,7 @@ Two observations that are not part of the gate:
 - Ollama's cloud forwarding with a real cloud model (the rig has none; see the deviations above).
 - Kaliv in the first minute after a reboot.
 - Kaliv's answers while Ollama is updated or repaired, and the update procedure above as written.
-- How the clients react to a refusal at runtime. Both paths answer 403 with `reason: egress_lock_unverified`; the worker path answered 502 until #2573, and its stream endpoints carry the reason in the error line. Known from reading the code: with the opt-in automatic cloud fallback on and a cloud key stored, the Android and desktop clients answer **any** rig failure before output from Ollama Cloud, and a lock refusal is such a failure (#2576). The fallback is off by default.
+- How the clients react to a refusal at runtime. Both paths answer 403 with `reason: egress_lock_unverified`; the worker path answered 502 until #2573, and its stream endpoints carry the reason in the error line. One case is not a 403: a tools turn that has already queued a job or a client action when a later model call of the same turn is refused. The queued work stands, so the turn ends answered, and the refusal is on it as `answer_fallback: egress_lock_unverified` and a `refusal` object with the reason and the detail. Known from reading the code: with the opt-in automatic cloud fallback on and a cloud key stored, the Android and desktop clients answer **any** rig failure before output from Ollama Cloud, and a lock refusal is such a failure (#2576). The fallback is off by default.
 - The frozen worker inside an installed appliance (supervisor, installed env file, the user's session). CI runs the packaged exe on its own, started by the test.
 - Group Policy.
 - The `OverrideBlockRules` check: Windows refuses to create an outbound override rule on the runner, so CI logs SKIP.

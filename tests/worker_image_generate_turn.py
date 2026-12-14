@@ -240,12 +240,84 @@ try:
     check(d.get("answer") == "Billedet er på vej — det vises her, når det er færdigt." and d.get("answer_fallback") == "model_unavailable",
           f"follow-up fails: a fixed sentence and the reason as a code (got {d.get('answer')!r}, {d.get('answer_fallback')!r})")
     check("11434" not in json.dumps(d) and "boom" not in json.dumps(d), "follow-up fails: no exception text on the wire")
+    check("refusal" not in d, "follow-up fails: an outage carries no refusal")
     check(queued_count() == count + 1, "follow-up fails: exactly one job was queued")
     new_store()
     failing_after(call("image_generate", {"prompt": PROMPT}), main.oc.OllamaError("down"))
     lines = stream()
     check("error" not in lines[-1] and len(lines[-1].get("result", {}).get("media_jobs") or []) == 1,
           f"follow-up fails on the stream: a result line with the reference, not an error line (got {list(lines[-1])})")
+    check(lines[-1].get("result", {}).get("answer_fallback") == "model_unavailable" and "refusal" not in lines[-1].get("result", {}),
+          "follow-up fails on the stream: an outage is named model_unavailable and carries no refusal")
+
+    # 7b (#2579 review, P2): the follow-up is REFUSED by the egress lock. The lock can stop
+    #    being verified between two model calls of one turn. The queued job still stands, so the
+    #    turn stays answered, but the refusal must not disappear into "model_unavailable": it
+    #    travels on the turn as the lock's code, on both routes.
+    from app import ollama_egress_lock as _lock
+    STALE = "attestation is stale (159 s old, 150 s allowed)"
+    REFUSAL = {"reason": "egress_lock_unverified", "detail": STALE}
+
+    def lock_refusal():
+        return main.oc.EgressLockUnverifiedError(_lock.EgressLockUnverified(STALE), "qwen3:14b")
+
+    check(_lock.UNVERIFIED == REFUSAL["reason"], "the code under test is the worker's own")
+    counted_db = new_store()
+
+    def queued_in(db):
+        import sqlite3
+        with sqlite3.connect(db) as conn:
+            return conn.execute("SELECT COUNT(*) FROM image_jobs").fetchone()[0]
+
+    failing_after(call("image_generate", {"prompt": PROMPT}), lock_refusal())
+    r = chat()
+    d = r.json()
+    check(r.status_code == 200 and d.get("status") == "answered" and len(d.get("media_jobs") or []) == 1,
+          f"refused follow-up: the turn is answered and keeps the queued job's reference (got {r.status_code}, {d.get('status')!r})")
+    check(d.get("answer_fallback") == "egress_lock_unverified" and d.get("refusal") == REFUSAL,
+          f"refused follow-up: the lock's code and reason are on the turn (got {d.get('answer_fallback')!r}, {d.get('refusal')!r})")
+    check(d.get("answer") == "Billedet er på vej — det vises her, når det er færdigt.",
+          "refused follow-up: the fixed sentence about the queued job is unchanged")
+    check("nothing was sent" not in json.dumps(d),
+          "refused follow-up: the 403's sentence is not repeated, because the earlier call of this turn was admitted")
+    check(queued_in(counted_db) == 1, "refused follow-up: exactly one job was queued")
+    new_store()
+    failing_after(call("image_generate", {"prompt": PROMPT}), lock_refusal())
+    lines = stream()
+    result = lines[-1].get("result", {})
+    check("error" not in lines[-1] and result.get("status") == "answered" and len(result.get("media_jobs") or []) == 1,
+          f"refused follow-up on the stream: a result line with the reference, not an error line (got {list(lines[-1])})")
+    check(result.get("answer_fallback") == "egress_lock_unverified" and result.get("refusal") == REFUSAL,
+          f"refused follow-up on the stream: the lock's code and reason are on the result (got {result.get('answer_fallback')!r}, {result.get('refusal')!r})")
+    # The other place a model call can fail: the step budget runs out and it is the CLOSING
+    # answer that is refused. Same rule.
+    from app import main_impl as _impl
+    new_store()
+    budget = [call("image_generate", {"prompt": PROMPT})] + [call("current_datetime")] * (_impl.TOOL_MAX_STEPS - 1)
+    asked = []
+
+    async def _refused_at_the_end(messages, *a, **k):
+        asked.append(k.get("tools"))
+        if budget:
+            return budget.pop(0)
+        raise lock_refusal()
+    main.oc.chat_tools = _refused_at_the_end
+    d = chat().json()
+    check(len(asked) == _impl.TOOL_MAX_STEPS + 1 and asked[-1] == [],
+          f"budget spent: the refused call was the closing answer, asked with no tools (got {len(asked)} calls)")
+    check(d.get("status") == "answered" and len(d.get("media_jobs") or []) == 1
+          and d.get("answer_fallback") == "egress_lock_unverified" and d.get("refusal") == REFUSAL,
+          f"budget spent, closing answer refused: the job stands and the refusal is on the turn (got {d.get('answer_fallback')!r}, {d.get('refusal')!r})")
+    # nothing queued: the refusal is the 403 it always was, on both routes
+    async def _always_refused(messages, *a, **k):
+        raise lock_refusal()
+    main.oc.chat_tools = _always_refused
+    r = chat()
+    check(r.status_code == 403 and r.json().get("reason") == "egress_lock_unverified",
+          f"nothing queued: a refusal is 403 with the reason (got {r.status_code})")
+    lines = stream()
+    check(lines[-1].get("status") == 403 and lines[-1].get("reason") == "egress_lock_unverified" and "result" not in lines[-1],
+          f"nothing queued, on the stream: the refusal is an error line with status 403 (got {lines[-1]})")
     # a later call for a tool that does not exist, or with broken arguments: the queued job stands
     new_store()
     script([call("image_generate", {"prompt": PROMPT}), call("no_such_tool", {})])

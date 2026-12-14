@@ -938,6 +938,28 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                 "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
                 "context": context or [], "origin": origin}
 
+    def _keep_queued_after_model_failure(e: Exception) -> "dict | None":
+        """_keep_queued for a model call that failed, without losing WHY it failed.
+
+        #2579 review (P2): with a job or an action already queued, the turn ends answered,
+        and every model failure was named ``model_unavailable``. A refusal by the egress
+        lock is a decision, not an outage, and it disappeared into that code: the client
+        got an answered turn with nothing that said the rig had refused. The queued
+        references still stand (the job is rendering; a 403 would throw them away, and a
+        retry would queue a second render), so the turn stays answered and the refusal
+        travels on it: ``answer_fallback`` is the lock's code, and ``refusal`` carries the
+        code and the reason, as the 403 body does. It is the FOLLOW-UP that was refused;
+        the earlier calls of this turn had been admitted, so the 403's sentence "nothing
+        was sent" is deliberately not repeated here.
+        """
+        refusal = _guard_refusal(e)
+        if refusal is None:
+            return _keep_queued("model_unavailable")
+        kept = _keep_queued(refusal.reason)
+        if kept is not None:
+            kept["refusal"] = {"reason": refusal.reason, "detail": refusal.detail}
+        return kept
+
     _BODY_STATES = {"generating": "thinking", "tool_run": "waiting_for_tool"}
 
     async def _phase(name: str) -> None:
@@ -961,7 +983,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             msg = await oc.chat_tools(messages, tools=_schema, model=model,
                                       base_url=cloud_base_url, api_key=cloud_key)
         except oc.OllamaError as e:
-            kept = _keep_queued("model_unavailable")
+            kept = _keep_queued_after_model_failure(e)
             if kept is not None:
                 return kept
             raise _ollama_http_error(e)
@@ -1039,7 +1061,7 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
     try:
         answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
     except oc.OllamaError as e:
-        kept = _keep_queued("model_unavailable")
+        kept = _keep_queued_after_model_failure(e)
         if kept is not None:
             return kept
         raise _ollama_http_error(e)
