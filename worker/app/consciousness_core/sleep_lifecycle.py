@@ -566,14 +566,14 @@ def compose_sleep_lifecycle_lifespan(inner_lifespan, runtime_factory):
                             app.state,
                             "consciousness_sleep_wake_receipt",
                         )
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
                     try:
                         delattr(
                             app.state,
                             "consciousness_sleep_runtime",
                         )
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner

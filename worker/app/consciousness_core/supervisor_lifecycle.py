@@ -378,7 +378,7 @@ def compose_supervisor_lifecycle_lifespan(
                     bridge.close()
                     try:
                         delattr(app.state, "consciousness_supervisor")
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner
