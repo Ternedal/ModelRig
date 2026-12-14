@@ -1555,7 +1555,7 @@ def compose_cognitive_session_lifespan(
                     session.close()
                     try:
                         delattr(app.state, "consciousness_session")
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner

@@ -537,7 +537,7 @@ def compose_autonomous_scheduler_lifespan(
                                 app.state,
                                 "consciousness_autonomous_scheduler",
                             )
-                        except AttributeError:
+                        except (AttributeError, KeyError):  # Starlette State raises KeyError
                             pass
 
     composed.__wrapped__ = authority_owner

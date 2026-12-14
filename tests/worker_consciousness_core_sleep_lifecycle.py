@@ -219,6 +219,44 @@ class SleepLifecycleTests(unittest.TestCase):
             ],
         )
 
+    def test_shutdown_on_starlette_state_without_a_wake_receipt(self) -> None:
+        # On the rig 14/12 a worker without a wake receipt failed its shutdown:
+        # Starlette's State raises KeyError, not AttributeError, for a name that
+        # was never set, and the outer lifespans' teardown was skipped. The test
+        # above uses SimpleNamespace, which raises AttributeError, so it passed.
+        from starlette.datastructures import State
+
+        events = []
+
+        @asynccontextmanager
+        async def inner(app):
+            events.append("inner:start")
+            try:
+                yield
+            finally:
+                events.append("inner:close")
+
+        sleep_anchor = anchor_from_clock(
+            sample("1", 1_000, 1_000, 1, EPOCH_A), event_ref="sleep"
+        )
+        runtime = SleepLifecycleRuntime(
+            enabled_fn=lambda: True,
+            binding_provider=binding,
+            anchor_provider=lambda kind: sleep_anchor,
+            store_factory=lambda: _RecordingStore(events),
+        )
+        wrapped = compose_sleep_lifecycle_lifespan(inner, lambda app: runtime)
+        app = SimpleNamespace(state=State())
+
+        async def run():
+            async with wrapped(app):
+                self.assertIsNone(runtime.wake_receipt)
+                events.append("body")
+
+        asyncio.run(run())
+        self.assertEqual(events[-2:], ["store:write", "inner:close"])
+        self.assertFalse(hasattr(app.state, "consciousness_sleep_runtime"))
+
     def test_source_has_no_scheduler_agent_memory_or_background_authority(self) -> None:
         source = (
             ROOT
