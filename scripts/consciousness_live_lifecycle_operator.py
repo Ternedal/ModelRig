@@ -276,6 +276,7 @@ class Operator:
         candidate_sha: str,
         keep_swapped_profile: bool = False,
         timeout: float = 10.0,
+        probe_timeout: float = 300.0,
         restart_timeout: float = 900.0,
         continuity_timeout: float = 900.0,
         poll_interval: float = 2.0,
@@ -294,6 +295,7 @@ class Operator:
         self.candidate_sha = candidate_sha
         self.keep_swapped_profile = keep_swapped_profile
         self.timeout = timeout
+        self.probe_timeout = probe_timeout
         self.restart_timeout = restart_timeout
         self.continuity_timeout = continuity_timeout
         self.poll_interval = poll_interval
@@ -371,6 +373,9 @@ class Operator:
         report = self.path("live_cycle")
         code = self.command(_python_command(
             "consciousness_live_cycle_probe.py", "--worker-url", self.base, "--report", str(report),
+            # The probe's step calls the real model. On the rig a step with qwen3:14b took
+            # longer than the probe's own 20 s default (#2592), which only a stand-in met.
+            "--timeout", f"{self.probe_timeout:g}",
         ))
         if code != 0 or not report.is_file():
             raise OperatorError(f"the live-cycle probe failed (exit {code}); see {report}")
@@ -634,6 +639,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="new directory for this run (default validation/consciousness-lifecycle/<UTC time>)")
     parser.add_argument("--keep-swapped-profile", action="store_true",
                         help="leave the swap profile in place instead of restoring the original")
+    parser.add_argument("--probe-timeout", type=float, default=300.0,
+                        help="seconds the live-cycle probe waits for each worker call; a step calls the model")
     parser.add_argument("--restart-timeout", type=float, default=900.0)
     parser.add_argument("--continuity-timeout", type=float, default=900.0)
     return parser
@@ -651,6 +658,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             swap_profile=args.swap_profile,
             candidate_sha=git_head(ROOT),
             keep_swapped_profile=args.keep_swapped_profile,
+            probe_timeout=args.probe_timeout,
             restart_timeout=args.restart_timeout,
             continuity_timeout=args.continuity_timeout,
         )
