@@ -158,6 +158,7 @@ Not investigated: whether Ollama's automatic update can and should be turned off
 Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound to the PR head's CI run.
 
 - **Egress blocked, with controls:** the daemon executable, the app and the runner cannot reach the internet, while an unmodified control process can in the same moment. Loopback works.
+- **IPv4-mapped IPv6, as a real socket:** the fake daemon executable opens an `AF_INET6` socket with `IPV6_V6ONLY` off and connects to `::ffff:<IPv4>`. Before the lock it connects to loopback and to a public address. With the lock on, the public address is refused in every round (observed as Windows error 10013) while the unblocked interpreter connects to the same address before and after, and the same executable still connects to `::ffff:127.0.0.1`. So the refusal follows the remote address, not the socket type. This is the fake daemon executable under the script's own rules on a CI runner; it is not the real `ollama.exe`, which cannot be made to open such a socket on demand.
 - **Rules:**
   - The tamper matrix (10 cases) is refused by `Check` and repaired by `Apply`.
   - A firewall profile that is off is refused.
@@ -231,7 +232,8 @@ Two observations that are not part of the gate:
 
 ## Not verified
 
-- IPv6, if the runner has no route (logged as SKIP), and on the rig, which has none. IPv4-mapped IPv6.
+- IPv6, if the runner has no route (logged as SKIP), and on the rig, which has none.
+- IPv4-mapped IPv6 on the rig. CI tests it as a real socket against a fake daemon executable (see "Verified on the Windows CI runner"). On the rig, what can be checked is that the installed rules have the ranges `Check` verifies; the socket test itself has not been run there.
 - Ollama's cloud forwarding with a real cloud model (the rig has none; see the deviations above).
 - Kaliv in the first minute after a reboot.
 - Kaliv's answers while Ollama is updated or repaired, and the update procedure above as written.
@@ -281,7 +283,7 @@ Two observations that are not part of the gate:
 
 1. **Stage B on the published bytes:** the installed appliance (supervisor, installed env file, the user's session) passes the same `KALIV_OLLAMA_EGRESS_LOCK` to the backend and the worker, and both chat paths refuse and recover. This includes rig gate item 9 as written: all four breaks (9a–9d), each confirmed by a Kaliv chat on both paths, with the worker path exercised through the app's screen.
 2. **A real cloud model** with a synthetic prompt: it answers before the lock and fails with the lock on, with a positive control (rig gate items 2 and 6 as written).
-3. **IPv4-mapped IPv6** as a real socket test, and routed IPv6 if the machine has it.
+3. **IPv4-mapped IPv6** as a real socket test, and routed IPv6 if the machine has it. The socket test runs in CI on real Windows Firewall, against a fake daemon executable under the script's own rules (see "Verified on the Windows CI runner"). It has not been run on the rig. Routed IPv6 is tested in CI only when the runner has a route (otherwise it is logged as SKIP), and the rig has none. Whether the CI test meets this condition is the owner's decision.
 4. **Reboot:** from before the services start until a fresh `locked` attestation, with refusal and recovery observed on both chat paths.
 5. **Client behaviour on a refusal** (403 with the reason on both paths, #2573): no cloud fallback and no retry without a new admission (#2576).
 6. **The update procedure** in "Ollama's own updater", run and verified on the rig, including an update that nobody planned (#2574).

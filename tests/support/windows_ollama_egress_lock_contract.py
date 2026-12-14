@@ -142,6 +142,44 @@ def py_reach(exe: Path, url: str) -> bool:
     return "REACHED" in out.stdout
 
 
+# An IPv4-mapped IPv6 connection (#2545, condition 3 before activation): a real dual-stack
+# socket, AF_INET6 with IPV6_V6ONLY off, connected to ::ffff:<IPv4>. The address is IPv6 on
+# the socket and IPv4 on the wire, so it is the case where a rule written as separate IPv4
+# and IPv6 ranges could miss. An IPv6 socket on Windows is v6-only unless the program
+# switches that off, so the probe does it itself: it is the interpreter, which is also the
+# fake daemon.
+MAPPED_PROBE = ("import socket,sys\n"
+                "s=None\n"
+                "try:\n"
+                " s=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)\n"
+                " s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)\n"
+                " s.settimeout(8)\n"
+                " s.connect(('::ffff:'+sys.argv[1],int(sys.argv[2])))\n"
+                " print('CONNECTED',s.getpeername()[0])\n"
+                "except Exception as e:\n"
+                " print('FAILED',type(e).__name__,getattr(e,'winerror',None) or getattr(e,'errno',None))\n"
+                "finally:\n"
+                " if s is not None: s.close()")
+
+
+def mapped_connect(exe: Path, ipv4: str, port: int) -> tuple[bool, str]:
+    """(connected, what the probe printed). Connected means the TCP handshake completed on an
+    AF_INET6 socket that was asked for ::ffff:<ipv4>; the printed peer goes in the log."""
+    out = subprocess.run([str(exe), "-c", MAPPED_PROBE, ipv4, str(port)],
+                         capture_output=True, text=True, timeout=30, env=PY_ENV)
+    line = out.stdout.strip() or f"no output ({out.stderr.strip()[-160:]})"
+    return line.startswith("CONNECTED "), line
+
+
+def public_ipv4(host: str) -> str | None:
+    """One IPv4 address of host, resolved here so that both sides connect to the same address."""
+    try:
+        infos = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    return infos[0][4][0] if infos else None
+
+
 def outside_address() -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.connect(("192.0.2.1", 9))
@@ -412,6 +450,14 @@ try:
                "daemon executable -> internet": retry(lambda: py_reach(daemon_exe, NET_URL))}
         check(all(pre.values()),
               f"the fake daemon, app and runner reach loopback and the internet (not vacuous) ({pre})")
+        mapped_ip = public_ipv4(urllib.parse.urlsplit(NET_URL).hostname or "")
+        mapped_pre = {"resolved": mapped_ip is not None,
+                      "daemon executable -> loopback": mapped_connect(daemon_exe, "127.0.0.1", port)[0],
+                      "daemon executable -> internet": mapped_ip is not None
+                      and retry(lambda: mapped_connect(daemon_exe, mapped_ip, 443)[0])}
+        check(all(mapped_pre.values()),
+              f"IPv4-mapped IPv6 socket: the daemon executable connects to loopback and to ::ffff:{mapped_ip} "
+              f"before the lock (not vacuous) ({mapped_pre})")
     code, out = lock("Check", work)
     check(code == 1 and out.get("ok") is False, "Check reports not locked before Apply")
 
@@ -434,6 +480,26 @@ try:
             if control:
                 break
         check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
+        # The same executable, the same kind of socket, two targets. The public one must be
+        # refused in every round while the unblocked interpreter connects to the same address
+        # before and after; the loopback one must still connect, which shows that the refusal
+        # comes from the remote address and not from the socket type or the copied interpreter.
+        blocked, control, seen = mapped_ip is not None, False, []
+        for _ in range(3 if mapped_ip else 0):
+            control_a = mapped_connect(Path(sys.executable), mapped_ip, 443)[0]
+            connected, line = mapped_connect(daemon_exe, mapped_ip, 443)
+            seen.append(line)
+            blocked = blocked and not connected  # probed in every round, no short-circuit
+            control_b = mapped_connect(Path(sys.executable), mapped_ip, 443)[0]
+            control = control or (control_a and control_b)
+            if control:
+                break
+            time.sleep(3)
+        check(blocked and control,
+              f"locked: an IPv4-mapped IPv6 socket from the daemon executable to ::ffff:{mapped_ip} is blocked "
+              f"while the control interpreter connects ({blocked}, {control}, {seen})")
+        connected, line = mapped_connect(daemon_exe, "127.0.0.1", port)
+        check(connected, f"locked: the same socket from the daemon executable still reaches loopback ({line})")
         if reach(CURL, NET_URL, "-6"):
             blocked, control = blocked_with_control(fake, NET_URL, "-6")
             check(blocked and control, "locked: IPv6 internet blocked, IPv6 control gets through")
