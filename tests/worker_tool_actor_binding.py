@@ -330,8 +330,13 @@ good_report = {
     "schema": TA.ACTIVATION_SCHEMA, "version": "9.9.9",
     "backend_mode": "bound", "worker_mode": "bound", "secret_fingerprints_match": True,
     "probes": {"direct_propose_status": 403, "direct_confirm_status": 403,
-               "grantless_confirm_chat_status": 403, "granted_confirm_chat_status": 200,
-               "replayed_grant_status": 403},
+               "grantless_confirm_chat_status": 403, "granted_confirm_chat_status": 409,
+               "local_grant_first_use_status": 409, "replayed_grant_status": 403},
+    "probe_reasons": {"granted_confirm_chat": "unknown_confirmation", "local_grant_first_use": "unknown_confirmation",
+                      "grantless_confirm_chat": "required", "replayed_grant": "replayed"},
+    "backend_version": "9.9.9", "expected_commit_sha": "a" * 40,
+    "worker_commit_sha": "a" * 40, "checkout_commit_sha": "a" * 40, "backend_worker_url_matches": True,
+    "backend_grant_correlated": True,
     "security_review": "https://example.invalid/review", "owner_go": "Anders 2026-12-03",
 }
 check(TA.assess_activation(good_report, current_version="9.9.9")["ready"] is True,
@@ -342,7 +347,9 @@ check(TA.assess_activation(None, current_version="9.9.9")["ready"] is False, "no
 def variant(**changes):
     r = json.loads(json.dumps(good_report))
     for key, value in changes.items():
-        if key.startswith("probe_"):
+        if key == "probe_reasons":
+            r[key] = value
+        elif key.startswith("probe_"):
             r["probes"][key[6:]] = value
         elif value is None:
             r.pop(key)
@@ -360,9 +367,29 @@ for label, changes in [
     ("direct propose open", {"probe_direct_propose_status": 200}),
     ("direct confirm open", {"probe_direct_confirm_status": 200}),
     ("grantless chat open", {"probe_grantless_confirm_chat_status": 200}),
-    ("granted chat broken", {"probe_granted_confirm_chat_status": 403}),
+    ("granted chat refused", {"probe_granted_confirm_chat_status": 403}),
     ("replay accepted", {"probe_replayed_grant_status": 200}),
     ("probe as boolean", {"probe_direct_propose_status": True}),
+    ("granted chat 200 (a real card was used)", {"probe_granted_confirm_chat_status": 200}),
+    ("first use of the local grant not 409", {"probe_local_grant_first_use_status": 500}),
+    ("first use missing", {"probe_local_grant_first_use_status": None}),
+    ("granted reason missing", {"probe_reasons": {"local_grant_first_use": "unknown_confirmation",
+                                                  "grantless_confirm_chat": "required", "replayed_grant": "replayed"}}),
+    ("second use refused for another reason", {"probe_reasons": {"granted_confirm_chat": "unknown_confirmation",
+                                                                 "local_grant_first_use": "unknown_confirmation",
+                                                                 "grantless_confirm_chat": "required",
+                                                                 "replayed_grant": "signature"}}),
+    ("grantless refused for another reason", {"probe_reasons": {"granted_confirm_chat": "unknown_confirmation",
+                                                                "local_grant_first_use": "unknown_confirmation",
+                                                                "grantless_confirm_chat": "mode", "replayed_grant": "replayed"}}),
+    ("backend runs another version", {"backend_version": "9.9.8"}),
+    ("no expected commit from evidence", {"expected_commit_sha": None}),
+    ("expected commit not a sha", {"expected_commit_sha": "main"}),
+    ("worker runs another commit", {"worker_commit_sha": "b" * 40}),
+    ("checkout is another commit", {"checkout_commit_sha": "b" * 40}),
+    ("worker and checkout agree but not with the evidence", {"worker_commit_sha": "b" * 40, "checkout_commit_sha": "b" * 40}),
+    ("backend grant not seen on the probed worker (#2542 P1.1)", {"backend_grant_correlated": False}),
+    ("backend talks to another worker", {"backend_worker_url_matches": False}),
     ("no security review", {"security_review": None}),
     ("blank owner go", {"owner_go": "  "}),
     ("unknown schema", {"schema": "x/v2"}),
@@ -476,6 +503,28 @@ if TestClient is not None:
         T.GATE.confirm, T.GATE.enabled = real_confirm, real_enabled
         os.environ.pop("KALIV_TOOL_ACTOR_MODE", None)
         TA.reset_for_tests()
+
+print("\n-- #2542 review: each use records its request digest and the consuming worker process")
+import sqlite3  # noqa: E402
+
+_old = os.path.join(tempfile.mkdtemp(prefix="kaliv-old-ledger-"), "grants.db")
+with sqlite3.connect(_old) as _c:  # a ledger written before the evidence columns existed
+    _c.execute("CREATE TABLE uses (nonce_sha256 TEXT PRIMARY KEY, action TEXT NOT NULL, consumed_at REAL NOT NULL,"
+               " expires_at REAL NOT NULL)")
+    _c.execute("INSERT INTO uses VALUES ('old', 'confirm', 1.0, 9e9)")
+_led = TA.ReplayLedger(_old)
+_led.consume("n" * 43, "confirm", 1000.0, 1100.0, request_id="req-1")
+with sqlite3.connect(_old) as _c:
+    _rows = {r[0]: r[1:] for r in _c.execute("SELECT nonce_sha256, request_sha256, instance FROM uses")}
+_new = hashlib.sha256(("n" * 43).encode()).hexdigest()
+check(_rows.get(_new) == (hashlib.sha256(b"req-1").hexdigest(), TA.INSTANCE),
+      "an older ledger gains the columns in place; a new use names its request digest and this process")
+check(_rows.get("old") == (None, None), "older uses are kept as they were (no evidence invented)")
+try:
+    _led.consume("n" * 43, "confirm", 1001.0, 1100.0, request_id="req-2")
+    check(False, "replay is still refused after the migration")
+except TA.ToolActorError as _exc:
+    check(_exc.reason == "replayed", "replay is still refused after the migration")
 
 print(f"\n===== TOOL ACTOR BINDING: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
