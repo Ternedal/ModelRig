@@ -290,6 +290,8 @@ Two observations that are not part of the gate:
 7. **The management boundary:** either accepted explicitly by the owner, or the routes get a validated narrow request schema or a gate, including pull, delete and unload. A narrow request schema for the backend's routes is in code (see "Not gated: management calls" under "Residual risks"). The routes are still not gated, and a pull still sends the model name to a registry. Whether that meets this condition is the owner's decision.
 8. **Group Policy and `OverrideBlockRules`:** tested in the relevant environment, or explicitly accepted as unverified.
 
+A tool for items 1, 4 and 6: `scripts/ollama_egress_refusal_probe.py`, run on the rig, samples the worker's admission, one backend chat turn and one worker request at a fixed interval, and writes every sample to a file. The operator types a label at each change, and the summary gives the time from that label to the first refusal and to the first admission after it. A request counts as admitted only when the reply has the shape of that route's completed work, not on HTTP 200 alone. It is a record, not a verdict. It does not replace the app's screen in item 1, and its chat turn is a real chat turn. It has been run against the real backend and worker on Linux, where the lock can only be off or refuse; it has not been run on the rig.
+
 Until then the lock stays off in installed appliances, and nothing may claim verified cloud isolation.
 
 ## Rig gate (mandatory; release 2.0.21 stays on HOLD until items 1 and 12 are satisfied and every physical requirement in items 2–11 is either passed or covered by an explicit, recorded owner decision for the tag)
