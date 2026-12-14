@@ -4,6 +4,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import dk.ternedal.modelrig.logic.StreamContract
 import dk.ternedal.modelrig.logic.StreamEvent
@@ -103,6 +104,18 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         .build()
 
     private val jsonType = "application/json".toMediaType()
+
+    /**
+     * The lock's refusal of a save in Viden (the six ingest calls), thrown as what it is.
+     * Called for an error answer only: the status is looked at before the body, and the
+     * body is read no further than a refusal can be long (one byte past the bound, so that
+     * a longer body is seen as longer). Any other error answer returns, and the caller
+     * throws its own failure as before.
+     */
+    private fun throwIfSaveRefused(resp: Response) {
+        val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+        RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal, RefusedAct.SAVE) }
+    }
 
     /** Parringssvaret bærer også enhedens id — det bruges til at kende DENNE enhed i enhedslisten. */
     data class Pairing(val token: String, val deviceId: String?)
@@ -828,9 +841,11 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         val builder = Request.Builder().url("$base/api/v1/rag/ingest").post(payload)
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(o.optInt("documents"), o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1211,9 +1226,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a large PDF means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("PDF ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("PDF ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             // PDF response has no "documents" field; report 1 doc for the UI.
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -1236,9 +1253,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a vision-model extraction plus embeddings is a slow turn.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("Foto-ingest fejlede (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("Foto-ingest fejlede (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1262,9 +1281,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a large document means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("DOCX ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("DOCX ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1288,9 +1309,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a large deck means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("PPTX ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("PPTX ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1313,9 +1336,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         val builder = Request.Builder().url("$base/api/v1/rag/ingest/html").post(payload)
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("HTML ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("HTML ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
