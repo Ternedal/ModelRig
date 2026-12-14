@@ -212,13 +212,18 @@ async def require_local_model(model: str) -> None:
         raise ModelNotLocalError(local_model.ModelNotLocal(code, model))
 
 
-async def chat(messages: list[dict], model: str | None = None) -> str:
+async def chat(messages: list[dict], model: str | None = None,
+               format: dict | None = None) -> str:
+    """One non-streamed chat. ``format`` is Ollama's structured output: a JSON
+    schema the answer is constrained to. Left out of the request when None."""
     model = model or GEN_MODEL
     await require_local_model(model)
+    body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE}
+    if format is not None:
+        body["format"] = format
     try:
         async with _local_client(TIMEOUT) as c:
-            r = await c.post(f"{OLLAMA_URL}/api/chat",
-                             json={"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE})
+            r = await c.post(f"{OLLAMA_URL}/api/chat", json=body)
     except httpx.HTTPError as e:
         raise OllamaError(f"cannot reach Ollama at {OLLAMA_URL}: {e}") from e
     if r.status_code != 200:

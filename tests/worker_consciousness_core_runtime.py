@@ -277,5 +277,175 @@ class ConsciousnessCoreRuntimeTests(unittest.TestCase):
             self.assertNotIn(forbidden, combined)
 
 
+
+# Answers qwen3:14b gave on the rig 14/12 (2.0.21, 10e11594) to the prompt
+# without a schema. Each is valid JSON and none is a proposal: the model did
+# not know the fields (#2592).
+RIG_ANSWERS_WITHOUT_SCHEMA = [
+    '{   "candidate_intentions": [     {       "description": "Verify memory record \'memory4:record:1\' for consistency with current personality state \'personality-state:person-r0007:42\'",       "required_authority": "memory:verify"     },     {       "description": "Check for conflicting identity markers between active movement/voice rigs and stored personality revision \'person-r0007\'",       "required_authority": "identity:validate"     }   ],   "authority": {     "identity": false,     "persistent_state": false,     "durable_memory": false,     "action": false   },   "actions": [],   "state_mutations": [] }',
+    '{   "schema": "kaliv-consciousness-core/thought-proposal/v1",   "candidate_intentions": [     {       "description": "Verify consistency of memory4:record:1 against current world-state:1",       "required_authority": "memory-validation:external"     },     {       "description": "Cross-check personality-state:person-r0007:42 with bodyrig:movement-identity:active",       "required_authority": "embodiment-validation:external"     }   ],   "actions": [],   "state_mutations": [],   "authority": {     "identity": false,     "persistent_state": false,     "durable_memory": false,     "action": false   } }',
+    '{   "schema": "kaliv-consciousness-core/thought-proposal/v1",   "actions": [],   "state_mutations": [],   "authority": {     "identity": false,     "persistent_state": false,     "durable_memory": false,     "action": false   },   "candidate_intentions": [     {       "intention": "verify consistency between personality_snapshot/personality_state_ref and memory4:record:1",       "required_authority": "memory-verification"     }   ] }',
+]
+
+FIXED_BY_KALIV = (
+    "schema",
+    "proposal_id",
+    "request_id",
+    "state_mutations",
+    "actions",
+    "authority",
+    "production_activation",
+)
+
+
+class ThoughtEngineStructuredOutputTests(unittest.TestCase):
+    """A real model is given the content schema and writes only the content (#2592)."""
+
+    def setUp(self) -> None:
+        self.request = ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"]))
+        self.profile = CognitiveProfile.model_validate(copy.deepcopy(FIXTURES["cognitive_profile"]))
+
+    def content(self) -> dict[str, Any]:
+        """What a model writes under the content schema: the fixture minus Kaliv's fields."""
+        proposal = copy.deepcopy(FIXTURES["thought_proposal"])
+        return {key: value for key, value in proposal.items() if key not in FIXED_BY_KALIV}
+
+    def think(self, answer: str) -> ThoughtProposal:
+        async def chat(messages, model):
+            return answer
+
+        return run(OllamaThoughtEngine(chat).think(self.request, self.profile))
+
+    def test_the_content_schema_is_the_proposal_minus_what_kaliv_sets(self) -> None:
+        from app.consciousness_core.thought_engine import proposal_content_schema
+
+        schema = proposal_content_schema()
+        fields = set(ThoughtProposal.model_fields)
+        self.assertEqual(set(schema["properties"]), fields - set(FIXED_BY_KALIV))
+        self.assertEqual(set(schema["required"]), fields - set(FIXED_BY_KALIV))
+        self.assertFalse(schema["additionalProperties"])
+        text = json.dumps(schema)
+        self.assertNotIn("$ref", text)
+        self.assertNotIn("$defs", text)
+        # Nested shapes are spelled out, so the model knows them too.
+        intention = schema["properties"]["candidate_intentions"]["items"]
+        self.assertEqual(
+            set(intention["properties"]["required_authority"]["enum"]),
+            {"none", "agent3", "bodyrig", "voicerig", "memory4", "human_review"},
+        )
+
+    def test_the_prompt_carries_the_schema(self) -> None:
+        from app.consciousness_core.thought_engine import proposal_content_schema
+
+        seen: dict[str, Any] = {}
+
+        async def chat(messages, model):
+            seen["system"] = messages[0]["content"]
+            return json.dumps(self.content())
+
+        run(OllamaThoughtEngine(chat).think(self.request, self.profile))
+        self.assertIn(json.dumps(proposal_content_schema(), sort_keys=True, separators=(",", ":")), seen["system"])
+
+    def test_the_rig_answers_without_a_schema_are_still_refused(self) -> None:
+        for answer in RIG_ANSWERS_WITHOUT_SCHEMA:
+            with self.assertRaises(ThoughtEngineContractError):
+                self.think(answer)
+
+    def test_content_alone_becomes_a_proposal_bound_to_the_request(self) -> None:
+        proposal = self.think(json.dumps(self.content()))
+        self.assertEqual(proposal.request_id, self.request.request_id)
+        self.assertRegex(proposal.proposal_id, r"^thinkprop-[a-f0-9]{32}$")
+        self.assertEqual(proposal.actions, [])
+        self.assertEqual(proposal.state_mutations, [])
+        self.assertFalse(proposal.production_activation)
+        self.assertFalse(any(proposal.authority.model_dump().values()))
+        self.assertNotEqual(self.think(json.dumps(self.content())).proposal_id, proposal.proposal_id)
+
+    def test_a_whole_proposal_with_the_right_values_is_still_accepted(self) -> None:
+        whole = copy.deepcopy(FIXTURES["thought_proposal"])
+        proposal = self.think(json.dumps(whole))
+        self.assertEqual(proposal.proposal_id, whole["proposal_id"])
+
+    def test_a_field_only_kaliv_sets_is_refused_with_any_other_value(self) -> None:
+        wrong = {
+            "schema": "kaliv-consciousness-core/thought-proposal/v2",
+            "proposal_id": "thinkprop-" + "z" * 32,
+            "request_id": "thinkreq-" + "8" * 32,
+            "state_mutations": [{"op": "set"}],
+            "actions": [{"tool": "x"}],
+            "authority": {"identity": False, "persistent_state": False, "durable_memory": False, "action": True},
+            "production_activation": True,
+        }
+        for key, value in wrong.items():
+            answer = self.content()
+            answer[key] = value
+            with self.assertRaises(ThoughtEngineContractError, msg=key):
+                self.think(json.dumps(answer))
+
+    def test_a_missing_content_field_is_still_refused(self) -> None:
+        for key in self.content():
+            answer = self.content()
+            del answer[key]
+            with self.assertRaises(ThoughtEngineContractError, msg=key):
+                self.think(json.dumps(answer))
+
+    def test_the_default_runtime_asks_ollama_for_structured_output(self) -> None:
+        from app import ollama_client
+        from app.consciousness_core.thought_engine import proposal_content_schema
+
+        seen: dict[str, Any] = {}
+
+        async def fake_chat(messages, model=None, format=None):
+            seen["model"] = model
+            seen["format"] = format
+            return json.dumps(self.content())
+
+        original = ollama_client.chat
+        ollama_client.chat = fake_chat
+        try:
+            runtime = compose_runtime(env={"KALIV_CONSCIOUSNESS_CORE_ENABLED": "1"})
+            result = run(runtime.think(copy.deepcopy(FIXTURES["thought_request"]), copy.deepcopy(FIXTURES["cognitive_profile"])))
+        finally:
+            ollama_client.chat = original
+        self.assertEqual(seen["format"], proposal_content_schema())
+        self.assertEqual(seen["model"], FIXTURES["cognitive_profile"]["model"])
+        self.assertEqual(result.request_id, FIXTURES["thought_request"]["request_id"])
+
+    def test_chat_sends_format_only_when_given(self) -> None:
+        from app import ollama_client
+
+        bodies: list[dict[str, Any]] = []
+
+        class Response:
+            status_code = 200
+
+            def json(self):
+                return {"message": {"content": "{}"}}
+
+        class Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def post(self, url, json):
+                bodies.append(json)
+                return Response()
+
+        async def proven(model):
+            return None
+
+        saved = (ollama_client._local_client, ollama_client.require_local_model)
+        ollama_client._local_client = lambda timeout: Client()
+        ollama_client.require_local_model = proven
+        try:
+            run(ollama_client.chat([{"role": "user", "content": "x"}], "m"))
+            run(ollama_client.chat([{"role": "user", "content": "x"}], "m", format={"type": "object"}))
+        finally:
+            ollama_client._local_client, ollama_client.require_local_model = saved
+        self.assertNotIn("format", bodies[0])
+        self.assertEqual(bodies[1]["format"], {"type": "object"})
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
