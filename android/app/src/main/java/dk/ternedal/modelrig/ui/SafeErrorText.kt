@@ -2,6 +2,8 @@ package dk.ternedal.modelrig.ui
 
 import dk.ternedal.modelrig.net.Agent3TaskHttpException
 import dk.ternedal.modelrig.net.ModelRigException
+import dk.ternedal.modelrig.net.RigRefusalText
+import dk.ternedal.modelrig.net.RigRefusedException
 
 /** A failure whose message was written by the app itself and may be shown verbatim. */
 internal class UserFacingException(message: String) : RuntimeException(message)
@@ -16,8 +18,13 @@ internal class UserFacingException(message: String) : RuntimeException(message)
  * any other exception (JSON, platform, library, IllegalState...) shows only
  * [fallback], because its message can quote payloads, URIs, paths or hosts.
  * Type-based, not text-based: no message content is inspected.
+ *
+ * A [RigRefusedException] is the rig refusing (the egress lock). It is worded from its code,
+ * by the app's own sentence for that code, and never falls back: a security decision must not
+ * be shown as "something failed". Its message is not read.
  */
 internal fun safeErrorText(err: Throwable, fallback: String): String = when (err) {
+    is RigRefusedException -> RigRefusalText.of(err.refusal)
     is ModelRigException, is Agent3TaskHttpException, is UserFacingException ->
         err.message?.takeIf { it.isNotBlank() } ?: fallback
     is java.io.IOException -> "$fallback — forbindelsen til rig'en fejlede."

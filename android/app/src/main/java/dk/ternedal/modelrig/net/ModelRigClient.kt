@@ -241,7 +241,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                val text = resp.body?.string().orEmpty()
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("voice stream failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
@@ -258,6 +259,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         return@use
                     }
                     is StreamEvent.Failure -> {
+                        // The rig refused the turn (the egress lock): a decision, not a pipeline
+                        // failure. Thrown, so it is never worded from its status code.
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
                         onError(ev.status, ev.message)
                         return@use
                     }
@@ -288,9 +292,15 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         val builder = Request.Builder().url("$base/api/v1/voice/converse").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("voice failed (${resp.code})")
-            return JSONObject(text)
+            if (!resp.isSuccessful) {
+                // The status is looked at before the body, and an error answer is read no
+                // further than a refusal can be long (as on the two streams): what a server
+                // sends with an error is not read whole into memory.
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                throw ModelRigException("voice failed (${resp.code})")
+            }
+            return JSONObject(resp.body?.string().orEmpty())
         }
     }
 
@@ -354,7 +364,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
-                    is StreamEvent.Failure -> throw ModelRigException(ClientErrorText.remote("chat"))
+                    is StreamEvent.Failure -> {
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        throw ModelRigException(ClientErrorText.remote("chat"))
+                    }
                     else -> {}
                 }
             }
@@ -394,6 +407,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("rag chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
@@ -415,7 +430,11 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
-                    is StreamEvent.Failure -> throw ModelRigException(ClientErrorText.remote("rag chat"))
+                    is StreamEvent.Failure -> {
+                        // The refusal travels as a line once the stream has begun.
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        throw ModelRigException(ClientErrorText.remote("rag chat"))
+                    }
                     else -> {}
                 }
             }

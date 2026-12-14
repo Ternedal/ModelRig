@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.logic
 
+import dk.ternedal.modelrig.net.RigRefusal
 import org.json.JSONObject
 
 /**
@@ -56,8 +57,16 @@ sealed class StreamEvent {
         val trailingDelta: String = "",
     ) : StreamEvent()
 
-    /** The stream reported a failure in-band. Terminal. */
-    data class Failure(val message: String, val status: Int = 0) : StreamEvent()
+    /**
+     * The stream reported a failure in-band. Terminal.
+     *
+     * [refusal] is set when the failure is the rig REFUSING (the egress lock): the line or
+     * the voice error event says status 403 and names a reason the app knows. A reader throws
+     * a `RigRefusedException` for it instead of its generic failure, so the screen can say
+     * what happened -- a refusal used to read as "(403)", which is explained as the tool layer
+     * being switched off.
+     */
+    data class Failure(val message: String, val status: Int = 0, val refusal: RigRefusal? = null) : StreamEvent()
 
     /**
      * What the rig is doing right now, in its own words.
@@ -97,6 +106,7 @@ object StreamContract {
             )
             "error" -> return StreamEvent.Failure(
                 o.optString("detail").ifBlank { "ukendt fejl" }, o.optInt("status"),
+                refusal = RigRefusal.fromStreamError(o),
             )
         }
 
@@ -104,7 +114,7 @@ object StreamContract {
         // it has no message.content, so the old readers scored it as an empty
         // delta and dropped it, ending the stream with nothing to show.
         val err = o.optString("error")
-        if (err.isNotEmpty()) return StreamEvent.Failure(err)
+        if (err.isNotEmpty()) return StreamEvent.Failure(err, refusal = RigRefusal.fromStreamError(o))
 
         val phase = o.optString("phase")
         if (phase.isNotEmpty()) return StreamEvent.Phase(phase)
