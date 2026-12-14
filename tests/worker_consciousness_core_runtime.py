@@ -382,6 +382,35 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
             with self.assertRaises(ThoughtEngineContractError, msg=key):
                 self.think(json.dumps(answer))
 
+    def test_a_number_in_a_false_field_is_refused_not_repaired(self) -> None:
+        # Review 6336637769: 0 == False and 0.0 == False in Python, also inside a
+        # dict, so a plain comparison let a model's 0 through and replaced it with
+        # false before strict validation saw it.
+        authority_keys = ("identity", "persistent_state", "durable_memory", "action")
+        for number in (0, 0.0):
+            answer = self.content()
+            answer["production_activation"] = number
+            with self.assertRaises(ThoughtEngineContractError, msg=f"production_activation={number!r}"):
+                self.think(json.dumps(answer))
+            for key in authority_keys:
+                answer = self.content()
+                answer["authority"] = {k: (number if k == key else False) for k in authority_keys}
+                with self.assertRaises(ThoughtEngineContractError, msg=f"authority.{key}={number!r}"):
+                    self.think(json.dumps(answer))
+            answer = self.content()
+            answer["authority"] = {k: number for k in authority_keys}
+            with self.assertRaises(ThoughtEngineContractError, msg=f"all authority={number!r}"):
+                self.think(json.dumps(answer))
+
+    def test_a_fixed_field_the_model_sent_is_what_strict_validation_sees(self) -> None:
+        from app.consciousness_core.thought_engine import _complete_proposal
+
+        answer = self.content()
+        answer["authority"] = {"identity": False, "persistent_state": False, "durable_memory": False, "action": False}
+        sent = answer["authority"]
+        completed = _complete_proposal(answer, self.request)
+        self.assertIs(completed["authority"], sent, "the model's own value is kept, not replaced")
+
     def test_a_missing_content_field_is_still_refused(self) -> None:
         for key in self.content():
             answer = self.content()

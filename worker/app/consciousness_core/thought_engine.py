@@ -71,6 +71,11 @@ _FIXED_BY_ENGINE = (
 )
 
 
+def _canonical_json(value: Any) -> str:
+    # JSON keeps the type a Python == drops: 0, 0.0 and false are three values.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
 def _inline_refs(node: Any, defs: Mapping[str, Any]) -> Any:
     if isinstance(node, dict):
         ref = node.get("$ref")
@@ -125,14 +130,15 @@ def _fixed_fields(request: ThoughtRequest) -> dict[str, Any]:
 def _complete_proposal(parsed: dict[str, Any], request: ThoughtRequest) -> dict[str, Any]:
     """The model's content plus the fields Kaliv owns.
 
-    A fixed field the model sent anyway is kept only when it is exactly the
-    value Kaliv would put there; any other value is refused, as before. A
-    proposal_id the model sent is kept and validated; one it did not send is
-    generated here.
+    A fixed field the model sent anyway must be exactly the value Kaliv would
+    put there, compared with its JSON type (0 is not false). It is then left
+    as the model sent it, so strict validation sees the model's own value. Only
+    a field the model left out is filled in. A proposal_id the model sent is
+    kept and validated; one it did not send is generated here.
     """
     proposal = dict(parsed)
     for key, value in _fixed_fields(request).items():
-        if key in proposal and proposal[key] != value:
+        if key in proposal and _canonical_json(proposal[key]) != _canonical_json(value):
             if key == "request_id":
                 raise ThoughtEngineContractError(
                     "ThoughtEngine proposal is bound to the wrong request"
@@ -140,7 +146,7 @@ def _complete_proposal(parsed: dict[str, Any], request: ThoughtRequest) -> dict[
             raise ThoughtEngineContractError(
                 f"ThoughtEngine proposal set {key}, which only Kaliv sets"
             )
-        proposal[key] = value
+        proposal.setdefault(key, value)
     proposal.setdefault("proposal_id", "thinkprop-" + uuid.uuid4().hex)
     return proposal
 
