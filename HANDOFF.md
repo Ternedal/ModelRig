@@ -848,7 +848,32 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 13/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 14/12)
+
+### 14/12: V1 flyttet til 2.0.22; landingstoget og bumpet
+
+**[14/12 — status. `v2.0.21` er publiceret 13/12 (release-go på `10e11594`).
+Stage A bestod på riggen 14/12 (#2390, kommentar
+7706004984); gate 10 er samlet (kommentar 7706143281). Gate 2 fejlede på
+tankemotorens manglende skema (#2592) → rettet i #2593. 2.0.21-blokkene
+nedenfor står uændret.]**
+
+- **Anders' beslutning 14/12 (#2275, kommentar 7706426836):** landingspausen er
+  ophævet, og V1 flyttes fra 2.0.21 til 2.0.22. Parkerede PR'er lander efter
+  landingsplanen (#2545, kommentar 7702834969).
+- **Landingstoget #2596** (`landing/train-2.0.22`) fletter 20 accepterede PR'er
+  ind på deres accepterede heads oven på main `86c9539d` (#2594). Undtaget: #2540
+  og #2577 (ingen ACCEPT). ChatGPT ACCEPT på `74a5359e` (review 6339203236);
+  Anders' go er betinget af grøn Stage B på netop den SHA.
+- **Bumpet #2597** (`release/bump-2.0.22`, versionCode 302) følger §4 pkt. 11.
+  Kandidaten er `physical-proof/2.0.22`, når `v2.0.22` er publiceret.
+  **Stage B-kilden er den signerede 2.0.20** (Anders 14/12), dvs. overgangen
+  2.0.20 → 2.0.22, fordi riggens appliance står på 2.0.20.
+- **Rækkefølge:** toget lander → bumpet flyttes til main og får ACCEPT, Stage B
+  og Anders' SHA-bundne go → Anders' særskilte release-go og tag `v2.0.22` →
+  Stage A, Stage B og V1-gates på riggen på 2.0.22.
+- **Ingen tag, release, signering eller aktivering** uden Anders' særskilte go.
+  `KALIV_OLLAMA_EGRESS_LOCK` forbliver slået fra.
 
 ### 13/12: egress-låsens rig-gate er kørt med afvigelser; tilbage er Anders' afgørelse om to af dem, gennemgang, frysning og release-go
 
