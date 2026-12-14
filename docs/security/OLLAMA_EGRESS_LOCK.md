@@ -27,7 +27,7 @@ Approved as product owner decisions D1–D11 (PR #2554, comments 7599509355 and 
 | D8 | Local proxies, alternative daemons, WSL, containers and DNS are not covered | Approved, as an explicit delimitation |
 | D9 | `RemoveWatch` is the administrator's explicit off switch | Approved |
 | D10 | Transient fail-closed refusals are accepted | Approved |
-| D11 | Freeze exception for the inference path, for #2554 only | Approved, bound to `0f619ea4` |
+| D11 | Freeze exception for the inference path, for #2554 only | Approved, bound to `0f619ea4be1998e6b4bf89e6ef2413baf5d12b42` |
 
 **What the barrier protects against:** a conversation leaving the machine through **Ollama's own cloud forwarding**. That happens when a cloud model is served by the local daemon, including after a name is rebound (TOCTOU). It also covers the benign changes that would weaken the barrier while Kaliv admits: an Ollama restart, an update, a new runner, another Ollama instance, or the daemon binding a wildcard address.
 

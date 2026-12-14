@@ -453,6 +453,26 @@ try:
     check(False, "the refusal message names the condition")
 except oc.OllamaError as exc:
     check("only while the Ollama egress lock is off" in str(exc), f"the refusal message says the override needs the lock off ({exc})")
+# Review 6292744548 (non-blocking): the override must not open a private LAN address either,
+# not only loopback. Every refusing configuration is checked against a LAN literal too.
+LAN = "http://192.168.1.20:11434"
+lan_cases = (("required", None, "required"), ("yes", None, "INVALID mode"),
+             ("off", ("installed", r"C:\\ProgramData\\Kaliv\\ollama-egress-lock\\attestation.json"),
+              "HKLM marker installed + env off"))
+for mode_value, marker, label in lan_cases:
+    EL.os.environ[EL.MODE_ENV] = mode_value
+    if marker:
+        EL.read_marker = lambda m=marker: m
+    for name, fn in CLOUD_CALLS.items():
+        lan = cloud(fn, LAN)
+        check(lan.startswith("refused") and sent == [],
+              f"{name}: {label} + override + private LAN address -> refused, no request ({lan})")
+    EL.read_marker = real_marker
+EL.os.environ[EL.MODE_ENV] = "off"
+for name, fn in CLOUD_CALLS.items():
+    lan = cloud(fn, LAN)
+    check(lan == "sent" and sent and sent[0].url.host == "192.168.1.20",
+          f"{name}: lock off + override + private LAN address -> the old behaviour is unchanged (control) ({lan})")
 oc.socket.getaddrinfo = real_getaddrinfo
 EL.os.environ.pop("KALIV_CLOUD_ALLOW_PRIVATE", None)
 EL.os.environ.pop(EL.MODE_ENV, None)
