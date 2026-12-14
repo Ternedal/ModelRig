@@ -16,6 +16,14 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * The egress lock's refusal in document chat and in voice is shown as a refusal.
@@ -207,6 +215,142 @@ class RagVoiceRefusalTest {
             enqueue(status, body)
             genericFailure("voice failed ($status)") { client().voiceConverse("UklGRg==") }
         }
+    }
+
+    // ---- how much of an error answer is read -----------------------------------------------------
+
+    /**
+     * Answers one request with [status] and a body it declares as [declared] bytes long, sends
+     * [sent] of them, and then holds the connection open without sending any more.
+     *
+     * A client that reads no further than what was sent has its answer. A client that reads
+     * on, for the rest of what was declared, does not return while the connection is held.
+     */
+    private class HoldingServer(status: Int, declared: Long, sent: ByteArray) : AutoCloseable {
+        private val listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        private val released = CountDownLatch(1)
+
+        @Volatile
+        private var connection: Socket? = null
+        val url: String get() = "http://127.0.0.1:${listener.localPort}"
+
+        init {
+            Thread {
+                try {
+                    val socket = listener.accept().also { connection = it }
+                    val input = socket.getInputStream()
+                    // The request: its head up to the blank line, then as many bytes as it declares.
+                    val head = StringBuilder()
+                    while (!head.endsWith("\r\n\r\n")) {
+                        val b = input.read()
+                        if (b < 0) return@Thread
+                        head.append(b.toChar())
+                    }
+                    var left = Regex("(?im)^content-length:\\s*(\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
+                    while (left > 0) {
+                        val n = input.read(ByteArray(left))
+                        if (n < 0) return@Thread
+                        left -= n
+                    }
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 $status Held\r\nContent-Type: application/json\r\nContent-Length: $declared\r\n\r\n".toByteArray())
+                        write(sent)
+                        flush()
+                    }
+                    released.await()
+                } catch (_: IOException) {
+                    // closed under it: the test is over
+                }
+            }.apply { isDaemon = true }.start()
+        }
+
+        override fun close() {
+            released.countDown()
+            runCatching { connection?.close() }
+            runCatching { listener.close() }
+        }
+    }
+
+    /** The call's failure, or a failed test if it has not returned by the time allowed. */
+    private fun failureWhileHeld(sent: Int, route: String, seconds: Long = 10, call: (ModelRigClient) -> Unit): Throwable {
+        val worker = Executors.newSingleThreadExecutor()
+        HoldingServer(403, declared = 1L shl 20, sent = ByteArray(sent) { 'x'.code.toByte() }).use { held ->
+            try {
+                val outcome = worker.submit<Throwable?> {
+                    try {
+                        call(ModelRigClient(held.url, "device-token"))
+                        null
+                    } catch (t: Throwable) {
+                        t
+                    }
+                }
+                return try {
+                    outcome.get(seconds, TimeUnit.SECONDS) ?: throw AssertionError("$route: expected a failure")
+                } catch (_: TimeoutException) {
+                    throw AssertionError("$route: still reading the error answer after $sent bytes of it")
+                }
+            } finally {
+                held.close()
+                worker.shutdownNow()
+            }
+        }
+    }
+
+    private val routesWithAnErrorAnswer: List<Triple<String, String, (ModelRigClient) -> Unit>> = listOf(
+        Triple("voice", "voice failed (403)") { c -> c.voiceConverse("UklGRg==") },
+        Triple("voice stream", "voice stream failed (403)") { c ->
+            c.voiceConverseStream(
+                "UklGRg==",
+                onTranscript = {}, onChunk = { _, _, _, _ -> }, onDone = { _, _, _ -> }, onError = { _, _ -> },
+            )
+        },
+        Triple("document chat", "rag chat failed (403)") { c ->
+            c.ragChatStream("hvad står der i noterne?", "rig-model", null, onSources = {}, onDelta = {})
+        },
+    )
+
+    @Test
+    fun `an error answer is read one byte past the bound and no further`() {
+        // The server declares 1 MiB, sends one byte more than a refusal may be long, and holds.
+        // Reading that much is enough to see the answer is too long to be a refusal; a client
+        // that asks for one byte more than that is still waiting when the time is up.
+        val oneByteOver = RigRefusal.MAX_BODY_BYTES.toInt() + 1
+        for ((route, expected, call) in routesWithAnErrorAnswer) {
+            val failure = failureWhileHeld(oneByteOver, route, call = call)
+            assertTrue("$route: ${failure::class.java.name}", failure is ModelRigException && failure !is RigRefusedException)
+            assertEquals(route, expected, failure.message)
+        }
+    }
+
+    @Test
+    fun `the held server holds - a client that needs one byte more does not get its answer`() {
+        // The check of the check: with one byte less than the client asks for on the wire, the
+        // same call is still waiting. Without this the test above could pass against a server
+        // that did not hold at all. A held call stays held, so a short wait is enough here.
+        val oneByteShort = RigRefusal.MAX_BODY_BYTES.toInt()
+        try {
+            failureWhileHeld(oneByteShort, "voice", seconds = 2) { c -> c.voiceConverse("UklGRg==") }
+        } catch (e: AssertionError) {
+            assertEquals("voice: still reading the error answer after $oneByteShort bytes of it", e.message)
+            return
+        }
+        fail("the call returned with less than it asks for on the wire")
+    }
+
+    @Test
+    fun `a refusal as long as the bound is still read whole, and a voice answer is read whole`() {
+        val head = """{"reason":"egress_lock_unverified","detail":""""
+        val atTheBound = head + "x".repeat(RigRefusal.MAX_BODY_BYTES.toInt() - head.length - 2) + "\"}"
+        assertEquals(RigRefusal.MAX_BODY_BYTES.toInt(), atTheBound.toByteArray().size)
+        enqueue(403, atTheBound)
+        refusedBy { client().voiceConverse("UklGRg==") }
+
+        // The bound is for error answers only: an answer with audio in it is many times longer.
+        val audio = "A".repeat(64 * 1024)
+        enqueue(200, """{"transcript":"hvad er klokken","reply":"den er ti","audio_base64":"$audio"}""")
+        val answer = client().voiceConverse("UklGRg==")
+        assertEquals("hvad er klokken", answer.getString("transcript"))
+        assertEquals(audio, answer.getString("audio_base64"))
     }
 
     // ---- what the screens say -------------------------------------------------------------------

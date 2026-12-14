@@ -292,12 +292,15 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         val builder = Request.Builder().url("$base/api/v1/voice/converse").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                RigRefusal.fromErrorBody(resp.code, text)?.let { refusal -> throw RigRefusedException(refusal) }
+                // The status is looked at before the body, and an error answer is read no
+                // further than a refusal can be long (as on the two streams): what a server
+                // sends with an error is not read whole into memory.
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("voice failed (${resp.code})")
             }
-            return JSONObject(text)
+            return JSONObject(resp.body?.string().orEmpty())
         }
     }
 
