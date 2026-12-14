@@ -28,6 +28,27 @@ enum class RigRefusal(val reason: String) {
             val reason = runCatching { JSONObject(body).opt("reason") as? String }.getOrNull() ?: return null
             return entries.firstOrNull { it.reason == reason }
         }
+
+        /**
+         * The same refusal on a stream (#2585). A stream has sent its headers, so the rig
+         * writes the refusal as a line: `{"error", "reason", "detail", "status": 403}`.
+         * Only a line that says status 403 AND names a known reason is one.
+         */
+        fun fromStreamError(line: JSONObject): RigRefusal? {
+            if (line.opt("status") != 403) return null
+            val reason = line.opt("reason") as? String ?: return null
+            return entries.firstOrNull { it.reason == reason }
+        }
+
+        /**
+         * The refusal an ANSWERED turn carries (#2579): work was already queued when a later
+         * model call of the same turn was refused, so the turn stands and the refusal rides
+         * on it as `refusal: {"reason", "detail"}`. Null on older rigs and on every other turn.
+         */
+        fun fromTurn(turn: JSONObject): RigRefusal? {
+            val reason = turn.optJSONObject("refusal")?.opt("reason") as? String ?: return null
+            return entries.firstOrNull { it.reason == reason }
+        }
     }
 }
 
@@ -37,8 +58,21 @@ internal object RigRefusalText {
         "Rig'en afviste beskeden, fordi Ollama-låsen ikke er verificeret. " +
             "Intet blev sendt til modellen på rig'en."
 
+    /**
+     * For a turn that was answered and then refused part-way (#2585). "Nothing was sent"
+     * would be false here: the earlier calls of the turn had been admitted, and what they
+     * queued is running.
+     */
+    const val EGRESS_LOCK_FOLLOW_UP =
+        "Rig'en afviste resten af svaret, fordi Ollama-låsen ikke er verificeret. " +
+            "Det, der allerede var sat i gang, fortsætter."
+
     fun of(refusal: RigRefusal): String = when (refusal) {
         RigRefusal.EGRESS_LOCK -> EGRESS_LOCK
+    }
+
+    fun followUp(refusal: RigRefusal): String = when (refusal) {
+        RigRefusal.EGRESS_LOCK -> EGRESS_LOCK_FOLLOW_UP
     }
 }
 

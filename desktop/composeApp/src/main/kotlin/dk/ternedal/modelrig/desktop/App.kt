@@ -408,7 +408,7 @@ fun App() {
                                 val jobs = turn.mediaJobRefs()
                                 messages[assistantIdxT] = messages[assistantIdxT].copy(
                                     text = ans, streaming = false, mediaJobs = jobs,
-                                    mediaNotice = turn.mediaRefusalNotice(),
+                                    mediaNotice = turn.notice(),
                                     source = toolsReplySource(),
                                 )
                                 withContext(Dispatchers.IO) {
@@ -1027,7 +1027,7 @@ fun App() {
                             // and what it queued before the card is already rendering.
                             val jobs = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
                             pendingCardJobs = emptyList()
-                            messages.add(UiMessage("assistant", text, mediaJobs = jobs, mediaNotice = next.mediaRefusalNotice(),
+                            messages.add(UiMessage("assistant", text, mediaJobs = jobs, mediaNotice = next.notice(),
                                 source = toolsReplySource()))
                             val cid = convId
                             if (cid != null) withContext(Dispatchers.IO) {

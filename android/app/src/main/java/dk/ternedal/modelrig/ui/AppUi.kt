@@ -1762,7 +1762,7 @@ private fun ChatScreen(
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobs(turn.mediaJobs)
-                            dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
+                            dk.ternedal.modelrig.ui.chat.TurnNotices.text(turn)?.let { notice ->
                                 scope.launch { val cur = messages.getOrNull(idx) ?: return@launch; messages[idx] = cur.copy(mediaNotice = notice) }
                             }
                             turn.personName?.let { name ->
@@ -1946,7 +1946,7 @@ private fun ChatScreen(
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobsRetry(turn.mediaJobs)
-                            dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
+                            dk.ternedal.modelrig.ui.chat.TurnNotices.text(turn)?.let { notice ->
                                 scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(mediaNotice = notice) }
                             }
                             turn.personName?.let { name ->
@@ -3080,7 +3080,8 @@ private fun ChatScreen(
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
-                                                notices = timerLines,
+                                                // #2585: a later model call of the approved turn was refused.
+                                                notices = timerLines + listOfNotNull(dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(next)),
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
