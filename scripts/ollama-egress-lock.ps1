@@ -961,6 +961,7 @@ switch ($Mode) {
             $pi.EnvironmentVariables['OLLAMA_HOST'] = "127.0.0.1:$($script:Port)"
             $proc = [Diagnostics.Process]::Start($pi)
             $result.client_started_at = (Get-UtcStamp (Get-Date))
+            $result.client_pid = $proc.Id   # evidence: lets a check confirm this exact process is gone
             # The wait is re-derived from the absolute deadline AFTER the start, so the
             # start's own cost is not added on top.
             $remainingMs = [long][math]::Max(0, [math]::Floor(($clientDeadline - (Get-Date).ToUniversalTime()).TotalMilliseconds))
