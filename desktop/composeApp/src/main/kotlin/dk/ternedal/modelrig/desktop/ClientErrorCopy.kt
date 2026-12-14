@@ -1,6 +1,7 @@
 package dk.ternedal.modelrig.desktop
 
 import dk.ternedal.modelrig.desktop.net.RagStreamParser
+import dk.ternedal.modelrig.desktop.net.RigRefusalText
 import dk.ternedal.modelrig.desktop.net.ToolsClientErrors
 
 /**
@@ -48,6 +49,7 @@ internal object ClientErrorCopy {
         RagStreamParser.INTERRUPTED,
         RagStreamParser.EMPTY,
         ToolsClientErrors.INTERRUPTED,
+        RigRefusalText.EGRESS_LOCK,
     )
 
     /** The message itself when it is entirely known vocabulary, otherwise null. */

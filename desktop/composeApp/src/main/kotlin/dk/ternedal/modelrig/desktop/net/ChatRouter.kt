@@ -120,6 +120,15 @@ class ChatRouter(
         return messagesForChatSource(source, messages, localPrompt, cloudPrompt)
     }
 
+    /**
+     * A refusal by the rig ends the turn (#2576). The rig refused in order to
+     * keep the conversation on the machine, so the next source is not tried and
+     * the refusal is not wrapped as "all chat sources failed": it is rethrown as
+     * it is. Only for the local source; the cloud client talks to no rig.
+     */
+    private fun isLocalRefusal(target: Target, e: Exception): Boolean =
+        target == Target.LOCAL && e is RigRefusedException
+
     fun chat(messages: List<ChatMessage>): ChatResult {
         val order =
             if (preferLocal) (if (autoFallback) listOf(Target.LOCAL, Target.CLOUD) else listOf(Target.LOCAL))
@@ -138,6 +147,7 @@ class ChatRouter(
             try {
                 return ChatResult(client.chat(model, messagesFor(t, messages)), src)
             } catch (e: Exception) {
+                if (isLocalRefusal(t, e)) throw e
                 lastError = e
             }
         }
@@ -169,6 +179,7 @@ class ChatRouter(
                 client.chatStream(model, messagesFor(t, messages)) { d -> emitted++; onDelta(src, d) }
                 return src
             } catch (e: Exception) {
+                if (isLocalRefusal(t, e)) throw e
                 lastError = e
                 if (emitted > 0) throw OllamaException("stream interrupted from $src: ${e.message}")
             }

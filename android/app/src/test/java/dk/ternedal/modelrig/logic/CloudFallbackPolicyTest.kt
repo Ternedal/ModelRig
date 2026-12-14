@@ -221,10 +221,13 @@ class CloudFallbackPolicyTest {
 
     @Test
     fun policyTruthTable() {
-        assertTrue(CloudFallbackPolicy.shouldFallback(0, rigCallCancelled = false, hasCloudKey = true, optedIn = true))
-        assertFalse(CloudFallbackPolicy.shouldFallback(0, rigCallCancelled = true, hasCloudKey = true, optedIn = true))
-        assertFalse(CloudFallbackPolicy.shouldFallback(1, rigCallCancelled = false, hasCloudKey = true, optedIn = true))
-        assertFalse(CloudFallbackPolicy.shouldFallback(0, rigCallCancelled = false, hasCloudKey = false, optedIn = true))
-        assertFalse(CloudFallbackPolicy.shouldFallback(0, rigCallCancelled = false, hasCloudKey = true, optedIn = false))
+        fun should(emitted: Int = 0, cancelled: Boolean = false, refused: Boolean = false, key: Boolean = true, optedIn: Boolean = true) =
+            CloudFallbackPolicy.shouldFallback(emitted, rigCallCancelled = cancelled, rigRefused = refused, hasCloudKey = key, optedIn = optedIn)
+        assertTrue(should())
+        assertFalse(should(cancelled = true))
+        assertFalse(should(refused = true))
+        assertFalse(should(emitted = 1))
+        assertFalse(should(key = false))
+        assertFalse(should(optedIn = false))
     }
 }

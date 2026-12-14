@@ -1,0 +1,57 @@
+package dk.ternedal.modelrig.desktop.net
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Why the rig refused a chat before anything was sent to a model (#2576).
+ *
+ * A refusal is a decision by the rig, not a rig that is down. The automatic
+ * cloud fallback answers a rig that is down; it must not answer a refusal,
+ * because the rig refused in order to keep the conversation on the machine.
+ *
+ * The server's `reason` is matched against the codes below and is never
+ * carried as text. An unknown reason, another status, or a body that is not
+ * one small JSON object is not a refusal here: the failure stays what it was
+ * ("chat failed (403)") and is handled as before.
+ */
+enum class RigRefusal(val reason: String) {
+    /** The Ollama egress lock is required and not verified (#2554). */
+    EGRESS_LOCK("egress_lock_unverified"),
+    ;
+
+    companion object {
+        /** A refusal body is three short fields; anything longer is not read as one. */
+        const val MAX_BODY_CHARS = 4096
+
+        private val json = Json { ignoreUnknownKeys = true }
+
+        fun fromErrorBody(status: Int, body: String?): RigRefusal? {
+            if (status != 403 || body == null || body.length > MAX_BODY_CHARS) return null
+            val reason = runCatching {
+                val root = json.parseToJsonElement(body) as? JsonObject
+                (root?.get("reason") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            }.getOrNull() ?: return null
+            return entries.firstOrNull { it.reason == reason }
+        }
+    }
+}
+
+/** One fixed, client-authored sentence per refusal. Nothing the server sent is shown. */
+internal object RigRefusalText {
+    const val EGRESS_LOCK =
+        "Rig'en afviste beskeden, fordi Ollama-låsen ikke er verificeret. " +
+            "Intet blev sendt til modellen på rig'en."
+
+    fun of(refusal: RigRefusal): String = when (refusal) {
+        RigRefusal.EGRESS_LOCK -> EGRESS_LOCK
+    }
+}
+
+/**
+ * The rig answered with a refusal. Thrown instead of the generic
+ * "chat failed (403)" so that [ChatRouter] can stop instead of moving on to
+ * the next source, and so that the screen can say what happened.
+ */
+class RigRefusedException(val refusal: RigRefusal) : RuntimeException(RigRefusalText.of(refusal))

@@ -52,6 +52,8 @@ import dk.ternedal.modelrig.net.WorkerCapabilities
 import dk.ternedal.modelrig.net.IngestCapability
 import dk.ternedal.modelrig.net.ModelRigClient
 import dk.ternedal.modelrig.net.ModelRigException
+import dk.ternedal.modelrig.net.RigRefusalText
+import dk.ternedal.modelrig.net.RigRefusedException
 import dk.ternedal.modelrig.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -789,6 +791,10 @@ private fun stripEmojis(text: String): String {
 private fun friendlyError(err: Throwable): String {
     val msg = safeErrorText(err, "")
     return when {
+        // The rig refused (#2576): say so. Without this branch the refusal would be
+        // shown as an unknown error, and before it was typed it read as "(403)" and
+        // was explained as the tool layer being off.
+        err is RigRefusedException -> RigRefusalText.of(err.refusal)
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->

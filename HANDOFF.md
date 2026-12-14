@@ -919,13 +919,14 @@ forvejen under 8 %. Observation i #1682; kæden hører ikke til denne session.
   reboot-testen, efterlod Ollama uden `lib\ollama` (#2574).
 - **Den installerede appliance starter selv efter reboot** og tager portene, så en
   reboot-test i dev-kanalen ser ikke Kalivs første minut. Det hører til Stage B.
-- **En afvisning var 403 på backend-stien, men 502 på worker-stien** (#2573).
-  Rettet i kode og tests: låsens afvisning er 403 med årsagskoden på begge stier.
-  Ikke kørt på rig.
-- **Klienternes cloud-fallback kører efter en afvisning fra låsen** (læst i koden,
-  ikke kørt; #2576). Med tilvalget slået til og en cloud-nøgle gemt sender Android
+- **En afvisning er 403 på backend-stien, men 502 på worker-stien** (#2573).
+- **Klienternes cloud-fallback kørte efter en afvisning fra låsen** (læst i koden,
+  ikke kørt; #2576). Med tilvalget slået til og en cloud-nøgle gemt sendte Android
   og desktop den aktuelle besked til Ollama Cloud ved enhver rig-fejl før output.
-  Tilvalget er slået fra som standard. Betingelse før aktivering.
+  Rettet i kode og enhedstests for låsens afvisning på backend-stien (#2576):
+  klienterne genkender `egress_lock_unverified`, viser afvisningen og falder ikke
+  tilbage til cloud. Andre rig-fejl falder stadig tilbage. Ikke kørt på rig eller
+  enhed. Tilvalget er slået fra som standard. Betingelse før aktivering.
 
 ### 10–12/12: Ollama-egress-låsen er på `main`; 2.0.21 kan fryses, men står på HOLD
 

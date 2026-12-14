@@ -7,7 +7,7 @@
 This adds two more parts:
 
 - **A network barrier.** Windows Firewall blocks every executable in the Ollama installation from every address except loopback.
-- **Kaliv's own admission.** When `KALIV_OLLAMA_EGRESS_LOCK=required`, Kaliv sends no **inference request** to the local Ollama daemon unless the barrier is verified, both by an attestation and live, when the call is admitted. The admission covers nothing else. Management calls are not gated; the backend's management routes send the daemon only requests the backend built itself, in which the one client-chosen value is a model name on pull and delete. Kaliv's explicit cloud route does not pass this admission (D1); see "Residual risks".
+- **Kaliv's own admission.** When `KALIV_OLLAMA_EGRESS_LOCK=required`, Kaliv sends no **inference request** to the local Ollama daemon unless the barrier is verified, both by an attestation and live, when the call is admitted. The admission covers nothing else. Management calls are not gated and can carry whatever a client puts in them, and Kaliv's explicit cloud route does not pass this admission (D1); see "Residual risks".
 
 Firewall rules existing is not the same as documented isolation. Only the rig gate below documents isolation.
 
@@ -158,7 +158,6 @@ Not investigated: whether Ollama's automatic update can and should be turned off
 Evidence: the Windows contract in the `test-windows-tool-isolation` job, bound to the PR head's CI run.
 
 - **Egress blocked, with controls:** the daemon executable, the app and the runner cannot reach the internet, while an unmodified control process can in the same moment. Loopback works.
-- **IPv4-mapped IPv6, as a real socket:** the fake daemon executable opens an `AF_INET6` socket with `IPV6_V6ONLY` off and connects to `::ffff:<IPv4>`. Before the lock it connects to loopback and to a public address. With the lock on, the public address is refused in every round (observed as Windows error 10013) while the unblocked interpreter connects to the same address before and after, and the same executable still connects to `::ffff:127.0.0.1`. So the refusal follows the remote address, not the socket type. This is the fake daemon executable under the script's own rules on a CI runner; it is not the real `ollama.exe`, which cannot be made to open such a socket on demand.
 - **Rules:**
   - The tamper matrix (10 cases) is refused by `Check` and repaired by `Apply`.
   - A firewall profile that is off is refused.
@@ -227,17 +226,16 @@ Both were listed as passed when Anders decided on 2026-12-13, and the review mov
 
 Two observations that are not part of the gate:
 
-- On that run a refusal was HTTP 403 on the backend path and HTTP 502 on the worker path, with `egress_lock_unverified` in the body of both (#2573). In code the worker path answers 403 since #2573; that has not been run on the rig.
+- A refusal is HTTP 403 on the backend path and HTTP 502 on the worker path, with `egress_lock_unverified` in the body of both (#2573).
 - Removing the lock does not switch a running Kaliv off: a worker started with `KALIV_OLLAMA_EGRESS_LOCK=required` keeps refusing (`no attestation`) until it is restarted.
 
 ## Not verified
 
-- IPv6, if the runner has no route (logged as SKIP), and on the rig, which has none.
-- IPv4-mapped IPv6 on the rig. CI tests it as a real socket against a fake daemon executable (see "Verified on the Windows CI runner"). On the rig, what can be checked is that the installed rules have the ranges `Check` verifies; the socket test itself has not been run there.
+- IPv6, if the runner has no route (logged as SKIP), and on the rig, which has none. IPv4-mapped IPv6.
 - Ollama's cloud forwarding with a real cloud model (the rig has none; see the deviations above).
 - Kaliv in the first minute after a reboot.
 - Kaliv's answers while Ollama is updated or repaired, and the update procedure above as written.
-- How the clients react to a refusal at runtime. Both paths answer 403 with `reason: egress_lock_unverified`; the worker path answered 502 until #2573, and its stream endpoints carry the reason in the error line. One case is not a 403: a tools turn that has already queued a job or a client action when a later model call of the same turn is refused. The queued work stands, so the turn ends answered, and the refusal is on it as `answer_fallback: egress_lock_unverified` and a `refusal` object with the reason and the detail. Known from reading the code: with the opt-in automatic cloud fallback on and a cloud key stored, the Android and desktop clients answer **any** rig failure before output from Ollama Cloud, and a lock refusal is such a failure (#2576). The fallback is off by default.
+- How the clients react to a refusal at runtime (403 on the backend path, 502 on the worker path, #2573). In code and unit tests since #2576: the Android and desktop clients recognise the backend path's refusal (403 with `reason: egress_lock_unverified`), show it as a refusal, and do not run the opt-in automatic cloud fallback after it. Every other rig failure before output is still answered from Ollama Cloud when the fallback is on and a cloud key is stored. That includes the model proof's refusals, because `model_unverified` is also what a stopped daemon looks like on that path. None of this has been run on the rig or on a device. The fallback is off by default.
 - The frozen worker inside an installed appliance (supervisor, installed env file, the user's session). CI runs the packaged exe on its own, started by the test.
 - Group Policy.
 - The `OverrideBlockRules` check: Windows refuses to create an outbound override rule on the runner, so CI logs SKIP.
@@ -261,9 +259,7 @@ Two observations that are not part of the gate:
     - `/api/delete` and the backend's `/api/pull`.
     - Unload (`/api/generate` with an empty prompt and `keep_alive: 0`). The backend builds this body itself from Ollama's own model list.
 
-    For the model list, `/api/ps`, pull and delete, the backend does not forward the client's request. Each route sends a request the backend built (`backend/internal/httpapi/models_admin.go`): the upstream path is fixed, the method is the route's (a `GET` route also matches `HEAD`), and there is no query string and no client header. The two list routes send no body. Pull and delete accept a body that is exactly one JSON object with the single key `model`, holding a string that matches `^[A-Za-z0-9._:/-]{1,100}$` (the grammar the worker's own pull and delete tools use), and send `{"model":"<name>"}` as encoded by the backend. A query string on any of the four routes, another key, a repeated key, a value that is not a string, trailing data, or a body over 4096 bytes is refused before anything is sent (400; 413 for the size). Unload reads nothing from the client.
-
-    What remains: these routes are still **not gated** by the admission, and on pull and delete one model name of up to 100 characters from that alphabet is chosen by the client. A pull is a model download, and the daemon sends the name to the registry the name points at, which can be any host (`host/namespace/model`). The firewall blocks that while the lock is on; see #2555. No conversation path was found that uses these routes (read on `cc44ebeb`, 2026-12-13). The request shapes are covered by unit tests and an end-to-end test against a fake daemon; they have not been run on the rig. Accepting this boundary is still a condition before activation.
+    For the model list, `/api/ps`, pull and delete, the route fixes the method (a `GET` route also matches `HEAD`) and the upstream path, and the backend's proxy forwards the client's query string and body **unchanged** (`backend/internal/proxy/proxy.go`). So these routes carry whatever an authenticated client puts there, not only model names. No conversation path was found that uses them (read on `cc44ebeb`, 2026-12-13), but Kaliv does not enforce that. `/api/pull` is a model download, and the firewall blocks it while the lock is on; see #2555. Accepting this boundary, or narrowing it, is a condition before activation.
   - **Private cloud override (P1.17):** `KALIV_CLOUD_ALLOW_PRIVATE=1` has **no effect** while the lock is required. A "private cloud" upstream could be the local daemon itself, reached past the admission. Private and loopback cloud URLs are then refused as for everyone else; public cloud hosts keep working (D1).
 - **Unreadable marker:** when the HKLM marker cannot be read, Kaliv refuses unconditionally. Mode and path come from **one** marker snapshot per admission, with no fallback path (P1.15).
 - **Worker authenticity (D7):** the backend trusts whatever answers on the worker's loopback address. There is **no worker token**: the worker's only access control is `_loopback_only` (`worker/app/main_impl.py`), the backend builds its worker client without a token (`backend/cmd/modelrig-server/main.go`), and `admitEgress` refuses a worker URL that is not loopback (`loopbackHTTP`). Loopback limits who can reach the worker; it does not authenticate the process that answers. A process impersonating the worker on that port would be a local program with the user's rights, which is out of scope (D3). Such a process could give the backend a false positive admission. That does not change the firewall rules, but the backend's gate is no barrier against that process, and this document claims no protection against local impersonation.
@@ -283,14 +279,12 @@ Two observations that are not part of the gate:
 
 1. **Stage B on the published bytes:** the installed appliance (supervisor, installed env file, the user's session) passes the same `KALIV_OLLAMA_EGRESS_LOCK` to the backend and the worker, and both chat paths refuse and recover. This includes rig gate item 9 as written: all four breaks (9a–9d), each confirmed by a Kaliv chat on both paths, with the worker path exercised through the app's screen.
 2. **A real cloud model** with a synthetic prompt: it answers before the lock and fails with the lock on, with a positive control (rig gate items 2 and 6 as written).
-3. **IPv4-mapped IPv6** as a real socket test, and routed IPv6 if the machine has it. The socket test runs in CI on real Windows Firewall, against a fake daemon executable under the script's own rules (see "Verified on the Windows CI runner"). It has not been run on the rig. Routed IPv6 is tested in CI only when the runner has a route (otherwise it is logged as SKIP), and the rig has none. Whether the CI test meets this condition is the owner's decision.
+3. **IPv4-mapped IPv6** as a real socket test, and routed IPv6 if the machine has it.
 4. **Reboot:** from before the services start until a fresh `locked` attestation, with refusal and recovery observed on both chat paths.
-5. **Client behaviour on a refusal** (403 with the reason on both paths, #2573): no cloud fallback and no retry without a new admission (#2576).
+5. **Client behaviour on a refusal** (403 and 502, #2573): no cloud fallback and no retry without a new admission (#2576).
 6. **The update procedure** in "Ollama's own updater", run and verified on the rig, including an update that nobody planned (#2574).
-7. **The management boundary:** either accepted explicitly by the owner, or the routes get a validated narrow request schema or a gate, including pull, delete and unload. A narrow request schema for the backend's routes is in code (see "Not gated: management calls" under "Residual risks"). The routes are still not gated, and a pull still sends the model name to a registry. Whether that meets this condition is the owner's decision.
+7. **The management boundary:** either accepted explicitly by the owner, or the routes get a validated narrow request schema or a gate, including pull, delete and unload.
 8. **Group Policy and `OverrideBlockRules`:** tested in the relevant environment, or explicitly accepted as unverified.
-
-A tool for items 1, 4 and 6: `scripts/ollama_egress_refusal_probe.py`, run on the rig, samples the worker's admission, one backend chat turn and one worker request at a fixed interval, and writes every sample to a file. The operator types a label at each change, and the summary gives the time from that label to the first refusal and to the first admission after it. A request counts as admitted only when the reply has the shape of that route's completed work, not on HTTP 200 alone. It is a record, not a verdict. It does not replace the app's screen in item 1, and its chat turn is a real chat turn. It has been run against the real backend and worker on Linux, where the lock can only be off or refuse; it has not been run on the rig.
 
 Until then the lock stays off in installed appliances, and nothing may claim verified cloud isolation.
 
