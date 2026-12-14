@@ -145,8 +145,9 @@ def py_reach(exe: Path, url: str) -> bool:
 # An IPv4-mapped IPv6 connection (#2545, condition 3 before activation): a real dual-stack
 # socket, AF_INET6 with IPV6_V6ONLY off, connected to ::ffff:<IPv4>. The address is IPv6 on
 # the socket and IPv4 on the wire, so it is the case where a rule written as separate IPv4
-# and IPv6 ranges could miss. curl cannot make this connection on Windows (it leaves
-# IPV6_V6ONLY on), so the probe is the interpreter itself, which is also the fake daemon.
+# and IPv6 ranges could miss. An IPv6 socket on Windows is v6-only unless the program
+# switches that off, so the probe does it itself: it is the interpreter, which is also the
+# fake daemon.
 MAPPED_PROBE = ("import socket,sys\n"
                 "s=None\n"
                 "try:\n"
