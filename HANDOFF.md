@@ -919,7 +919,9 @@ forvejen under 8 %. Observation i #1682; kæden hører ikke til denne session.
   reboot-testen, efterlod Ollama uden `lib\ollama` (#2574).
 - **Den installerede appliance starter selv efter reboot** og tager portene, så en
   reboot-test i dev-kanalen ser ikke Kalivs første minut. Det hører til Stage B.
-- **En afvisning er 403 på backend-stien, men 502 på worker-stien** (#2573).
+- **En afvisning var 403 på backend-stien, men 502 på worker-stien** (#2573).
+  Rettet i kode og tests: låsens afvisning er 403 med årsagskoden på begge stier.
+  Ikke kørt på rig.
 - **Klienternes cloud-fallback kører efter en afvisning fra låsen** (læst i koden,
   ikke kørt; #2576). Med tilvalget slået til og en cloud-nøgle gemt sender Android
   og desktop den aktuelle besked til Ollama Cloud ved enhver rig-fejl før output.

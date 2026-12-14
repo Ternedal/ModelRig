@@ -232,6 +232,27 @@ check(len(out.get("client_actions") or []) == 1 and out["client_actions"][0]["du
       "the approved action is still delivered")
 check(out.get("answer_fallback") == "model_unavailable" and "enhed" in out.get("answer", ""),
       "fixed honest sentence, reason named")
+check("refusal" not in out, "an outage carries no refusal")
+
+# --- 5b. the egress lock refuses the continuation (#2579 review, P2) ----------------------
+# The timer was approved and its action exists. The model call that follows is refused by
+# the lock. The action is still delivered, and the refusal is on the turn as the lock's code
+# instead of disappearing into "model_unavailable".
+print("== continuation refused by the egress lock")
+from app import ollama_egress_lock as _lock  # noqa: E402
+
+_STALE = "attestation is stale (159 s old, 150 s allowed)"
+script([call("set_timer", {"duration_seconds": 90})])
+cid5 = chat().json()["confirmation_id"]
+script([main.oc.EgressLockUnverifiedError(_lock.EgressLockUnverified(_STALE), "qwen3:14b")])
+r = confirm(cid5)
+out = r.json()
+check(r.status_code == 200 and len(out.get("client_actions") or []) == 1 and out["client_actions"][0]["duration_s"] == 90,
+      "refused continuation: the approved action is still delivered")
+check(out.get("answer_fallback") == "egress_lock_unverified"
+      and out.get("refusal") == {"reason": "egress_lock_unverified", "detail": _STALE},
+      f"refused continuation: the lock's code and reason are on the turn (got {out.get('answer_fallback')!r}, {out.get('refusal')!r})")
+check("enhed" in out.get("answer", ""), "refused continuation: the fixed sentence about the timer is unchanged")
 
 # --- 6. invalid arguments ----------------------------------------------------------------
 print("== invalid arguments")
