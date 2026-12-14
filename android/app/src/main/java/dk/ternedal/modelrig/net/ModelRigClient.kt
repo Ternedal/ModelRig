@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import dk.ternedal.modelrig.logic.StreamContract
 import dk.ternedal.modelrig.logic.StreamEvent
@@ -111,10 +112,17 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
      * body is read no further than a refusal can be long (one byte past the bound, so that
      * a longer body is seen as longer). Any other error answer returns, and the caller
      * throws its own failure as before.
+     *
+     * The length that counts is the length of what was received, so it is measured on the
+     * bytes, before they are decoded. Decoding drops a byte order mark, and text in another
+     * encoding comes out shorter when it is written as UTF-8 again: measured afterwards, an
+     * answer over the bound could be taken for one inside it.
      */
     private fun throwIfSaveRefused(resp: Response) {
-        val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
-        RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal, RefusedAct.SAVE) }
+        val received = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).bytes() }.getOrNull() ?: return
+        if (received.size > RigRefusal.MAX_BODY_BYTES) return
+        val text = runCatching { received.toResponseBody(resp.body?.contentType()).string() }.getOrNull()
+        RigRefusal.fromErrorBody(resp.code, text)?.let { refusal -> throw RigRefusedException(refusal, RefusedAct.SAVE) }
     }
 
     /** Parringssvaret bærer også enhedens id — det bruges til at kende DENNE enhed i enhedslisten. */

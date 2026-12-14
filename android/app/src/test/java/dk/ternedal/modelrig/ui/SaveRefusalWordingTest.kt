@@ -89,9 +89,12 @@ class SaveRefusalWordingTest {
         val wordedBy = saves.map { call ->
             val failure = appUi.indexOf("onFailure", call.range.first)
             assertTrue("no failure branch after ${call.value}", failure >= 0)
-            val tail = appUi.substring(failure, failure + 400)
-            listOf("friendlyError(it)", "safeErrorText(it, ", "refusalTextOr(it, ").firstOrNull { tail.contains(it) }
+            // What is shown has to BE the function's answer: comments are taken out, and the
+            // call has to be what is assigned (a call whose answer is dropped does not count).
+            val tail = appUi.substring(failure, failure + 400).lines().joinToString("\n") { it.substringBefore("//") }
+            val shown = Regex("""\b\w+ = (friendlyError\(it\)|safeErrorText\(it, |refusalTextOr\(it, )""").find(tail)
                 ?: throw AssertionError("the failure after ${call.value} is not worded by a function that knows a refusal:\n$tail")
+            shown.groupValues[1]
         }
         // The attach button, the share sheet, the photo button and the knowledge screen.
         assertEquals(setOf("friendlyError(it)", "safeErrorText(it, ", "refusalTextOr(it, "), wordedBy.toSet())

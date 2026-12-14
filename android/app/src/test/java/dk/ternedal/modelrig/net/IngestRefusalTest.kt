@@ -2,6 +2,7 @@ package dk.ternedal.modelrig.net
 
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -143,6 +144,53 @@ class IngestRefusalTest {
             enqueue(403, atTheBound)
             refusedSave(way)
             enqueue(403, "$atTheBound ")
+            ordinaryFailure(way, 403)
+        }
+    }
+
+    // ---- the bound is on what was received, not on what it decodes to -----------------------------
+
+    private fun enqueueBytes(status: Int, bytes: ByteArray, contentType: String? = null) {
+        val response = MockResponse().setResponseCode(status).setBody(Buffer().write(bytes))
+        if (contentType != null) response.setHeader("Content-Type", contentType)
+        server.enqueue(response)
+    }
+
+    /** A refusal padded inside its `detail` to exactly [size] bytes. */
+    private fun refusalOf(size: Int): ByteArray {
+        val head = """{"reason":"egress_lock_unverified","detail":""""
+        return (head + "x".repeat(size - head.length - 2) + "\"}").toByteArray().also { assertEquals(size, it.size) }
+    }
+
+    @Test
+    fun `a byte order mark counts toward the bound`() {
+        // Review 6330854230: decoding drops the mark, so an answer measured after it was decoded
+        // came out three bytes shorter than what the rig sent. The mark and 4094 bytes of
+        // refusal are 4097 bytes received, and that is too long to be one.
+        val mark = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        val oneOver = mark + refusalOf(bound - 2)
+        val atTheBound = mark + refusalOf(bound - 3)
+        assertEquals(bound + 1, oneOver.size)
+        assertEquals(bound, atTheBound.size)
+        for (way in ways) {
+            enqueueBytes(403, oneOver)
+            ordinaryFailure(way, 403)
+            enqueueBytes(403, atTheBound)       // inside the bound it is still the refusal it says it is
+            refusedSave(way)
+        }
+    }
+
+    @Test
+    fun `a long answer in another encoding is not taken for a short one`() {
+        // UTF-16 decodes to half as many characters as it has bytes. The refusal is complete at
+        // the start and the answer goes on for 64 KiB: what was received is far over the bound,
+        // whatever the first 4097 bytes of it decode to.
+        val text = ("""{"reason":"egress_lock_unverified"}""" + " ".repeat(32 * 1024)).toByteArray(Charsets.UTF_16BE)
+        val marked = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + text
+        for (way in ways) {
+            enqueueBytes(403, marked)                                           // told by its byte order mark
+            ordinaryFailure(way, 403)
+            enqueueBytes(403, text, "application/json; charset=utf-16be")       // told by the header
             ordinaryFailure(way, 403)
         }
     }
