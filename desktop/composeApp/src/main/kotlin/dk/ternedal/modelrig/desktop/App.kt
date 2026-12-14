@@ -402,7 +402,9 @@ fun App() {
                                 pendingCard = turn
                             }
                             else -> {
-                                val ans = turn.answer.ifBlank { "(tomt svar, status: ${turn.status})" }
+                                // answerText: the answer and, under it, a refused later model call
+                                // (#2585). `ans` is both what the bubble shows and what is saved.
+                                val ans = turn.answerText("(tomt svar, status: ${turn.status})")
                                 // #2419: jobs the turn queued (image_generate / video_generate)
                                 // follow the message, on screen and in the stored conversation.
                                 val jobs = turn.mediaJobRefs()
@@ -1022,7 +1024,8 @@ fun App() {
                             pendingCard = null
                             pendingCardTurnConfig = null
                             pendingCardError = null
-                            val text = next.answer.ifBlank { if (approve) "Udført." else "Afvist." }
+                            // answerText, as for an ordinary turn (#2585): shown and saved.
+                            val text = next.answerText(if (approve) "Udført." else "Afvist.")
                             // A turn that continued after the approval may have queued media too,
                             // and what it queued before the card is already rendering.
                             val jobs = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())

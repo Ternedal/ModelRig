@@ -1,8 +1,10 @@
 package dk.ternedal.modelrig.desktop.net
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 /**
  * Why the rig refused a chat before anything was sent to a model (#2576).
@@ -35,6 +37,45 @@ enum class RigRefusal(val reason: String) {
             }.getOrNull() ?: return null
             return entries.firstOrNull { it.reason == reason }
         }
+
+        private fun known(reason: JsonElement?): RigRefusal? {
+            val text = (reason as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            return entries.firstOrNull { it.reason == text }
+        }
+
+        /**
+         * The same refusal on a stream (#2585). A stream has sent its headers, so the rig
+         * writes the refusal as a line: `{"error", "reason", "detail", "status": 403}`.
+         * Only a line that says status 403 (a number) AND names a known reason is one.
+         */
+        fun fromStreamError(status: JsonElement?, reason: JsonElement?): RigRefusal? {
+            val code = (status as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            return if (code == 403) known(reason) else null
+        }
+
+        /**
+         * The refusal an ANSWERED turn carries (#2579): work was already queued when a later
+         * model call of the same turn was refused, so the turn stands and the refusal rides
+         * on it as `refusal: {"reason", "detail"}`. Null on older rigs and on every other turn.
+         */
+        fun fromTurn(refusal: JsonElement?): RigRefusal? = known((refusal as? JsonObject)?.get("reason"))
+
+        /**
+         * The start of an error body that arrived as lines, bounded: a refusal is a few short
+         * fields, so nothing past [MAX_BODY_CHARS] is read. Null when the body is longer than
+         * that or cannot be read.
+         */
+        fun boundedBody(lines: java.util.stream.Stream<String>): String? = runCatching {
+            lines.use { stream ->
+                val out = StringBuilder()
+                val iterator = stream.iterator()
+                while (iterator.hasNext()) {
+                    out.append(iterator.next()).append('\n')
+                    if (out.length > MAX_BODY_CHARS) return@use null
+                }
+                out.toString()
+            }
+        }.getOrNull()
     }
 }
 
@@ -44,8 +85,21 @@ internal object RigRefusalText {
         "Rig'en afviste beskeden, fordi Ollama-låsen ikke er verificeret. " +
             "Intet blev sendt til modellen på rig'en."
 
+    /**
+     * For a turn that was answered and then refused part-way (#2585). "Nothing was sent"
+     * would be false here: the earlier calls of the turn had been admitted, and what they
+     * queued is running.
+     */
+    const val EGRESS_LOCK_FOLLOW_UP =
+        "Rig'en afviste resten af svaret, fordi Ollama-låsen ikke er verificeret. " +
+            "Det, der allerede var sat i gang, fortsætter."
+
     fun of(refusal: RigRefusal): String = when (refusal) {
         RigRefusal.EGRESS_LOCK -> EGRESS_LOCK
+    }
+
+    fun followUp(refusal: RigRefusal): String = when (refusal) {
+        RigRefusal.EGRESS_LOCK -> EGRESS_LOCK_FOLLOW_UP
     }
 }
 

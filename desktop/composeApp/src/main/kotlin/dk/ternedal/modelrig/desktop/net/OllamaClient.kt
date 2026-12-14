@@ -132,23 +132,6 @@ class OllamaClient(
             throw OllamaException(OllamaClientErrors.transport(operation))
         }
 
-    /**
-     * The start of an error body that arrived as lines, bounded: a refusal is a
-     * few short fields, so nothing past [RigRefusal.MAX_BODY_CHARS] is read. Null
-     * when the body is longer than that or cannot be read.
-     */
-    private fun errorBody(lines: java.util.stream.Stream<String>): String? = runCatching {
-        lines.use { stream ->
-            val out = StringBuilder()
-            val iterator = stream.iterator()
-            while (iterator.hasNext()) {
-                out.append(iterator.next()).append('\n')
-                if (out.length > RigRefusal.MAX_BODY_CHARS) return@use null
-            }
-            out.toString()
-        }
-    }.getOrNull()
-
     fun chat(model: String, messages: List<ChatMessage>): String {
         val payload = json.encodeToString(
             ChatRequest.serializer(),
@@ -192,7 +175,7 @@ class OllamaClient(
 
         val resp = sendLines(builder.build(), "chat stream")
         if (resp.statusCode() !in 200..299) {
-            RigRefusal.fromErrorBody(resp.statusCode(), errorBody(resp.body()))?.let { throw RigRefusedException(it) }
+            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))?.let { throw RigRefusedException(it) }
             throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
         }
         // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not

@@ -1771,7 +1771,9 @@ private fun ChatScreen(
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
-                                onDelta(turn.answer)
+                                // The answer and, under it, a refused later model call of the turn
+                                // (#2585). Part of the words, so it is saved with them.
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
                         // RAG: single-shot retrieval over the current question, not the
@@ -1955,7 +1957,9 @@ private fun ChatScreen(
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
-                                onDelta(turn.answer)
+                                // The answer and, under it, a refused later model call of the turn
+                                // (#2585). Part of the words, so it is saved with them.
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
                         useRag -> ModelRigClient(store.baseUrl ?: "", store.token)
@@ -3080,7 +3084,8 @@ private fun ChatScreen(
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
-                                                notices = timerLines,
+                                                // #2585: a later model call of the approved turn was refused.
+                                                notices = timerLines + listOfNotNull(dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(next)),
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId

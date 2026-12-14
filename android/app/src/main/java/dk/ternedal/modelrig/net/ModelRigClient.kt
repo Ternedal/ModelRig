@@ -933,7 +933,10 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: this is an LLM turn, possibly two.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("tools chat failed (${resp.code})")
+            if (!resp.isSuccessful) {
+                RigRefusal.fromErrorBody(resp.code, body)?.let { refusal -> throw RigRefusedException(refusal) }
+                throw ModelRigException("tools chat failed (${resp.code})")
+            }
             return parseToolTurn(JSONObject(body))
         }
     }
@@ -977,7 +980,8 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                val body = resp.body?.string().orEmpty()
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("tools chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("tom stream")
@@ -987,7 +991,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
                 if (line.isBlank()) continue
                 val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
                 val err = o.optString("error")
-                if (err.isNotEmpty()) throw ModelRigException(ClientErrorText.remote("tools chat"))
+                if (err.isNotEmpty()) {
+                    // The rig's refusal travels as a line once the stream has begun (#2585).
+                    RigRefusal.fromStreamError(o)?.let { refusal -> throw RigRefusedException(refusal) }
+                    throw ModelRigException(ClientErrorText.remote("tools chat"))
+                }
                 o.optJSONObject("result")?.let { turn = parseToolTurn(it); return@let }
                 val phase = o.optString("phase")
                 if (phase.isNotEmpty()) onPhase(phase)
@@ -1132,6 +1140,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         mediaJobs = parseMediaJobs(o.optJSONArray("media_jobs")),
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
         clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
+        refusal = RigRefusal.fromTurn(o),
     )
 
     /**
@@ -1371,6 +1380,12 @@ data class ToolTurn(
      * timer the phone's own alarm rings. Arrives on the confirm answer; empty on older rigs.
      */
     val clientActions: List<TimerAction> = emptyList(),
+    /**
+     * #2579/#2585: the rig refused a LATER model call of this answered turn (work was
+     * already queued, so the turn stands). A code the app knows, never the rig's text;
+     * null on older rigs and on every ordinary turn.
+     */
+    val refusal: RigRefusal? = null,
 )
 
 /** One refused media tool call: what was asked for and the rig's code for why not. */
