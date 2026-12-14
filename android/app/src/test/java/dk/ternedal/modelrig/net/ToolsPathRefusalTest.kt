@@ -201,8 +201,15 @@ class ToolsPathRefusalTest {
         assertEquals("ok", TurnNotices.answerText(plain))
         assertNull(TurnNotices.followUp(plain))
         assertNull(TurnNotices.followUp(null))
-        assertEquals("", TurnNotices.answerText(plain.copy(answer = "")))
+        // Untouched means untouched: whatever the rig sent is what the bubble gets, as before.
+        for (answer in listOf("", " ", "\n", "  ok  ", "linje 1\n\nlinje 2\n")) {
+            assertEquals(answer, TurnNotices.answerText(plain.copy(answer = answer)))
+        }
         assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, TurnNotices.answerText(plain.copy(answer = " ", refusal = RigRefusal.EGRESS_LOCK)))
+        assertEquals(
+            "  ok  \n\n" + RigRefusalText.EGRESS_LOCK_FOLLOW_UP,
+            TurnNotices.answerText(plain.copy(answer = "  ok  ", refusal = RigRefusal.EGRESS_LOCK)),
+        )
     }
 
     @Test

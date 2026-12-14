@@ -21,8 +21,14 @@ object TurnNotices {
 
     /**
      * The words of an answered turn, as shown and as saved: the rig's answer and, under it,
-     * the line for a refused later model call. Exactly the answer when nothing was refused.
+     * the line for a refused later model call.
+     *
+     * When nothing was refused this is the answer itself, untouched -- also an answer that is
+     * only whitespace, which the screen handled before this existed and still handles the same
+     * way (#2586 delta review: the first version turned such an answer into an empty string).
      */
-    fun answerText(turn: ToolTurn): String =
-        listOfNotNull(turn.answer.takeIf { it.isNotBlank() }, followUp(turn)).joinToString("\n\n")
+    fun answerText(turn: ToolTurn): String {
+        val line = followUp(turn) ?: return turn.answer
+        return if (turn.answer.isBlank()) line else turn.answer + "\n\n" + line
+    }
 }
