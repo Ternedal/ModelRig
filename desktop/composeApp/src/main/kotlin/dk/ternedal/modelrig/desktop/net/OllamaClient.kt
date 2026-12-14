@@ -146,6 +146,7 @@ class OllamaClient(
 
         val resp = sendText(builder.build(), "chat")
         if (resp.statusCode() !in 200..299) {
+            RigRefusal.fromErrorBody(resp.statusCode(), resp.body())?.let { throw RigRefusedException(it) }
             throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
         }
         return runCatching {
@@ -174,6 +175,7 @@ class OllamaClient(
 
         val resp = sendLines(builder.build(), "chat stream")
         if (resp.statusCode() !in 200..299) {
+            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))?.let { throw RigRefusedException(it) }
             throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
         }
         // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not

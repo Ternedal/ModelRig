@@ -179,40 +179,8 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleModels proxies Ollama's model list (GET /api/tags).
-func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
-	s.Ollama.Forward(w, r, "/api/tags")
-}
-
-// handleModelsRunning proxies Ollama's list of currently loaded models
-// (GET /api/ps) -- shows VRAM usage and expiry, for a "what's actually
-// running right now" view distinct from "what's installed" (handleModels).
-func (s *server) handleModelsRunning(w http.ResponseWriter, r *http.Request) {
-	s.Ollama.Forward(w, r, "/api/ps")
-}
-
-// handleModelsPull proxies a model download (POST /api/pull, body
-// {"model":"<name>"}). Ollama streams NDJSON download progress
-// ({"status","digest","total","completed"} lines); Forward() already
-// flushes as bytes arrive, so progress reaches the client live, same as
-// streaming chat.
-func (s *server) handleModelsPull(w http.ResponseWriter, r *http.Request) {
-	// A pull can legitimately run far past the chat timeout (a ~9 GB model on
-	// a home line is 15+ minutes; http.Client.Timeout bounds the WHOLE
-	// exchange incl. the streamed body). With the default timeout the stream
-	// was cut mid-download and the phone -- which treated stream-end as done
-	// -- showed "Færdig" for a model that was never installed (audit 1.58.36
-	// #7). Two hours is a deliberate ceiling, not "no timeout": a wedged pull
-	// still ends, and a client disconnect cancels via r.Context() before that.
-	s.Ollama.WithTimeout(2*time.Hour).Forward(w, r, "/api/pull")
-}
-
-// handleModelsDelete proxies model removal (DELETE /api/delete, body
-// {"model":"<name>"}). Irreversible on the Ollama side -- the client is
-// expected to confirm with the user before calling this.
-func (s *server) handleModelsDelete(w http.ResponseWriter, r *http.Request) {
-	s.Ollama.Forward(w, r, "/api/delete")
-}
+// The Ollama management routes (models, running, pull, delete) live in
+// models_admin.go: each sends a request the backend built itself.
 
 // handleHealthFull proxies the worker's whole-chain health verdict. The worker
 // does the aggregation (ASR device, TTS, tools state, disk, Ollama); the server

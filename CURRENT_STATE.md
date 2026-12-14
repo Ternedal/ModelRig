@@ -384,6 +384,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_file_capabilities_scope_authority.py`
 - `tests/worker_gallery_temporary_candidates.py`
 - `tests/worker_gpu_lease.py`
+- `tests/worker_guard_refusal_status.py`
 - `tests/worker_hardening.py`
 - `tests/worker_hardening_stream_disconnect.py`
 - `tests/worker_home_rig_e2e_fixture.py`
@@ -586,6 +587,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_desktop_shell_theme_tokens.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
+- `tests/workflow_ed25519_runtime.py`
 - `tests/workflow_era_pins.py`
 - `tests/workflow_exact_head_concurrency.py`
 - `tests/workflow_freeze_check.py`
@@ -612,6 +614,8 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_milestone3_current_main.py`
 - `tests/workflow_milestone3_current_main_handoff.py`
 - `tests/workflow_mrbody_cross_repo_contract.py`
+- `tests/workflow_ollama_egress_lock_static.py`
+- `tests/workflow_ollama_egress_refusal_probe.py`
 - `tests/workflow_ollama_inference_benchmark.py`
 - `tests/workflow_ollama_local_perf_probe.py`
 - `tests/workflow_ollama_local_perf_probe_edges.py`
@@ -673,6 +677,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_t037_provider_request_boundary.py`
 - `tests/workflow_t037_read_connector_boundary.py`
 - `tests/workflow_test_coverage.py`
+- `tests/workflow_tool_actor_activation_probe.py`
 - `tests/workflow_updater_status_consistency.py`
 - `tests/workflow_validation_stack_v1_gates.py`
 - `tests/workflow_voice_change_observations.py`
@@ -682,3 +687,4 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_web_research_parity.py`
 - `tests/workflow_windows_lease_dir_acl_junction.py`
 - `tests/workflow_worker_entrypoints.py`
+- `tests/workflow_worker_package_parity.py`

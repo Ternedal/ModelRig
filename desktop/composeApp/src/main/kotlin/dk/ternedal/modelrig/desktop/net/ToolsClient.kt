@@ -57,6 +57,11 @@ data class ToolStreamLine(
     val phase: String? = null,
     val result: ToolTurn? = null,
     val error: String? = null,
+    // #2585: an error line can be the rig's refusal ({"error", "reason", "status": 403}).
+    // Raw JSON on purpose: a status or a reason of an unexpected type must not make the
+    // line undecodable, which would turn a reported error into "stream interrupted".
+    val reason: JsonElement? = null,
+    val status: JsonElement? = null,
 )
 
 @Serializable
@@ -82,6 +87,9 @@ data class ToolTurn(
     val media_refusals: JsonElement? = null,
     // #2166 A: what the human approved for THIS pc to do (a timer). Raw for the same reason.
     val client_actions: JsonElement? = null,
+    // #2579/#2585: the rig refused a LATER model call of this answered turn (work was already
+    // queued, so the turn stands). Raw for the same reason; only a known code is used.
+    val refusal: JsonElement? = null,
 ) {
     /** The well-formed timer actions of this answer; anything off the contract is dropped. */
     fun clientActions(): List<DesktopTimerAction> = DesktopClientActions.parse(client_actions)
@@ -92,6 +100,22 @@ data class ToolTurn(
     /** The line under the answer when the rig refused and nothing was queued; else null. */
     fun mediaRefusalNotice(): String? =
         DesktopMediaContract.refusalNotice(DesktopMediaContract.refusals(media_refusals), mediaJobRefs().size)
+
+    /** The line for a refused later model call of this turn (#2585); else null. The app's own sentence. */
+    fun refusalNotice(): String? = RigRefusal.fromTurn(refusal)?.let(RigRefusalText::followUp)
+
+    /**
+     * The words of this turn, as shown and as saved: the answer ([ifBlank] when the rig sent
+     * none) and, under it, the line for a refused later model call. Exactly the answer when
+     * nothing was refused.
+     *
+     * The refusal is a security decision of the rig and must not be less durable than the job
+     * it sits next to. As a notice beside the answer it was shown once and never saved
+     * (#2586 review, P2); as part of the words it is in the stored conversation, because the
+     * words are what every screen saves.
+     */
+    fun answerText(ifBlank: String): String =
+        listOfNotNull(answer.ifBlank { ifBlank }, refusalNotice()).joinToString("\n\n")
 }
 
 @Serializable
@@ -208,8 +232,10 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
-        if (resp.statusCode() !in 200..299)
+        if (resp.statusCode() !in 200..299) {
+            RigRefusal.fromErrorBody(resp.statusCode(), resp.body())?.let { throw RigRefusedException(it) }
             throw ToolsException(ToolsClientErrors.http("tools chat", resp.statusCode()))
+        }
         return json.decodeFromString<ToolTurn>(resp.body())
     }
 
@@ -252,8 +278,11 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofLines())
-        if (resp.statusCode() !in 200..299)
+        if (resp.statusCode() !in 200..299) {
+            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))
+                ?.let { throw RigRefusedException(it) }
             throw ToolsException(ToolsClientErrors.http("tools chat", resp.statusCode()))
+        }
         var turn: ToolTurn? = null
         resp.body().forEach { line ->
             if (line.isBlank()) return@forEach
@@ -261,8 +290,11 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
                 json.decodeFromString(ToolStreamLine.serializer(), line)
             }.getOrNull()?.let { parsed ->
                 when {
-                    parsed.error != null ->
+                    parsed.error != null -> {
+                        // The rig's refusal travels as a line once the stream has begun (#2585).
+                        RigRefusal.fromStreamError(parsed.status, parsed.reason)?.let { throw RigRefusedException(it) }
                         throw ToolsException(ToolsClientErrors.remote("tools chat"))
+                    }
                     parsed.result != null -> turn = parsed.result
                     parsed.phase != null -> onPhase(parsed.phase)
                 }

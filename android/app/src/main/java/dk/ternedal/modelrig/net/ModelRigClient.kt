@@ -4,6 +4,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import dk.ternedal.modelrig.logic.StreamContract
 import dk.ternedal.modelrig.logic.StreamEvent
@@ -104,6 +106,25 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
 
     private val jsonType = "application/json".toMediaType()
 
+    /**
+     * The lock's refusal of a save in Viden (the six ingest calls), thrown as what it is.
+     * Called for an error answer only: the status is looked at before the body, and the
+     * body is read no further than a refusal can be long (one byte past the bound, so that
+     * a longer body is seen as longer). Any other error answer returns, and the caller
+     * throws its own failure as before.
+     *
+     * The length that counts is the length of what was received, so it is measured on the
+     * bytes, before they are decoded. Decoding drops a byte order mark, and text in another
+     * encoding comes out shorter when it is written as UTF-8 again: measured afterwards, an
+     * answer over the bound could be taken for one inside it.
+     */
+    private fun throwIfSaveRefused(resp: Response) {
+        val received = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).bytes() }.getOrNull() ?: return
+        if (received.size > RigRefusal.MAX_BODY_BYTES) return
+        val text = runCatching { received.toResponseBody(resp.body?.contentType()).string() }.getOrNull()
+        RigRefusal.fromErrorBody(resp.code, text)?.let { refusal -> throw RigRefusedException(refusal, RefusedAct.SAVE) }
+    }
+
     /** Parringssvaret bærer også enhedens id — det bruges til at kende DENNE enhed i enhedslisten. */
     data class Pairing(val token: String, val deviceId: String?)
 
@@ -159,6 +180,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         http.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
+                RigRefusal.fromErrorBody(resp.code, text)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("chat failed (${resp.code})")
             }
             return JSONObject(text).optJSONObject("message")?.optString("content").orEmpty()
@@ -240,7 +262,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                val text = resp.body?.string().orEmpty()
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("voice stream failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
@@ -257,6 +280,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         return@use
                     }
                     is StreamEvent.Failure -> {
+                        // The rig refused the turn (the egress lock): a decision, not a pipeline
+                        // failure. Thrown, so it is never worded from its status code.
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
                         onError(ev.status, ev.message)
                         return@use
                     }
@@ -287,9 +313,15 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         val builder = Request.Builder().url("$base/api/v1/voice/converse").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("voice failed (${resp.code})")
-            return JSONObject(text)
+            if (!resp.isSuccessful) {
+                // The status is looked at before the body, and an error answer is read no
+                // further than a refusal can be long (as on the two streams): what a server
+                // sends with an error is not read whole into memory.
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                throw ModelRigException("voice failed (${resp.code})")
+            }
+            return JSONObject(resp.body?.string().orEmpty())
         }
     }
 
@@ -332,6 +364,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
+                // A refusal is a few short fields: one byte past the bound is read so
+                // that a longer body is seen as longer, and is then not read as one.
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
@@ -349,7 +385,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
-                    is StreamEvent.Failure -> throw ModelRigException(ClientErrorText.remote("chat"))
+                    is StreamEvent.Failure -> {
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        throw ModelRigException(ClientErrorText.remote("chat"))
+                    }
                     else -> {}
                 }
             }
@@ -389,6 +428,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("rag chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
@@ -410,7 +451,11 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
-                    is StreamEvent.Failure -> throw ModelRigException(ClientErrorText.remote("rag chat"))
+                    is StreamEvent.Failure -> {
+                        // The refusal travels as a line once the stream has begun.
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        throw ModelRigException(ClientErrorText.remote("rag chat"))
+                    }
                     else -> {}
                 }
             }
@@ -804,9 +849,11 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         val builder = Request.Builder().url("$base/api/v1/rag/ingest").post(payload)
         token?.let { builder.header("Authorization", "Bearer $it") }
         http.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(o.optInt("documents"), o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -928,7 +975,10 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         // Long timeout: this is an LLM turn, possibly two.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("tools chat failed (${resp.code})")
+            if (!resp.isSuccessful) {
+                RigRefusal.fromErrorBody(resp.code, body)?.let { refusal -> throw RigRefusedException(refusal) }
+                throw ModelRigException("tools chat failed (${resp.code})")
+            }
             return parseToolTurn(JSONObject(body))
         }
     }
@@ -972,7 +1022,8 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         registerCall?.invoke(call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
-                val body = resp.body?.string().orEmpty()
+                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                 throw ModelRigException("tools chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("tom stream")
@@ -982,7 +1033,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
                 if (line.isBlank()) continue
                 val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
                 val err = o.optString("error")
-                if (err.isNotEmpty()) throw ModelRigException(ClientErrorText.remote("tools chat"))
+                if (err.isNotEmpty()) {
+                    // The rig's refusal travels as a line once the stream has begun (#2585).
+                    RigRefusal.fromStreamError(o)?.let { refusal -> throw RigRefusedException(refusal) }
+                    throw ModelRigException(ClientErrorText.remote("tools chat"))
+                }
                 o.optJSONObject("result")?.let { turn = parseToolTurn(it); return@let }
                 val phase = o.optString("phase")
                 if (phase.isNotEmpty()) onPhase(phase)
@@ -1127,6 +1182,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         mediaJobs = parseMediaJobs(o.optJSONArray("media_jobs")),
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
         clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
+        refusal = RigRefusal.fromTurn(o),
     )
 
     /**
@@ -1178,9 +1234,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a large PDF means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("PDF ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("PDF ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             // PDF response has no "documents" field; report 1 doc for the UI.
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
@@ -1203,9 +1261,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a vision-model extraction plus embeddings is a slow turn.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("Foto-ingest fejlede (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("Foto-ingest fejlede (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1229,9 +1289,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a large document means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("DOCX ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("DOCX ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1255,9 +1317,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Long timeout: a large deck means many embedding calls to Ollama.
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("PPTX ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("PPTX ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1280,9 +1344,11 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         val builder = Request.Builder().url("$base/api/v1/rag/ingest/html").post(payload)
         token?.let { builder.header("Authorization", "Bearer $it") }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ModelRigException("HTML ingest failed (${resp.code})")
-            val o = JSONObject(body)
+            if (!resp.isSuccessful) {
+                throwIfSaveRefused(resp)
+                throw ModelRigException("HTML ingest failed (${resp.code})")
+            }
+            val o = JSONObject(resp.body?.string().orEmpty())
             return IngestResult(1, o.optInt("chunks_added"), o.optInt("total"))
         }
     }
@@ -1366,6 +1432,12 @@ data class ToolTurn(
      * timer the phone's own alarm rings. Arrives on the confirm answer; empty on older rigs.
      */
     val clientActions: List<TimerAction> = emptyList(),
+    /**
+     * #2579/#2585: the rig refused a LATER model call of this answered turn (work was
+     * already queued, so the turn stands). A code the app knows, never the rig's text;
+     * null on older rigs and on every ordinary turn.
+     */
+    val refusal: RigRefusal? = null,
 )
 
 /** One refused media tool call: what was asked for and the rig's code for why not. */

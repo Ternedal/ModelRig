@@ -748,7 +748,8 @@ fun KalivAgentCockpit(
                 // Terminal: the last active step becomes DONE, answer added to chat.
                 val idx = plan.indexOfFirst { it.status == StepStatus.ACTIVE }
                 if (idx >= 0) plan[idx] = plan[idx].copy(status = StepStatus.DONE, resultSummary = turn.answer.take(80))
-                val ans = turn.answer.ifBlank { "Opgave afsluttet." }
+                // #2585: a refused later model call of the turn is said under the answer.
+                val ans = turn.answerText("Opgave afsluttet.")
                 turns.add("assistant" to ans)
                 pending = null
             }

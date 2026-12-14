@@ -1,7 +1,10 @@
 """Replaceable external ThoughtEngine adapters for Consciousness Core C4."""
 from __future__ import annotations
 
+import copy
 import json
+import uuid
+from functools import lru_cache
 from typing import Any, Awaitable, Callable, Mapping, Protocol
 
 from pydantic import ValidationError
@@ -54,6 +57,100 @@ def _strict_json_object(raw: str) -> dict[str, Any]:
     return payload
 
 
+# Fields of a ThoughtProposal that are not the model's to choose. Kaliv fills
+# them; a model that sends one anyway must send exactly this value. Everything
+# else is the model's proposal and is validated strictly as before.
+_FIXED_BY_ENGINE = (
+    "schema",
+    "proposal_id",
+    "request_id",
+    "state_mutations",
+    "actions",
+    "authority",
+    "production_activation",
+)
+
+
+def _canonical_json(value: Any) -> str:
+    # JSON keeps the type a Python == drops: 0, 0.0 and false are three values.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _inline_refs(node: Any, defs: Mapping[str, Any]) -> Any:
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            return _inline_refs(copy.deepcopy(defs[ref[len("#/$defs/"):]]), defs)
+        return {
+            key: _inline_refs(value, defs)
+            for key, value in node.items()
+            if key not in {"$defs", "title"}
+        }
+    if isinstance(node, list):
+        return [_inline_refs(item, defs) for item in node]
+    return node
+
+
+@lru_cache(maxsize=1)
+def _content_schema_json() -> str:
+    full = ThoughtProposal.model_json_schema()
+    defs = full.get("$defs", {})
+    schema = _inline_refs(full, defs)
+    for key in _FIXED_BY_ENGINE:
+        schema["properties"].pop(key, None)
+    schema["required"] = [key for key in schema["required"] if key not in _FIXED_BY_ENGINE]
+    return json.dumps(schema, sort_keys=True, separators=(",", ":"))
+
+
+def proposal_content_schema() -> dict[str, Any]:
+    """JSON schema of the part of a ThoughtProposal the model writes.
+
+    Derived from the strict runtime model, so it cannot drift from what is
+    validated. Passed to Ollama as structured output, and shown in the prompt.
+    """
+    return json.loads(_content_schema_json())
+
+
+def _fixed_fields(request: ThoughtRequest) -> dict[str, Any]:
+    return {
+        "schema": "kaliv-consciousness-core/thought-proposal/v1",
+        "request_id": request.request_id,
+        "state_mutations": [],
+        "actions": [],
+        "authority": {
+            "identity": False,
+            "persistent_state": False,
+            "durable_memory": False,
+            "action": False,
+        },
+        "production_activation": False,
+    }
+
+
+def _complete_proposal(parsed: dict[str, Any], request: ThoughtRequest) -> dict[str, Any]:
+    """The model's content plus the fields Kaliv owns.
+
+    A fixed field the model sent anyway must be exactly the value Kaliv would
+    put there, compared with its JSON type (0 is not false). It is then left
+    as the model sent it, so strict validation sees the model's own value. Only
+    a field the model left out is filled in. A proposal_id the model sent is
+    kept and validated; one it did not send is generated here.
+    """
+    proposal = dict(parsed)
+    for key, value in _fixed_fields(request).items():
+        if key in proposal and _canonical_json(proposal[key]) != _canonical_json(value):
+            if key == "request_id":
+                raise ThoughtEngineContractError(
+                    "ThoughtEngine proposal is bound to the wrong request"
+                )
+            raise ThoughtEngineContractError(
+                f"ThoughtEngine proposal set {key}, which only Kaliv sets"
+            )
+        proposal.setdefault(key, value)
+    proposal.setdefault("proposal_id", "thinkprop-" + uuid.uuid4().hex)
+    return proposal
+
+
 class OllamaThoughtEngine:
     """One external model call that can only propose cognition.
 
@@ -75,10 +172,12 @@ class OllamaThoughtEngine:
             "You are an external replaceable ThoughtEngine used by Kaliv Consciousness Core. "
             "You are NOT the identity, memory authority, action executor, scheduler, body, or voice. "
             "Return exactly one raw JSON object and no markdown. "
-            "The object MUST match kaliv-consciousness-core/thought-proposal/v1. "
-            "actions and state_mutations MUST be empty arrays. "
-            "authority.identity, authority.persistent_state, authority.durable_memory, "
-            "and authority.action MUST all be false. "
+            "It is the content of a kaliv-consciousness-core/thought-proposal/v1 and MUST "
+            "match this JSON schema exactly, with every required field present and no other "
+            "field: " + _content_schema_json() + " "
+            "Kaliv fills schema, proposal_id, request_id, actions, state_mutations, authority "
+            "and production_activation itself; leave them out. Every confidence and "
+            "uncertainty is a number from 0 to 1. "
             "candidate_intentions are proposals only; required_authority names the external "
             "authority that would be needed later. Do not claim execution occurred."
         )
@@ -96,7 +195,7 @@ class OllamaThoughtEngine:
             ],
             cognitive_profile.model,
         )
-        parsed = _strict_json_object(raw)
+        parsed = _complete_proposal(_strict_json_object(raw), request)
         try:
             proposal = ThoughtProposal.model_validate(parsed)
         except ValidationError as exc:

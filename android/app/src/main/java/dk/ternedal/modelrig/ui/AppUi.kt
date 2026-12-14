@@ -52,6 +52,8 @@ import dk.ternedal.modelrig.net.WorkerCapabilities
 import dk.ternedal.modelrig.net.IngestCapability
 import dk.ternedal.modelrig.net.ModelRigClient
 import dk.ternedal.modelrig.net.ModelRigException
+import dk.ternedal.modelrig.net.RigRefusalText
+import dk.ternedal.modelrig.net.RigRefusedException
 import dk.ternedal.modelrig.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -789,6 +791,10 @@ private fun stripEmojis(text: String): String {
 private fun friendlyError(err: Throwable): String {
     val msg = safeErrorText(err, "")
     return when {
+        // The rig refused (#2576): say so. Without this branch the refusal would be
+        // shown as an unknown error, and before it was typed it read as "(403)" and
+        // was explained as the tool layer being off.
+        err is RigRefusedException -> RigRefusalText.of(err.refusal, err.act)
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->
@@ -1765,7 +1771,9 @@ private fun ChatScreen(
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
-                                onDelta(turn.answer)
+                                // The answer and, under it, a refused later model call of the turn
+                                // (#2585). Part of the words, so it is saved with them.
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
                         // RAG: single-shot retrieval over the current question, not the
@@ -1949,7 +1957,9 @@ private fun ChatScreen(
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
-                                onDelta(turn.answer)
+                                // The answer and, under it, a refused later model call of the turn
+                                // (#2585). Part of the words, so it is saved with them.
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
                         useRag -> ModelRigClient(store.baseUrl ?: "", store.token)
@@ -2638,7 +2648,9 @@ private fun ChatScreen(
                                 // Rigens EGET tal, ikke vores forventning.
                                 ingestStatus = "Gemt i Viden \u00b7 ${r.chunksAdded} udsnit"
                             }.onFailure {
-                                ingestError = "Kunne ikke gemme i Viden."
+                                // One sentence for every failure here, except the rig
+                                // refusing the save: that is a decision and is said as one.
+                                ingestError = refusalTextOr(it, "Kunne ikke gemme i Viden.")
                             }
                         }
                     }
@@ -3074,7 +3086,8 @@ private fun ChatScreen(
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
-                                                notices = timerLines,
+                                                // #2585: a later model call of the approved turn was refused.
+                                                notices = timerLines + listOfNotNull(dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(next)),
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
