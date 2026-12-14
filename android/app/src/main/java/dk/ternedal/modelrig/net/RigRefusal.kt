@@ -52,6 +52,18 @@ enum class RigRefusal(val reason: String) {
     }
 }
 
+/**
+ * What the rig was asked to do when it refused. The sentence differs because what holds
+ * differs: see [RigRefusalText.EGRESS_LOCK_SAVE].
+ */
+enum class RefusedAct {
+    /** A chat message, a spoken turn, a question to the documents. */
+    MESSAGE,
+
+    /** A save in Viden: a document, a text or a photo to be indexed. */
+    SAVE,
+}
+
 /** One fixed, app-authored sentence per refusal. Nothing the server sent is shown. */
 internal object RigRefusalText {
     const val EGRESS_LOCK =
@@ -67,8 +79,22 @@ internal object RigRefusalText {
         "Rig'en afviste resten af svaret, fordi Ollama-låsen ikke er verificeret. " +
             "Det, der allerede var sat i gang, fortsætter."
 
-    fun of(refusal: RigRefusal): String = when (refusal) {
-        RigRefusal.EGRESS_LOCK -> EGRESS_LOCK
+    /**
+     * For a save in Viden. "Nothing was sent" is not promised here: the rig proves the lock
+     * again before every batch it embeds, and a photo is read by a model before its text is
+     * embedded, so a save can be refused part-way, after earlier calls went to the model on
+     * the rig while the lock was verified. What does hold is that nothing was saved: the rig
+     * writes a source only when all of it is embedded, in one transaction.
+     */
+    const val EGRESS_LOCK_SAVE =
+        "Rig'en afviste at gemme i Viden, fordi Ollama-låsen ikke er verificeret. " +
+            "Intet blev gemt."
+
+    fun of(refusal: RigRefusal, act: RefusedAct = RefusedAct.MESSAGE): String = when (refusal) {
+        RigRefusal.EGRESS_LOCK -> when (act) {
+            RefusedAct.MESSAGE -> EGRESS_LOCK
+            RefusedAct.SAVE -> EGRESS_LOCK_SAVE
+        }
     }
 
     fun followUp(refusal: RigRefusal): String = when (refusal) {
@@ -84,6 +110,8 @@ internal object RigRefusalText {
  *
  * Deliberately not a [ModelRigException]: that hierarchy is closed, and its
  * messages are shown verbatim wherever an error is displayed. This type
- * carries a code; the screen maps the code to its own sentence.
+ * carries a code; the screen maps the code to its own sentence. [act] says what was
+ * refused, also as a code, so that the sentence is the one that is true of it.
  */
-class RigRefusedException(val refusal: RigRefusal) : RuntimeException(RigRefusalText.of(refusal))
+class RigRefusedException(val refusal: RigRefusal, val act: RefusedAct = RefusedAct.MESSAGE) :
+    RuntimeException(RigRefusalText.of(refusal, act))

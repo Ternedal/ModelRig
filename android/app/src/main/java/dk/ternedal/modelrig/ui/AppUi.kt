@@ -794,7 +794,7 @@ private fun friendlyError(err: Throwable): String {
         // The rig refused (#2576): say so. Without this branch the refusal would be
         // shown as an unknown error, and before it was typed it read as "(403)" and
         // was explained as the tool layer being off.
-        err is RigRefusedException -> RigRefusalText.of(err.refusal)
+        err is RigRefusedException -> RigRefusalText.of(err.refusal, err.act)
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->
@@ -2648,7 +2648,9 @@ private fun ChatScreen(
                                 // Rigens EGET tal, ikke vores forventning.
                                 ingestStatus = "Gemt i Viden \u00b7 ${r.chunksAdded} udsnit"
                             }.onFailure {
-                                ingestError = "Kunne ikke gemme i Viden."
+                                // One sentence for every failure here, except the rig
+                                // refusing the save: that is a decision and is said as one.
+                                ingestError = refusalTextOr(it, "Kunne ikke gemme i Viden.")
                             }
                         }
                     }

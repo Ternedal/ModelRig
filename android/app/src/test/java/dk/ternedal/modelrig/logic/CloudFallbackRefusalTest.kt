@@ -162,7 +162,7 @@ class CloudFallbackRefusalTest {
         val start = source.indexOf("private fun friendlyError(err: Throwable): String {")
         assertTrue("friendlyError(err: Throwable) not found", start >= 0)
         val body = source.substring(start, source.indexOf("\n}\n", start))
-        val refusalBranch = body.indexOf("err is RigRefusedException -> RigRefusalText.of(err.refusal)")
+        val refusalBranch = body.indexOf("err is RigRefusedException -> RigRefusalText.of(err.refusal, err.act)")
         assertTrue("the refusal branch is missing", refusalBranch >= 0)
         for (later in listOf("err is java.net.UnknownHostException", "err is java.io.IOException", "hasAppAuthoredMessage(err)")) {
             val at = body.indexOf(later)
