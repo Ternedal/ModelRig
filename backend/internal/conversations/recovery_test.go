@@ -677,52 +677,89 @@ func TestTombstoneListIsBoundedAtStart(t *testing.T) {
 	}
 }
 
-// Codex 4928730802 / ChatGPT 6351965835: a new store directory, and every
-// missing parent, is made durable in its parent before Open returns.
-func TestOpenMakesANewStoreDirectoryDurable(t *testing.T) {
+// ancestorChain is dir and every ancestor up to the file-system root,
+// deepest first.
+func ancestorChain(dir string) []string {
+	var out []string
+	for p := dir; ; p = filepath.Dir(p) {
+		out = append(out, p)
+		if filepath.Dir(p) == p {
+			return out
+		}
+	}
+}
+
+func recordDirSyncs(synced *[]string) func(*Store) {
+	return func(s *Store) {
+		s.dirSync = func(d string) error { *synced = append(*synced, d); return nil }
+	}
+}
+
+// Codex 4928730802 / ChatGPT 6351965835, 6352733992: Open syncs the whole
+// ancestor chain up to the root, deepest first, for a new directory and for
+// one that already exists.
+func TestOpenMakesTheStoreDirectoryChainDurable(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "a", "b", "conversations")
+	want := strings.Join(ancestorChain(dir), "|")
 	var synced []string
+	if _, err := openWith(dir, recordDirSyncs(&synced)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(synced, "|"); got != want {
+		t.Fatalf("new dir synced\n%s\nwant\n%s", got, want)
+	}
+	synced = nil
+	if _, err := openWith(dir, recordDirSyncs(&synced)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(synced, "|"); got != want {
+		t.Fatalf("existing dir synced\n%s\nwant\n%s", got, want)
+	}
+}
+
+// P1.7 (ChatGPT 6352733992): initialization interrupted after MkdirAll and
+// before any sync, then retried with every directory already present: the
+// retry still syncs every ancestor, including the ones a crash may have left
+// non-durable.
+func TestInterruptedInitializationIsMadeDurableOnRetry(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "b", "conversations")
+	// First attempt: directories created, every sync fails (the process
+	// "stops" before any directory entry is durable).
 	if _, err := openWith(dir, func(s *Store) {
-		s.dirSync = func(d string) error { synced = append(synced, d); return nil }
-	}); err != nil {
+		s.dirSync = func(string) error { return errors.New("stopped before sync") }
+	}); err == nil {
+		t.Fatal("Open succeeded with no durable directory entry")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("precondition: directories should exist: %v", err)
+	}
+	var synced []string
+	if _, err := openWith(dir, recordDirSyncs(&synced)); err != nil {
 		t.Fatal(err)
 	}
 	has := map[string]bool{}
 	for _, d := range synced {
 		has[d] = true
 	}
-	for _, d := range []string{root, filepath.Join(root, "a"), filepath.Join(root, "a", "b"), dir} {
+	for _, d := range []string{dir, filepath.Join(root, "a", "b"), filepath.Join(root, "a"), root} {
 		if !has[d] {
-			t.Errorf("%s not synced; synced %v", d, synced)
+			t.Errorf("retry did not sync %s; synced %v", d, synced)
 		}
 	}
-	// Deepest first: the store directory before the parent that names it.
-	if synced[0] != dir {
-		t.Errorf("first sync %s, want %s", synced[0], dir)
-	}
-
-	// An existing directory is synced again with its parent (an earlier run
-	// may have stopped before syncing it).
-	synced = nil
-	if _, err := openWith(dir, func(s *Store) {
-		s.dirSync = func(d string) error { synced = append(synced, d); return nil }
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(synced) != 2 || synced[0] != dir || synced[1] != filepath.Join(root, "a", "b") {
-		t.Errorf("existing dir synced %v", synced)
-	}
-
-	// A failed sync fails Open.
-	if _, err := openWith(filepath.Join(root, "c"), func(s *Store) {
-		s.dirSync = func(d string) error {
-			if d == root {
-				return errors.New("dir fsync failed")
+	// A failure anywhere in the chain fails Open.
+	for _, d := range ancestorChain(dir) {
+		d := d
+		if _, err := openWith(dir, func(s *Store) {
+			s.dirSync = func(p string) error {
+				if p == d {
+					return errors.New("dir fsync failed")
+				}
+				return nil
 			}
-			return nil
+		}); err == nil {
+			t.Errorf("Open succeeded although %s could not be synced", d)
 		}
-	}); err == nil {
-		t.Fatal("Open succeeded although the new directory's parent could not be synced")
 	}
 }

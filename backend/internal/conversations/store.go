@@ -87,55 +87,31 @@ func statFileSize(path string) (int64, error) {
 	return st.Size(), nil
 }
 
-// ensureDir creates dir and any missing parents and makes every entry durable
-// by fsyncing each parent that gained one (Codex review 4928730802 / ChatGPT
-// review 6351965835): without that, a power cut on Linux could lose the
-// whole new store after acknowledged writes. dir and its parent are synced
-// even when dir already existed, because an earlier run may have created it
-// and stopped before syncing. Any failure fails Open. On Windows dirSync is
-// a no-op (see durable.go): not qualified there.
+// ensureDir creates dir and any missing parents and then fsyncs the whole
+// ancestor chain, from dir up to the file-system root, deepest first, every
+// time the store opens (Codex 4928730802; ChatGPT 6351965835 and 6352733992).
+// Whether an existing ancestor's entry is already durable cannot be known: a
+// previous run may have created it and stopped before syncing, with the
+// directories still in the page cache. The root is the only boundary that is
+// durable by construction, so the chain is synced up to it, a handful of
+// fsyncs at start. Any failure fails Open. On Windows dirSync is a no-op (see
+// durable.go): not qualified there.
 func (s *Store) ensureDir(dir string) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	var created []string
-	for p := abs; ; p = filepath.Dir(p) {
-		if _, err := os.Stat(p); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		created = append(created, p)
-		if filepath.Dir(p) == p {
-			break
-		}
-	}
 	if err := os.MkdirAll(abs, 0o700); err != nil {
 		return err
 	}
-	sync := map[string]bool{abs: true, filepath.Dir(abs): true}
-	for _, p := range created {
-		sync[filepath.Dir(p)] = true
-	}
-	order := make([]string, 0, len(sync))
-	for p := range sync {
-		order = append(order, p)
-	}
-	// Deepest first, so a new directory's own entries are durable before
-	// the entry that names it.
-	sort.Slice(order, func(i, j int) bool {
-		if len(order[i]) != len(order[j]) {
-			return len(order[i]) > len(order[j])
-		}
-		return order[i] < order[j]
-	})
-	for _, p := range order {
+	for p := abs; ; p = filepath.Dir(p) {
 		if err := s.dirSync(p); err != nil {
 			return fmt.Errorf("sync %s: %w", p, err)
 		}
+		if filepath.Dir(p) == p {
+			return nil
+		}
 	}
-	return nil
 }
 
 // Open loads (or creates) the store in dir.
