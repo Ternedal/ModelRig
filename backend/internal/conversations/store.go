@@ -312,6 +312,31 @@ func (s *Store) Get(id string) (Conversation, error) {
 	return c.meta, nil
 }
 
+// MessageByClientID returns the message a client id was recorded under, and
+// whether there is one. It reads only; a turn uses it to tell a retried turn
+// from a new one before any model call (U1-S2).
+func (s *Store) MessageByClientID(id, clientMessageID string) (Message, bool, error) {
+	if !ValidID(id) {
+		return Message{}, false, ErrNotFound
+	}
+	if !ValidID(clientMessageID) {
+		return Message{}, false, invalid("client_message_id", "must be a lowercase UUID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.lookup(id)
+	if err != nil {
+		return Message{}, false, err
+	}
+	idx, ok := c.byClient[clientMessageID]
+	if !ok {
+		return Message{}, false, nil
+	}
+	m := c.msgs[idx]
+	m.MediaJobs = cloneJobs(m.MediaJobs)
+	return m, true, nil
+}
+
 // listKey orders conversations most recently updated first, then by id.
 // Unavailable conversations (no readable time) sort last.
 func listKey(c Conversation) int64 {

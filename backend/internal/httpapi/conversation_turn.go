@@ -1,0 +1,386 @@
+package httpapi
+
+// Unified U1, slice 2 (#2541 G20-S2; owner decision O2, Anders 15/12): the rig
+// records a normal chat turn in the conversation authority, so the reply is in
+// the history even if it never reaches a client.
+//
+// Opt-in per request. A turn is recorded only when the client sends both
+//
+//	X-Kaliv-Conversation-ID:    <conversation id, created before with PUT>
+//	X-Kaliv-Client-Message-ID:  <the user message's client id>
+//
+// on POST /api/v1/chat. Without the headers the route is byte-for-byte the
+// existing chat path. With them it fails closed: nothing is sent to any model
+// unless the user message is recorded first (or already was, by this exact
+// client id and text). The reply is recorded only when the model's stream ended
+// complete and 2xx; then under a client id derived from the user message's, so
+// a retried turn can never record a second reply.
+//
+// What this does not change: the model request. The headers are not forwarded
+// (the proxy copies only its fixed header set) and the body is passed on as
+// received, so what reaches Ollama, and the #2248 rule that the cloud gets only
+// the current message, are untouched. Recording reads nothing from the store
+// into any prompt.
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"modelrig/internal/conversations"
+	"modelrig/internal/store"
+)
+
+const (
+	conversationTurnIDHeader       = "X-Kaliv-Conversation-ID"
+	conversationTurnMessageHeader  = "X-Kaliv-Client-Message-ID"
+	conversationTurnUserSeqHeader  = "X-Kaliv-Conversation-User-Seq"
+	conversationTurnReplyIDLabel   = "kaliv-u1-s2/assistant-reply\x00"
+	conversationTurnMaxFrameBytes  = 2 << 20 // a stream:false reply of MaxContentBytes, JSON-escaped
+	conversationTurnTurnAlreadyRec = "turn_already_recorded"
+)
+
+// conversationTurnRequest reads the two headers. requested is false only when
+// neither is present at all; anything else that is not exactly one valid id in
+// each is a problem the caller must refuse.
+func conversationTurnRequest(r *http.Request) (convID, clientID string, requested bool, problem string) {
+	convs := r.Header.Values(conversationTurnIDHeader)
+	msgs := r.Header.Values(conversationTurnMessageHeader)
+	if len(convs) == 0 && len(msgs) == 0 {
+		return "", "", false, ""
+	}
+	if len(convs) != 1 || len(msgs) != 1 {
+		return "", "", true, "a recorded turn needs exactly one " + conversationTurnIDHeader +
+			" and one " + conversationTurnMessageHeader + " header"
+	}
+	if !conversations.ValidID(convs[0]) || !conversations.ValidID(msgs[0]) {
+		return "", "", true, "conversation and client message ids must be lowercase UUIDs"
+	}
+	return convs[0], msgs[0], true, ""
+}
+
+// conversationReplyClientID derives the reply's client id from the user
+// message's: stable across retries, and not choosable by a client.
+func conversationReplyClientID(userClientID string) string {
+	sum := sha256.Sum256([]byte(conversationTurnReplyIDLabel + userClientID))
+	b := sum[:16]
+	b[6] = (b[6] & 0x0f) | 0x80 // version 8 (name-based, RFC 9562)
+	b[8] = (b[8] & 0x3f) | 0x80 // variant 10
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// conversationTurnUserText returns the final user message's text exactly as the
+// model will read it, refusing any body another JSON reader could read
+// differently: duplicate keys, a key that differs from "messages", "role" or
+// "content" only in case (Go's decoder, and so Ollama, folds case), trailing
+// data, a final message that is not a user message, or non-string content.
+func conversationTurnUserText(raw []byte) (string, error) {
+	top, err := strictJSONObject(raw, "messages")
+	if err != nil {
+		return "", err
+	}
+	var msgs []json.RawMessage
+	if err := json.Unmarshal(top["messages"], &msgs); err != nil || len(msgs) == 0 {
+		return "", errors.New("messages is not a non-empty array")
+	}
+	last, err := strictJSONObject(msgs[len(msgs)-1], "role", "content")
+	if err != nil {
+		return "", err
+	}
+	var role, content string
+	if json.Unmarshal(last["role"], &role) != nil || role != "user" {
+		return "", errors.New("the final message is not a user message")
+	}
+	if json.Unmarshal(last["content"], &content) != nil {
+		return "", errors.New("the final message's content is not a string")
+	}
+	if strings.TrimSpace(content) == "" {
+		return "", errors.New("the final message is empty")
+	}
+	return content, nil
+}
+
+// strictJSONObject decodes one JSON object, refusing duplicate keys, a key that
+// matches one of canonical only case-insensitively, and trailing data.
+func strictJSONObject(raw []byte, canonical ...string) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("invalid key")
+		}
+		if _, dup := out[key]; dup {
+			return nil, errors.New("duplicate key " + strconv.Quote(key))
+		}
+		for _, c := range canonical {
+			if key != c && strings.EqualFold(key, c) {
+				return nil, errors.New("key " + strconv.Quote(key) + " differs from " + strconv.Quote(c) + " only in case")
+			}
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, errors.New("unterminated object")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data")
+	}
+	return out, nil
+}
+
+// handleConsciousnessChat is the /api/v1/chat entry: a turn without the
+// recording headers takes the existing path unchanged.
+func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request) {
+	convID, clientID, requested, problem := conversationTurnRequest(r)
+	if !requested {
+		s.consciousnessChatTurn(w, r)
+		return
+	}
+	s.recordedChatTurn(w, r, convID, clientID, problem)
+}
+
+func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID, clientID, problem string) {
+	if problem != "" {
+		writeErr(w, http.StatusBadRequest, problem+"; nothing was sent")
+		return
+	}
+	dv, ok := r.Context().Value(deviceKey).(store.Device)
+	if !ok || dv.ID == "" {
+		writeErr(w, http.StatusUnauthorized, "no authenticated device")
+		return
+	}
+	st := s.Conversations
+	if st == nil {
+		writeErr(w, http.StatusServiceUnavailable, "conversation store unavailable; nothing was sent")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, chatGuardMaxBody+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "chat request body could not be read")
+		return
+	}
+	if len(raw) > chatGuardMaxBody {
+		writeErr(w, http.StatusRequestEntityTooLarge, "chat request body is too large")
+		return
+	}
+	userText, err := conversationTurnUserText(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":  "a recorded turn needs one unambiguous final user message; nothing was sent",
+			"reason": "unrecordable_turn",
+			"detail": err.Error(),
+		})
+		return
+	}
+	replyID := conversationReplyClientID(clientID)
+
+	// Before any model call: a new turn records the user message; a retried turn
+	// is recognised by its client id and text; a completed one is not run again.
+	prior, seen, err := st.MessageByClientID(convID, clientID)
+	if err != nil {
+		writeConversationErr(w, err, nil)
+		return
+	}
+	userSeq := prior.Seq
+	if seen {
+		if prior.Role != "user" || prior.Content != userText || len(prior.MediaJobs) != 0 {
+			writeConversationErr(w, conversations.ErrIdempotencyConflict, nil)
+			return
+		}
+		reply, done, err := st.MessageByClientID(convID, replyID)
+		if err != nil {
+			writeConversationErr(w, err, nil)
+			return
+		}
+		if done {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":         "this turn is already recorded; read the conversation instead of running it again",
+				"reason":        conversationTurnTurnAlreadyRec,
+				"user_seq":      prior.Seq,
+				"assistant_seq": reply.Seq,
+			})
+			return
+		}
+	} else {
+		m, _, _, err := st.Append(convID, conversations.AppendInput{
+			ClientMessageID: clientID, Role: "user", Content: userText,
+		}, dv.ID)
+		if err != nil {
+			writeConversationErr(w, err, nil)
+			return
+		}
+		userSeq = m.Seq
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.ContentLength = int64(len(raw))
+	w.Header().Set(conversationTurnUserSeqHeader, strconv.FormatInt(userSeq, 10))
+	obs := newConversationReplyObserver(w)
+	s.consciousnessChatTurn(obs, r)
+
+	reply, ok := obs.completedReply()
+	if !ok {
+		return // refused, failed or cut off: the user message stays unanswered
+	}
+	if _, _, _, err := st.Append(convID, conversations.AppendInput{
+		ClientMessageID: replyID, Role: "assistant", Content: reply,
+	}, dv.ID); err != nil {
+		// The reply has reached the client already; say only that it is not in
+		// the history (never its text).
+		log.Printf("conversation %s: reply to seq %d not recorded: %v", convID, userSeq, err)
+	}
+}
+
+// conversationReplyObserver passes the model's response through unchanged and
+// collects the assistant text of an Ollama chat response (NDJSON frames, or one
+// object for stream:false). A response it cannot read completely is not
+// recorded.
+type conversationReplyObserver struct {
+	dst       http.ResponseWriter
+	status    int
+	invalid   bool
+	terminal  bool
+	finalized bool
+	pending   []byte
+	reply     strings.Builder
+}
+
+func newConversationReplyObserver(dst http.ResponseWriter) *conversationReplyObserver {
+	return &conversationReplyObserver{dst: dst}
+}
+
+func (o *conversationReplyObserver) Header() http.Header { return o.dst.Header() }
+
+func (o *conversationReplyObserver) WriteHeader(status int) {
+	if o.status == 0 {
+		o.status = status
+	}
+	o.dst.WriteHeader(status)
+}
+
+func (o *conversationReplyObserver) Write(p []byte) (int, error) {
+	if o.status == 0 {
+		o.status = http.StatusOK
+	}
+	n, err := o.dst.Write(p)
+	if n > 0 {
+		o.observe(p[:n])
+	}
+	if err != nil || n != len(p) {
+		o.invalid = true
+	}
+	return n, err
+}
+
+func (o *conversationReplyObserver) Flush() {
+	if f, ok := o.dst.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (o *conversationReplyObserver) observe(data []byte) {
+	if o.invalid || o.finalized {
+		return
+	}
+	for len(data) > 0 {
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			o.appendPending(data)
+			return
+		}
+		o.appendPending(data[:nl])
+		if o.invalid {
+			return
+		}
+		o.frame(o.pending)
+		o.pending = o.pending[:0]
+		if o.invalid {
+			return
+		}
+		data = data[nl+1:]
+	}
+}
+
+func (o *conversationReplyObserver) appendPending(data []byte) {
+	if len(o.pending)+len(data) > conversationTurnMaxFrameBytes {
+		o.invalid = true
+		o.pending = nil
+		return
+	}
+	o.pending = append(o.pending, data...)
+}
+
+func (o *conversationReplyObserver) frame(raw []byte) {
+	line := bytes.TrimSpace(raw)
+	if len(line) == 0 {
+		return
+	}
+	if o.terminal || !utf8.Valid(line) {
+		o.invalid = true // nothing may follow the final frame
+		return
+	}
+	var f memory4OllamaChatFrame
+	if err := json.Unmarshal(line, &f); err != nil || f.Done == nil {
+		o.invalid = true
+		return
+	}
+	if len(f.Error) != 0 && !bytes.Equal(bytes.TrimSpace(f.Error), []byte("null")) {
+		o.invalid = true
+		return
+	}
+	if f.Message != nil {
+		if f.Message.Role != "assistant" {
+			o.invalid = true
+			return
+		}
+		if o.reply.Len()+len(f.Message.Content) > conversations.MaxContentBytes {
+			o.invalid = true
+			return
+		}
+		o.reply.WriteString(f.Message.Content)
+	} else if !*f.Done {
+		o.invalid = true
+		return
+	}
+	if *f.Done {
+		o.terminal = true
+	}
+}
+
+func (o *conversationReplyObserver) completedReply() (string, bool) {
+	if !o.finalized {
+		o.finalized = true
+		if !o.invalid && len(bytes.TrimSpace(o.pending)) != 0 {
+			o.frame(o.pending)
+		}
+		o.pending = nil
+	}
+	if o.invalid || !o.terminal || o.status < 200 || o.status >= 300 {
+		return "", false
+	}
+	reply := o.reply.String()
+	if strings.TrimSpace(reply) == "" {
+		return "", false
+	}
+	return reply, true
+}

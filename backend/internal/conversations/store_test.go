@@ -603,3 +603,36 @@ func TestConcurrentAppendsFromTwoDevicesGetUniqueContiguousSeq(t *testing.T) {
 		seen[m.ClientMessageID] = true
 	}
 }
+
+func TestMessageByClientIDReadsOnly(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	mustCreate(t, s, convA, winDev)
+	in := AppendInput{ClientMessageID: "00000000-0000-4000-8000-000000000001", Role: "user", Content: "hej"}
+	if _, _, _, err := s.Append(convA, in, winDev); err != nil {
+		t.Fatal(err)
+	}
+	m, ok, err := s.MessageByClientID(convA, in.ClientMessageID)
+	if err != nil || !ok || m.Seq != 1 || m.Content != "hej" {
+		t.Fatalf("found = %v %v %v", m, ok, err)
+	}
+	if _, ok, err := s.MessageByClientID(convA, "00000000-0000-4000-8000-000000000002"); ok || err != nil {
+		t.Fatalf("unknown client id = %v %v", ok, err)
+	}
+	if _, _, err := s.MessageByClientID(convA, "NOT-A-UUID"); err == nil {
+		t.Fatal("an invalid client id was accepted")
+	}
+	if _, _, err := s.MessageByClientID("00000000-0000-4000-8000-0000000000ff", in.ClientMessageID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown conversation = %v", err)
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, convA+".jsonl"))
+	if _, _, err := s.Delete(convA, winDev); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.MessageByClientID(convA, in.ClientMessageID); !errors.Is(err, ErrGone) {
+		t.Fatalf("deleted conversation = %v", err)
+	}
+	if len(before) == 0 {
+		t.Fatal("log was empty before delete")
+	}
+}

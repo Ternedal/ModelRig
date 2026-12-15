@@ -107,15 +107,40 @@ Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introd
 
 | Slice | Content | Depends on |
 |---|---|---|
-| **U1-S1** (this) | rig store + API, default off | — |
-| U1-S2 | turns write to the authority: the backend appends the user message and the assistant reply under the turn's `conversation_id`, so no client has to post the reply | S1; owner decision O2 |
+| **U1-S1** | rig store + API, default off. Merged (#2600, `76bce22a`); rig smoke 34/34 on Windows 15/12 (two hard kills) | — |
+| **U1-S2** | turns write to the authority on `POST /api/v1/chat` (section 8) | S1; O2 (decided) |
+| U1-S2b | the same for `/tools/chat`, `/rag/chat` and `/voice/converse` (worker-forwarded, other stream formats) | S2 |
 | U1-S3 | Android client: sync list/messages, offline queue with `client_message_id`, opt-in upload of local conversations | S1 |
 | U1-S4 | desktop (Windows) client: same | S1 |
 | U1-S5 | physical journey on the rig: steps 1–8 of the brief on Windows + Pixel, with disconnect/restart and a revoked device | S2–S4; Anders |
 
-## 7. Open decisions for Anders
+## 7. Owner decisions
 
-- **O1 — access scope.** Installation-wide (every paired device sees every conversation), an explicit per-device `conversations` grant (default deny, like `agent4:read`), or person-bound ownership. ChatGPT's review (6346586328) accepts installation scope only as a controlled pilot while the feature is off, and recommends the per-device grant before ordinary activation and person-bound authorization as the long-term goal. Claude agrees with that sequence: installation scope for the first physical journey, grant before activation.
-- **O2 — where the assistant reply is recorded.** Recommendation: the backend records it at turn time (U1-S2), not the client, so a reply that reaches no client is still in the history.
-- **O3 — migration of existing local conversations.** Recommendation: opt-in upload per device, never automatic, keeping the local ids.
-- **O4 — retention and backup.** Deleting removes the log; backups of the data directory are outside this store. To be decided with U2 (person memory, G18).
+- **O1 — access scope: decided** (Anders 15/12, #2541 comment 7750016151). Installation scope only as a controlled pilot while `KALIV_CONVERSATIONS_API` is off by default; an explicit per-device `conversations` grant (default deny, like `agent4:read`) before ordinary activation; person-bound authorization as the long-term goal (with U2). Accepted pilot downside: one compromised paired device sees every conversation.
+- **O2 — where the assistant reply is recorded: decided** (same comment). The rig records it at turn time (U1-S2), not the client.
+- **O3 — migration of existing local conversations: open.** Recommendation: opt-in upload per device, never automatic, keeping the local ids.
+- **O4 — retention and backup: open.** Deleting removes the log; backups of the data directory are outside this store. To be decided with U2 (person memory, G18).
+
+## 8. Slice 2: the rig records a chat turn (O2)
+
+**Opt-in per request.** `POST /api/v1/chat` records a turn only when the client sends exactly one `X-Kaliv-Conversation-ID` and one `X-Kaliv-Client-Message-ID` (lowercase UUIDs; the conversation created before with `PUT`). Without both headers the route is the existing chat path, unchanged. A client sends them only after it has seen the conversation API answer (S3/S4).
+
+**Order, and fail-closed before the model.** All of this happens before anything is sent to a model, and a refusal sends nothing:
+
+1. Headers missing one, repeated, or not lowercase UUIDs: 400. No authenticated device: 401. No store (switch off or store failed to open): 503.
+2. The body must have one unambiguous final user message: one JSON object, no duplicate keys, no key that differs from `messages`, `role` or `content` only in case (Go's decoder, and so Ollama, folds case), no trailing data, final message `role` `user`, `content` a non-blank string. Otherwise 400 `unrecordable_turn`. What is recorded is exactly the text the model reads.
+3. Unknown conversation 404, deleted 410, unavailable log 503, over a budget 507: the store's own answers.
+4. A new client id: the user message is appended (fsynced) first. The response carries `X-Kaliv-Conversation-User-Seq`.
+5. A known client id with other text: 409 (idempotency). With the same text and a recorded reply: 409 `turn_already_recorded` with `user_seq` and `assistant_seq`; the model is not called again. With the same text and no reply (the earlier attempt failed): the turn runs again without a second user message.
+
+**The reply.** The response passes through unchanged. It is recorded only if it was 2xx and a complete Ollama chat response (NDJSON frames or one `stream:false` object) ending in exactly one `done:true` frame, with no error frame, only `assistant` messages, nothing after the final frame, and non-blank text up to 256 KiB. It is recorded under a client id derived from the user message's (SHA-256 of a fixed label and that id, as a version-8 UUID), so a retry can never add a second reply, and a client cannot pick it. `device_id` on the reply is the device that ran the turn.
+
+**What it does not change.** The model request: the body is forwarded as received and the two headers are not forwarded (the proxy copies only its fixed header set); tests compare the upstream body byte for byte and check the headers are absent. Nothing is read from the store into any prompt, so the #2248 rule (the cloud gets only the current message) is untouched; a client's explicit cloud route does not pass through the rig and is not recorded by S2.
+
+**Known limits (accepted for S2).**
+- A failed, refused or cut-off turn leaves the user message unanswered in the history (the retry fills it). If the client disconnects mid-stream, the proxy stops the model call, so there is no complete reply to record; the rig does not continue a turn on its own.
+- If the reply cannot be appended after it reached the client (disk full, budget), it is only logged (without its text); the client sees the gap when it syncs.
+- Two devices running turns in the same conversation at the same moment can interleave (user A, user B, reply A, reply B); each reply is still bound to its user message by its derived id.
+- Media in the user message (`images`) is not recorded; only the text is.
+
+**Evidence for slice 2 (local and CI, not physical).** `conversation_turn_test.go`: journey with restart and the upstream byte comparison; no stored history reaches a second turn; plain chat unchanged; `stream:false`; retry of a completed turn refused without a model call; a lost reply in eight forms (model error, error status with valid frames, no final frame, error frame after text, not NDJSON, a frame after the final one, wrong role, blank reply) leaves the user message alone and the retry records exactly one reply; seventeen refusals before the model with zero model calls and no history change; repeated header; no store; the derived id. `store_test.go`: `MessageByClientID` reads only. Mutation check: 18 deliberate faults in `conversation_turn.go`, all caught.
