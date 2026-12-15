@@ -33,7 +33,7 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 
 ### Durability (exact guarantee)
 - **Process crash, every platform:** an acknowledged event is on disk in full. It is written in one call and the file is fsynced before the reply. A failed write is truncated back and the truncation fsynced; if either fails, the log is poisoned and never written again until the store is reopened.
-- **Power loss, Linux:** as above, and the directory is fsynced after a log or the tombstone list is created and after a log is removed. A failed directory fsync fails the create or delete (a create is undone; a delete reports `purged: false`).
+- **Power loss, Linux:** as above, and the directory is fsynced after a log or the tombstone list is created and after a log is removed. On start the store directory and every missing parent are created and each new entry is fsynced in its parent (the store directory and its parent are synced even when they already existed); a failed sync fails start (Codex 4928730802, ChatGPT 6351965835). A failed directory fsync fails the create or delete (a create is undone; a delete reports `purged: false`).
 - **Power loss, Windows: not qualified.** Go cannot fsync a directory handle on Windows, so whether a newly created or removed file's directory entry survives a power cut rests on NTFS metadata journaling. No test here shows it. It is an open item for the physical rig, not a claim.
 - `fileSync` and `dirSync` are the package's only fsync paths; tests observe them for every acknowledged step and pin that their defaults are the real `(*os.File).Sync` and directory sync.
 
@@ -93,12 +93,13 @@ Limits: content 256 KiB, title 200 characters, 32 media jobs, 20 000 messages pe
 | P1.4 every acknowledged step fsynced; rollback fsynced; dir-sync failures fail the operation | `TestEveryAcknowledgedWriteIsSynced`, `TestFailedWrite…`, `TestFailedCreate…`, `TestDefaultSyncSeamsAreTheRealOnes` | automated, fault injection |
 | P1.5 unremoved deleted logs stay in the budget, across restart, freed only when removed | `TestFailedPurgesStayInTheBudget` | automated, fault injection |
 | P1.5 rest: bytes left by a failed undo (append and create) plus a failed purge are counted before the next write; unknown sizes refuse writes until recounted | `TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite`, `TestUnknownSizeRefusesWritesUntilRecounted` | automated, fault injection |
+| Durable creation of the store directory and its missing parents | `TestOpenMakesANewStoreDirectoryDurable` | automated, observed fsyncs |
 | P1.6 ids bounded, delete list bounded, deletes always work, ids never reused across restart | `TestDeletedIDsAreBoundedAndNeverReused` | automated |
 | Budgets and paging | `TestByteBudgets`, `TestMessagePageIsBoundedByBytes`, `TestListPagesThroughEveryConversation`, `TestConversationListPagesOverHTTP` | automated |
 | Concurrent appends from two devices get unique contiguous seq | under `-race` | automated |
 | File semantics on Windows | `test-windows-appliance` runs `./internal/conversations/` | CI on windows-latest, not the rig |
 
-Mutation check: 55 deliberate faults (rev. 1's 21, the review findings re-introduced in 24 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
+Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introduced in 28 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
 
 **Not shown:** any physical device, real client, real power loss, or Windows power-loss durability.
 

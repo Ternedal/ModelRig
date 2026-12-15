@@ -265,6 +265,7 @@ func TestEveryAcknowledgedWriteIsSynced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	got = nil // Open's own directory syncs: TestOpenMakesANewStoreDirectoryDurable
 	expect := func(step string, want ...string) {
 		t.Helper()
 		if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -673,5 +674,55 @@ func TestTombstoneListIsBoundedAtStart(t *testing.T) {
 	}
 	if _, err := openWith(dir, func(s *Store) { s.maxIDs = 3 }); err == nil {
 		t.Fatal("an oversized delete list was read")
+	}
+}
+
+// Codex 4928730802 / ChatGPT 6351965835: a new store directory, and every
+// missing parent, is made durable in its parent before Open returns.
+func TestOpenMakesANewStoreDirectoryDurable(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "b", "conversations")
+	var synced []string
+	if _, err := openWith(dir, func(s *Store) {
+		s.dirSync = func(d string) error { synced = append(synced, d); return nil }
+	}); err != nil {
+		t.Fatal(err)
+	}
+	has := map[string]bool{}
+	for _, d := range synced {
+		has[d] = true
+	}
+	for _, d := range []string{root, filepath.Join(root, "a"), filepath.Join(root, "a", "b"), dir} {
+		if !has[d] {
+			t.Errorf("%s not synced; synced %v", d, synced)
+		}
+	}
+	// Deepest first: the store directory before the parent that names it.
+	if synced[0] != dir {
+		t.Errorf("first sync %s, want %s", synced[0], dir)
+	}
+
+	// An existing directory is synced again with its parent (an earlier run
+	// may have stopped before syncing it).
+	synced = nil
+	if _, err := openWith(dir, func(s *Store) {
+		s.dirSync = func(d string) error { synced = append(synced, d); return nil }
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 2 || synced[0] != dir || synced[1] != filepath.Join(root, "a", "b") {
+		t.Errorf("existing dir synced %v", synced)
+	}
+
+	// A failed sync fails Open.
+	if _, err := openWith(filepath.Join(root, "c"), func(s *Store) {
+		s.dirSync = func(d string) error {
+			if d == root {
+				return errors.New("dir fsync failed")
+			}
+			return nil
+		}
+	}); err == nil {
+		t.Fatal("Open succeeded although the new directory's parent could not be synced")
 	}
 }
