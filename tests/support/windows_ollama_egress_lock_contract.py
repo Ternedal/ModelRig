@@ -950,16 +950,24 @@ try:
           f"P1.3: one absolute deadline -- the client ended by it, and the lease outlives it by the re-lock budget "
           f"({out.get('client_ended_at')} <= {out.get('client_deadline')} = {out.get('lease_expires_at')} - {budget} s)")
     check(not (watch_dir / "maintenance.json").exists(), "the lease is gone after the window")
+    # The runner's internet flakes now and then (#2597: control unreachable three times in a
+    # row). As in blocked_with_control: the daemon executable is probed in EVERY round and must
+    # be refused in every one; only the control is allowed to need another round.
     blocked, control = True, False
-    for _ in range(3):
+    for attempt in range(6):
         blocked = blocked and not py_reach(daemon_exe, NET_URL)
         control = py_reach(Path(sys.executable), NET_URL)
         if control:
             break
+        if attempt < 5:
+            time.sleep(3)
     check(len(rule_names()) > 0 and blocked and control,
           f"after the window the daemon executable is blocked again, control gets through ({blocked}, {control})")
-    r = run_task(r.get("checked_at"))
-    check(r.get("state") == "locked" and admitted()[0], f"the next pass attests 'locked' -> admitted again ({r.get('state')})")
+    # The task also fires every minute on its own, so the first new attestation can be a pass
+    # that started inside the window and still says 'maintenance' (#2597). Poll until a pass
+    # attests 'locked', as everywhere else here, then require admission.
+    r = until_state("locked")
+    check(r.get("state") == "locked" and admitted()[0], f"a pass after the window attests 'locked' -> admitted again ({r.get('state')})")
     for name in ("pull", "pull-started", "pull-result", "pull-release"):
         (work / name).unlink(missing_ok=True)
 
