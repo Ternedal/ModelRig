@@ -67,8 +67,23 @@ the worker with the switch that writes every flag below into its cmd file:
 scheduler, whose tick forms lived continuity after the restart, is mounted
 only with `KALIV_SCHEDULER=1`. Measured 16/11: without it the snapshot stays
 409. The profile defaults to `deploy\consciousness-dev-profile.json`; give
-that path to the operator's `--profile-file`. For the restart, close the
-worker window and run `validation\stage-a-runtime\worker.cmd` again.
+that path to the operator's `--profile-file`.
+
+**The restart (measured on the rig 15/12, 2.0.22).** Stop the worker with
+**Ctrl+C in its own cmd window** and wait until it has exited, then run
+`validation\stage-a-runtime\worker.cmd` again from that same window. Only
+then press Enter at the operator's prompt. Four traps:
+- Closing the window or `Stop-Process -Force` writes no sleep record. The
+  next worker then has no wake event, its autonomous ticks stay `IDLE`
+  (`no_pending_events`) and the snapshot stays 409.
+- One worker at a time. A second worker started while the old one still
+  holds the scheduler lease loses the lease to the other owner.
+- `KALIV_DATA_DIR` and `KALIV_PERSONS_STORE` come from the window, not from
+  `worker.cmd`. A worker started from another window loses the person
+  (`active_person_available: false`).
+- Pressing Enter before the new worker is up can let the operator see two
+  runtime changes, and it refuses with "restarted again before the pre-swap
+  snapshot". Start the run over.
 
 **What the worker needs first.** The operator's preflight names whatever is
 missing, from the worker's own status:
