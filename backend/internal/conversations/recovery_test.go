@@ -773,15 +773,18 @@ func TestUnreadableTombstoneSizeRefusesToOpen(t *testing.T) {
 	if _, _, err := s.Delete(convA, winDev); err != nil {
 		t.Fatal(err)
 	}
+	denied := errors.New("access denied")
 	_, err := openWith(dir, func(s *Store) {
 		s.statSize = func(p string) (int64, error) {
 			if strings.HasSuffix(p, tombstoneFile) {
-				return 0, errors.New("access denied")
+				return 0, denied
 			}
 			return statFileSize(p)
 		}
 	})
-	if err == nil {
-		t.Fatal("Open ignored an unreadable delete-list size")
+	// The injected error itself must be the reason, so an Open that fails
+	// for any other cause does not pass this test (review on #2601).
+	if !errors.Is(err, denied) {
+		t.Fatalf("Open = %v, want the unreadable delete-list size to refuse it", err)
 	}
 }
