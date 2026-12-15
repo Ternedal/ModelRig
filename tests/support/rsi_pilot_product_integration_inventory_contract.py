@@ -258,6 +258,34 @@ def run_contract() -> None:
         assert transition["from_git_blob_sha"] == "150ae8bec0a45fc8f40a353e889a109e1482eb36"
         transitions.setdefault(transition["path"], []).append(transition)
 
+    # #2600: Unified U1-S1 conversation authority. Route registration only,
+    # default off, behind authMW, no worker. Extends the sealed server chain
+    # after the media gallery transition. Exact, never relaxed.
+    conv_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "conversation-route-source-transition.json"
+    if conv_transition_path.is_file():
+        conv = _load(conv_transition_path)
+        assert conv["schema"] == "kaliv-conversation-route-source-transition/v1"
+        assert conv["repository"] == "Ternedal/ModelRig"
+        assert conv["scope"] == "conversation-route-registration-only"
+        assert conv["implementation_choice"] == {
+            "feature_flag": "KALIV_CONVERSATIONS_API",
+            "default_off": True,
+            "bearer_authenticated": True,
+            "worker_reached": False,
+            "production_activation": False,
+        }
+        assert conv["authority_state"] == {
+            "production_activation_authorized": False,
+            "merge_authorized": False,
+            "release_authorized": False,
+        }
+        assert conv["tracked_source_transition"] == {
+            "path": "backend/internal/httpapi/server.go",
+            "from_git_blob_sha": "0cd1fa1117aefdc8a63b1a0d84a5c4db987673fa",
+            "to_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+        }
+        transitions.setdefault(conv["tracked_source_transition"]["path"], []).append(conv["tracked_source_transition"])
+
     # #1344: Anders' registered transition for the sealed Android Control Center
     # (presentation of the scheduler's raw last_error only). Exact, never relaxed.
     cc_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "control-center-runtime-error-transition.json"
