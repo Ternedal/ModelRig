@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.22`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2026-12-14 21:24 UTC
+**Genereret:** 2026-12-15 07:58 UTC
 
 ---
 
@@ -82,7 +82,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 
 ## Switches (læst fra koden, ikke fra hukommelsen)
 
-**0 af 44 feature-switches er tændt som default.** (38 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
+**0 af 45 feature-switches er tændt som default.** (39 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
 
 | Switch | Default | Tilstand |
 |---|---|---|
@@ -110,6 +110,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `KALIV_CONSCIOUSNESS_SUPERVISOR_ENABLED` | `0` | slukket |
 | `KALIV_CONSCIOUSNESS_TURN_COGNITION_ENABLED` | `0` | slukket |
 | `KALIV_CONSCIOUSNESS_VISIONRIG_ENABLED` | `0` | slukket |
+| `KALIV_CONVERSATIONS_API` | `0` | slukket |
 | `KALIV_DATA_DIR` | `(unset)` | indstilling |
 | `KALIV_DESKTOP_ALLOWLIST_FILE` | `(tom)` | indstilling |
 | `KALIV_DEVCONTROL_PILOT` | `0` | slukket |
@@ -154,6 +155,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `MODELRIG_ADMIN_KEY` | `(unset)` | indstilling |
 | `MODELRIG_CLAIM_MAX` | `(unset)` | indstilling |
 | `MODELRIG_CONFIG` | `(unset)` | indstilling |
+| `MODELRIG_CONVERSATIONS_DIR` | `(unset)` | indstilling |
 | `MODELRIG_DATA` | `(unset)` | slukket |
 | `MODELRIG_EMBED_BATCH` | `32` | indstilling |
 | `MODELRIG_EMBED_MODEL` | `nomic-embed-text` | indstilling |
