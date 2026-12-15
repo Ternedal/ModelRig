@@ -15,8 +15,8 @@ import java.io.File
 /**
  * What the app says when the rig refuses a save in Viden.
  *
- * The sentence for a refused message ends "Intet blev sendt til modellen på rig'en". That
- * is not promised for a save: the rig proves the lock again before every batch it embeds,
+ * Neither sentence promises that nothing was sent (#2591). For a save: the rig proves the
+ * lock again before every batch it embeds,
  * and a photo is read by a model before its text is embedded, so a save can be refused
  * part-way. What holds is that nothing was saved (the rig writes a source in one
  * transaction, when all of it is embedded), and that is what the sentence says.
@@ -32,6 +32,14 @@ class SaveRefusalWordingTest {
         assertEquals(sentence, refusedSave.message)
         assertTrue(sentence, sentence.contains("Ollama-låsen ikke er verificeret"))
         assertTrue(sentence, sentence.endsWith("Intet blev gemt."))
+        assertFalse(sentence, sentence.contains("sendt"))
+    }
+
+    @Test
+    fun `a refused message says it got no answer, not that nothing was sent`() {
+        val sentence = RigRefusalText.of(RigRefusal.EGRESS_LOCK)
+        assertTrue(sentence, sentence.contains("Ollama-låsen ikke er verificeret"))
+        assertTrue(sentence, sentence.endsWith("Der kom intet svar."))
         assertFalse(sentence, sentence.contains("sendt"))
     }
 

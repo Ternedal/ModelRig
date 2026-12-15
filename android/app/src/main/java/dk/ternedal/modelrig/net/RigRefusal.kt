@@ -66,9 +66,18 @@ enum class RefusedAct {
 
 /** One fixed, app-authored sentence per refusal. Nothing the server sent is shown. */
 internal object RigRefusalText {
+    /**
+     * For a refused message. It does not say that nothing was sent (#2591): the worker
+     * proves the lock again before every call it makes to Ollama, and a request can make
+     * more than one (document chat embeds the question before it generates the answer; a
+     * tools turn can call the model several times), so a refusal can come after an earlier
+     * call went to the model on the rig while the lock was verified. What holds in every
+     * case is that the message got no answer; a turn that was answered and then refused
+     * part-way has [EGRESS_LOCK_FOLLOW_UP].
+     */
     const val EGRESS_LOCK =
         "Rig'en afviste beskeden, fordi Ollama-låsen ikke er verificeret. " +
-            "Intet blev sendt til modellen på rig'en."
+            "Der kom intet svar."
 
     /**
      * For a turn that was answered and then refused part-way (#2585). "Nothing was sent"
