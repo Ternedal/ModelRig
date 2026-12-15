@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -454,5 +456,38 @@ func TestReplyClientIDIsStableValidAndNotTheUsersOwn(t *testing.T) {
 	}
 	if !conversations.ValidID(a) || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(a) {
 		t.Fatalf("not a version-8 UUID: %s", a)
+	}
+}
+
+// A reply that cannot be recorded is logged by kind only: never the
+// conversation id from the request headers, nor the text.
+func TestUnrecordedReplyLogsNoRequestDataOrText(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	var buf strings.Builder
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	r.reply = func(w http.ResponseWriter) {
+		// The conversation is deleted while the model answers.
+		r.call("DELETE", convBase+"/"+convTestID, convPhoneToken, "", nil)
+		streamReply("Hemmeligt svar")(w)
+	}
+	if rec := r.turn(convWinToken, convTestID, turnUserID, chatBody("Hemmelig tekst")); rec.Code != http.StatusOK {
+		t.Fatalf("turn = %d", rec.Code)
+	}
+	// Only this slice's own line; the access log's request paths are not its doing.
+	var out string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(line, "conversation turn:") {
+			out += line + "\n"
+		}
+	}
+	if !strings.Contains(out, "reply not recorded (deleted)") {
+		t.Fatalf("log = %q", out)
+	}
+	for _, leak := range []string{convTestID, turnUserID, "Hemmelig"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("log carries %q: %q", leak, out)
+		}
 	}
 }

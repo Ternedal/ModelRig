@@ -246,8 +246,26 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		ClientMessageID: replyID, Role: "assistant", Content: reply,
 	}, dv.ID); err != nil {
 		// The reply has reached the client already; say only that it is not in
-		// the history (never its text).
-		log.Printf("conversation %s: reply to seq %d not recorded: %v", convID, userSeq, err)
+		// the history and why, in a fixed word: no id from the request headers,
+		// no text and no error string (which can carry a path) reach the log.
+		log.Printf("conversation turn: reply not recorded (%s)", conversationErrKind(err))
+	}
+}
+
+func conversationErrKind(err error) string {
+	switch {
+	case errors.Is(err, conversations.ErrLimit):
+		return "budget"
+	case errors.Is(err, conversations.ErrGone):
+		return "deleted"
+	case errors.Is(err, conversations.ErrNotFound):
+		return "not found"
+	case errors.Is(err, conversations.ErrUnavailable):
+		return "log unavailable"
+	case errors.Is(err, conversations.ErrIdempotencyConflict):
+		return "idempotency conflict"
+	default:
+		return "write failed"
 	}
 }
 
