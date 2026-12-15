@@ -557,3 +557,121 @@ func TestDeletedIDsAreBoundedAndNeverReused(t *testing.T) {
 		t.Fatalf("create after restart past the bound = %v", err)
 	}
 }
+
+// P1.5 rest (review 6347780969): bytes that a failed write leaves behind
+// because its undo also failed (append and create), combined with a failed
+// purge, are counted before the next write; the disk never exceeds the budget.
+func TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite(t *testing.T) {
+	dir := t.TempDir()
+	var syncFails, truncFails, removeFails bool
+	setup := func(s *Store) {
+		s.maxStoreBytes = 3000
+		s.fileSync = func(f *os.File) error {
+			if syncFails {
+				return errors.New("fsync failed")
+			}
+			return f.Sync()
+		}
+		s.fault = func(op string) error {
+			if (op == "truncate" && truncFails) || (op == "remove" && removeFails) {
+				return errors.New("io error")
+			}
+			return nil
+		}
+	}
+	s, _ := openWith(dir, setup)
+	mustCreate(t, s, convA, winDev)
+	mustAppend(t, s, convA, 1, "user", "kort", winDev)
+
+	syncFails, truncFails = true, true // append: fsync fails, undo fails
+	if _, _, _, err := s.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: strings.Repeat("L", 1200)}, winDev); err == nil {
+		t.Fatal("poisoned append reported success")
+	}
+	truncFails, removeFails = false, true // create: fsync fails, undo (remove) fails
+	const convC = "2d7a4b9c-3e4f-4a6b-8c1d-2e3f4a5b6c7d"
+	if _, _, err := s.Create(convC, CreateInput{Title: strings.Repeat("c", 150)}, winDev); err == nil {
+		t.Fatal("poisoned create reported success")
+	}
+	syncFails = false
+	if purged, _, err := s.Delete(convA, winDev); err != nil || purged { // purge fails too
+		t.Fatalf("delete = purged %v err %v", purged, err)
+	}
+	if disk := logBytesOnDisk(t, dir); disk < 1200 {
+		t.Fatalf("precondition: left-behind bytes missing from disk (%d)", disk)
+	}
+
+	mustCreate(t, s, convB, winDev)
+	var err error
+	for n := 1; err == nil && n < 50; n++ {
+		_, _, _, err = s.Append(convB, AppendInput{ClientMessageID: msgID(n), Role: "user", Content: strings.Repeat("b", 300)}, winDev)
+	}
+	if !errors.Is(err, ErrLimit) {
+		t.Fatalf("filling never hit the budget: %v", err)
+	}
+	disk := logBytesOnDisk(t, dir)
+	if disk > 3000 || s.total != disk {
+		t.Fatalf("disk %d bytes against budget 3000; accounted %d", disk, s.total)
+	}
+	s2, _ := openWith(dir, setup)
+	if s2.total != logBytesOnDisk(t, dir) {
+		t.Fatalf("after restart accounted %d, disk %d", s2.total, logBytesOnDisk(t, dir))
+	}
+}
+
+// P1.5 rest: a size that cannot be read at start makes the budget unknown;
+// writes are refused until a recount from disk succeeds.
+func TestUnknownSizeRefusesWritesUntilRecounted(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	mustCreate(t, s, convA, winDev)
+	mustCreate(t, s, convB, winDev)
+	statFails := true
+	s2, err := openWith(dir, func(s *Store) {
+		s.statSize = func(p string) (int64, error) {
+			if statFails && strings.Contains(p, convB) {
+				return 0, errors.New("access denied")
+			}
+			return statFileSize(p)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s2.Append(convA, AppendInput{ClientMessageID: msgID(1), Role: "user", Content: "x"}, winDev); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("write with unknown budget = %v", err)
+	}
+	if _, _, err := s2.Create("2d7a4b9c-3e4f-4a6b-8c1d-2e3f4a5b6c7d", CreateInput{}, winDev); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("create with unknown budget = %v", err)
+	}
+	statFails = false
+	mustAppend(t, s2, convA, 1, "user", "x", winDev)
+	if s2.total != logBytesOnDisk(t, dir) {
+		t.Fatalf("after recount accounted %d, disk %d", s2.total, logBytesOnDisk(t, dir))
+	}
+}
+
+// Review 6347780969, non-blocking: a delete list far beyond what this store
+// can have written is not read into memory; duplicates delete nothing new.
+func TestTombstoneListIsBoundedAtStart(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	mustCreate(t, s, convA, winDev)
+	if _, _, err := s.Delete(convA, winDev); err != nil {
+		t.Fatal(err)
+	}
+	tp := filepath.Join(dir, tombstoneFile)
+	line, _ := os.ReadFile(tp)
+	if err := os.WriteFile(tp, bytes.Repeat(line, 3), 0o600); err != nil { // duplicates
+		t.Fatal(err)
+	}
+	s2, err := openWith(dir, func(s *Store) { s.maxIDs = 3 })
+	if err != nil || len(s2.tombs) != 1 {
+		t.Fatalf("duplicates: err %v, %d tombstones", err, len(s2.tombs))
+	}
+	if err := os.WriteFile(tp, bytes.Repeat(line, 40), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openWith(dir, func(s *Store) { s.maxIDs = 3 }); err == nil {
+		t.Fatal("an oversized delete list was read")
+	}
+}

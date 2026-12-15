@@ -1,6 +1,6 @@
 # Unified U1 — the rig as conversation authority
 
-**Status:** slice 1 implemented on a branch, default off; rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4); rev. 3 closes review 6347045898 (NO ACCEPT at `72ed1055`, P1.5–P1.6). Not merged, not activated, not physically verified.
+**Status:** slice 1 implemented on a branch, default off; rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4); rev. 3 closes review 6347045898 (NO ACCEPT at `72ed1055`, P1.5–P1.6); rev. 4 closes review 6347780969 (NO ACCEPT at `60a3cc51`, rest of P1.5). Not merged, not activated, not physically verified.
 **Tracking:** #2264 (Unified, priority 2), #2541 (G20-S1, journey J1), coordination #2275.
 **Owner:** Claude (Unified Lead). Independent review: ChatGPT. Activation, physical acceptance and merge: Anders.
 
@@ -51,9 +51,9 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 | all logs | 1 GiB | further writes `507`; also bounds what start loads into memory |
 | message page | 8 MiB content (always ≥ 1 message) and ≤ 500 messages | `has_more` |
 | conversation list | ≤ 500 per page, cursor `next_cursor` | every conversation reachable |
-| ids ever created (live + deleted) | 200 000 | creating `507`; deleting always works. Bounds the delete list (≈ 120 bytes per id on disk and a map entry in memory), since a deleted id is remembered forever and never reused. Lifting it needs a new representation of deleted ids |
+| ids ever created (live + deleted) | 200 000 | creating `507`; deleting always works. Bounds the delete list (≈ 120 bytes per id on disk and a map entry in memory), since a deleted id is remembered forever and never reused. Lifting it needs a new representation of deleted ids. At start, a delete list larger than 512 bytes per allowed id is not read (the store refuses to open); duplicate lines delete nothing new |
 
-A deleted log whose removal has not succeeded keeps its bytes in the store budget, also across a restart, until the removal is durable; every refused write first retries pending removals. Worst case in memory is therefore about 1 GiB of conversation data plus the bounded delete list, not the 47.7 TiB the count limits alone allowed. A conversation updated while a client pages moves to the front; the client finds it on its next pass from the start.
+When a failed write's undo also fails, or a log's size cannot be read, the budget is marked untrusted: every following write first recounts all logs (live, unavailable, deleted-but-not-removed) from disk and is refused (`503`) while any size cannot be read. A deleted log whose removal has not succeeded keeps its bytes in the store budget, also across a restart, until the removal is durable; every refused write first retries pending removals. Worst case in memory is therefore about 1 GiB of conversation data plus the bounded delete list, not the 47.7 TiB the count limits alone allowed. A conversation updated while a client pages moves to the front; the client finds it on its next pass from the start.
 
 ### Access
 - Every route requires a paired, unrevoked device (`authMW`). Revocation takes effect on the next request.
@@ -92,12 +92,13 @@ Limits: content 256 KiB, title 200 characters, 32 media jobs, 20 000 messages pe
 | P1.3 damaged tombstone never undoes a delete; unattributable one refuses to open | `TestDamagedTombstoneNeverUndoesADelete` (3 forms × 2 starts), `TestTombstoneThatNamesNoConversationRefusesToOpen` | automated |
 | P1.4 every acknowledged step fsynced; rollback fsynced; dir-sync failures fail the operation | `TestEveryAcknowledgedWriteIsSynced`, `TestFailedWrite…`, `TestFailedCreate…`, `TestDefaultSyncSeamsAreTheRealOnes` | automated, fault injection |
 | P1.5 unremoved deleted logs stay in the budget, across restart, freed only when removed | `TestFailedPurgesStayInTheBudget` | automated, fault injection |
+| P1.5 rest: bytes left by a failed undo (append and create) plus a failed purge are counted before the next write; unknown sizes refuse writes until recounted | `TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite`, `TestUnknownSizeRefusesWritesUntilRecounted` | automated, fault injection |
 | P1.6 ids bounded, delete list bounded, deletes always work, ids never reused across restart | `TestDeletedIDsAreBoundedAndNeverReused` | automated |
 | Budgets and paging | `TestByteBudgets`, `TestMessagePageIsBoundedByBytes`, `TestListPagesThroughEveryConversation`, `TestConversationListPagesOverHTTP` | automated |
 | Concurrent appends from two devices get unique contiguous seq | under `-race` | automated |
 | File semantics on Windows | `test-windows-appliance` runs `./internal/conversations/` | CI on windows-latest, not the rig |
 
-Mutation check: 48 deliberate faults (rev. 1's 21, the six review findings re-introduced in 17 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
+Mutation check: 55 deliberate faults (rev. 1's 21, the review findings re-introduced in 24 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
 
 **Not shown:** any physical device, real client, real power loss, or Windows power-loss durability.
 

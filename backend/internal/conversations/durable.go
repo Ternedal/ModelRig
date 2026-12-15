@@ -28,6 +28,10 @@ import (
 	"runtime"
 )
 
+// maxTombstoneLineBytes is a generous ceiling for one encoded tombstone
+// (id, RFC 3339 time, device id): about 120 bytes in practice.
+const maxTombstoneLineBytes = 512
+
 // errPoisoned marks a failed write whose effect could not be undone durably.
 var errPoisoned = errors.New("log could not be restored after a failed write")
 
@@ -223,6 +227,11 @@ var tombIDPrefix = regexp.MustCompile(`^\{"id":"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f
 func (s *Store) loadTombstones() error {
 	path := filepath.Join(s.dir, tombstoneFile)
 	_ = os.Remove(path + ".tmp") // a rewrite that never completed; never authoritative
+	// The list holds at most maxIDs lines of about 120 bytes. A file far
+	// beyond that was not written by this store; do not read it into memory.
+	if size, err := s.statSize(path); err == nil && size > int64(s.maxIDs)*maxTombstoneLineBytes {
+		return fmt.Errorf("tombstones: %d bytes exceeds the bound for %d ids", size, s.maxIDs)
+	}
 	lr, err := readLog(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -260,7 +269,9 @@ func (s *Store) loadTombstones() error {
 		}
 	}
 	for _, t := range all {
-		s.tombs[t.ID] = t.At
+		if _, dup := s.tombs[t.ID]; !dup { // a duplicate deletes nothing new
+			s.tombs[t.ID] = t.At
+		}
 	}
 	return nil
 }

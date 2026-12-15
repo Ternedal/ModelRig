@@ -58,6 +58,11 @@ type Store struct {
 	// failed purge never frees budget it has not freed on disk.
 	total    int64
 	unpurged map[string]int64
+	// untrusted is set when the budget may not match the disk: a write whose
+	// undo failed left bytes behind, or a size could not be read. Every
+	// write then first recounts from disk (reconcile) and is refused while
+	// that is impossible.
+	untrusted bool
 	// Budgets, from the Max* constants; lowered only by in-package tests.
 	maxConvBytes, maxStoreBytes, maxPageBytes int64
 	maxIDs                                    int
@@ -71,6 +76,15 @@ type Store struct {
 	fileSync func(*os.File) error
 	dirSync  func(string) error
 	fault    func(op string) error
+	statSize func(path string) (int64, error)
+}
+
+func statFileSize(path string) (int64, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return st.Size(), nil
 }
 
 // Open loads (or creates) the store in dir.
@@ -93,6 +107,7 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 		unpurged: map[string]int64{},
 		fileSync: (*os.File).Sync,
 		dirSync:  syncDirectory,
+		statSize: statFileSize,
 
 		maxConvBytes:  MaxConversationBytes,
 		maxStoreBytes: MaxStoreBytes,
@@ -123,24 +138,27 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 			// gone: finish it. If that fails the id stays deleted (410), its
 			// bytes stay in the budget, and the next DELETE or start retries.
 			if !s.purge(id) {
-				if info, err := e.Info(); err == nil {
-					s.unpurged[id] = info.Size()
-					s.total += info.Size()
+				size, err := s.statSize(s.path(id))
+				if err != nil {
+					s.untrusted = true
 				}
+				s.unpurged[id] = size
+				s.total += size
 			}
 			continue
 		}
-		info, err := e.Info()
+		size, err := s.statSize(s.path(id))
 		if err != nil {
 			s.convs[id] = brokenConv(id, err)
+			s.untrusted = true
 			continue
 		}
-		c := s.loadConversation(id, s.path(id), info.Size())
+		c := s.loadConversation(id, s.path(id), size)
 		if c == nil {
 			continue
 		}
 		if c.broken != nil {
-			c.size = info.Size()
+			c.size = size
 		}
 		s.total += c.size
 		s.convs[id] = c
@@ -175,6 +193,9 @@ func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 	if err := c.check(ev); err != nil {
 		return err
 	}
+	if s.untrusted && !s.reconcile() {
+		return ErrUnavailable
+	}
 	line, err := encodeLine(ev)
 	if err != nil {
 		return err
@@ -193,6 +214,8 @@ func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 		if errors.Is(err, errPoisoned) {
 			c.broken = err
 			c.meta.Unavailable = true
+			// Bytes the failed undo left behind are not in the budget yet.
+			s.untrusted = true
 		}
 		return err
 	}
@@ -504,6 +527,43 @@ func (s *Store) settlePurge(id string) bool {
 	s.total -= s.unpurged[id]
 	delete(s.unpurged, id)
 	return true
+}
+
+// reconcile recounts the budget from the files on disk: every known log, live,
+// unavailable or deleted-but-not-removed. It reports false, and leaves the
+// store untrusted, if any size cannot be read. Callers hold s.mu.
+func (s *Store) reconcile() bool {
+	var total int64
+	ok := true
+	for id, c := range s.convs {
+		size, err := s.statSize(s.path(id))
+		switch {
+		case err == nil:
+			c.size = size
+			total += size
+		case errors.Is(err, os.ErrNotExist):
+			c.size = 0
+		default:
+			ok = false
+		}
+	}
+	for id := range s.unpurged {
+		size, err := s.statSize(s.path(id))
+		switch {
+		case err == nil:
+			s.unpurged[id] = size
+			total += size
+		case errors.Is(err, os.ErrNotExist):
+			delete(s.unpurged, id)
+		default:
+			ok = false
+		}
+	}
+	if ok {
+		s.total = total
+	}
+	s.untrusted = !ok
+	return ok
 }
 
 // retryPurges retries every unfinished removal; called before a write is
