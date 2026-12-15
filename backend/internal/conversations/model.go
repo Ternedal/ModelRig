@@ -24,8 +24,14 @@ const (
 	MaxMediaJobs               = 32
 	MaxMessagesPerConversation = 20000
 	MaxConversations           = 10000
-	MaxPageSize                = 500
-	DefaultPageSize            = 200
+	// MaxConversationIDs bounds every id ever created, live or deleted. A
+	// deleted id is remembered forever (never reused), so this is also the
+	// bound on the delete list on disk and in memory (about 120 bytes per
+	// line). When it is reached, creating fails (507) and deleting still
+	// works; lifting it needs a new representation of deleted ids.
+	MaxConversationIDs = 200000
+	MaxPageSize        = 500
+	DefaultPageSize    = 200
 
 	// Byte budgets (review 6346586328 §4). They bound disk, the replay at
 	// start and the memory the whole store holds, independent of counts.

@@ -53,9 +53,14 @@ type Store struct {
 	now   func() time.Time
 	convs map[string]*conv
 	tombs map[string]time.Time
-	total int64 // bytes of all conversation logs on disk
+	// total is the bytes of every conversation log still on disk: live ones
+	// and deleted ones whose removal has not succeeded yet (unpurged), so a
+	// failed purge never frees budget it has not freed on disk.
+	total    int64
+	unpurged map[string]int64
 	// Budgets, from the Max* constants; lowered only by in-package tests.
 	maxConvBytes, maxStoreBytes, maxPageBytes int64
+	maxIDs                                    int
 	// tombBroken is set when a failed tombstone write could not be undone;
 	// deletes then refuse until the store is reopened.
 	tombBroken error
@@ -85,12 +90,14 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 		now:      time.Now,
 		convs:    map[string]*conv{},
 		tombs:    map[string]time.Time{},
+		unpurged: map[string]int64{},
 		fileSync: (*os.File).Sync,
 		dirSync:  syncDirectory,
 
 		maxConvBytes:  MaxConversationBytes,
 		maxStoreBytes: MaxStoreBytes,
 		maxPageBytes:  MaxPageBytes,
+		maxIDs:        MaxConversationIDs,
 	}
 	if setup != nil {
 		setup(s)
@@ -113,9 +120,14 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 		}
 		if _, deleted := s.tombs[id]; deleted {
 			// A delete whose tombstone is durable but whose log is not yet
-			// gone: finish it. If that fails the id stays deleted (410) and
-			// the next DELETE or start tries again.
-			s.purge(id)
+			// gone: finish it. If that fails the id stays deleted (410), its
+			// bytes stay in the budget, and the next DELETE or start retries.
+			if !s.purge(id) {
+				if info, err := e.Info(); err == nil {
+					s.unpurged[id] = info.Size()
+					s.total += info.Size()
+				}
+			}
 			continue
 		}
 		info, err := e.Info()
@@ -168,8 +180,14 @@ func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 		return err
 	}
 	n := int64(len(line))
-	if c.size+n > s.maxConvBytes || s.total+n > s.maxStoreBytes {
+	if c.size+n > s.maxConvBytes {
 		return ErrLimit
+	}
+	if s.total+n > s.maxStoreBytes {
+		s.retryPurges()
+		if s.total+n > s.maxStoreBytes {
+			return ErrLimit
+		}
 	}
 	if err := s.appendLine(s.path(c.meta.ID), line, create); err != nil {
 		if errors.Is(err, errPoisoned) {
@@ -209,6 +227,11 @@ func (s *Store) Create(id string, in CreateInput, device string) (Conversation, 
 		return c.meta, false, nil
 	}
 	if len(s.convs) >= MaxConversations {
+		return Conversation{}, false, ErrLimit
+	}
+	// Every id ever created is either live or tombstoned forever, so bounding
+	// creations bounds the delete list too, while a delete always succeeds.
+	if len(s.convs)+len(s.tombs) >= s.maxIDs {
 		return Conversation{}, false, ErrLimit
 	}
 	title := in.Title
@@ -444,7 +467,7 @@ func (s *Store) Delete(id, device string) (purged, alreadyDeleted bool, err erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, deleted := s.tombs[id]; deleted {
-		return s.purge(id), true, nil
+		return s.settlePurge(id), true, nil
 	}
 	c, ok := s.convs[id]
 	if !ok {
@@ -468,6 +491,25 @@ func (s *Store) Delete(id, device string) (purged, alreadyDeleted bool, err erro
 	}
 	s.tombs[id] = at
 	delete(s.convs, id)
-	s.total -= c.size
-	return s.purge(id), false, nil
+	s.unpurged[id] = c.size
+	return s.settlePurge(id), false, nil
+}
+
+// settlePurge tries to remove a deleted log and releases its bytes from the
+// budget only when the removal is durable. Callers hold s.mu.
+func (s *Store) settlePurge(id string) bool {
+	if !s.purge(id) {
+		return false
+	}
+	s.total -= s.unpurged[id]
+	delete(s.unpurged, id)
+	return true
+}
+
+// retryPurges retries every unfinished removal; called before a write is
+// refused for the store budget. Callers hold s.mu.
+func (s *Store) retryPurges() {
+	for id := range s.unpurged {
+		s.settlePurge(id)
+	}
 }

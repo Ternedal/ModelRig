@@ -435,3 +435,125 @@ func TestDefaultSyncSeamsAreTheRealOnes(t *testing.T) {
 		}
 	}
 }
+
+func logBytesOnDisk(t *testing.T, dir string) int64 {
+	t.Helper()
+	entries, _ := os.ReadDir(dir)
+	var n int64
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), logSuffix) && ValidID(strings.TrimSuffix(e.Name(), logSuffix)) {
+			info, _ := e.Info()
+			n += info.Size()
+		}
+	}
+	return n
+}
+
+// P1.5 (review 6347045898): a deleted log that could not be removed keeps its
+// bytes in the store budget, also across a restart, and frees them only when
+// the removal is durable.
+func TestFailedPurgesStayInTheBudget(t *testing.T) {
+	dir := t.TempDir()
+	removeFails := true
+	setup := func(s *Store) {
+		s.maxStoreBytes = 4000
+		s.fault = func(op string) error {
+			if op == "remove" && removeFails {
+				return errors.New("file in use")
+			}
+			return nil
+		}
+	}
+	s, _ := openWith(dir, setup)
+	var err error
+	cycles := 0
+	for ; err == nil && cycles < 50; cycles++ {
+		id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", cycles)
+		if _, _, err = s.Create(id, CreateInput{}, winDev); err != nil {
+			break
+		}
+		if _, _, _, err = s.Append(id, AppendInput{ClientMessageID: msgID(1), Role: "user", Content: strings.Repeat("p", 500)}, winDev); err != nil {
+			break
+		}
+		var purged bool
+		if purged, _, err = s.Delete(id, winDev); err != nil || purged {
+			t.Fatalf("cycle %d: delete = purged %v err %v", cycles, purged, err)
+		}
+		if _, _, err = s.Delete(id, winDev); err != nil { // repeated, still failing
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(err, ErrLimit) {
+		t.Fatalf("create/fill/delete with failing purges never hit the budget: %v after %d cycles", err, cycles)
+	}
+	if disk := logBytesOnDisk(t, dir); s.total != disk || disk > 4000 {
+		t.Fatalf("budget %d, on disk %d", s.total, disk)
+	}
+	// After a restart the unremoved logs still count.
+	s2, _ := openWith(dir, setup)
+	if disk := logBytesOnDisk(t, dir); s2.total != disk || disk == 0 {
+		t.Fatalf("after restart budget %d, on disk %d", s2.total, disk)
+	}
+	const fresh = "ffffffff-0000-4000-8000-000000000000"
+	fill := func(s *Store) error {
+		if _, _, err := s.Create(fresh, CreateInput{}, winDev); err != nil {
+			return err
+		}
+		_, _, _, err := s.Append(fresh, AppendInput{ClientMessageID: msgID(1), Role: "user", Content: strings.Repeat("p", 500)}, winDev)
+		return err
+	}
+	if err := fill(s2); !errors.Is(err, ErrLimit) {
+		t.Fatalf("writing over budget after restart = %v", err)
+	}
+	// Once removal works, the budget comes back without any client action.
+	removeFails = false
+	if err := fill(s2); err != nil {
+		t.Fatalf("writing after removals succeed = %v", err)
+	}
+	if disk := logBytesOnDisk(t, dir); s2.total != disk {
+		t.Fatalf("after recovery budget %d, on disk %d", s2.total, disk)
+	}
+}
+
+// P1.6 (review 6347045898): every id ever created is bounded, so the delete
+// list cannot grow without limit; deleting always works; a deleted id is
+// never reused, also across restart.
+func TestDeletedIDsAreBoundedAndNeverReused(t *testing.T) {
+	dir := t.TempDir()
+	setup := func(s *Store) { s.maxIDs = 5 }
+	s, _ := openWith(dir, setup)
+	id := func(i int) string { return fmt.Sprintf("%08x-0000-4000-8000-000000000000", i) }
+	mustCreate(t, s, id(0), winDev) // stays live
+	for i := 1; i <= 3; i++ {
+		mustCreate(t, s, id(i), winDev)
+		if _, _, err := s.Delete(id(i), winDev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustCreate(t, s, id(4), winDev)
+	if _, _, err := s.Create(id(5), CreateInput{}, winDev); !errors.Is(err, ErrLimit) {
+		t.Fatalf("create past the id bound = %v", err)
+	}
+	// Deleting always works, also at the bound.
+	for _, i := range []int{0, 4} {
+		if _, _, err := s.Delete(id(i), winDev); err != nil {
+			t.Fatalf("delete at the bound: %v", err)
+		}
+	}
+	s2, _ := openWith(dir, setup)
+	if len(s2.tombs) != 5 {
+		t.Fatalf("tombstones after restart = %d", len(s2.tombs))
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, tombstoneFile))
+	if n := bytes.Count(raw, []byte("\n")); n != 5 {
+		t.Fatalf("tombstone lines = %d", n)
+	}
+	for i := 0; i <= 4; i++ {
+		if _, _, err := s2.Create(id(i), CreateInput{}, winDev); !errors.Is(err, ErrGone) {
+			t.Fatalf("deleted id %d reused: %v", i, err)
+		}
+	}
+	if _, _, err := s2.Create(id(6), CreateInput{}, winDev); !errors.Is(err, ErrLimit) {
+		t.Fatalf("create after restart past the bound = %v", err)
+	}
+}

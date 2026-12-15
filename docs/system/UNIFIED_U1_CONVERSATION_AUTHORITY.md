@@ -1,6 +1,6 @@
 # Unified U1 — the rig as conversation authority
 
-**Status:** slice 1 implemented on a branch, default off; rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4). Not merged, not activated, not physically verified.
+**Status:** slice 1 implemented on a branch, default off; rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4); rev. 3 closes review 6347045898 (NO ACCEPT at `72ed1055`, P1.5–P1.6). Not merged, not activated, not physically verified.
 **Tracking:** #2264 (Unified, priority 2), #2541 (G20-S1, journey J1), coordination #2275.
 **Owner:** Claude (Unified Lead). Independent review: ChatGPT. Activation, physical acceptance and merge: Anders.
 
@@ -39,7 +39,7 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 
 ### Recovery (never guesses)
 - A log is read and every complete line validated **before** anything is changed.
-- Only a torn tail behind a fully valid prefix is cut: bytes that are a strict prefix of a JSON value, i.e. an interrupted write. The cut is fsynced.
+- Only a torn tail behind a fully valid prefix is cut: bytes that are a strict prefix of a JSON value (`io.ErrUnexpectedEOF`). That shows the last event is incomplete, **not** that it was never acknowledged; it is the recovery rule of a non-activated prototype, not evidence of power-loss durability. The cut is fsynced.
 - A whole event without its newline, garbage at the end, or any invalid complete line marks the conversation **unavailable**: listed, deletable, never written, id never reused, every byte left as it is.
 - **Residual, stated:** if power loss destroys the end of the last, already acknowledged event, that one event is lost on the rig (its bytes are gone either way); the writing client still has it and can append it again.
 - **Deletes are never undone by recovery.** A tombstone written before the log is removed. A damaged last tombstone line is honoured if it still names a conversation (the id is encoded first) and the list is rewritten atomically (temp file, fsync, rename, directory fsync). If it names none, the store refuses to open, because any id could be the deleted one. An interrupted delete is finished on next start and on every repeated DELETE; `purged` is true only when the log is gone and the directory synced.
@@ -51,8 +51,9 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 | all logs | 1 GiB | further writes `507`; also bounds what start loads into memory |
 | message page | 8 MiB content (always ≥ 1 message) and ≤ 500 messages | `has_more` |
 | conversation list | ≤ 500 per page, cursor `next_cursor` | every conversation reachable |
+| ids ever created (live + deleted) | 200 000 | creating `507`; deleting always works. Bounds the delete list (≈ 120 bytes per id on disk and a map entry in memory), since a deleted id is remembered forever and never reused. Lifting it needs a new representation of deleted ids |
 
-Worst case in memory is therefore about 1 GiB of conversation data, not the 47.7 TiB the count limits alone allowed. A conversation updated while a client pages moves to the front; the client finds it on its next pass from the start.
+A deleted log whose removal has not succeeded keeps its bytes in the store budget, also across a restart, until the removal is durable; every refused write first retries pending removals. Worst case in memory is therefore about 1 GiB of conversation data plus the bounded delete list, not the 47.7 TiB the count limits alone allowed. A conversation updated while a client pages moves to the front; the client finds it on its next pass from the start.
 
 ### Access
 - Every route requires a paired, unrevoked device (`authMW`). Revocation takes effect on the next request.
@@ -90,11 +91,13 @@ Limits: content 256 KiB, title 200 characters, 32 media jobs, 20 000 messages pe
 | P1.2 prefix validated before any cut; ambiguous tails untouched; cut fsynced | `TestCorruptPrefixWithTornTailIsLeftUntouched`, `TestCompleteEventWithoutNewlineIsNotCut`, `TestCuttingATornTailIsSynced`, 9 corrupt-log forms | automated |
 | P1.3 damaged tombstone never undoes a delete; unattributable one refuses to open | `TestDamagedTombstoneNeverUndoesADelete` (3 forms × 2 starts), `TestTombstoneThatNamesNoConversationRefusesToOpen` | automated |
 | P1.4 every acknowledged step fsynced; rollback fsynced; dir-sync failures fail the operation | `TestEveryAcknowledgedWriteIsSynced`, `TestFailedWrite…`, `TestFailedCreate…`, `TestDefaultSyncSeamsAreTheRealOnes` | automated, fault injection |
+| P1.5 unremoved deleted logs stay in the budget, across restart, freed only when removed | `TestFailedPurgesStayInTheBudget` | automated, fault injection |
+| P1.6 ids bounded, delete list bounded, deletes always work, ids never reused across restart | `TestDeletedIDsAreBoundedAndNeverReused` | automated |
 | Budgets and paging | `TestByteBudgets`, `TestMessagePageIsBoundedByBytes`, `TestListPagesThroughEveryConversation`, `TestConversationListPagesOverHTTP` | automated |
 | Concurrent appends from two devices get unique contiguous seq | under `-race` | automated |
 | File semantics on Windows | `test-windows-appliance` runs `./internal/conversations/` | CI on windows-latest, not the rig |
 
-Mutation check: 42 deliberate faults (the 21 of rev. 1 plus the four review findings re-introduced in 11 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
+Mutation check: 48 deliberate faults (rev. 1's 21, the six review findings re-introduced in 17 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
 
 **Not shown:** any physical device, real client, real power loss, or Windows power-loss durability.
 
