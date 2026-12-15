@@ -170,8 +170,18 @@ func (s *server) handleConversationsList(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "limit must be 1-500")
 		return
 	}
+	cursor := r.URL.Query().Get("cursor")
+	if len(r.URL.Query()["cursor"]) > 1 || len(cursor) > 100 {
+		writeErr(w, http.StatusBadRequest, "cursor: malformed")
+		return
+	}
+	list, next, more, err := st.List(int(limit), cursor)
+	if err != nil {
+		writeConversationErr(w, err, nil)
+		return
+	}
 	writeJSON(w, http.StatusOK, conversationEnvelope(map[string]any{
-		"conversations": st.List(int(limit)),
+		"conversations": list, "next_cursor": next, "has_more": more,
 	}))
 }
 

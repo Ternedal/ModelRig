@@ -276,6 +276,8 @@ func TestConversationRequestsAreStrict(t *testing.T) {
 		{"GET", conv + "/messages?limit=0", "", http.StatusBadRequest},
 		{"GET", conv + "/messages?limit=501", "", http.StatusBadRequest},
 		{"GET", convBase + "?limit=x", "", http.StatusBadRequest},
+		{"GET", convBase + "?cursor=nope", "", http.StatusBadRequest},
+		{"GET", convBase + "?cursor=1." + convTestID + "&cursor=2." + convTestID, "", http.StatusBadRequest},
 		{"PATCH", conv, `{"base_revision":1}`, http.StatusBadRequest},
 		{"GET", convBase + "/1c6f3a8b-2d3e-4f5a-9b0c-1d2e3f4a5b6c", "", http.StatusNotFound},
 		{"POST", convBase + "/1c6f3a8b-2d3e-4f5a-9b0c-1d2e3f4a5b6c/messages", convMsgBody(1, "user", "x"), http.StatusNotFound},
@@ -352,5 +354,52 @@ func TestConversationHandlersRefuseARequestWithoutADevice(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s without device = %d", name, rec.Code)
 		}
+	}
+}
+
+func TestConversationListPagesOverHTTP(t *testing.T) {
+	r := newConvRig(t, "1")
+	ids := []string{
+		"0b5e2f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b", "1c6f3a8b-2d3e-4f5a-9b0c-1d2e3f4a5b6c", "2d7a4b9c-3e4f-4a6b-8c1d-2e3f4a5b6c7d",
+	}
+	for _, id := range ids {
+		r.expect(r.do("PUT", convBase+"/"+id, convWinToken, `{}`), http.StatusCreated)
+	}
+	seen := map[string]bool{}
+	url := convBase + "?limit=2"
+	for i := 0; i < 3; i++ {
+		page := r.expect(r.do("GET", url, convPhoneToken, ""), http.StatusOK)
+		for _, c := range page["conversations"].([]any) {
+			seen[c.(map[string]any)["id"].(string)] = true
+		}
+		if page["has_more"] != true {
+			break
+		}
+		url = convBase + "?limit=2&cursor=" + page["next_cursor"].(string)
+	}
+	if len(seen) != 3 {
+		t.Fatalf("paged %d of 3", len(seen))
+	}
+}
+
+// P1.1 over HTTP: a repeated DELETE does not claim a purge that did not happen.
+func TestConversationRepeatedDeleteOverHTTPIsHonest(t *testing.T) {
+	r := newConvRig(t, "1")
+	conv := convBase + "/" + convTestID
+	r.expect(r.do("PUT", conv, convWinToken, `{}`), http.StatusCreated)
+	// Keep the log from being removed: a directory in its place cannot be
+	// removed by os.Remove while it is not empty.
+	logPath := filepath.Join(r.dir, "conversations", convTestID+".jsonl")
+	r.expect(r.do("DELETE", conv, convWinToken, ""), http.StatusOK)
+	if err := os.MkdirAll(filepath.Join(logPath, "busy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	again := r.expect(r.do("DELETE", conv, convWinToken, ""), http.StatusOK)
+	if again["purged"] != false || again["already_deleted"] != true {
+		t.Fatalf("repeated delete with the log still present = %v", again)
+	}
+	_ = os.RemoveAll(logPath)
+	if again := r.expect(r.do("DELETE", conv, convWinToken, ""), http.StatusOK); again["purged"] != true {
+		t.Fatalf("delete after cleanup = %v", again)
 	}
 }

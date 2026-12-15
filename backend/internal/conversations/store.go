@@ -12,166 +12,39 @@
 //     contiguous sequence number (seq) assigned by the rig, so clients sync with
 //     "give me everything after seq N" and the order is the rig's, not a client's;
 //   - every append is written in one call and fsynced before it is applied in
-//     memory, so a reply is never sent for an event that is not durable;
+//     memory, so a reply is never sent for an event that is not on disk;
 //   - deletes are recorded in <dir>/tombstones.jsonl (fsynced) before the log is
 //     removed, so an offline device that replays an old message cannot bring a
 //     deleted conversation back.
 //
-// Recovery is deterministic. On Open, a torn last line (a crash mid-write) is
-// cut back to the last complete line; any other unreadable line marks that one
-// conversation unavailable. An unavailable conversation is never written to and
-// its id is never reused, so unreadable data is never silently overwritten.
+// Recovery never guesses (durable.go): a log is read and validated without
+// being changed; only a torn tail behind a fully valid prefix is cut. Anything
+// else marks that conversation unavailable with every byte left as it is. The
+// delete list is recovered so that an ambiguous ending never undoes a delete.
+//
+// Byte budgets bound disk, the replay at start and memory (model.go).
 //
 // Authorization is not decided here. The HTTP layer admits paired devices of
 // this installation and records which device wrote each event (provenance).
 package conversations
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"math"
 	"os"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
-// Schema names the wire and log contract.
-const Schema = "kaliv-conversation/v1"
-
 const (
-	logVersion = 1
-
-	MaxContentBytes            = 256 << 10
-	MaxTitleRunes              = 200
-	MaxLabelBytes              = 100
-	MaxMediaJobs               = 32
-	MaxMessagesPerConversation = 20000
-	MaxConversations           = 10000
-	MaxPageSize                = 500
-	DefaultPageSize            = 200
-
 	tombstoneFile = "tombstones.jsonl"
 	logSuffix     = ".jsonl"
 )
-
-var (
-	ErrNotFound            = errors.New("conversation not found")
-	ErrGone                = errors.New("conversation deleted")
-	ErrUnavailable         = errors.New("conversation log unavailable")
-	ErrIdempotencyConflict = errors.New("client_message_id already used with different content")
-	ErrRevisionConflict    = errors.New("revision conflict")
-	ErrLimit               = errors.New("conversation limit reached")
-)
-
-// InvalidError is a rejected input field.
-type InvalidError struct{ Field, Reason string }
-
-func (e *InvalidError) Error() string { return e.Field + ": " + e.Reason }
-
-func invalid(field, reason string) error { return &InvalidError{Field: field, Reason: reason} }
-
-var (
-	// Same canonical lowercase UUID the clients already mint per conversation
-	// (#2475 conversation ref) and the worker accepts as conversation_ref.
-	uuidRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	jobIDRe  = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	labelRe  = regexp.MustCompile(`^[A-Za-z0-9._:/+@-]*$`)
-	deviceRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-)
-
-// ValidID reports whether id is a canonical lowercase UUID.
-func ValidID(id string) bool { return uuidRe.MatchString(id) }
-
-// MediaJob references a media job the worker owns (#2419/#2475).
-type MediaJob struct {
-	JobID string `json:"job_id"`
-	Kind  string `json:"kind"`
-}
-
-// Message is one durable, rig-ordered message.
-type Message struct {
-	Seq             int64      `json:"seq"`
-	Revision        int64      `json:"revision"`
-	ClientMessageID string     `json:"client_message_id"`
-	Role            string     `json:"role"`
-	Content         string     `json:"content"`
-	MediaJobs       []MediaJob `json:"media_jobs"`
-	CreatedAt       time.Time  `json:"created_at"`
-	DeviceID        string     `json:"device_id"`
-}
-
-// Conversation is the metadata of one conversation.
-type Conversation struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	Source          string    `json:"source"`
-	Model           string    `json:"model"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	CreatedByDevice string    `json:"created_by_device"`
-	Revision        int64     `json:"revision"`
-	LastSeq         int64     `json:"last_seq"`
-	MessageCount    int       `json:"message_count"`
-	// Unavailable is set when the log on disk could not be read. Such a
-	// conversation is listed (so it can be seen and deleted) but never written.
-	Unavailable bool `json:"unavailable"`
-}
-
-// CreateInput is the client-supplied part of a new conversation.
-type CreateInput struct {
-	Title  string
-	Source string
-	Model  string
-}
-
-// AppendInput is the client-supplied part of a new message.
-type AppendInput struct {
-	ClientMessageID string
-	Role            string
-	Content         string
-	MediaJobs       []MediaJob
-}
-
-type event struct {
-	V      int       `json:"v"`
-	Rev    int64     `json:"rev"`
-	Type   string    `json:"type"`
-	At     time.Time `json:"at"`
-	Device string    `json:"device"`
-
-	ID     string  `json:"id,omitempty"`
-	Title  *string `json:"title,omitempty"`
-	Source string  `json:"source,omitempty"`
-	Model  string  `json:"model,omitempty"`
-
-	Seq             int64      `json:"seq,omitempty"`
-	ClientMessageID string     `json:"client_message_id,omitempty"`
-	Role            string     `json:"role,omitempty"`
-	Content         *string    `json:"content,omitempty"`
-	MediaJobs       []MediaJob `json:"media_jobs,omitempty"`
-}
-
-type tombstone struct {
-	ID     string    `json:"id"`
-	At     time.Time `json:"at"`
-	Device string    `json:"device"`
-}
-
-type conv struct {
-	meta     Conversation
-	msgs     []Message
-	byClient map[string]int
-	broken   error
-}
 
 // Store is the conversation authority for one installation.
 type Store struct {
@@ -180,16 +53,27 @@ type Store struct {
 	now   func() time.Time
 	convs map[string]*conv
 	tombs map[string]time.Time
+	total int64 // bytes of all conversation logs on disk
+	// Budgets, from the Max* constants; lowered only by in-package tests.
+	maxConvBytes, maxStoreBytes, maxPageBytes int64
 	// tombBroken is set when a failed tombstone write could not be undone;
 	// deletes then refuse until the store is reopened.
 	tombBroken error
-	// fault, when set by in-package tests, injects a failure at a named
-	// point of a durable write ("write", "sync", "truncate", "remove").
-	fault func(op string) error
+
+	// Seams. fileSync and dirSync are the only ways this package fsyncs, so a
+	// test that observes them observes every durability step. fault injects a
+	// failure at "write", "truncate" or "remove".
+	fileSync func(*os.File) error
+	dirSync  func(string) error
+	fault    func(op string) error
 }
 
 // Open loads (or creates) the store in dir.
 func Open(dir string) (*Store, error) {
+	return openWith(dir, nil)
+}
+
+func openWith(dir string, setup func(*Store)) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("conversation store directory is empty")
 	}
@@ -197,10 +81,19 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("conversation store directory: %w", err)
 	}
 	s := &Store{
-		dir:   dir,
-		now:   time.Now,
-		convs: map[string]*conv{},
-		tombs: map[string]time.Time{},
+		dir:      dir,
+		now:      time.Now,
+		convs:    map[string]*conv{},
+		tombs:    map[string]time.Time{},
+		fileSync: (*os.File).Sync,
+		dirSync:  syncDirectory,
+
+		maxConvBytes:  MaxConversationBytes,
+		maxStoreBytes: MaxStoreBytes,
+		maxPageBytes:  MaxPageBytes,
+	}
+	if setup != nil {
+		setup(s)
 	}
 	if err := s.loadTombstones(); err != nil {
 		return nil, err
@@ -218,21 +111,27 @@ func Open(dir string) (*Store, error) {
 		if !ValidID(id) {
 			continue
 		}
-		path := filepath.Join(dir, name)
 		if _, deleted := s.tombs[id]; deleted {
-			// A delete that crashed after its tombstone was durable: finish it.
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("finish interrupted delete of %s: %w", id, err)
-			}
+			// A delete whose tombstone is durable but whose log is not yet
+			// gone: finish it. If that fails the id stays deleted (410) and
+			// the next DELETE or start tries again.
+			s.purge(id)
 			continue
 		}
-		c, err := loadConversation(id, path)
+		info, err := e.Info()
 		if err != nil {
-			return nil, err
+			s.convs[id] = brokenConv(id, err)
+			continue
 		}
-		if c != nil {
-			s.convs[id] = c
+		c := s.loadConversation(id, s.path(id), info.Size())
+		if c == nil {
+			continue
 		}
+		if c.broken != nil {
+			c.size = info.Size()
+		}
+		s.total += c.size
+		s.convs[id] = c
 	}
 	return s, nil
 }
@@ -240,355 +139,6 @@ func Open(dir string) (*Store, error) {
 func (s *Store) path(id string) string { return filepath.Join(s.dir, id+logSuffix) }
 
 func (s *Store) clock() time.Time { return s.now().UTC() }
-
-func (s *Store) inject(op string) error {
-	if s.fault != nil {
-		return s.fault(op)
-	}
-	return nil
-}
-
-// readCompleteLines returns the file's complete lines. A torn last line (no
-// trailing newline: a crash mid-write) is cut off on disk too, so the next
-// append starts on a clean line boundary.
-func readCompleteLines(path string) ([][]byte, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	cut := bytes.LastIndexByte(b, '\n') + 1
-	if cut < len(b) {
-		if err := os.Truncate(path, int64(cut)); err != nil {
-			return nil, fmt.Errorf("cut torn tail: %w", err)
-		}
-		b = b[:cut]
-	}
-	if len(b) == 0 {
-		return nil, nil
-	}
-	return bytes.Split(b[:len(b)-1], []byte{'\n'}), nil
-}
-
-func decodeStrict(line []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("trailing data")
-	}
-	return nil
-}
-
-func (s *Store) loadTombstones() error {
-	path := filepath.Join(s.dir, tombstoneFile)
-	lines, err := readCompleteLines(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("tombstones: %w", err)
-	}
-	for i, line := range lines {
-		var t tombstone
-		if err := decodeStrict(line, &t); err != nil || !ValidID(t.ID) || t.At.IsZero() {
-			// Without a readable tombstone list a deleted id could be reused or
-			// a stale replay accepted. Refuse to serve rather than guess.
-			return fmt.Errorf("tombstones line %d unreadable", i+1)
-		}
-		s.tombs[t.ID] = t.At
-	}
-	return nil
-}
-
-func newConv(id string) *conv {
-	return &conv{meta: Conversation{ID: id}, byClient: map[string]int{}}
-}
-
-// loadConversation replays one log. It returns (nil, nil) for a log that holds
-// no complete event (a create that never became durable), which is removed.
-func loadConversation(id, path string) (*conv, error) {
-	lines, err := readCompleteLines(path)
-	if err != nil {
-		c := newConv(id)
-		c.broken = err
-		c.meta.Unavailable = true
-		return c, nil
-	}
-	if len(lines) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("remove empty log %s: %w", id, err)
-		}
-		return nil, nil
-	}
-	c := newConv(id)
-	for i, line := range lines {
-		var ev event
-		if err := decodeStrict(line, &ev); err != nil {
-			return brokenConv(id, fmt.Errorf("line %d: %w", i+1, err)), nil
-		}
-		if err := c.apply(ev); err != nil {
-			return brokenConv(id, fmt.Errorf("line %d: %w", i+1, err)), nil
-		}
-	}
-	return c, nil
-}
-
-func brokenConv(id string, err error) *conv {
-	c := newConv(id)
-	c.broken = err
-	c.meta.Unavailable = true
-	return c
-}
-
-// check validates one event against the current state without changing it.
-func (c *conv) check(ev event) error {
-	if ev.V != logVersion {
-		return fmt.Errorf("unsupported log version %d", ev.V)
-	}
-	if ev.Rev != c.meta.Revision+1 {
-		return fmt.Errorf("revision %d does not follow %d", ev.Rev, c.meta.Revision)
-	}
-	if ev.At.IsZero() {
-		return errors.New("event time missing")
-	}
-	if !deviceRe.MatchString(ev.Device) {
-		return errors.New("event device invalid")
-	}
-	if (ev.Type == "created") != (ev.Rev == 1) {
-		return errors.New("created must be exactly the first event")
-	}
-	switch ev.Type {
-	case "created":
-		if ev.ID != c.meta.ID {
-			return errors.New("created id does not match log name")
-		}
-		title := ""
-		if ev.Title != nil {
-			title = *ev.Title
-		}
-		return validateCreate(CreateInput{Title: title, Source: ev.Source, Model: ev.Model})
-	case "message":
-		if ev.Seq != c.meta.LastSeq+1 {
-			return fmt.Errorf("seq %d does not follow %d", ev.Seq, c.meta.LastSeq)
-		}
-		if ev.Content == nil {
-			return errors.New("message content missing")
-		}
-		in := AppendInput{ClientMessageID: ev.ClientMessageID, Role: ev.Role, Content: *ev.Content, MediaJobs: ev.MediaJobs}
-		if err := validateAppend(in); err != nil {
-			return err
-		}
-		if _, dup := c.byClient[ev.ClientMessageID]; dup {
-			return errors.New("duplicate client_message_id in log")
-		}
-		return nil
-	case "title":
-		if ev.Title == nil {
-			return errors.New("title missing")
-		}
-		return validateTitle(*ev.Title)
-	default:
-		return fmt.Errorf("unknown event type %q", ev.Type)
-	}
-}
-
-// commit applies an event that check accepted. It cannot fail.
-func (c *conv) commit(ev event) {
-	switch ev.Type {
-	case "created":
-		title := ""
-		if ev.Title != nil {
-			title = *ev.Title
-		}
-		c.meta.Title, c.meta.Source, c.meta.Model = title, ev.Source, ev.Model
-		c.meta.CreatedAt, c.meta.CreatedByDevice = ev.At, ev.Device
-	case "message":
-		c.byClient[ev.ClientMessageID] = len(c.msgs)
-		c.msgs = append(c.msgs, Message{
-			Seq: ev.Seq, Revision: ev.Rev, ClientMessageID: ev.ClientMessageID,
-			Role: ev.Role, Content: *ev.Content, MediaJobs: cloneJobs(ev.MediaJobs),
-			CreatedAt: ev.At, DeviceID: ev.Device,
-		})
-		c.meta.LastSeq = ev.Seq
-		c.meta.MessageCount = len(c.msgs)
-	case "title":
-		c.meta.Title = *ev.Title
-	}
-	c.meta.Revision = ev.Rev
-	c.meta.UpdatedAt = ev.At
-}
-
-// apply is check followed by commit; replay uses it.
-func (c *conv) apply(ev event) error {
-	if err := c.check(ev); err != nil {
-		return err
-	}
-	c.commit(ev)
-	return nil
-}
-
-func cloneJobs(in []MediaJob) []MediaJob {
-	out := make([]MediaJob, len(in))
-	copy(out, in)
-	return out
-}
-
-func cleanText(field, v string, maxBytes int) error {
-	if !utf8.ValidString(v) {
-		return invalid(field, "not valid UTF-8")
-	}
-	if len(v) > maxBytes {
-		return invalid(field, fmt.Sprintf("longer than %d bytes", maxBytes))
-	}
-	return nil
-}
-
-func validateTitle(t string) error {
-	if err := cleanText("title", t, MaxTitleRunes*4); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(t) > MaxTitleRunes {
-		return invalid("title", fmt.Sprintf("longer than %d characters", MaxTitleRunes))
-	}
-	for _, r := range t {
-		if unicode.IsControl(r) {
-			return invalid("title", "contains control characters")
-		}
-	}
-	return nil
-}
-
-func validateLabel(field, v string) error {
-	if len(v) > MaxLabelBytes || !labelRe.MatchString(v) {
-		return invalid(field, "must be at most 100 characters of A-Z a-z 0-9 . _ : / + @ -")
-	}
-	return nil
-}
-
-func validateCreate(in CreateInput) error {
-	if err := validateTitle(in.Title); err != nil {
-		return err
-	}
-	if err := validateLabel("source", in.Source); err != nil {
-		return err
-	}
-	return validateLabel("model", in.Model)
-}
-
-func validateAppend(in AppendInput) error {
-	if !ValidID(in.ClientMessageID) {
-		return invalid("client_message_id", "must be a lowercase UUID")
-	}
-	if in.Role != "user" && in.Role != "assistant" {
-		return invalid("role", "must be user or assistant")
-	}
-	if err := cleanText("content", in.Content, MaxContentBytes); err != nil {
-		return err
-	}
-	if len(in.MediaJobs) > MaxMediaJobs {
-		return invalid("media_jobs", fmt.Sprintf("more than %d entries", MaxMediaJobs))
-	}
-	seen := map[string]bool{}
-	for _, j := range in.MediaJobs {
-		if !jobIDRe.MatchString(j.JobID) {
-			return invalid("media_jobs", "job_id must be 32 lowercase hex characters")
-		}
-		if j.Kind != "image" && j.Kind != "video" {
-			return invalid("media_jobs", "kind must be image or video")
-		}
-		if seen[j.JobID] {
-			return invalid("media_jobs", "duplicate job_id")
-		}
-		seen[j.JobID] = true
-	}
-	if in.Content == "" && len(in.MediaJobs) == 0 {
-		return invalid("content", "empty message without media")
-	}
-	return nil
-}
-
-// errPoisoned marks a failed write whose partial line could not be removed.
-var errPoisoned = errors.New("log could not be restored after a failed write")
-
-// appendLine durably appends one line. On any failure it restores the file to
-// its previous length (or removes a file it created); if that also fails it
-// returns errPoisoned and the caller must stop writing to this log.
-func (s *Store) appendLine(path string, line []byte, create bool) error {
-	flags := os.O_WRONLY | os.O_APPEND
-	if create {
-		flags |= os.O_CREATE | os.O_EXCL
-	}
-	f, err := os.OpenFile(path, flags, 0o600)
-	if err != nil {
-		return err
-	}
-	var prev int64
-	if !create {
-		st, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			return err
-		}
-		prev = st.Size()
-	}
-	werr := s.inject("write")
-	if werr == nil {
-		_, werr = f.Write(line)
-	}
-	if werr == nil {
-		werr = s.inject("sync")
-	}
-	if werr == nil {
-		werr = f.Sync()
-	}
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		if create {
-			syncDir(s.dir)
-		}
-		return nil
-	}
-	if create {
-		if err := s.inject("remove"); err != nil {
-			return errors.Join(werr, errPoisoned, err)
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errors.Join(werr, errPoisoned, err)
-		}
-		return werr
-	}
-	if err := s.inject("truncate"); err != nil {
-		return errors.Join(werr, errPoisoned, err)
-	}
-	if err := os.Truncate(path, prev); err != nil {
-		return errors.Join(werr, errPoisoned, err)
-	}
-	return werr
-}
-
-// syncDir makes a newly created file's directory entry durable where the OS
-// supports it. Windows cannot fsync a directory; NTFS journals the entry.
-func syncDir(dir string) {
-	if runtime.GOOS == "windows" {
-		return
-	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-}
-
-func encodeLine(v any) ([]byte, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
-}
 
 // lookup returns the live conversation or the error that explains its absence.
 // Callers hold s.mu.
@@ -607,8 +157,8 @@ func (s *Store) lookup(id string) (*conv, error) {
 }
 
 // writeEvent makes ev durable and then applies it: an event that check
-// rejects never reaches disk, and state changes only after fsync. Callers
-// hold s.mu.
+// rejects never reaches disk, a write over budget is refused, and state
+// changes only after fsync. Callers hold s.mu.
 func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 	if err := c.check(ev); err != nil {
 		return err
@@ -616,6 +166,10 @@ func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 	line, err := encodeLine(ev)
 	if err != nil {
 		return err
+	}
+	n := int64(len(line))
+	if c.size+n > s.maxConvBytes || s.total+n > s.maxStoreBytes {
+		return ErrLimit
 	}
 	if err := s.appendLine(s.path(c.meta.ID), line, create); err != nil {
 		if errors.Is(err, errPoisoned) {
@@ -625,13 +179,8 @@ func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 		return err
 	}
 	c.commit(ev)
-	return nil
-}
-
-func checkDevice(device string) error {
-	if !deviceRe.MatchString(device) {
-		return invalid("device", "not an authenticated device")
-	}
+	c.size += n
+	s.total += n
 	return nil
 }
 
@@ -690,32 +239,81 @@ func (s *Store) Get(id string) (Conversation, error) {
 	return c.meta, nil
 }
 
-// List returns up to limit conversations, most recently updated first.
-// Unavailable conversations are included and marked.
-func (s *Store) List(limit int) []Conversation {
+// listKey orders conversations most recently updated first, then by id.
+// Unavailable conversations (no readable time) sort last.
+func listKey(c Conversation) int64 {
+	if c.UpdatedAt.IsZero() {
+		return math.MinInt64
+	}
+	return c.UpdatedAt.UnixNano()
+}
+
+func listBefore(a, b Conversation) bool {
+	ka, kb := listKey(a), listKey(b)
+	if ka != kb {
+		return ka > kb
+	}
+	return a.ID < b.ID
+}
+
+func listCursor(c Conversation) string { return strconv.FormatInt(listKey(c), 10) + "." + c.ID }
+
+func parseListCursor(raw string) (Conversation, error) {
+	key, id, ok := strings.Cut(raw, ".")
+	if !ok || !ValidID(id) || key == "" || len(key) > 20 {
+		return Conversation{}, invalid("cursor", "malformed")
+	}
+	n, err := strconv.ParseInt(key, 10, 64)
+	if err != nil || strconv.FormatInt(n, 10) != key {
+		return Conversation{}, invalid("cursor", "malformed")
+	}
+	c := Conversation{ID: id}
+	if n != math.MinInt64 {
+		c.UpdatedAt = time.Unix(0, n).UTC()
+	}
+	return c, nil
+}
+
+// List returns up to limit conversations after cursor (empty: from the
+// start), most recently updated first, the cursor for the next page and
+// whether more follow. Unavailable conversations are included and marked. A
+// conversation updated while a client pages moves to the front; the client
+// finds it on its next pass from the start.
+func (s *Store) List(limit int, cursor string) ([]Conversation, string, bool, error) {
 	if limit <= 0 || limit > MaxPageSize {
 		limit = DefaultPageSize
 	}
+	var after *Conversation
+	if cursor != "" {
+		c, err := parseListCursor(cursor)
+		if err != nil {
+			return nil, "", false, err
+		}
+		after = &c
+	}
 	s.mu.Lock()
-	out := make([]Conversation, 0, len(s.convs))
+	all := make([]Conversation, 0, len(s.convs))
 	for _, c := range s.convs {
-		out = append(out, c.meta)
+		if after == nil || listBefore(*after, c.meta) {
+			all = append(all, c.meta)
+		}
 	}
 	s.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
-		}
-		return out[i].ID < out[j].ID
-	})
-	if len(out) > limit {
-		out = out[:limit]
+	sort.Slice(all, func(i, j int) bool { return listBefore(all[i], all[j]) })
+	more := len(all) > limit
+	if more {
+		all = all[:limit]
 	}
-	return out
+	next := ""
+	if more {
+		next = listCursor(all[len(all)-1])
+	}
+	return all, next, more, nil
 }
 
-// Messages returns up to limit messages with seq > afterSeq, in rig order,
-// and whether more follow.
+// Messages returns messages with seq > afterSeq in rig order: at most limit,
+// and at most MaxPageBytes of content (but always one, if any follows), plus
+// whether more follow.
 func (s *Store) Messages(id string, afterSeq int64, limit int) ([]Message, Conversation, bool, error) {
 	if !ValidID(id) {
 		return nil, Conversation{}, false, ErrNotFound
@@ -737,28 +335,19 @@ func (s *Store) Messages(id string, afterSeq int64, limit int) ([]Message, Conve
 	if start > int64(len(c.msgs)) {
 		start = int64(len(c.msgs))
 	}
-	end := start + int64(limit)
-	if end > int64(len(c.msgs)) {
-		end = int64(len(c.msgs))
-	}
-	page := make([]Message, 0, end-start)
-	for _, m := range c.msgs[start:end] {
+	page := []Message{}
+	var bytes int64
+	i := start
+	for ; i < int64(len(c.msgs)) && len(page) < limit; i++ {
+		m := c.msgs[i]
+		if len(page) > 0 && bytes+int64(len(m.Content)) > s.maxPageBytes {
+			break
+		}
+		bytes += int64(len(m.Content))
 		m.MediaJobs = cloneJobs(m.MediaJobs)
 		page = append(page, m)
 	}
-	return page, c.meta, end < int64(len(c.msgs)), nil
-}
-
-func sameMessage(m Message, in AppendInput) bool {
-	if m.Role != in.Role || m.Content != in.Content || len(m.MediaJobs) != len(in.MediaJobs) {
-		return false
-	}
-	for i := range m.MediaJobs {
-		if m.MediaJobs[i] != in.MediaJobs[i] {
-			return false
-		}
-	}
-	return true
+	return page, c.meta, i < int64(len(c.msgs)), nil
 }
 
 // Append adds a message. The rig assigns seq and revision. Repeating an append
@@ -840,9 +429,11 @@ func (s *Store) SetTitle(id, title string, baseRevision int64, device string) (C
 }
 
 // Delete removes a conversation and all its messages. The tombstone is made
-// durable first; purged reports whether the log file is already gone (if not,
-// the next Open removes it). Deleting a deleted conversation is a no-op with
-// alreadyDeleted=true. An unavailable conversation can be deleted.
+// durable first. purged reports whether the log is durably gone; when it is
+// not, the conversation is still deleted for every device (410), and every
+// later DELETE (and the next start) tries the removal again and reports the
+// true state. alreadyDeleted is set for a conversation deleted before. An
+// unavailable conversation can be deleted.
 func (s *Store) Delete(id, device string) (purged, alreadyDeleted bool, err error) {
 	if !ValidID(id) {
 		return false, false, ErrNotFound
@@ -853,9 +444,10 @@ func (s *Store) Delete(id, device string) (purged, alreadyDeleted bool, err erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, deleted := s.tombs[id]; deleted {
-		return true, true, nil
+		return s.purge(id), true, nil
 	}
-	if _, ok := s.convs[id]; !ok {
+	c, ok := s.convs[id]
+	if !ok {
 		return false, false, ErrNotFound
 	}
 	if s.tombBroken != nil {
@@ -876,11 +468,6 @@ func (s *Store) Delete(id, device string) (purged, alreadyDeleted bool, err erro
 	}
 	s.tombs[id] = at
 	delete(s.convs, id)
-	if err := s.inject("remove"); err != nil {
-		return false, false, nil
-	}
-	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
-	}
-	return true, false, nil
+	s.total -= c.size
+	return s.purge(id), false, nil
 }

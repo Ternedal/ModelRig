@@ -1,6 +1,6 @@
 # Unified U1 — the rig as conversation authority
 
-**Status:** slice 1 implemented on a branch, default off. Not merged, not activated, not physically verified.
+**Status:** slice 1 implemented on a branch, default off; rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4). Not merged, not activated, not physically verified.
 **Tracking:** #2264 (Unified, priority 2), #2541 (G20-S1, journey J1), coordination #2275.
 **Owner:** Claude (Unified Lead). Independent review: ChatGPT. Activation, physical acceptance and merge: Anders.
 
@@ -31,11 +31,28 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 - `POST /conversations/{id}/messages` carries a client-minted `client_message_id` (UUID). The same id with the same content returns the stored message (`200`, `replayed: true`) and writes nothing. The same id with different content is `409`. A retry after a lost reply can therefore never duplicate or silently change a message.
 - Title changes require `base_revision`; a stale base is `409` with the current state.
 
-### Durability and recovery (deterministic)
-- Each event is written in one call and fsynced before it is applied in memory or acknowledged.
-- A failed write is cut back to the previous length; if that also fails, the conversation becomes unavailable and is never written again until reopened.
-- On start, a torn last line (crash mid-write) is cut off; any other unreadable line marks that conversation **unavailable**: listed, deletable, never written, id never reused, bytes untouched.
-- Deletes write a durable tombstone first, then remove the log. An interrupted delete is finished on next start. A deleted id answers `410` to every device, so an offline device that replays an old message cannot resurrect it.
+### Durability (exact guarantee)
+- **Process crash, every platform:** an acknowledged event is on disk in full. It is written in one call and the file is fsynced before the reply. A failed write is truncated back and the truncation fsynced; if either fails, the log is poisoned and never written again until the store is reopened.
+- **Power loss, Linux:** as above, and the directory is fsynced after a log or the tombstone list is created and after a log is removed. A failed directory fsync fails the create or delete (a create is undone; a delete reports `purged: false`).
+- **Power loss, Windows: not qualified.** Go cannot fsync a directory handle on Windows, so whether a newly created or removed file's directory entry survives a power cut rests on NTFS metadata journaling. No test here shows it. It is an open item for the physical rig, not a claim.
+- `fileSync` and `dirSync` are the package's only fsync paths; tests observe them for every acknowledged step and pin that their defaults are the real `(*os.File).Sync` and directory sync.
+
+### Recovery (never guesses)
+- A log is read and every complete line validated **before** anything is changed.
+- Only a torn tail behind a fully valid prefix is cut: bytes that are a strict prefix of a JSON value, i.e. an interrupted write. The cut is fsynced.
+- A whole event without its newline, garbage at the end, or any invalid complete line marks the conversation **unavailable**: listed, deletable, never written, id never reused, every byte left as it is.
+- **Residual, stated:** if power loss destroys the end of the last, already acknowledged event, that one event is lost on the rig (its bytes are gone either way); the writing client still has it and can append it again.
+- **Deletes are never undone by recovery.** A tombstone written before the log is removed. A damaged last tombstone line is honoured if it still names a conversation (the id is encoded first) and the list is rewritten atomically (temp file, fsync, rename, directory fsync). If it names none, the store refuses to open, because any id could be the deleted one. An interrupted delete is finished on next start and on every repeated DELETE; `purged` is true only when the log is gone and the directory synced.
+
+### Budgets
+| Budget | Default | Effect |
+|---|---|---|
+| one log | 64 MiB | further writes `507`; a larger log at start is not read (unavailable) |
+| all logs | 1 GiB | further writes `507`; also bounds what start loads into memory |
+| message page | 8 MiB content (always ≥ 1 message) and ≤ 500 messages | `has_more` |
+| conversation list | ≤ 500 per page, cursor `next_cursor` | every conversation reachable |
+
+Worst case in memory is therefore about 1 GiB of conversation data, not the 47.7 TiB the count limits alone allowed. A conversation updated while a client pages moves to the front; the client finds it on its next pass from the start.
 
 ### Access
 - Every route requires a paired, unrevoked device (`authMW`). Revocation takes effect on the next request.
@@ -50,7 +67,7 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 
 | Method | Path | Result |
 |---|---|---|
-| GET | `/api/v1/conversations?limit=` | most recently updated first; `unavailable` marked |
+| GET | `/api/v1/conversations?limit=&cursor=` | most recently updated first; `unavailable` marked; `next_cursor`, `has_more` |
 | PUT | `/api/v1/conversations/{id}` | `{title, source, model}` → 201 created / 200 existing |
 | GET | `/api/v1/conversations/{id}` | metadata |
 | PATCH | `/api/v1/conversations/{id}` | `{title, base_revision}` → 200 / 409 + current |
@@ -61,7 +78,7 @@ A backend-owned conversation store and API in Go (`backend/internal/conversation
 Errors: 400 invalid, 401 no device, 404 unknown, 409 conflict, 410 deleted, 413 too large, 503 unavailable or store not open, 507 limit.
 Limits: content 256 KiB, title 200 characters, 32 media jobs, 20 000 messages per conversation, 10 000 conversations, page 500.
 
-## 5. Evidence for slice 1
+## 5. Evidence for slice 1 (rev. 2)
 
 | Claim | Evidence | Kind |
 |---|---|---|
@@ -69,13 +86,17 @@ Limits: content 256 KiB, title 200 characters, 32 media jobs, 20 000 messages pe
 | Off unless exactly `1`; no directory created | `TestConversationRoutesAreOffUnlessTheSwitchIsExactlyOne` | automated |
 | Unpaired and revoked devices refused on every route | `TestConversationRoutesRequireAPairedDevice`, journey step 8 | automated |
 | Idempotent create/append, conflict refused, nothing written on replay | store + HTTP tests | automated |
-| Torn tail, corrupt logs (9 forms), failed and unrecoverable writes, interrupted delete, unreadable tombstones | `internal/conversations` tests | automated, fault injection |
-| Concurrent appends from two devices get unique contiguous seq | `TestConcurrentAppends…` under `-race` | automated |
-| File semantics on Windows | `test-windows-appliance` job runs `./internal/conversations/` | CI on windows-latest |
+| P1.1 repeated DELETE reports the real purge state | `TestRepeatedDeleteReportsTheRealPurgeState`, `TestDeleteIsNotPurgedUntilTheDirectoryIsSynced`, `TestConversationRepeatedDeleteOverHTTPIsHonest` | automated, fault injection |
+| P1.2 prefix validated before any cut; ambiguous tails untouched; cut fsynced | `TestCorruptPrefixWithTornTailIsLeftUntouched`, `TestCompleteEventWithoutNewlineIsNotCut`, `TestCuttingATornTailIsSynced`, 9 corrupt-log forms | automated |
+| P1.3 damaged tombstone never undoes a delete; unattributable one refuses to open | `TestDamagedTombstoneNeverUndoesADelete` (3 forms × 2 starts), `TestTombstoneThatNamesNoConversationRefusesToOpen` | automated |
+| P1.4 every acknowledged step fsynced; rollback fsynced; dir-sync failures fail the operation | `TestEveryAcknowledgedWriteIsSynced`, `TestFailedWrite…`, `TestFailedCreate…`, `TestDefaultSyncSeamsAreTheRealOnes` | automated, fault injection |
+| Budgets and paging | `TestByteBudgets`, `TestMessagePageIsBoundedByBytes`, `TestListPagesThroughEveryConversation`, `TestConversationListPagesOverHTTP` | automated |
+| Concurrent appends from two devices get unique contiguous seq | under `-race` | automated |
+| File semantics on Windows | `test-windows-appliance` runs `./internal/conversations/` | CI on windows-latest, not the rig |
 
-Mutation check: 21 deliberate faults in the store and HTTP layer (tombstone ignored, replay never conflicts, no truncate after a failed write, torn tail kept, corrupt line skipped, seq gap accepted, switch ignored, body limits removed, …); every one is caught.
+Mutation check: 42 deliberate faults (the 21 of rev. 1 plus the four review findings re-introduced in 11 forms, sync defaults made no-ops, budgets and cursor removed); every one is caught.
 
-**Not shown:** any physical device, any real client, latency or size at scale, behaviour under a real power loss.
+**Not shown:** any physical device, real client, real power loss, or Windows power-loss durability.
 
 ## 6. The first complete Windows–Android journey (U5) and the slices to it
 
@@ -89,7 +110,7 @@ Mutation check: 21 deliberate faults in the store and HTTP layer (tombstone igno
 
 ## 7. Open decisions for Anders
 
-- **O1 — access scope.** Keep "every paired device of the installation sees every conversation" (today's model), or add an explicit per-device grant (`conversations`, default deny, like `agent4:read`), or person-bound ownership once persons are bound to devices. Recommendation: keep installation scope for the first journey; the grant adds friction without protecting against anything a paired device cannot already do (revoke others).
+- **O1 — access scope.** Installation-wide (every paired device sees every conversation), an explicit per-device `conversations` grant (default deny, like `agent4:read`), or person-bound ownership. ChatGPT's review (6346586328) accepts installation scope only as a controlled pilot while the feature is off, and recommends the per-device grant before ordinary activation and person-bound authorization as the long-term goal. Claude agrees with that sequence: installation scope for the first physical journey, grant before activation.
 - **O2 — where the assistant reply is recorded.** Recommendation: the backend records it at turn time (U1-S2), not the client, so a reply that reaches no client is still in the history.
 - **O3 — migration of existing local conversations.** Recommendation: opt-in upload per device, never automatic, keeping the local ids.
 - **O4 — retention and backup.** Deleting removes the log; backups of the data directory are outside this store. To be decided with U2 (person memory, G18).

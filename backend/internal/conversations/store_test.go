@@ -212,11 +212,11 @@ func TestListOrdersByUpdateAndMarksUnavailable(t *testing.T) {
 	mustCreate(t, s, convA, winDev)
 	mustCreate(t, s, convB, winDev)
 	mustAppend(t, s, convA, 1, "user", "nyest", winDev)
-	l := s.List(0)
+	l, _, _, _ := s.List(0, "")
 	if len(l) != 2 || l[0].ID != convA || l[1].ID != convB {
 		t.Fatalf("List = %+v", l)
 	}
-	if l := s.List(1); len(l) != 1 {
+	if l, _, _, _ := s.List(1, ""); len(l) != 1 {
 		t.Fatalf("List(1) len %d", len(l))
 	}
 }
@@ -247,7 +247,7 @@ func TestDeleteIsDurableAndBlocksResurrection(t *testing.T) {
 		if _, already, err := s.Delete(convA, winDev); err != nil || !already {
 			t.Fatalf("second Delete = %v %v", already, err)
 		}
-		if len(s.List(0)) != 0 {
+		if l, _, _, _ := s.List(0, ""); len(l) != 0 {
 			t.Fatal("deleted conversation listed")
 		}
 	}
@@ -378,7 +378,7 @@ func TestCorruptLogIsUnavailableAndUntouched(t *testing.T) {
 			if _, _, err := s2.Create(convA, CreateInput{}, winDev); !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("Create = %v", err)
 			}
-			l := s2.List(0)
+			l, _, _, _ := s2.List(0, "")
 			if len(l) != 1 || !l[0].Unavailable || l[0].ID != convA {
 				t.Fatalf("List = %+v", l)
 			}
@@ -420,11 +420,23 @@ func TestFailedWriteLeavesNoTraceAndStateUnchanged(t *testing.T) {
 			mustCreate(t, s, convA, winDev)
 			mustAppend(t, s, convA, 1, "user", "før", winDev)
 			size := fileSize(t, s.path(convA))
-			s.fault = func(o string) error {
-				if o == op {
-					return errors.New("disk full")
+			failNext := true
+			if op == "write" {
+				s.fault = func(o string) error {
+					if o == "write" && failNext {
+						failNext = false
+						return errors.New("disk full")
+					}
+					return nil
 				}
-				return nil
+			} else {
+				s.fileSync = func(f *os.File) error {
+					if failNext {
+						failNext = false
+						return errors.New("fsync failed")
+					}
+					return f.Sync()
+				}
 			}
 			if _, _, _, err := s.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: "tabt"}, winDev); err == nil {
 				t.Fatal("failed write reported success")
@@ -432,7 +444,6 @@ func TestFailedWriteLeavesNoTraceAndStateUnchanged(t *testing.T) {
 			if fileSize(t, s.path(convA)) != size {
 				t.Fatal("failed write left bytes behind")
 			}
-			s.fault = nil
 			// Not recorded: the retry is a fresh append, seq 2, not a replay.
 			m, _, replayed, err := s.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: "tabt"}, winDev)
 			if err != nil || replayed || m.Seq != 2 {
@@ -446,41 +457,72 @@ func TestFailedWriteLeavesNoTraceAndStateUnchanged(t *testing.T) {
 	}
 }
 
+// A rollback that cannot be completed durably (truncate fails, or the fsync
+// after the truncate fails) poisons the log: no further write lands on it.
 func TestFailedWriteThatCannotBeUndoneStopsWrites(t *testing.T) {
-	s := open(t, t.TempDir())
-	mustCreate(t, s, convA, winDev)
-	s.fault = func(o string) error {
-		if o == "sync" || o == "truncate" {
-			return errors.New("io error")
-		}
-		return nil
-	}
-	if _, _, _, err := s.Append(convA, AppendInput{ClientMessageID: msgID(1), Role: "user", Content: "x"}, winDev); err == nil {
-		t.Fatal("poisoned write reported success")
-	}
-	s.fault = nil
-	if _, _, _, err := s.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: "y"}, winDev); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("append after poisoned write = %v", err)
+	for _, how := range []string{"truncate", "rollback sync"} {
+		t.Run(how, func(t *testing.T) {
+			s := open(t, t.TempDir())
+			mustCreate(t, s, convA, winDev)
+			if how == "truncate" {
+				s.fileSync = func(*os.File) error { return errors.New("fsync failed") }
+				s.fault = func(o string) error {
+					if o == "truncate" {
+						return errors.New("io error")
+					}
+					return nil
+				}
+			} else {
+				// Both the append's fsync and the rollback's fsync fail.
+				s.fileSync = func(*os.File) error { return errors.New("fsync failed") }
+			}
+			if _, _, _, err := s.Append(convA, AppendInput{ClientMessageID: msgID(1), Role: "user", Content: "x"}, winDev); err == nil {
+				t.Fatal("poisoned write reported success")
+			}
+			s.fault, s.fileSync = nil, (*os.File).Sync
+			if _, _, _, err := s.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: "y"}, winDev); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("append after poisoned write = %v", err)
+			}
+		})
 	}
 }
 
 func TestFailedCreateDoesNotReserveTheID(t *testing.T) {
-	dir := t.TempDir()
-	s := open(t, dir)
-	s.fault = func(o string) error {
-		if o == "sync" {
-			return errors.New("disk full")
-		}
-		return nil
+	for _, how := range []string{"file sync", "dir sync"} {
+		t.Run(how, func(t *testing.T) {
+			dir := t.TempDir()
+			s := open(t, dir)
+			fail := true
+			if how == "file sync" {
+				s.fileSync = func(f *os.File) error {
+					if fail {
+						return errors.New("fsync failed")
+					}
+					return f.Sync()
+				}
+			} else {
+				// The directory entry of the new log cannot be made durable:
+				// the create fails and is undone (the undo's own dir sync is
+				// allowed to succeed).
+				calls := 0
+				s.dirSync = func(string) error {
+					calls++
+					if fail && calls == 1 {
+						return errors.New("dir fsync failed")
+					}
+					return nil
+				}
+			}
+			if _, _, err := s.Create(convA, CreateInput{}, winDev); err == nil {
+				t.Fatal("failed create reported success")
+			}
+			if _, err := os.Stat(s.path(convA)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed create left a log: %v", err)
+			}
+			fail = false
+			mustCreate(t, s, convA, winDev)
+		})
 	}
-	if _, _, err := s.Create(convA, CreateInput{}, winDev); err == nil {
-		t.Fatal("failed create reported success")
-	}
-	if _, err := os.Stat(s.path(convA)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed create left a log: %v", err)
-	}
-	s.fault = nil
-	mustCreate(t, s, convA, winDev)
 }
 
 func TestInputValidation(t *testing.T) {
