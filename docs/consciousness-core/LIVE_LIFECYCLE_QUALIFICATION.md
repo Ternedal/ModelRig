@@ -67,8 +67,32 @@ the worker with the switch that writes every flag below into its cmd file:
 scheduler, whose tick forms lived continuity after the restart, is mounted
 only with `KALIV_SCHEDULER=1`. Measured 16/11: without it the snapshot stays
 409. The profile defaults to `deploy\consciousness-dev-profile.json`; give
-that path to the operator's `--profile-file`. For the restart, close the
-worker window and run `validation\stage-a-runtime\worker.cmd` again.
+that path to the operator's `--profile-file`.
+
+**The restart (observed on the rig 15/12, 2.0.22).** Stop the worker with
+**Ctrl+C in its own cmd window** and wait until it has exited, then run
+`validation\stage-a-runtime\worker.cmd` again from a window with the same
+environment (the simplest is the same window). Only then press Enter at the
+operator's prompt. Four traps:
+- Closing the window or `Stop-Process -Force` writes no sleep record: it is
+  written only when the app's lifespan shuts down
+  (`SleepLifecycleRuntime.close()` from `compose_sleep_lifecycle_lifespan`
+  in `worker/app/consciousness_core/sleep_lifecycle.py`), which a killed
+  process never reaches. The next worker then has no wake event; on the rig
+  its autonomous ticks stayed `IDLE` (`no_pending_events`) and the snapshot
+  stayed 409.
+- One worker at a time. On the rig, a second worker started while the old
+  one was still running logged that the scheduler lease was held by another
+  owner (observed, not traced in the lease code).
+- `KALIV_DATA_DIR` and `KALIV_PERSONS_STORE` are inherited from the
+  environment the worker starts in; `worker.cmd` does not set them. A worker
+  started without them loses the person (`active_person_available: false`).
+- The operator accepts the first changed `runtime_instance_ref` as the
+  restart, then refuses a pre-swap snapshot from any other runtime with
+  "restarted again before the pre-swap snapshot". That means the worker's
+  runtime changed again after the restart was accepted: a second restart,
+  or a second worker answering. Check that exactly one worker is running,
+  then start the run over. It is not an Enter-timing problem.
 
 **What the worker needs first.** The operator's preflight names whatever is
 missing, from the worker's own status:
