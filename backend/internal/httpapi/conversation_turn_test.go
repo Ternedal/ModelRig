@@ -491,3 +491,104 @@ func TestUnrecordedReplyLogsNoRequestDataOrText(t *testing.T) {
 		}
 	}
 }
+
+// blockFirstReply makes the first model call wait until release is closed;
+// later calls answer at once.
+func blockFirstReply(r *turnRig, started chan<- struct{}, release chan struct{}) {
+	// A failing test must not leave the model handler waiting: the fake
+	// server's Close would wait for it forever.
+	var once sync.Once
+	r.t.Cleanup(func() { once.Do(func() { defer func() { _ = recover() }(); close(release) }) })
+	var calls atomic.Int64
+	r.reply = func(w http.ResponseWriter) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			streamReply("første forsøg")(w)
+			return
+		}
+		streamReply("et andet svar")(w)
+	}
+}
+
+func runTurnAsync(r *turnRig, clientID, body string) <-chan *httptest.ResponseRecorder {
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- r.turn(convWinToken, convTestID, clientID, body) }()
+	return done
+}
+
+// An overlapping retry of a new turn is refused before the model while the
+// first attempt runs; only the first attempt's reply exists anywhere.
+func TestOverlappingAttemptsOfANewTurnRunTheModelOnce(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	started, release := make(chan struct{}), make(chan struct{})
+	blockFirstReply(r, started, release)
+	body := chatBody("Hej")
+	first := runTurnAsync(r, turnUserID, body)
+	<-started
+	second := r.turn(convPhoneToken, convTestID, turnUserID, body)
+	out := (&convRig{t: t}).expect(second, http.StatusConflict)
+	if out["reason"] != conversationTurnInProgress || r.modelCalls.Load() != 1 {
+		t.Fatalf("overlapping attempt = %v, model calls %d", out, r.modelCalls.Load())
+	}
+	close(release)
+	if rec := <-first; rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "første forsøg") {
+		t.Fatalf("first attempt = %d %q", rec.Code, rec.Body.String())
+	}
+	h := r.history()
+	if rec2seq(h) != "1:user,2:assistant" || h[1]["content"] != "første forsøg" {
+		t.Fatalf("history = %v", h)
+	}
+	if rec := r.turn(convPhoneToken, convTestID, turnUserID, body); rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), conversationTurnTurnAlreadyRec) || r.modelCalls.Load() != 1 {
+		t.Fatalf("later retry = %d %s, model calls %d", rec.Code, rec.Body.String(), r.modelCalls.Load())
+	}
+}
+
+// The same for a turn whose earlier attempt lost its reply: the retries
+// overlap, the model runs once more, and one reply is recorded.
+func TestOverlappingRetriesOfAnUnansweredTurnRunTheModelOnce(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	body := chatBody("Hej")
+	r.reply = func(w http.ResponseWriter) { http.Error(w, "boom", http.StatusInternalServerError) }
+	r.turn(convWinToken, convTestID, turnUserID, body)
+	started, release := make(chan struct{}), make(chan struct{})
+	blockFirstReply(r, started, release)
+	first := runTurnAsync(r, turnUserID, body)
+	<-started
+	second := r.turn(convPhoneToken, convTestID, turnUserID, body)
+	if second.Code != http.StatusConflict || !strings.Contains(second.Body.String(), conversationTurnInProgress) {
+		t.Fatalf("overlapping retry = %d %s", second.Code, second.Body.String())
+	}
+	if r.modelCalls.Load() != 2 {
+		t.Fatalf("model calls = %d, want 2 (the failed attempt and one retry)", r.modelCalls.Load())
+	}
+	close(release)
+	if rec := <-first; rec.Code != http.StatusOK {
+		t.Fatalf("retry = %d", rec.Code)
+	}
+	if h := r.history(); rec2seq(h) != "1:user,2:assistant" || h[1]["content"] != "første forsøg" {
+		t.Fatalf("history = %v", h)
+	}
+}
+
+// The claim is per turn, not per conversation: another turn in the same
+// conversation runs while one is waiting on the model.
+func TestAnotherTurnInTheSameConversationIsNotHeldBack(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	started, release := make(chan struct{}), make(chan struct{})
+	blockFirstReply(r, started, release)
+	first := runTurnAsync(r, turnUserID, chatBody("Først"))
+	<-started
+	if rec := r.turn(convPhoneToken, convTestID, turnUserID2, chatBody("Imens")); rec.Code != http.StatusOK {
+		t.Fatalf("other turn = %d %s", rec.Code, rec.Body.String())
+	}
+	close(release)
+	<-first
+	if got := rec2seq(r.history()); got != "1:user,2:user,3:assistant,4:assistant" {
+		t.Fatalf("history = %s", got)
+	}
+}

@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"modelrig/internal/conversations"
@@ -46,7 +47,38 @@ const (
 	conversationTurnReplyIDLabel   = "kaliv-u1-s2/assistant-reply\x00"
 	conversationTurnMaxFrameBytes  = 2 << 20 // a stream:false reply of MaxContentBytes, JSON-escaped
 	conversationTurnTurnAlreadyRec = "turn_already_recorded"
+	conversationTurnInProgress     = "turn_in_progress"
 )
+
+// conversationTurnsInFlight holds the turns being run right now, keyed by
+// store, conversation and user client id. The rig is one process, so a
+// process-local claim covers every request that can reach this store.
+var conversationTurnsInFlight = turnClaims{held: map[string]struct{}{}}
+
+type turnClaims struct {
+	mu   sync.Mutex
+	held map[string]struct{}
+}
+
+func (c *turnClaims) claim(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, busy := c.held[key]; busy {
+		return false
+	}
+	c.held[key] = struct{}{}
+	return true
+}
+
+func (c *turnClaims) release(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.held, key)
+}
+
+func conversationTurnClaimKey(st *conversations.Store, convID, clientID string) string {
+	return fmt.Sprintf("%p\x00%s\x00%s", st, convID, clientID)
+}
 
 // conversationTurnRequest reads the two headers. requested is false only when
 // neither is present at all; anything else that is not exactly one valid id in
@@ -193,6 +225,21 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		return
 	}
 	replyID := conversationReplyClientID(clientID)
+
+	// One attempt per turn at a time (Codex/ChatGPT on #2603): the claim covers
+	// the lookup, the model call and the reply append, so an overlapping retry
+	// cannot run the model a second time and deliver a reply the history does
+	// not hold. It is released however the attempt ends, so a retry after a
+	// failed attempt still runs.
+	claim := conversationTurnClaimKey(st, convID, clientID)
+	if !conversationTurnsInFlight.claim(claim) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "this turn is already running; wait for it and read the conversation",
+			"reason": conversationTurnInProgress,
+		})
+		return
+	}
+	defer conversationTurnsInFlight.release(claim)
 
 	// Before any model call: a new turn records the user message; a retried turn
 	// is recognised by its client id and text; a completed one is not run again.
