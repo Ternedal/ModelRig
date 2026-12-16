@@ -782,9 +782,6 @@ private val EMOJI_REGEX = Regex(
     "|[\u2B00-\u2BFF]"                            // extra symbols (⭐ etc.)
 )
 
-private const val TOOLS_RIG_UNREACHABLE =
-    "Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools."
-
 private fun stripEmojis(text: String): String {
     // Remove emojis, then tidy the whitespace they leave behind (trailing spaces
     // before newlines, doubled spaces, spaces before punctuation).
@@ -1765,7 +1762,7 @@ private fun ChatScreen(
                             // of the turn, the cloud+tools reachability probe included.
                             val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
                                 rigTarget, { db.bindingOf(cid) }, turnStop, viaCloud,
-                                unreachable = { dk.ternedal.modelrig.net.ModelRigException(TOOLS_RIG_UNREACHABLE) },
+                                unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
                             ) { rigClient -> rigClient
                                 .toolsChatStream(
                                     t,
@@ -1994,7 +1991,7 @@ private fun ChatScreen(
                             val prior = history.dropLast(1).filter { it.first != "system" }
                             val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
                                 rigTarget, { db.bindingOf(cidNow) }, turnStop, viaCloud,
-                                unreachable = { dk.ternedal.modelrig.net.ModelRigException(TOOLS_RIG_UNREACHABLE) },
+                                unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
                             ) { rigClient -> rigClient
                                 .toolsChatStream(
                                     t,
