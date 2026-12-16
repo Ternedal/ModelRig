@@ -10,10 +10,12 @@ import (
 	"syscall"
 )
 
-// lockExclusive takes a non-blocking flock on path. The lock belongs to the
-// open file description and ends when the process ends.
-func lockExclusive(path string) (io.Closer, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+// lockExclusive takes a non-blocking flock on the store directory itself, so
+// there is no lock file that could be deleted and recreated under a running
+// owner. The lock belongs to the open file description and ends when the
+// process ends.
+func lockExclusive(dir string) (io.Closer, error) {
+	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
 	}

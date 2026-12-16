@@ -614,20 +614,20 @@ func holdFirstAt(t *testing.T, step string, reached chan<- struct{}, release cha
 	})
 }
 
-// The claim is taken before the lookup: an attempt held right after its
+// The claim is taken before the lookup: an attempt held right before its
 // lookup already blocks an overlapping one, so no stale lookup can start a
-// second model call.
+// second model call, wherever after the hook a misplaced claim would go.
 func TestClaimCoversTheLookup(t *testing.T) {
 	r := newTurnRig(t)
 	r.create()
 	reached, release := make(chan struct{}), make(chan struct{})
-	holdFirstAt(t, "looked-up", reached, release)
+	holdFirstAt(t, "before-lookup", reached, release)
 	body := chatBody("Hej")
 	first := runTurnAsync(r, turnUserID, body)
 	<-reached
 	second := r.turn(convPhoneToken, convTestID, turnUserID, body)
 	if second.Code != http.StatusConflict || !strings.Contains(second.Body.String(), conversationTurnInProgress) || r.modelCalls.Load() != 0 {
-		t.Fatalf("attempt during the first one's lookup = %d %s, model calls %d", second.Code, second.Body.String(), r.modelCalls.Load())
+		t.Fatalf("attempt before the first one's lookup = %d %s, model calls %d", second.Code, second.Body.String(), r.modelCalls.Load())
 	}
 	close(release)
 	if rec := <-first; rec.Code != http.StatusOK {
@@ -638,19 +638,20 @@ func TestClaimCoversTheLookup(t *testing.T) {
 	}
 }
 
-// The claim lasts until the reply is appended: an attempt held between the
-// finished model call and the append still blocks an overlapping one.
+// The claim lasts past the reply append: an attempt held after its append
+// still blocks an overlapping one (turn_in_progress, not already_recorded),
+// so a claim released anywhere before that point is caught.
 func TestClaimCoversTheReplyAppend(t *testing.T) {
 	r := newTurnRig(t)
 	r.create()
 	reached, release := make(chan struct{}), make(chan struct{})
-	holdFirstAt(t, "reply-complete", reached, release)
+	holdFirstAt(t, "after-reply-append", reached, release)
 	body := chatBody("Hej")
 	first := runTurnAsync(r, turnUserID, body)
 	<-reached
 	second := r.turn(convPhoneToken, convTestID, turnUserID, body)
 	if second.Code != http.StatusConflict || !strings.Contains(second.Body.String(), conversationTurnInProgress) || r.modelCalls.Load() != 1 {
-		t.Fatalf("attempt before the first one's append = %d %s, model calls %d", second.Code, second.Body.String(), r.modelCalls.Load())
+		t.Fatalf("attempt after the first one's append = %d %s, model calls %d", second.Code, second.Body.String(), r.modelCalls.Load())
 	}
 	close(release)
 	<-first

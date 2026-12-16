@@ -77,7 +77,9 @@ func (c *turnClaims) release(key string) {
 }
 
 // conversationTurnStage is nil in the product. Tests set it to hold an attempt
-// at a named step, so they can prove the claim already covers that step.
+// at a named step: "before-lookup" (the first thing after the claim) and
+// "after-reply-append" (the last thing before the claim is released), so
+// they can prove the claim spans everything between.
 var conversationTurnStage func(step string)
 
 func conversationTurnStep(step string) {
@@ -253,8 +255,8 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 
 	// Before any model call: a new turn records the user message; a retried turn
 	// is recognised by its client id and text; a completed one is not run again.
+	conversationTurnStep("before-lookup")
 	prior, seen, err := st.MessageByClientID(convID, clientID)
-	conversationTurnStep("looked-up")
 	if err != nil {
 		writeConversationErr(w, err, nil)
 		return
@@ -300,7 +302,6 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 	if !ok {
 		return // refused, failed or cut off: the user message stays unanswered
 	}
-	conversationTurnStep("reply-complete")
 	if _, _, _, err := st.Append(convID, conversations.AppendInput{
 		ClientMessageID: replyID, Role: "assistant", Content: reply,
 	}, dv.ID); err != nil {
@@ -309,6 +310,7 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		// no text and no error string (which can carry a path) reach the log.
 		log.Printf("conversation turn: reply not recorded (%s)", conversationErrKind(err))
 	}
+	conversationTurnStep("after-reply-append")
 }
 
 func conversationErrKind(err error) string {
