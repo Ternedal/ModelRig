@@ -229,7 +229,16 @@ func (s *Store) loadTombstones() error {
 	_ = os.Remove(path + ".tmp") // a rewrite that never completed; never authoritative
 	// The list holds at most maxIDs lines of about 120 bytes. A file far
 	// beyond that was not written by this store; do not read it into memory.
-	if size, err := s.statSize(path); err == nil && size > int64(s.maxIDs)*maxTombstoneLineBytes {
+	// A size that cannot be read is not "small enough": refuse (review
+	// 6350085093, non-blocking note).
+	size, err := s.statSize(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("tombstones: size unreadable: %w", err)
+	}
+	if size > int64(s.maxIDs)*maxTombstoneLineBytes {
 		return fmt.Errorf("tombstones: %d bytes exceeds the bound for %d ids", size, s.maxIDs)
 	}
 	lr, err := readLog(path)
