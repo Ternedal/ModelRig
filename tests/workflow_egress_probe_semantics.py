@@ -3,15 +3,18 @@
     python3 tests/workflow_egress_probe_semantics.py
 
 The contract (tests/support/windows_ollama_egress_lock_contract.py) only runs on Windows and
-exits on import elsewhere, so PROBE and probe_reached are lifted out of its source with ast
-and run here. What must hold (#2599, review 6345369869):
+exits on import elsewhere, so PROBE and probe_verdict are lifted out of its source with ast
+and run here. What must hold (#2599, review 6345369869; review 6368716884 on #2607):
 
 - a 200 is REACHED;
 - a 403 and a 503 are REACHED too: the server answered over the network, which is exactly
   what the lock must stop. The old probe called an HTTP error FAILED;
 - a closed port is FAILED;
-- the verdict is read from the probe's first line exactly, not as a substring, so a failure
-  whose message contains the word REACHED is still a failure.
+- verdict lines are matched exactly, not as substrings, so a failure whose message contains
+  the word REACHED is still a failure;
+- output before the verdict does not hide it: startup noise and then REACHED is reached;
+- output that is neither, or both, is 'unknown', and unknown is never taken for a block
+  (the contract's blocked checks need a clear 'failed').
 """
 
 from __future__ import annotations
@@ -86,17 +89,30 @@ def closed_port() -> int:
 
 
 def main() -> int:
-    ns = lift({"PROBE", "probe_reached"})
-    probe, reached = ns["PROBE"], ns["probe_reached"]
+    ns = lift({"PROBE", "probe_verdict"})
+    probe, verdict = ns["PROBE"], ns["probe_verdict"]
 
-    print("== probe_reached reads the first line exactly ==")
-    check(reached("REACHED\n"), "'REACHED' is reached")
-    check(reached("REACHED http 403\n"), "'REACHED http 403' is reached")
-    check(not reached("FAILED URLError <urlopen error REACHED nothing>\n"), "a failure that mentions REACHED is a failure")
-    check(not reached("FAILED TimeoutError timed out\n"), "a failure is a failure")
-    check(not reached(""), "no output is a failure")
-    check(not reached("REACHED http\n"), "'REACHED http' without a code is a failure")
-    check(not reached("REACHEDX\n"), "a longer word is not REACHED")
+    def reached(out: str) -> bool:
+        return verdict(out) == "reached"
+
+    print("== probe_verdict reads the verdict lines exactly ==")
+    check(verdict("REACHED\n") == "reached", "'REACHED' is reached")
+    check(verdict("REACHED http 403\n") == "reached", "'REACHED http 403' is reached")
+    check(verdict("FAILED URLError <urlopen error REACHED nothing>\n") == "failed", "a failure that mentions REACHED is a failure")
+    check(verdict("FAILED TimeoutError timed out\n") == "failed", "a failure is a failure")
+    check(verdict("") == "unknown", "no output is unknown, not a block")
+    check(verdict("REACHED http\n") == "unknown", "'REACHED http' without a code is unknown")
+    check(verdict("REACHEDX\n") == "unknown", "a longer word is unknown")
+    check(verdict("Python startup notice\nREACHED\n") == "reached", "startup output before REACHED does not hide it (review 6368716884)")
+    check(verdict("Python startup notice\n") == "unknown", "only startup output is unknown, not a block")
+    check(verdict("REACHED\nFAILED OSError x\n") == "unknown", "both kinds of verdict is unknown")
+    check(verdict("FAILED\n") == "unknown", "FAILED without a type is unknown")
+
+    print("== the contract's blocked checks need a clear FAILED ==")
+    source = CONTRACT.read_text(encoding="utf-8")
+    check("not py_reach(" not in source, "no blocked check is written as 'not py_reach' (unknown would count as blocked)")
+    check(source.count("py_blocked(daemon_exe, NET_URL)") == 2, "both daemon-blocked checks use py_blocked")
+    check('return _probe(exe, url) == "failed"' in source, "py_blocked is true only on 'failed'")
 
     print("== PROBE against a local server ==")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Status)
@@ -107,7 +123,7 @@ def main() -> int:
             out = run_probe(probe, f"{base}/{code}")
             check(reached(out), f"HTTP {code} -> reached ({out.strip()!r})")
         out = run_probe(probe, f"http://127.0.0.1:{closed_port()}/")
-        check(not reached(out), f"closed port -> not reached ({out.strip()[:60]!r})")
+        check(verdict(out) == "failed", f"closed port -> failed ({out.strip()[:60]!r})")
 
         print("== the old probe called an HTTP error FAILED (why this changed) ==")
         old = ("import sys,urllib.request\n"
@@ -115,6 +131,11 @@ def main() -> int:
                "except Exception as e: print('FAILED', type(e).__name__)")
         out = run_probe(old, f"{base}/403")
         check(out.startswith("FAILED HTTPError"), f"old probe on HTTP 403 -> {out.strip()!r}")
+
+        print("== startup output before the verdict, through the real probe ==")
+        noisy = "print('startup notice')\n" + probe
+        out = run_probe(noisy, f"{base}/200")
+        check(verdict(out) == "reached", f"noise then a real connection -> reached, so not blocked ({out.strip()!r})")
     finally:
         server.shutdown()
 

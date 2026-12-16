@@ -137,32 +137,54 @@ PY_ENV = {**os.environ, "PYTHONHOME": sys.base_prefix, "NO_PROXY": "*"}
 # the Python probe used to call it FAILED. On #2597 test-windows-tool-isolation failed three
 # times: twice on this Python probe, never on curl, and once on the watchdog's attestation
 # (fixed in #2598). Counting an HTTP error as REACHED makes the blocked side stricter, not
-# weaker. tests/workflow_egress_probe_semantics.py runs PROBE and probe_reached against a
+# weaker. tests/workflow_egress_probe_semantics.py runs PROBE and probe_verdict against a
 # local server (200, 403, 503, a closed port) on Linux.
+# A blocked check needs a clear FAILED (py_blocked); output that is neither is never taken for
+# a block (review 6368716884: startup output before REACHED made a real escape look blocked).
 PROBE = ("import sys,urllib.request,urllib.error\n"
          "try:\n urllib.request.urlopen(sys.argv[1],timeout=8); print('REACHED')\n"
          "except urllib.error.HTTPError as e: print('REACHED http', e.code)\n"
          "except Exception as e: print('FAILED', type(e).__name__, str(e)[:120])")
 
 
-def probe_reached(stdout: str) -> bool:
-    """The probe's verdict from its first line, matched exactly: 'REACHED' or 'REACHED http <code>'.
+def probe_verdict(stdout: str) -> str:
+    """'reached', 'failed' or 'unknown', from the probe's own verdict line.
 
-    Not a substring test: a failure's own text (an exception message) may contain the word.
+    Every line is looked at, so startup output before the verdict does not hide it. A verdict
+    line is exactly 'REACHED', 'REACHED http <digits>' or 'FAILED <type> ...'. Exactly one kind
+    of verdict line must be there; none, or both kinds, is 'unknown' (review 6368716884).
     """
-    first = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
-    if first == "REACHED":
-        return True
-    parts = first.split(" ")
-    return len(parts) == 3 and parts[0] == "REACHED" and parts[1] == "http" and parts[2].isdigit()
+    reached = failed = False
+    for line in stdout.splitlines():
+        line = line.strip()
+        parts = line.split(" ")
+        if line == "REACHED" or (len(parts) == 3 and parts[:2] == ["REACHED", "http"] and parts[2].isdigit()):
+            reached = True
+        elif len(parts) >= 2 and parts[0] == "FAILED" and parts[1].isidentifier():
+            failed = True
+    if reached and not failed:
+        return "reached"
+    if failed and not reached:
+        return "failed"
+    return "unknown"
+
+
+def _probe(exe: Path, url: str) -> str:
+    out = subprocess.run([str(exe), "-c", PROBE, url], capture_output=True, text=True, timeout=30, env=PY_ENV)
+    verdict = probe_verdict(out.stdout)
+    if verdict != "reached":  # say why, so the next miss is a diagnosis and not a guess
+        print(f"  INFO: python probe {Path(exe).name} -> {url}: {verdict}: {(out.stdout or out.stderr).strip()[:200]!r}")
+    return verdict
 
 
 def py_reach(exe: Path, url: str) -> bool:
-    out = subprocess.run([str(exe), "-c", PROBE, url], capture_output=True, text=True, timeout=30, env=PY_ENV)
-    reached = probe_reached(out.stdout)
-    if not reached:  # say why, so the next miss is a diagnosis and not a guess
-        print(f"  INFO: python probe {Path(exe).name} -> {url}: {(out.stdout or out.stderr).strip()[:200]!r}")
-    return reached
+    """True only on a clear REACHED. For the positive controls and the control interpreter."""
+    return _probe(exe, url) == "reached"
+
+
+def py_blocked(exe: Path, url: str) -> bool:
+    """True only on a clear FAILED. Unknown output is never evidence that the lock blocked."""
+    return _probe(exe, url) == "failed"
 
 
 # An IPv4-mapped IPv6 connection (#2545, condition 3 before activation): a real dual-stack
@@ -502,7 +524,7 @@ try:
             check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
         blocked, control = True, False
         for _ in range(3):
-            daemon_blocked = not py_reach(daemon_exe, NET_URL)
+            daemon_blocked = py_blocked(daemon_exe, NET_URL)
             blocked = blocked and daemon_blocked
             control = py_reach(Path(sys.executable), NET_URL)
             if control:
@@ -983,7 +1005,7 @@ try:
     # be refused in every one; only the control is allowed to need another round.
     blocked, control = True, False
     for attempt in range(6):
-        still_blocked = not py_reach(daemon_exe, NET_URL)  # probed in EVERY round, no short-circuit
+        still_blocked = py_blocked(daemon_exe, NET_URL)  # probed in EVERY round, no short-circuit; unknown is not blocked
         blocked = blocked and still_blocked
         control = py_reach(Path(sys.executable), NET_URL)
         if control:
