@@ -277,12 +277,14 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             // The application-level NDJSON done/error event is final even
             // when a proxy keeps HTTP open. use{} closes the OkHttp response.
+            // A chunk is part of the reply (text and audio); the transcript is the user's own words.
+            var sawReply = false
             while (true) {
                 val line = source.readUtf8Line() ?: break
                 when (val ev = StreamContract.parse(line)) {
                     is StreamEvent.Phase -> Unit
                     is StreamEvent.Transcript -> onTranscript(ev.text)
-                    is StreamEvent.Chunk -> onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId)
+                    is StreamEvent.Chunk -> { sawReply = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
                     is StreamEvent.Done -> {
                         onDone(ev.reply, ev.model, ev.viaCloud)
                         return@use
@@ -290,7 +292,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     is StreamEvent.Failure -> {
                         // The rig refused the turn (the egress lock): a decision, not a pipeline
                         // failure. Thrown, so it is never worded from its status code.
-                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal, afterContent(sawReply)) }
                         onError(ev.status, ev.message)
                         return@use
                     }
@@ -394,7 +396,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         sawDone = true
                     }
                     is StreamEvent.Failure -> {
-                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal, afterContent(sawContent)) }
                         throw ModelRigException(ClientErrorText.remote("chat"))
                     }
                     else -> {}
@@ -461,7 +463,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     }
                     is StreamEvent.Failure -> {
                         // The refusal travels as a line once the stream has begun.
-                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal, afterContent(sawContent)) }
                         throw ModelRigException(ClientErrorText.remote("rag chat"))
                     }
                     else -> {}
@@ -1526,3 +1528,7 @@ class BodyPlaybackReporter(private val base: String, private val token: String) 
 
     private fun seg(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 }
+
+/** What a refusal on a stream refused: the message, or the rest of an answer already begun. */
+private fun afterContent(sawContent: Boolean): RefusedAct =
+    if (sawContent) RefusedAct.MESSAGE_AFTER_CONTENT else RefusedAct.MESSAGE
