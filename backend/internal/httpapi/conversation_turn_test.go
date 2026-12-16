@@ -30,6 +30,7 @@ const (
 // a fake local Ollama that records what reaches it, and a worker that must
 // not be reached.
 type turnRig struct {
+	conv       *conversations.Store // closed before a restart, as a process exit would
 	t          *testing.T
 	dir        string
 	devices    *store.Store
@@ -100,10 +101,15 @@ func (r *turnRig) restart() {
 	}))
 	r.t.Cleanup(worker.Close)
 	cfg := config.Config{ClaimMax: 5, RequestTimeout: 2 * time.Second, DataPath: filepath.Join(r.dir, "state.json")}
+	if r.conv != nil {
+		_ = r.conv.Close()
+	}
 	conv, err := OpenConversationsFromEnv(cfg)
 	if err != nil {
 		r.t.Fatalf("OpenConversationsFromEnv: %v", err)
 	}
+	r.conv = conv
+	r.t.Cleanup(func() { _ = conv.Close() })
 	up := proxy.New(worker.URL, 2*time.Second)
 	r.h = New(Deps{Cfg: cfg, Store: r.devices, Ollama: proxy.New(localModelProofFront(r.t, ollama.URL), 2*time.Second),
 		Worker: up, WorkerSlow: up, Conversations: conv})

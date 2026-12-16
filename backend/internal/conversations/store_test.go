@@ -23,7 +23,7 @@ func msgID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n
 
 func open(t *testing.T, dir string) *Store {
 	t.Helper()
-	s, err := Open(dir)
+	s, err := restart(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -411,7 +411,7 @@ func TestUnreadableTombstonesRefuseToOpen(t *testing.T) {
 	if err := os.WriteFile(tp, append([]byte("junk\n"), raw...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(dir); err == nil {
+	if _, err := restart(dir); err == nil {
 		t.Fatal("Open accepted an unreadable tombstone list")
 	}
 }
@@ -652,16 +652,26 @@ func storeDir(t *testing.T) string {
 }
 
 func closeStoresUnder(dir string) {
-	prefix := ownerKey(dir)
+	abs, _ := filepath.Abs(dir)
+	prefix := ownerKey(abs)
 	owned.Lock()
-	var active []*Store
+	var open []*Store
 	for key, o := range owned.dirs {
-		if (key == prefix || strings.HasPrefix(key, prefix+string(filepath.Separator))) && o.active != nil {
-			active = append(active, o.active)
+		if key == prefix || strings.HasPrefix(key, prefix+string(filepath.Separator)) {
+			open = append(open, o.store)
 		}
 	}
 	owned.Unlock()
-	for _, s := range active {
+	for _, s := range open {
 		_ = s.Close()
 	}
 }
+
+// restartWith is a process restart in a test: whatever store is open on dir
+// is closed (a process exit would release it), then dir is opened again.
+func restartWith(dir string, setup func(*Store)) (*Store, error) {
+	closeStoresUnder(dir)
+	return openWith(dir, setup)
+}
+
+func restart(dir string) (*Store, error) { return restartWith(dir, nil) }

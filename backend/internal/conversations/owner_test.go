@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -113,13 +114,78 @@ func TestOwnerThatExitsFreesTheStore(t *testing.T) {
 	}
 }
 
-// The same process may open the directory again (a restart in tests); it
-// keeps ownership instead of locking itself out.
-func TestTheOwningProcessMayReopen(t *testing.T) {
+// A second Open in the same process is refused before it reads anything,
+// while the first is open; after Close the directory opens again.
+func TestASecondOpenInTheSameProcessIsRefused(t *testing.T) {
 	dir := storeDir(t)
-	open(t, dir)
-	if _, err := Open(dir); err != nil {
-		t.Fatalf("reopen in the owning process: %v", err)
+	first := open(t, dir)
+	mustCreate(t, first, convA, winDev)
+	if _, err := Open(dir); !errors.Is(err, ErrStoreInUse) {
+		t.Fatalf("second Open = %v", err)
+	}
+	if _, err := first.Get(convA); err != nil {
+		t.Fatalf("the refused Open disturbed the first store: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open after Close = %v", err)
+	}
+	if _, err := again.Get(convA); err != nil {
+		t.Fatalf("data after reopen: %v", err)
+	}
+}
+
+// A second Open while the first is still initialising (here: held inside its
+// load) is refused, so no second recovery can run beside it.
+func TestOpenIsExclusiveDuringInitialisation(t *testing.T) {
+	dir := storeDir(t)
+	seed := open(t, dir)
+	mustCreate(t, seed, convA, winDev)
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	inLoad, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	done := make(chan error, 1)
+	go func() {
+		_, err := openWith(dir, func(s *Store) {
+			s.statSize = func(p string) (int64, error) {
+				select { // hold only the first call
+				case <-inLoad:
+				default:
+					close(inLoad)
+					<-release
+				}
+				return statFileSize(p)
+			}
+		})
+		done <- err
+	}()
+	<-inLoad
+	if _, err := Open(dir); !errors.Is(err, ErrStoreInUse) {
+		t.Fatalf("Open during the first one's initialisation = %v", err)
+	}
+	letGo()
+	if err := <-done; err != nil {
+		t.Fatalf("first Open = %v", err)
+	}
+}
+
+// Of two Opens racing for a fresh directory, exactly one wins.
+func TestRacingOpensHaveOneWinner(t *testing.T) {
+	dir := storeDir(t)
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { _, err := Open(dir); errs <- err }()
+	}
+	a, b := <-errs, <-errs
+	if (a == nil) == (b == nil) || !(errors.Is(a, ErrStoreInUse) || errors.Is(b, ErrStoreInUse)) {
+		t.Fatalf("racing opens = %v, %v", a, b)
 	}
 }
 
@@ -133,52 +199,45 @@ func otherProcessIsRefused(t *testing.T, dir string) bool {
 	return strings.HasPrefix(string(out), "refused")
 }
 
-// Two active instances in one process never exist: a newer Open retires the
-// older one, which then fails every call and writes nothing.
-func TestANewerOpenRetiresTheOlderInstance(t *testing.T) {
+// Close retires the store: every call fails and writes nothing.
+func TestAClosedStoreRefusesEveryCall(t *testing.T) {
 	dir := storeDir(t)
 	old := open(t, dir)
 	mustCreate(t, old, convA, winDev)
 	mustAppend(t, old, convA, 1, "user", "hej", winDev)
 	logBefore, _ := os.ReadFile(filepath.Join(dir, convA+".jsonl"))
-	cur := open(t, dir)
-
-	if _, err := old.Get(convA); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired Get = %v", err)
-	}
-	if _, _, _, err := old.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: "x"}, winDev); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired Append = %v", err)
-	}
-	if _, _, err := old.Create(convB, CreateInput{}, winDev); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired Create = %v", err)
-	}
-	if _, _, _, err := old.List(0, ""); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired List = %v", err)
-	}
-	if _, err := old.SetTitle(convA, "x", 2, winDev); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired SetTitle = %v", err)
-	}
-	if _, _, err := old.Delete(convA, winDev); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired Delete = %v", err)
-	}
-	if _, _, err := old.MessageByClientID(convA, msgID(1)); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("retired MessageByClientID = %v", err)
-	}
-	if after, _ := os.ReadFile(filepath.Join(dir, convA+".jsonl")); string(after) != string(logBefore) {
-		t.Fatal("the retired instance wrote")
-	}
-	if _, err := os.Stat(filepath.Join(dir, convB+".jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the retired instance created a log: %v", err)
-	}
-	if msgs, _, _, err := cur.Messages(convA, 0, 0); err != nil || len(msgs) != 1 {
-		t.Fatalf("current instance = %v %v", msgs, err)
-	}
-	// Closing the retired instance does not release the current one's lock.
 	if err := old.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !otherProcessIsRefused(t, dir) {
-		t.Fatal("closing a retired instance released the directory")
+	if _, err := old.Get(convA); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed Get = %v", err)
+	}
+	if _, _, _, err := old.Append(convA, AppendInput{ClientMessageID: msgID(2), Role: "user", Content: "x"}, winDev); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed Append = %v", err)
+	}
+	if _, _, err := old.Create(convB, CreateInput{}, winDev); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed Create = %v", err)
+	}
+	if _, _, _, err := old.List(0, ""); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed List = %v", err)
+	}
+	if _, err := old.SetTitle(convA, "x", 2, winDev); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed SetTitle = %v", err)
+	}
+	if _, _, err := old.Delete(convA, winDev); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed Delete = %v", err)
+	}
+	if _, _, err := old.MessageByClientID(convA, msgID(1)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed MessageByClientID = %v", err)
+	}
+	if _, _, _, err := old.Messages(convA, 0, 0); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed Messages = %v", err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, convA+".jsonl")); string(after) != string(logBefore) {
+		t.Fatal("the closed store wrote")
+	}
+	if _, err := os.Stat(filepath.Join(dir, convB+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the closed store created a log: %v", err)
 	}
 }
 
@@ -239,5 +298,26 @@ func TestAFailedOpenReleasesTheDirectory(t *testing.T) {
 	}
 	if otherProcessIsRefused(t, dir) {
 		t.Fatal("a failed Open kept the directory locked")
+	}
+}
+
+// Closing an old store again after the directory was reopened must not
+// release the new store's lock.
+func TestClosingAnOldStoreAgainKeepsTheNewOnesLock(t *testing.T) {
+	dir := storeDir(t)
+	old := open(t, dir)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cur := open(t, dir)
+	mustCreate(t, cur, convA, winDev)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !otherProcessIsRefused(t, dir) {
+		t.Fatal("a second Close of the old store released the new store's lock")
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrStoreInUse) {
+		t.Fatalf("Open beside the new store = %v", err)
 	}
 }
