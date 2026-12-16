@@ -4,51 +4,67 @@ import dk.ternedal.modelrig.net.ConversationClient
 import dk.ternedal.modelrig.net.ConversationGoneException
 
 /**
- * Unified U1-S3b: conversations and messages on the rig that this phone does not have
- * appear on it.
+ * Unified U1-S3b: what the rig's conversation authority holds reaches this phone.
  *
- * Pull only, into the phone's own database, which stays the screen's source:
- * - a rig conversation the phone does not have is created locally under the same id
- *   (`conversation.ref`);
- * - the rig's messages after the last seq this phone has taken are added, except those
- *   whose client id the conversation already holds (`message.client_id`): what this
- *   phone sent and saved is not added twice, and a reply the rig recorded but the phone
- *   never received (a cut-off stream) does arrive;
- * - the seq taken is remembered per conversation, so each message is read once.
+ * Pull only, into the phone's own database, which stays the screen's source. For each
+ * rig conversation newer than what the phone has taken (`conversation.rig_seq`), one page
+ * at a time and atomically ([Local.applyFromRig], one transaction that re-reads what it
+ * depends on):
+ * - a conversation the phone does not have is created under the same id (`ref`) and bound
+ *   to this rig (`rig_key`); one bound to another rig is left alone;
+ * - a message whose client id the conversation does not hold is added (text and media
+ *   references; a media-only message too);
+ * - one it holds provisionally (a reply saved incomplete) or with other text is replaced
+ *   by the rig's: the rig is the authority;
+ * - `rig_seq` moves forward only with the page it covers, so a failed page is read again.
  *
- * Nothing is deleted or changed locally (S3c).
+ * One pull at a time per process. Nothing is deleted or renamed locally (S3c).
  */
 object ConversationSync {
 
+    data class Applied(val accepted: Boolean, val created: Boolean, val added: Int, val replaced: Int)
+
     /** The phone's side of a sync: the local database, behind an interface for tests. */
     interface Local {
-        /** The local conversation with this rig id, or null. */
-        fun byRef(ref: String): Long?
-        fun create(ref: String, title: String, source: String, model: String): Long
-        /** The client ids of the conversation's messages that have one. */
-        fun clientIds(convId: Long): Set<String>
-        /** The last rig seq this phone has taken for the conversation (0 if none). */
-        fun rigSeq(convId: Long): Long
-        /** Adds the messages and remembers [lastSeq], in one step. */
-        fun addFromRig(convId: Long, messages: List<ConversationClient.RemoteMessage>, lastSeq: Long)
+        /** The last rig seq taken for this rig id (0 if none), or null if it is another rig's. */
+        fun rigSeq(ref: String, rigKey: String): Long?
+
+        /** Applies one page atomically; not accepted if the conversation is another rig's. */
+        fun applyFromRig(
+            conv: ConversationClient.RemoteConversation,
+            rigKey: String,
+            messages: List<ConversationClient.RemoteMessage>,
+            lastSeq: Long,
+        ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int)
+    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0)
 
-    /** Pulls everything new. Stops at the first failure; what was taken stays taken. */
-    fun pull(client: ConversationClient, local: Local, maxPages: Int = 50): Result {
-        if (client.availability() != ConversationClient.Availability.AVAILABLE) return Result(0, 0)
+    private val single = Any()
+
+    /**
+     * Pulls everything new from the rig [rigKey] names. [normalize] is the app's display
+     * form of a message (the same it applies to its own replies before saving), so the
+     * rig's text and the phone's compare equal when they are the same reply.
+     */
+    fun pull(
+        client: ConversationClient,
+        local: Local,
+        rigKey: String,
+        normalize: (String) -> String = { it },
+        maxPages: Int = 50,
+    ): Result = synchronized(single) {
+        if (client.availability() != ConversationClient.Availability.AVAILABLE) return@synchronized Result(0, 0)
         var created = 0
         var added = 0
+        var replaced = 0
         var cursor: String? = null
         var pages = 0
         do {
             val page = client.list(cursor)
             for (rc in page.items) {
-                var convId = local.byRef(rc.id)
-                val have = convId?.let { local.rigSeq(it) } ?: 0L
+                val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
-                val known = convId?.let { local.clientIds(it) }.orEmpty().toMutableSet()
                 var after = have
                 var msgPages = 0
                 while (msgPages < maxPages) {
@@ -58,16 +74,16 @@ object ConversationSync {
                         break // deleted between list and read: S3c decides what the phone does
                     }
                     if (msgs.items.isEmpty()) break
-                    val fresh = msgs.items.filter { it.clientMessageId !in known && it.content.isNotEmpty() }
-                    if (convId == null && fresh.isNotEmpty()) {
-                        convId = local.create(rc.id, rc.title, rc.source, rc.model)
-                        created++
-                    }
-                    if (convId != null) {
-                        local.addFromRig(convId, fresh, msgs.items.last().seq)
-                        added += fresh.size
-                        known += fresh.map { it.clientMessageId }
-                    }
+                    val items = msgs.items
+                        .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
+                        // P2.1b: only the reply is shown cleaned (as the chat shows it); the
+                        // user's own words stay exactly as the rig holds them.
+                        .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
+                    val applied = local.applyFromRig(rc, rigKey, items, msgs.items.last().seq)
+                    if (!applied.accepted) break
+                    if (applied.created) created++
+                    added += applied.added
+                    replaced += applied.replaced
                     after = msgs.items.last().seq
                     msgPages++
                     if (!msgs.hasMore) break
@@ -76,6 +92,16 @@ object ConversationSync {
             cursor = page.next
             pages++
         } while (page.hasMore && cursor != null && pages < maxPages)
-        return Result(created, added)
+        Result(created, added, replaced)
+    }
+
+    /**
+     * The key a rig's conversations are bound to: derived from the pairing token, which is
+     * per rig and the same however the rig is reached (LAN or Tailscale). Re-pairing makes
+     * a new key; conversations bound to the old one are then not recorded or merged (S3c).
+     */
+    fun rigKey(token: String?): String? = token?.takeIf { it.isNotBlank() }?.let {
+        java.security.MessageDigest.getInstance("SHA-256").digest(("kaliv-u1-rig\u0000" + it).toByteArray())
+            .take(12).joinToString("") { b -> "%02x".format(b) }
     }
 }

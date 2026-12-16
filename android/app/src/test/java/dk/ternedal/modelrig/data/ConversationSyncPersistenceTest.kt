@@ -1,10 +1,16 @@
 package dk.ternedal.modelrig.data
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
 import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
+import dk.ternedal.modelrig.net.MediaJobRef
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,9 +19,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * U1-S3b: the phone's database as the local side of a sync from the rig. Real SQLite
- * under Robolectric. `conversation.rig_seq` is added in place, without a version bump
- * (like `ref` and `media_jobs`), so the app version before it still opens the file.
+ * U1-S3b: the phone's database as the local side of a sync from the rig. Real SQLite under
+ * Robolectric. The U1 columns and indexes are added in place, with no version bump, so the
+ * app version before them (SCHEMA_VERSION 3) still opens and writes the file.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -23,6 +29,10 @@ class ConversationSyncPersistenceTest {
     private lateinit var context: Context
     private lateinit var chatDb: ChatDb
     private val ref = "aaaaaaaa-0000-4000-8000-000000000001"
+    private val rigA = "rig-a"
+    private val conv = RemoteConversation(ref, "Ferie", "rig", "qwen", 0)
+    private val u = "cccccccc-0000-4000-8000-000000000001"
+    private val a = "cccccccc-0000-4000-8000-000000000002"
 
     @Before
     fun setUp() {
@@ -37,30 +47,234 @@ class ConversationSyncPersistenceTest {
         context.deleteDatabase("modelrig.db")
     }
 
+    private fun idOf(r: String): Long? = chatDb.readableDatabase
+        .rawQuery("SELECT id FROM conversation WHERE ref=?", arrayOf(r)).use { if (it.moveToFirst()) it.getLong(0) else null }
+
+    private fun rows(id: Long): List<Triple<String, String, Int>> = chatDb.readableDatabase
+        .rawQuery("SELECT client_id, content, provisional FROM message WHERE conv_id=? ORDER BY id", arrayOf(id.toString()))
+        .use { c -> buildList { while (c.moveToNext()) add(Triple(c.getString(0) ?: "", c.getString(1), c.getInt(2))) } }
+
     @Test
-    fun aConversationFromTheRigIsKeptUnderItsRigIdWithItsMessages() {
+    fun aConversationFromTheRigIsKeptOnceUnderItsRigId() {
         val local = chatDb.syncLocal()
-        assertNull(local.byRef(ref))
-        val id = local.create(ref, "Ferie", "rig", "qwen")
-        assertEquals(id, local.byRef(ref))
-        assertEquals(ref, chatDb.conversationRef(id))
-        assertEquals(0L, local.rigSeq(id))
-
-        val u = "cccccccc-0000-4000-8000-000000000001"
-        val a = "cccccccc-0000-4000-8000-000000000002"
-        local.addFromRig(id, listOf(RemoteMessage(1, "user", "Hvor?", "windows", u), RemoteMessage(2, "assistant", "Bornholm", "windows", a)), 2)
+        assertEquals(0L, local.rigSeq(ref, rigA))
+        val r = local.applyFromRig(conv, rigA, listOf(
+            RemoteMessage(1, "user", "Hvor?", "windows", u),
+            RemoteMessage(2, "assistant", "Bornholm", "windows", a),
+        ), 2)
+        assertTrue(r.accepted && r.created)
+        assertEquals(2, r.added)
+        val id = idOf(ref)!!
         assertEquals(listOf("user" to "Hvor?", "assistant" to "Bornholm"), chatDb.loadMessages(id))
-        assertEquals(2L, local.rigSeq(id))
-        assertEquals(setOf(u, a), local.clientIds(id))
+        assertEquals(2L, local.rigSeq(ref, rigA))
+        // The same page again adds nothing, and the cursor never goes backwards.
+        assertEquals(0, local.applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Bornholm", "windows", a)), 1).added)
+        assertEquals(2L, local.rigSeq(ref, rigA))
+        // The phone's own save of a message the rig already gave is not a second row.
+        chatDb.addMessage(id, "assistant", "Bornholm", clientId = a)
+        assertEquals(2, rows(id).size)
+        // Pinned: the version the previous app knows.
+        assertEquals(3, chatDb.readableDatabase.version)
+    }
 
-        // What the phone saves itself carries its client id too.
-        val mine = "dddddddd-0000-4000-8000-000000000003"
-        chatDb.addMessage(id, "user", "Hvornår?", clientId = mine)
-        assertEquals(setOf(u, a, mine), local.clientIds(id))
+    // P2.1: the phone saved a stopped reply provisionally; the rig's complete one replaces it.
+    @Test
+    fun aProvisionalReplyIsReplacedByTheRigs() {
+        val id = chatDb.newConversation("rig", "qwen", "Ferie")
+        chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, id))
+        assertTrue(chatDb.bindRig(id, rigA))
+        chatDb.addMessage(id, "user", "Hvor?", clientId = u)
+        chatDb.addMessage(id, "assistant", "Born", clientId = a, provisional = true)
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(
+            RemoteMessage(1, "user", "Hvor?", "windows", u),
+            RemoteMessage(2, "assistant", "Bornholm", "windows", a),
+        ), 2)
+        assertEquals(0, r.added)
+        assertEquals(1, r.replaced)
+        assertEquals(listOf(Triple(u, "Hvor?", 0), Triple(a, "Bornholm", 0)), rows(id))
+        // Repeated: nothing more to do.
+        assertEquals(0, chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Bornholm", "windows", a)), 2).replaced)
+    }
 
-        // Never backwards, and the database version is unchanged.
-        local.addFromRig(id, emptyList(), 1)
-        assertEquals(2L, local.rigSeq(id))
-        assertEquals(ChatDb.SCHEMA_VERSION, chatDb.readableDatabase.version)
+    // P2.2: a media-only message is kept, with its job.
+    @Test
+    fun aMediaOnlyMessageIsKept() {
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(
+            RemoteMessage(1, "assistant", "", "windows", a, listOf(MediaJobRef("0123456789abcdef0123456789abcdef", MediaJobRef.Kind.IMAGE))),
+        ), 1)
+        val stored = chatDb.loadMessagesWithMedia(idOf(ref)!!)
+        assertEquals(1, stored.size)
+        assertEquals("0123456789abcdef0123456789abcdef", stored[0].mediaJobs.single().jobId)
+    }
+
+    // P2.5: another rig's conversation is neither merged into nor recorded on.
+    @Test
+    fun anotherRigsConversationIsLeftAlone() {
+        val id = chatDb.newConversation("rig", "qwen", "Ferie")
+        chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, id))
+        assertTrue(chatDb.bindRig(id, "rig-b"))
+        assertFalse(chatDb.bindRig(id, rigA))
+        assertNull(chatDb.syncLocal().rigSeq(ref, rigA))
+        assertFalse(chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "x", "windows", u)), 1).accepted)
+        assertTrue(rows(id).isEmpty())
+    }
+
+    // The previous app's writes (no U1 columns named) still work on the upgraded file.
+    @Test
+    fun theOldWriterStillWorks() {
+        val db: SQLiteDatabase = chatDb.writableDatabase
+        val c1 = db.insert("conversation", null, ContentValues().apply {
+            put("title", "x"); put("source", "rig"); put("model", ""); put("created_at", 1L); put("updated_at", 1L); put("ref", "")
+        })
+        val c2 = db.insert("conversation", null, ContentValues().apply {
+            put("title", "y"); put("source", "rig"); put("model", ""); put("created_at", 1L); put("updated_at", 1L); put("ref", "")
+        })
+        assertTrue(c1 != -1L && c2 != -1L)
+        repeat(2) {
+            assertTrue(db.insert("message", null, ContentValues().apply {
+                put("conv_id", c1); put("role", "user"); put("content", "hej"); put("created_at", 1L)
+            }) != -1L)
+        }
+    }
+
+    private val job = MediaJobRef("0123456789abcdef0123456789abcdef", MediaJobRef.Kind.IMAGE)
+    private val job2 = MediaJobRef("fedcba9876543210fedcba9876543210", MediaJobRef.Kind.VIDEO)
+
+    private fun boundConversation(): Long {
+        val id = chatDb.newConversation("rig", "qwen", "Ferie")
+        chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, id))
+        assertTrue(chatDb.bindRig(id, rigA))
+        return id
+    }
+
+    private fun jobsShown(id: Long) = chatDb.loadMessagesWithMedia(id).flatMap { m -> m.mediaJobs.map { it.jobId } }
+
+    // P2.2b: a restore wrote the job first (no client id); the pull adopts that row under the
+    // rig's id instead of a second bubble with the same job.
+    @Test
+    fun restoreThenPullShowsTheJobOnce() {
+        val id = boundConversation()
+        assertEquals(listOf(job), chatDb.addMissingMediaJobs(id, listOf(dk.ternedal.modelrig.net.RecentMediaJob(job, ref))))
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Her er billedet", "windows", a, listOf(job))), 1)
+        assertEquals(0, r.added)
+        assertEquals(1, r.replaced)
+        assertEquals(listOf(job.jobId), jobsShown(id))
+        assertEquals(listOf(Triple(a, "Her er billedet", 0)), rows(id))
+        // Again: nothing.
+        val again = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Her er billedet", "windows", a, listOf(job))), 1)
+        assertEquals(0, again.added + again.replaced)
+    }
+
+    // P2.2b: the pull wrote it first; the restore then finds the job shown and adds nothing.
+    @Test
+    fun pullThenRestoreShowsTheJobOnce() {
+        val id = boundConversation()
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "", "windows", a, listOf(job))), 1)
+        assertEquals(emptyList<MediaJobRef>(), chatDb.addMissingMediaJobs(id, listOf(dk.ternedal.modelrig.net.RecentMediaJob(job, ref))))
+        assertEquals(listOf(job.jobId), jobsShown(id))
+    }
+
+    // P2.2b: the same id and text with other or more refs: the rig's are added, local ones kept,
+    // and a job another row already shows is not shown twice.
+    @Test
+    fun theSameMessageWithOtherRefsIsMerged() {
+        val id = boundConversation()
+        chatDb.addMessage(id, "assistant", "Billeder", listOf(job), clientId = a)
+        chatDb.addMessage(id, "assistant", "Andet", listOf(job2), clientId = u)
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(
+            RemoteMessage(2, "assistant", "Billeder", "windows", a, listOf(job2, MediaJobRef("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", MediaJobRef.Kind.IMAGE))),
+        ), 2)
+        assertEquals(1, r.replaced)
+        assertEquals(listOf(job.jobId, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", job2.jobId), jobsShown(id))
+    }
+
+    // P2.2: a page whose second insert fails leaves nothing behind, not even the cursor; the
+    // same page applies once the fault is gone.
+    @Test
+    fun aFailedInsertRollsBackThePageAndTheCursor() {
+        val id = boundConversation()
+        chatDb.writableDatabase.execSQL(
+            "CREATE TRIGGER boom BEFORE INSERT ON message WHEN NEW.content='boom' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        val page = listOf(RemoteMessage(1, "user", "ok", "windows", u), RemoteMessage(2, "assistant", "boom", "windows", a))
+        val failed = runCatching { chatDb.syncLocal().applyFromRig(conv, rigA, page, 2) }
+        assertTrue(failed.isFailure)
+        assertTrue(rows(id).isEmpty())
+        assertEquals(0L, chatDb.syncLocal().rigSeq(ref, rigA))
+        chatDb.writableDatabase.execSQL("DROP TRIGGER boom")
+        assertEquals(2, chatDb.syncLocal().applyFromRig(conv, rigA, page, 2).added)
+        assertEquals(2L, chatDb.syncLocal().rigSeq(ref, rigA))
+    }
+
+    // P2.2: pages applied at the same moment, and the phone's own save meanwhile, give each
+    // client id one row.
+    @Test
+    fun concurrentApplyAndSaveGiveOneRowPerId() {
+        val id = boundConversation()
+        val page = (1..6).map { RemoteMessage(it.toLong(), "user", "m$it", "windows", "cccccccc-0000-4000-8000-00000000000$it") }
+        val failures = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = (1..4).map { n ->
+            Thread {
+                try {
+                    if (n == 4) page.forEach { chatDb.addMessage(id, it.role, it.content, clientId = it.clientMessageId) }
+                    else assertTrue(chatDb.syncLocal().applyFromRig(conv, rigA, page, 6).accepted)
+                } catch (t: Throwable) {
+                    failures.add(t)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(10_000) }
+        assertTrue("all finished", threads.none { it.isAlive })
+        assertEquals("no worker failed: $failures", emptyList<Throwable>(), failures.toList())
+        assertEquals(page.map { it.clientMessageId }.toSet(), rows(id).map { it.first }.toSet())
+        assertEquals(6, rows(id).size)
+    }
+
+    private fun media(id: Long) = chatDb.readableDatabase
+        .rawQuery("SELECT client_id, content, provisional, media_jobs FROM message WHERE conv_id=? ORDER BY id", arrayOf(id.toString()))
+        .use { c -> buildList { while (c.moveToNext()) add(listOf(c.getString(0) ?: "", c.getString(1), c.getInt(2).toString(), c.getString(3))) } }
+
+    // P2.2b.1: a row with its own words and no id (an older app) is never taken for the rig's
+    // message, even when it shows the same job: both texts stay, the job is shown once.
+    @Test
+    fun aRowWithItsOwnWordsIsNotAdopted() {
+        val id = boundConversation()
+        chatDb.writableDatabase.insert("message", null, ContentValues().apply {
+            put("conv_id", id); put("role", "assistant"); put("content", "Lokal tekst"); put("created_at", 1L)
+            put("media_jobs", ChatDb.encodeMediaJobs(listOf(job)))
+        })
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig svar", "windows", a, listOf(job))), 1)
+        assertEquals(1, r.added)
+        assertEquals(0, r.replaced)
+        assertEquals(listOf("Lokal tekst", "Rig svar"), chatDb.loadMessages(id).map { it.second })
+        assertEquals(listOf(job.jobId), jobsShown(id))
+        val again = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig svar", "windows", a, listOf(job))), 1)
+        assertEquals(0, again.added + again.replaced)
+        assertEquals(1L, chatDb.syncLocal().rigSeq(ref, rigA))
+    }
+
+    // P2.2b.2: the pull came first; the phone's own later save of the same message adds the
+    // refs it holds, and keeps the rig's text and complete state. Repeated: nothing more.
+    @Test
+    fun aLocalSaveAfterThePullAddsItsRefsAndKeepsTheRigsText() {
+        val id = boundConversation()
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig tekst", "windows", a, listOf(job))), 1)
+        chatDb.addMessage(id, "assistant", "lokal tekst", listOf(job2), clientId = a, provisional = true)
+        chatDb.addMessage(id, "assistant", "lokal tekst", listOf(job2), clientId = a, provisional = true)
+        val j3 = MediaJobRef("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", MediaJobRef.Kind.IMAGE)
+        chatDb.addMessage(id, "assistant", "", listOf(j3), clientId = a) // media-only save
+        assertEquals(listOf(listOf(a, "Rig tekst", "0", ChatDb.encodeMediaJobs(listOf(job, job2, j3)))), media(id))
+    }
+
+    // P2.2b: the local save came first with other refs and other text: the rig's text wins,
+    // both sets of refs are kept, once.
+    @Test
+    fun aLocalSaveBeforeThePullKeepsItsRefsUnderTheRigsText() {
+        val id = boundConversation()
+        chatDb.addMessage(id, "assistant", "lokal", listOf(job), clientId = a, provisional = true)
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig", "windows", a, listOf(job2))), 1)
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig", "windows", a, listOf(job2))), 1)
+        assertEquals(listOf(listOf(a, "Rig", "0", ChatDb.encodeMediaJobs(listOf(job, job2)))), media(id))
     }
 }

@@ -81,9 +81,18 @@ enum class RigRefusal(val reason: String) {
 
 /** One fixed, client-authored sentence per refusal. Nothing the server sent is shown. */
 internal object RigRefusalText {
+    /**
+     * For a refused message. It does not say that nothing was sent (#2591): the worker
+     * proves the lock again before every call it makes to Ollama, and a request can make
+     * more than one (document chat embeds the question before it generates the answer; a
+     * tools turn can call the model several times), so a refusal can come after an earlier
+     * call went to the model on the rig while the lock was verified. What holds in every
+     * case is that the message got no answer; a turn that was answered and then refused
+     * part-way has [EGRESS_LOCK_FOLLOW_UP].
+     */
     const val EGRESS_LOCK =
         "Rig'en afviste beskeden, fordi Ollama-låsen ikke er verificeret. " +
-            "Intet blev sendt til modellen på rig'en."
+            "Der kom intet svar."
 
     /**
      * For a turn that was answered and then refused part-way (#2585). "Nothing was sent"
@@ -94,8 +103,17 @@ internal object RigRefusalText {
         "Rig'en afviste resten af svaret, fordi Ollama-låsen ikke er verificeret. " +
             "Det, der allerede var sat i gang, fortsætter."
 
-    fun of(refusal: RigRefusal): String = when (refusal) {
-        RigRefusal.EGRESS_LOCK -> EGRESS_LOCK
+    /**
+     * For a refusal that arrives on a stream after part of the answer was shown (review
+     * 6366510789 on #2591). The worker proves the lock before each call, so this is not a
+     * path seen in the current worker; the clients accept the order, so the sentence must
+     * not say that no answer came while the start of one is on the screen.
+     */
+    const val EGRESS_LOCK_INTERRUPTED =
+        "Rig'en afbrød svaret, fordi Ollama-låsen ikke er verificeret."
+
+    fun of(refusal: RigRefusal, afterContent: Boolean = false): String = when (refusal) {
+        RigRefusal.EGRESS_LOCK -> if (afterContent) EGRESS_LOCK_INTERRUPTED else EGRESS_LOCK
     }
 
     fun followUp(refusal: RigRefusal): String = when (refusal) {
@@ -108,4 +126,5 @@ internal object RigRefusalText {
  * "chat failed (403)" so that [ChatRouter] can stop instead of moving on to
  * the next source, and so that the screen can say what happened.
  */
-class RigRefusedException(val refusal: RigRefusal) : RuntimeException(RigRefusalText.of(refusal))
+class RigRefusedException(val refusal: RigRefusal, val afterContent: Boolean = false) :
+    RuntimeException(RigRefusalText.of(refusal, afterContent))

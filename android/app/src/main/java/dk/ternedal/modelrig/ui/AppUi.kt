@@ -887,6 +887,8 @@ private fun ChatScreen(
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<okhttp3.Call?>(null) }
+    // U1-S3 (P2.5b): the text turn's sticky Stop, set when the turn starts (before any call).
+    var activeStop by remember { mutableStateOf<dk.ternedal.modelrig.logic.RecordedRigTurn.Stop?>(null) }
     var currentModel by remember { mutableStateOf(store.model) }
     var models by remember { mutableStateOf(listOf<String>()) }
     var showSourceSheet by remember { mutableStateOf(false) }
@@ -1622,6 +1624,8 @@ private fun ChatScreen(
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
         messages.add(Msg("user", t, clientMessageId = userMessageId)); input = ""; busy = true
+        val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
+        activeStop = turnStop
         // Route decision comes from the ONE table-tested router (see
         // TurnRouter) -- the retry path derives its flags from the same place,
         // so send and retry cannot diverge again.
@@ -1703,7 +1707,13 @@ private fun ChatScreen(
                     }
                 }
             }
-            val hook: (okhttp3.Call) -> Unit = { activeCall = it }
+            val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
+            // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
+            // background write -- however the settings change meanwhile.
+            val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
+            val rigBase = rigTarget.base
+            val rigToken = rigTarget.token
+            val rigKey = rigTarget.key
 
             // Set when the opt-in cloud fallback answered (CloudFallbackPolicy:
             // only on a clean pre-emit failure that the user did not stop).
@@ -1743,15 +1753,17 @@ private fun ChatScreen(
                             // plain cloud chat. Also fixes P2-1: no synthetic
                             // note in the bubble, so a later error shows as the
                             // real error, not "[afbrudt]".
-                            if (viaCloud && !ModelRigClient(store.baseUrl ?: "", store.token).quickHealth()) {
-                                throw dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.")
-                            }
                             // history minus the just-added user turn (the rig
                             // appends that itself; sending it twice makes the
                             // model answer its own echo) and minus the system
                             // prompt, which now travels in its own field.
                             val prior = history.dropLast(1).filter { it.first != "system" }
-                            val turn = ModelRigClient(store.baseUrl ?: "", store.token)
+                            // U1-S3 (P2.5a.1/P2.5b): the pinned rig, the binding and the sticky Stop
+                            // of the turn, the cloud+tools reachability probe included.
+                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
+                                rigTarget, { db.bindingOf(cid) }, turnStop, viaCloud,
+                                unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
+                            ) { rigClient -> rigClient
                                 .toolsChatStream(
                                     t,
                                     model = if (viaCloud) cModel else rigModel,
@@ -1768,6 +1780,7 @@ private fun ChatScreen(
                                     conversationImageJobs = pictureJobs,
                                     conversationId = convRef,
                                 )
+                            }
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobs(turn.mediaJobs)
@@ -1789,7 +1802,7 @@ private fun ChatScreen(
                         // full conversation — that's how the worker's /rag/chat is built
                         // (one query in, sources + answer out). History still shows and
                         // persists locally; it isn't replayed as context to the model.
-                        useRag -> ModelRigClient(store.baseUrl ?: "", store.token)
+                        useRag -> rigTarget.client()
                             .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
                                 onDelta = onDelta, onPhase = onPhase)
                         useCloud -> {
@@ -1809,29 +1822,31 @@ private fun ChatScreen(
                             // U1-S3a: while the rig keeps conversations (O6), it records this
                             // turn itself (U1-S2); the phone names the conversation and the
                             // message. Null: the rig does not keep them now; nothing changes.
-                            val recorded = dk.ternedal.modelrig.logic.ConversationRecording.forRigTurn(
-                                dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
-                                convRef, userMessageId, t, title = t, source = "rig", model = rigModel,
-                            )
+                            // U1-S3: the shared turn (RecordedRigTurn) -- binding, recording (O6),
+                            // sticky Stop, the opt-in fallback -- the same for retry.
                             val cloudKey = store.cloudKey
-                            didFallback = CloudFallbackPolicy.runLocalFirst(
-                                hasCloudKey = cloudKey != null,
+                            didFallback = dk.ternedal.modelrig.logic.RecordedRigTurn.run(
+                                target = rigTarget,
+                                conversationRef = convRef, userMessageId = userMessageId, userText = t, model = rigModel,
+                                binding = { db.bindingOf(cid) },
+                                bind = { rigKey != null && db.bindRig(cid, rigKey) },
+                                stop = turnStop,
                                 optedIn = { store.autoCloudFallback },
-                                register = hook,
-                                rig = { register, onEmit ->
-                                    ModelRigClient(store.baseUrl ?: "", store.token)
+                                chat = { rigClient, recorded, register, onEmit ->
+                                    rigClient
                                         .chatStream(rigModel, history, registerCall = register, imageB64 = imageB64,
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
-                                cloud = { register ->
-                                    CloudClient(cloudKey!!).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
-                                },
+                                cloud = cloudKey?.let { key -> { register ->
+                                    CloudClient(key).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
+                                } },
                             )
                         }
                     }
                 }.exceptionOrNull()
             }
             activeCall = null
+            if (activeStop === turnStop) activeStop = null
             // A parked write proposal: surface the card. Nothing has executed. The card carries no
             // media references: what the turn queued before it is saved with this turn, below.
             proposal?.let { pendingTool = it.copy(mediaJobs = emptyList()) }
@@ -1861,8 +1876,11 @@ private fun ChatScreen(
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)
             if (saved) {
                 withContext(Dispatchers.IO) {
+                    // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
+                    // the same id replaces it on the next sync.
                     db.addMessage(cid, "assistant", finalText, jobs,
-                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId))
+                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId),
+                        provisional = err != null)
                 }
             }
             if (proposal != null) {
@@ -1876,8 +1894,9 @@ private fun ChatScreen(
                 val reply = finalText
                 scope.launch(Dispatchers.IO) {
                     dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
-                        dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
+                        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                         convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
+                        boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
                     )
                 }
             }
@@ -1910,8 +1929,11 @@ private fun ChatScreen(
         val useTools = turnPlan.useTools
         val toolsWithRag = turnPlan.toolsWithRag
         val sys = (if (useCloud) store.cloudSystem else store.rigSystem).trim()
-        val convo = messages.filterIndexed { idx2, mm -> idx2 != i && !mm.error }.map { it.role to it.text }
+        // P2.3: a retry sends what came before ITS question, ending with it -- never a later
+        // turn's -- so the question, the body's last user message and the client id agree.
+        val convo = dk.ternedal.modelrig.logic.TurnHistory.forRetry(messages, i) { it.error }.map { it.role to it.text }
         val history = trimHistory(sys, convo)
+        if (history.lastOrNull() != ("user" to t)) return@retry
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(
             messages.filterIndexed { idx2, _ -> idx2 != i }.map { it.mediaJobs },
         )
@@ -1921,6 +1943,8 @@ private fun ChatScreen(
         val cidNow = convId
         messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan))
         busy = true
+        val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
+        activeStop = turnStop
         var proposal: dk.ternedal.modelrig.net.ToolTurn? = null
         var retryFellBack = false
         scope.launch {
@@ -1952,17 +1976,23 @@ private fun ChatScreen(
                     }
                 }
             }
-            val hook: (okhttp3.Call) -> Unit = { activeCall = it }
+            val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
+            // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
+            // background write -- however the settings change meanwhile.
+            val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
+            val rigBase = rigTarget.base
+            val rigToken = rigTarget.token
+            val rigKey = rigTarget.key
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     when {
                         useTools -> {
                             val viaCloud = mode == "cloud"
-                            if (viaCloud && !ModelRigClient(store.baseUrl ?: "", store.token).quickHealth()) {
-                                throw dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.")
-                            }
                             val prior = history.dropLast(1).filter { it.first != "system" }
-                            val turn = ModelRigClient(store.baseUrl ?: "", store.token)
+                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
+                                rigTarget, { db.bindingOf(cidNow) }, turnStop, viaCloud,
+                                unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
+                            ) { rigClient -> rigClient
                                 .toolsChatStream(
                                     t,
                                     model = if (viaCloud) cModel else rigModel,
@@ -1979,6 +2009,7 @@ private fun ChatScreen(
                                     conversationImageJobs = pictureJobs,
                                     conversationId = convRef,
                                 )
+                            }
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobsRetry(turn.mediaJobs)
@@ -1996,7 +2027,7 @@ private fun ChatScreen(
                                 onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
-                        useRag -> ModelRigClient(store.baseUrl ?: "", store.token)
+                        useRag -> rigTarget.client()
                             .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
                                 onDelta = onDelta, onPhase = onPhase)
                         useCloud -> {
@@ -2013,29 +2044,29 @@ private fun ChatScreen(
                             // U1-S3a: while the rig keeps conversations (O6), it records this
                             // turn itself (U1-S2); the phone names the conversation and the
                             // message. Null: the rig does not keep them now; nothing changes.
-                            val recorded = dk.ternedal.modelrig.logic.ConversationRecording.forRigTurn(
-                                dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
-                                convRef, userMessageId, t, title = t, source = "rig", model = rigModel,
-                            )
                             val cloudKey = store.cloudKey
-                            retryFellBack = CloudFallbackPolicy.runLocalFirst(
-                                hasCloudKey = cloudKey != null,
+                            retryFellBack = dk.ternedal.modelrig.logic.RecordedRigTurn.run(
+                                target = rigTarget,
+                                conversationRef = convRef, userMessageId = userMessageId, userText = t, model = rigModel,
+                                binding = { db.bindingOf(cidNow) },
+                                bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
+                                stop = turnStop,
                                 optedIn = { store.autoCloudFallback },
-                                register = hook,
-                                rig = { register, onEmit ->
-                                    ModelRigClient(store.baseUrl ?: "", store.token)
+                                chat = { rigClient, recorded, register, onEmit ->
+                                    rigClient
                                         .chatStream(rigModel, history, registerCall = register,
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
-                                cloud = { register ->
-                                    CloudClient(cloudKey!!).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
-                                },
+                                cloud = cloudKey?.let { key -> { register ->
+                                    CloudClient(key).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
+                                } },
                             )
                         }
                     }
                 }.exceptionOrNull()
             }
             activeCall = null
+            if (activeStop === turnStop) activeStop = null
             // Same as the main path: a parked write proposal surfaces the card, without references.
             proposal?.let { pendingTool = it.copy(mediaJobs = emptyList()) }
             val cur = messages.getOrNull(i) ?: run { busy = false; return@launch }
@@ -2054,7 +2085,8 @@ private fun ChatScreen(
                 if (proposal != null) messages[i] = messages[i].copy(mediaJobs = jobs)
                 withContext(Dispatchers.IO) {
                     db.addMessage(cidNow, "assistant", finalText, jobs,
-                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId))
+                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId),
+                        provisional = err != null)
                 }
             }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
@@ -2063,8 +2095,9 @@ private fun ChatScreen(
                 val reply = finalText
                 scope.launch(Dispatchers.IO) {
                     dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
-                        dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
+                        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                         convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
+                        boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
                     )
                 }
             }
@@ -3284,7 +3317,7 @@ private fun ChatScreen(
                     sendEnabled = canSendNow && !busy &&
                         dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
-                    onStop = { activeCall?.cancel() },
+                    onStop = { activeStop?.stop(); activeCall?.cancel() },
                     inputField = {
                         BasicTextField(
                             value = input,
@@ -3337,15 +3370,20 @@ private fun ConversationsScreen(
     // U1-S3b: conversations written on the rig by another device appear here. Only while
     // the rig keeps conversations (O6); a failure leaves the list as it is.
     LaunchedEffect(Unit) {
+        val rigToken = store.token
+        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return@LaunchedEffect
+        val rigBase = store.baseUrl ?: return@LaunchedEffect
         val pulled = withContext(Dispatchers.IO) {
             runCatching {
                 dk.ternedal.modelrig.logic.ConversationSync.pull(
-                    dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
+                    dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                     db.syncLocal(),
+                    rigKey,
+                    normalize = ::stripEmojis,
                 )
             }.getOrNull()
         }
-        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0)) {
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0)) {
             convos = db.listConversations()
         }
     }

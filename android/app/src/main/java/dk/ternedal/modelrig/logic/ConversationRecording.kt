@@ -38,16 +38,38 @@ object ConversationRecording {
         title: String,
         source: String,
         model: String,
+        // P2.5: the conversation belongs to the rig this turn talks to (binds an unbound one).
+        boundToThisRig: () -> Boolean = { true },
+        // P2.5: Stop reaches the probe and the create; a stopped preflight ends the turn.
+        register: ((okhttp3.Call) -> Unit)? = null,
+        // P2.5b: the turn's sticky Stop; checked between the calls, so a Stop that lands
+        // while no call is open (after the probe, during the binding) still ends the turn.
+        stopped: () -> Boolean = { false },
     ): RecordedTurn? {
         if (conversationRef == null || userText.isBlank()) return null
-        if (client.availability() != ConversationClient.Availability.AVAILABLE) return null
+        var last: okhttp3.Call? = null
+        val reg: (okhttp3.Call) -> Unit = { last = it; register?.invoke(it) }
+        fun checkStop() { if (stopped()) throw java.io.IOException("Canceled") }
+        checkStop()
+        if (client.availability(reg) != ConversationClient.Availability.AVAILABLE) { checkStop(); return null }
+        checkStop()
+        // P2.5a.2: this rig keeps conversations, and the conversation could not be bound to
+        // it (bound to another rig meanwhile, or gone). Not a reason to send it unrecorded:
+        // the turn stops here, before the model and before any fallback.
+        if (!boundToThisRig()) {
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
+        }
+        checkStop()
         try {
-            client.ensure(conversationRef, title, source, model)
+            client.ensure(conversationRef, title, source, model, reg)
         } catch (e: ConversationGoneException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (last?.isCanceled() == true) throw java.io.IOException("Canceled", e)
             throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
         }
+        if (last?.isCanceled() == true) throw java.io.IOException("Canceled")
+        checkStop()
         return RecordedTurn(conversationRef, userMessageId)
     }
 
@@ -67,10 +89,12 @@ object ConversationRecording {
         title: String,
         source: String,
         model: String,
+        boundToThisRig: () -> Boolean = { true },
     ): Boolean {
         if (conversationRef == null || userText.isBlank() || reply.isBlank()) return false
         return try {
             if (client.availability() != ConversationClient.Availability.AVAILABLE) return false
+            if (!boundToThisRig()) return false
             client.ensure(conversationRef, title, source, model)
             client.append(conversationRef, userMessageId, "user", userText)
             client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)

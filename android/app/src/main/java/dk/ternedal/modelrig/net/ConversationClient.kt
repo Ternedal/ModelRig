@@ -37,8 +37,20 @@ class ConversationClient(baseUrl: String, private val token: String?) {
      * Whether the rig keeps conversations now. A rig with the switch off has no
      * routes (404); a rig whose store did not open answers 503. Never throws.
      */
-    fun availability(): Availability = try {
-        http.newCall(request("$base$PATH?limit=1").get().build()).execute().use { resp ->
+    fun availability(register: ((okhttp3.Call) -> Unit)? = null): Availability {
+        val call = http.newCall(request("$base$PATH?limit=1").get().build())
+        register?.invoke(call)
+        return try {
+            availabilityOf(call)
+        } catch (e: Exception) {
+            // Stop during the probe ends the turn; it is not "the rig is off".
+            if (call.isCanceled()) throw java.io.IOException("Canceled", e)
+            Availability.UNREACHABLE
+        }
+    }
+
+    private fun availabilityOf(call: okhttp3.Call): Availability =
+        call.execute().use { resp ->
             when (resp.code) {
                 200 -> Availability.AVAILABLE
                 404 -> Availability.OFF
@@ -47,19 +59,18 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 else -> Availability.UNAVAILABLE
             }
         }
-    } catch (_: Exception) {
-        Availability.UNREACHABLE
-    }
 
     /**
      * Creates the conversation on the rig, or finds it (PUT is idempotent by id).
      * Throws [ConversationGoneException] for a deleted id, and [ModelRigException]
      * for anything else that is not 200/201.
      */
-    fun ensure(id: String, title: String, source: String, model: String) {
+    fun ensure(id: String, title: String, source: String, model: String, register: ((okhttp3.Call) -> Unit)? = null) {
         require(isUuid(id)) { "conversation id must be a lowercase UUID" }
         val body = JSONObject().put("title", titleFor(title)).put("source", labelFor(source)).put("model", labelFor(model))
-        http.newCall(request("$base$PATH/$id").put(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
+        val call = http.newCall(request("$base$PATH/$id").put(body.toString().toRequestBody(jsonType)).build())
+        register?.invoke(call)
+        call.execute().use { resp ->
             when (resp.code) {
                 200, 201 -> Unit
                 410 -> throw ConversationGoneException()
@@ -89,7 +100,14 @@ class ConversationClient(baseUrl: String, private val token: String?) {
     data class RemoteConversation(val id: String, val title: String, val source: String, val model: String, val lastSeq: Long)
 
     /** A message as the rig keeps it (U1-S3b). */
-    data class RemoteMessage(val seq: Long, val role: String, val content: String, val deviceId: String, val clientMessageId: String)
+    data class RemoteMessage(
+        val seq: Long,
+        val role: String,
+        val content: String,
+        val deviceId: String,
+        val clientMessageId: String,
+        val mediaJobs: List<MediaJobRef> = emptyList(),
+    )
 
     data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean)
 
@@ -131,7 +149,16 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 if (role != "user" && role != "assistant") return@mapNotNull null
                 val cid = o.optString("client_message_id")
                 if (!isUuid(cid)) return@mapNotNull null
-                RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid)
+                // The rig keeps media-only messages too (a picture or a clip without words):
+                // they are taken, with their job references, so no valid row is skipped.
+                val jobsArr = o.optJSONArray("media_jobs")
+                val jobs = (0 until (jobsArr?.length() ?: 0)).mapNotNull { j ->
+                    val jo = jobsArr!!.optJSONObject(j) ?: return@mapNotNull null
+                    val kind = MediaJobRef.Kind.parse(jo.optString("kind")) ?: return@mapNotNull null
+                    val jobId = jo.optString("job_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    MediaJobRef(jobId, kind)
+                }
+                RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid, jobs)
             }
             return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"))
         }
@@ -202,7 +229,11 @@ data class RecordedTurn(val conversationId: String, val clientMessageId: String)
 }
 
 /** The conversation is deleted on the rig: its id may not be used again (410). */
-class ConversationGoneException : RuntimeException("Samtalen er slettet på rig'en og kan ikke bruges igen.")
+class ConversationGoneException : RuntimeException(TEXT) {
+    companion object {
+        const val TEXT = "Samtalen er slettet på rig'en og kan ikke bruges igen."
+    }
+}
 
 /**
  * The rig would not run a turn it was asked to record (U1-S2), and said why. The rig
@@ -216,29 +247,46 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val IN_PROGRESS = "turn_in_progress"
         const val UNRECORDABLE = "unrecordable_turn"
         const val STORE_UNAVAILABLE = "conversation_store_unavailable"
+        const val CONFLICT = "conversation_conflict"
+        const val LIMIT = "conversation_limit"
+        const val INVALID = "conversation_invalid"
+        const val REFUSED = "conversation_refused"
+        const val UNCERTAIN = "conversation_uncertain"
+        const val OTHER_RIG = "conversation_other_rig"
 
+        /** The app's own sentence for a reason. Anything unknown gets the generic one. */
         fun textFor(reason: String): String = when (reason) {
             ALREADY_RECORDED -> "Beskeden er allerede besvaret og gemt på rig'en. Åbn samtalen igen for at se svaret."
             IN_PROGRESS -> "Rig'en er allerede i gang med at besvare denne besked."
-            UNRECORDABLE -> "Beskeden kunne ikke gemmes i samtalen på rig'en, så den blev ikke sendt."
-            else -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
+            UNRECORDABLE, INVALID -> "Beskeden kunne ikke gemmes i samtalen på rig'en, så den blev ikke sendt."
+            CONFLICT -> "Rig'en har allerede en anden besked under samme id, så denne blev ikke sendt."
+            LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
+            UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
+            OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
+            STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
+            else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
 
         /**
-         * The refusal a recorded turn's error response carries, or null. Only the rig's
-         * reason codes for a recorded turn are read; a body that is not one is not one.
+         * How the rig answered a recorded turn it did not complete (U1-S2). Every status is
+         * typed: there is no machine-readable signal that a 5xx left the turn unanswered and
+         * unrecorded (it can be a failed journal write before the model, or a proxy), so any
+         * other 5xx is UNCERTAIN, never a reason for the cloud (P2.4a). Only the rig's reason
+         * codes are read; nothing from its body is ever shown.
          */
-        fun fromResponse(status: Int, body: String?): ConversationTurnRefusedException? {
+        fun fromResponse(status: Int, body: String?): ConversationTurnRefusedException {
             val reason = body?.takeIf { it.length <= 4096 }
                 ?.let { runCatching { org.json.JSONObject(it).opt("reason") as? String }.getOrNull() }
-            return when {
-                status == 409 && (reason == ALREADY_RECORDED || reason == IN_PROGRESS) -> ConversationTurnRefusedException(reason)
-                status == 400 && reason == UNRECORDABLE -> ConversationTurnRefusedException(reason)
-                // The store could not take the turn (switch off since the probe, store
-                // not open, conversation unknown or unavailable): nothing was sent.
-                status == 503 || status == 404 -> ConversationTurnRefusedException(STORE_UNAVAILABLE)
-                else -> null
+            val code = when (status) {
+                409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS) reason else CONFLICT
+                400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
+                413 -> INVALID
+                404, 503 -> STORE_UNAVAILABLE
+                507 -> LIMIT
+                in 500..599 -> UNCERTAIN
+                else -> REFUSED
             }
+            return ConversationTurnRefusedException(code)
         }
     }
 }

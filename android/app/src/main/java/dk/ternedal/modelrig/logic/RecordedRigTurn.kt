@@ -1,0 +1,147 @@
+package dk.ternedal.modelrig.logic
+
+import dk.ternedal.modelrig.net.ConversationClient
+import dk.ternedal.modelrig.net.ConversationTurnRefusedException
+import okhttp3.Call
+
+/**
+ * U1-S3: one plain rig chat turn, the same for send and retry (ChatGPT P2.3/P2.5 on #2610).
+ * The screen supplies the pinned rig, the history and the callbacks; this decides, in order:
+ *
+ * 1. a conversation bound to another rig is not sent here at all -- not its history, not
+ *    to the model, not to the cloud (P2.5a); the check reads the local binding only, so it
+ *    holds whether this rig keeps conversations or not;
+ * 2. whether the rig records the turn (O6, [ConversationRecording.forRigTurn]);
+ * 3. the rig chat, with the opt-in cloud fallback ([CloudFallbackPolicy]).
+ *
+ * Stop is sticky for the whole turn ([Stop]): a call registered after it is cancelled before
+ * it is sent, and the gaps between calls are checked, so nothing goes out after Stop (P2.5b).
+ */
+object RecordedRigTurn {
+
+    /** Stop for one turn. Once stopped, every call registered is cancelled at once. */
+    class Stop {
+        @Volatile
+        var stopped: Boolean = false
+            private set
+        private var current: Call? = null
+
+        fun register(call: Call) {
+            synchronized(this) {
+                current = call
+                if (stopped) call.cancel()
+            }
+        }
+
+        fun stop() {
+            synchronized(this) {
+                stopped = true
+                current?.cancel()
+            }
+        }
+
+        fun check() {
+            if (stopped) throw java.io.IOException("Canceled")
+        }
+    }
+
+    /** The rig a turn talks to: read once when the turn starts, used for every call of it. */
+    class Target(val base: String, val token: String?) {
+        val key: String? = ConversationSync.rigKey(token)
+        fun client(): dk.ternedal.modelrig.net.ModelRigClient = dk.ternedal.modelrig.net.ModelRigClient(base, token)
+        fun conversations(): ConversationClient = ConversationClient(base, token)
+    }
+
+    /** A conversation's local binding to a rig (`conversation.rig_key`). */
+    sealed interface Binding {
+        data object Gone : Binding
+        data object Unbound : Binding
+        data class Bound(val rigKey: String) : Binding
+    }
+
+    /**
+     * Nothing of a conversation bound to another rig is sent to [rigKey], nor anything of
+     * one that is gone (deleted while the turn ran).
+     */
+    fun checkBinding(binding: Binding, rigKey: String?) {
+        when (binding) {
+            Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+            Binding.Unbound -> Unit
+            is Binding.Bound -> if (binding.rigKey != rigKey) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
+            }
+        }
+    }
+
+    /**
+     * The tools route (P2.5a.1/P2.5b): same pinned [target], same binding and sticky Stop as
+     * the plain chat. In cloud mode the rig's reachability is probed first (stop-aware);
+     * [call] gets the pinned client and is the only way the route reaches the rig.
+     */
+    fun <T> tools(
+        target: Target,
+        binding: () -> Binding,
+        stop: Stop,
+        viaCloud: Boolean,
+        unreachable: () -> Exception,
+        call: (dk.ternedal.modelrig.net.ModelRigClient) -> T,
+    ): T {
+        stop.check()
+        checkBinding(binding(), target.key)
+        val client = target.client()
+        if (viaCloud) {
+            val reachable = client.quickHealth(stop::register)
+            stop.check()
+            if (!reachable) throw unreachable()
+        }
+        stop.check()
+        checkBinding(binding(), target.key)
+        return call(client)
+    }
+
+    /**
+     * Runs the turn. Returns true when the cloud answered (the fallback). [chat] sends the rig
+     * chat with the record it is given (null: unrecorded); [cloud] is the fallback, or null
+     * without a cloud key.
+     */
+    fun run(
+        target: Target,
+        conversationRef: String?,
+        userMessageId: String,
+        userText: String,
+        model: String,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+        stop: Stop,
+        optedIn: () -> Boolean,
+        chat: (
+            client: dk.ternedal.modelrig.net.ModelRigClient,
+            record: dk.ternedal.modelrig.net.RecordedTurn?,
+            register: (Call) -> Unit,
+            onEmit: () -> Unit,
+        ) -> Unit,
+        cloud: ((register: (Call) -> Unit) -> Unit)?,
+        checkpoint: (String) -> Unit = {},
+    ): Boolean {
+        stop.check()
+        checkBinding(binding(), target.key)
+        val recorded = ConversationRecording.forRigTurn(
+            target.conversations(), conversationRef, userMessageId, userText, title = userText, source = "rig", model = model,
+            boundToThisRig = { checkpoint("bind"); target.key != null && bind() },
+            register = stop::register,
+            stopped = { stop.stopped },
+        )
+        checkpoint("before-chat")
+        stop.check()
+        // P2.5a.2: the binding again after the preflight -- a sync may have bound the
+        // conversation to another rig meanwhile, or it may be gone.
+        checkBinding(binding(), target.key)
+        return CloudFallbackPolicy.runLocalFirst(
+            hasCloudKey = cloud != null,
+            optedIn = optedIn,
+            register = stop::register,
+            rig = { register, onEmit -> chat(target.client(), recorded, register, onEmit) },
+            cloud = { register -> cloud!!.invoke(register) },
+        )
+    }
+}
