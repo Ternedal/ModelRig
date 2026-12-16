@@ -25,6 +25,16 @@ class RefusalWordingTest {
     }
 
     @Test
+    fun `a refusal after part of the answer has its own sentence`() {
+        val sentence = RigRefusalText.of(RigRefusal.EGRESS_LOCK, afterContent = true)
+        assertEquals(RigRefusalText.EGRESS_LOCK_INTERRUPTED, sentence)
+        assertEquals(sentence, RigRefusedException(RigRefusal.EGRESS_LOCK, afterContent = true).message)
+        assertTrue(sentence.contains("Ollama-låsen ikke er verificeret"), sentence)
+        assertFalse(sentence.contains("intet svar"), sentence)
+        assertFalse(sentence.contains("sendt"), sentence)
+    }
+
+    @Test
     fun `the answered-then-refused turn keeps its own sentence`() {
         assertFalse(RigRefusalText.EGRESS_LOCK_FOLLOW_UP.contains("sendt"))
         assertTrue(RigRefusalText.EGRESS_LOCK_FOLLOW_UP != RigRefusalText.EGRESS_LOCK)

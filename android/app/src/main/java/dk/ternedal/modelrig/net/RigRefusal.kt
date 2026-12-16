@@ -62,6 +62,9 @@ enum class RefusedAct {
 
     /** A save in Viden: a document, a text or a photo to be indexed. */
     SAVE,
+
+    /** The rest of an answer whose first part had already arrived on the stream. */
+    MESSAGE_AFTER_CONTENT,
 }
 
 /** One fixed, app-authored sentence per refusal. Nothing the server sent is shown. */
@@ -95,6 +98,15 @@ internal object RigRefusalText {
      * the rig while the lock was verified. What does hold is that nothing was saved: the rig
      * writes a source only when all of it is embedded, in one transaction.
      */
+    /**
+     * For a refusal that arrives on a stream after part of the answer was shown (review
+     * 6366510789 on #2591). The worker proves the lock before each call, so this is not a
+     * path seen in the current worker; the clients accept the order, so the sentence must
+     * not say that no answer came while the start of one is on the screen.
+     */
+    const val EGRESS_LOCK_INTERRUPTED =
+        "Rig'en afbrød svaret, fordi Ollama-låsen ikke er verificeret."
+
     const val EGRESS_LOCK_SAVE =
         "Rig'en afviste at gemme i Viden, fordi Ollama-låsen ikke er verificeret. " +
             "Intet blev gemt."
@@ -103,6 +115,7 @@ internal object RigRefusalText {
         RigRefusal.EGRESS_LOCK -> when (act) {
             RefusedAct.MESSAGE -> EGRESS_LOCK
             RefusedAct.SAVE -> EGRESS_LOCK_SAVE
+            RefusedAct.MESSAGE_AFTER_CONTENT -> EGRESS_LOCK_INTERRUPTED
         }
     }
 

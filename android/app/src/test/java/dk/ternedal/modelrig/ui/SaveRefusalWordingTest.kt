@@ -44,6 +44,15 @@ class SaveRefusalWordingTest {
     }
 
     @Test
+    fun `a refusal after part of the answer has its own sentence`() {
+        val sentence = RigRefusalText.of(RigRefusal.EGRESS_LOCK, RefusedAct.MESSAGE_AFTER_CONTENT)
+        assertEquals(RigRefusalText.EGRESS_LOCK_INTERRUPTED, sentence)
+        assertTrue(sentence, sentence.contains("Ollama-låsen ikke er verificeret"))
+        assertFalse(sentence, sentence.contains("intet svar"))
+        assertFalse(sentence, sentence.contains("sendt"))
+    }
+
+    @Test
     fun `a refused message keeps the sentence it had`() {
         assertSame(RefusedAct.MESSAGE, refusedMessage.act)
         assertEquals(RigRefusalText.EGRESS_LOCK, refusedMessage.message)

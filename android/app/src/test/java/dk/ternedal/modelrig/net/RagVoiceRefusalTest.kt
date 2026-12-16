@@ -186,6 +186,48 @@ class RagVoiceRefusalTest {
         assertEquals(0, heard.done)
     }
 
+    // ---- a refusal after part of the answer (review 6366510789 on #2591) ----------------------
+
+    private fun cutOff(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: RigRefusedException) {
+            assertSame(RigRefusal.EGRESS_LOCK, e.refusal)
+            assertSame(RefusedAct.MESSAGE_AFTER_CONTENT, e.act)
+            assertEquals(RigRefusalText.EGRESS_LOCK_INTERRUPTED, e.message)
+            assertEquals(RigRefusalText.EGRESS_LOCK_INTERRUPTED, safeErrorText(e, "x"))
+            assertFalse("'no answer came' is false under text that came", e.message.orEmpty().contains("intet svar"))
+            return
+        }
+        fail("expected the refusal")
+    }
+
+    @Test
+    fun `document chat - a refusal after part of the answer says the answer was cut off`() {
+        val got = StringBuilder()
+        lines("""{"message":{"content":"Første del"}}""", refusalLine)
+        cutOff { client().ragChatStream("hvad står der i noterne?", "rig-model", null, onSources = {}, onDelta = { got.append(it) }) }
+        assertEquals("Første del", got.toString())
+    }
+
+    @Test
+    fun `plain chat - a refusal after part of the answer says the answer was cut off`() {
+        lines("""{"message":{"content":"Første del"}}""", refusalLine)
+        cutOff { client().chatStream("rig-model", listOf("user" to "hej"), onDelta = {}) }
+    }
+
+    @Test
+    fun `voice - a refusal after a spoken chunk says the answer was cut off, after the transcript alone it does not`() {
+        lines(
+            """{"type":"transcript","text":"hvad er klokken"}""",
+            """{"type":"chunk","index":0,"text":"Klokken er","audio_base64":""}""",
+            voiceRefusal,
+        )
+        cutOff { voice() }
+        lines("""{"type":"transcript","text":"hvad er klokken"}""", voiceRefusal)
+        refusedBy { voice() }
+    }
+
     @Test
     fun `voice - a 403 with the reason is a refusal, on both calls`() {
         enqueue(403, refusalBody)

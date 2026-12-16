@@ -103,8 +103,17 @@ internal object RigRefusalText {
         "Rig'en afviste resten af svaret, fordi Ollama-låsen ikke er verificeret. " +
             "Det, der allerede var sat i gang, fortsætter."
 
-    fun of(refusal: RigRefusal): String = when (refusal) {
-        RigRefusal.EGRESS_LOCK -> EGRESS_LOCK
+    /**
+     * For a refusal that arrives on a stream after part of the answer was shown (review
+     * 6366510789 on #2591). The worker proves the lock before each call, so this is not a
+     * path seen in the current worker; the clients accept the order, so the sentence must
+     * not say that no answer came while the start of one is on the screen.
+     */
+    const val EGRESS_LOCK_INTERRUPTED =
+        "Rig'en afbrød svaret, fordi Ollama-låsen ikke er verificeret."
+
+    fun of(refusal: RigRefusal, afterContent: Boolean = false): String = when (refusal) {
+        RigRefusal.EGRESS_LOCK -> if (afterContent) EGRESS_LOCK_INTERRUPTED else EGRESS_LOCK
     }
 
     fun followUp(refusal: RigRefusal): String = when (refusal) {
@@ -117,4 +126,5 @@ internal object RigRefusalText {
  * "chat failed (403)" so that [ChatRouter] can stop instead of moving on to
  * the next source, and so that the screen can say what happened.
  */
-class RigRefusedException(val refusal: RigRefusal) : RuntimeException(RigRefusalText.of(refusal))
+class RigRefusedException(val refusal: RigRefusal, val afterContent: Boolean = false) :
+    RuntimeException(RigRefusalText.of(refusal, afterContent))
