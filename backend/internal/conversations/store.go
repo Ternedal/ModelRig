@@ -73,6 +73,11 @@ type Store struct {
 	// this process took over (owner.go): every call then fails closed.
 	closed   bool
 	ownerKey string
+	// turns counts chat turns in progress (BeginTurn); closing refuses new
+	// ones while Close waits for these to end (idle).
+	turns   int
+	closing bool
+	idle    *sync.Cond
 
 	// Seams. fileSync and dirSync are the only ways this package fsyncs, so a
 	// test that observes them observes every durability step. fault injects a
@@ -142,6 +147,7 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 		maxPageBytes:  MaxPageBytes,
 		maxIDs:        MaxConversationIDs,
 	}
+	s.idle = sync.NewCond(&s.mu)
 	if setup != nil {
 		setup(s)
 	}

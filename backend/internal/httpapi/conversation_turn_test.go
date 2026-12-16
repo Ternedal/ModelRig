@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -663,5 +665,65 @@ func TestClaimCoversTheReplyAppend(t *testing.T) {
 	<-first
 	if got := rec2seq(r.history()); got != "1:user,2:assistant" || r.modelCalls.Load() != 1 {
 		t.Fatalf("history %s, model calls %d", got, r.modelCalls.Load())
+	}
+}
+
+// Close during a model call (ChatGPT P2.2b on #2603): the store stays owned
+// until the turn is over. While Close waits, new turns are refused before the
+// model, a second Open of the directory is refused, and the turn in progress
+// still records its reply; only then is the directory free.
+func TestCloseWaitsForTheTurnInProgress(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	started, release := make(chan struct{}), make(chan struct{})
+	blockFirstReply(r, started, release)
+	first := runTurnAsync(r, turnUserID, chatBody("Hej"))
+	<-started
+
+	closed := make(chan error, 1)
+	go func() { closed <- r.conv.Close() }()
+	// Wait until Close has begun: a new turn is then refused before the model.
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; ; i++ {
+		id := fmt.Sprintf("22222222-2222-4222-8222-%012d", i) // a new turn each time
+		rec := r.turn(convPhoneToken, convTestID, id, chatBody("Imens"))
+		if rec.Code == http.StatusServiceUnavailable {
+			break
+		}
+		if rec.Code != http.StatusOK || time.Now().After(deadline) {
+			t.Fatalf("turn while closing = %d %s", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Millisecond) // Close had not begun yet; that turn ran normally
+	}
+	callsWhileClosing := r.modelCalls.Load()
+
+	dir := filepath.Join(r.dir, "conversations")
+	if _, err := conversations.Open(dir); !errors.Is(err, conversations.ErrStoreInUse) {
+		t.Fatalf("Open while a turn is in progress = %v", err)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned during the model call: %v", err)
+	default:
+	}
+
+	close(release)
+	if rec := <-first; rec.Code != http.StatusOK {
+		t.Fatalf("turn in progress = %d", rec.Code)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close = %v", err)
+	}
+	if r.modelCalls.Load() != callsWhileClosing {
+		t.Fatalf("a turn refused while closing reached the model")
+	}
+	reopened, err := conversations.Open(dir)
+	if err != nil {
+		t.Fatalf("Open after Close = %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	m, ok, err := reopened.MessageByClientID(convTestID, conversationReplyClientID(turnUserID))
+	if err != nil || !ok || m.Content != "første forsøg" {
+		t.Fatalf("the reply of the turn in progress was not recorded: %v %v %v", m, ok, err)
 	}
 }

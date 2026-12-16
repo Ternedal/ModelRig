@@ -252,6 +252,13 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		return
 	}
 	defer conversationTurnsInFlight.release(claim)
+	// The store stays owned until this turn is over: Close waits for it.
+	endTurn, err := st.BeginTurn()
+	if err != nil {
+		writeConversationErr(w, err, nil)
+		return
+	}
+	defer endTurn()
 
 	// Before any model call: a new turn records the user message; a retried turn
 	// is recognised by its client id and text; a completed one is not run again.

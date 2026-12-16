@@ -321,3 +321,21 @@ func TestClosingAnOldStoreAgainKeepsTheNewOnesLock(t *testing.T) {
 		t.Fatalf("Open beside the new store = %v", err)
 	}
 }
+
+// BeginTurn is refused once the store is closed; ending a turn twice counts
+// once, so Close is not released early or held forever.
+func TestBeginTurnAfterCloseIsRefused(t *testing.T) {
+	s := open(t, storeDir(t))
+	end, err := s.BeginTurn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+	end()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginTurn(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("BeginTurn after Close = %v", err)
+	}
+}

@@ -82,14 +82,45 @@ func claimOwnership(s *Store, dir string) error {
 	return nil
 }
 
-// Close retires the store: every later call fails with ErrUnavailable, and
-// the OS lock is released. Closing twice is harmless.
-func (s *Store) Close() error {
-	owned.Lock()
-	defer owned.Unlock()
+// BeginTurn marks a chat turn in progress on this store; the turn calls end
+// when it is over (its reply recorded or abandoned). Close waits for every
+// turn in progress, so ownership is never released in the middle of a model
+// call (ChatGPT P2.2b on #2603). Refused once Close has begun.
+func (s *Store) BeginTurn() (end func(), err error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.closing {
+		return nil, errStoreClosed
+	}
+	s.turns++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			s.turns--
+			if s.turns == 0 {
+				s.idle.Broadcast()
+			}
+			s.mu.Unlock()
+		})
+	}, nil
+}
+
+// Close refuses new turns, waits for the turns in progress to end (their
+// writes still go through), then retires the store (every later call fails
+// with ErrUnavailable) and releases the OS lock. The directory stays owned
+// until Close returns. Closing twice is harmless. The backend never closes the
+// store: it is held until the process ends.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	s.closing = true
+	for s.turns > 0 {
+		s.idle.Wait()
+	}
 	s.closed = true
 	s.mu.Unlock()
+	owned.Lock()
+	defer owned.Unlock()
 	o, ok := owned.dirs[s.ownerKey]
 	if !ok || o.store != s {
 		return nil
