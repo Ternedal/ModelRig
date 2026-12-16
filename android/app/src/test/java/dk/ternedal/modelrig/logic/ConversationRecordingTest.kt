@@ -278,13 +278,19 @@ class ConversationRecordingTest {
         assertTrue(rig.requestCount <= 1)
     }
 
-    // P2.5: a conversation bound to another rig is not recorded here, nor created.
+    // P2.5a.2: this rig keeps conversations and the conversation cannot be bound to it:
+    // the turn stops (no create, no silent unrecorded chat). A cloud turn is not written.
     @Test
-    fun anotherRigsConversationIsNotRecordedHere() {
+    fun aConversationThatCannotBeBoundHereStopsTheTurn() {
         enqueue(200, """{"enabled":true}""")
-        assertNull(ConversationRecording.forRigTurn(client(), conv, userId, "Hej", "Hej", "rig", "qwen",
-            boundToThisRig = { false }))
-        assertTrue(rig.requestCount <= 1)
+        try {
+            ConversationRecording.forRigTurn(client(), conv, userId, "Hej", "Hej", "rig", "qwen",
+                boundToThisRig = { false })
+            fail("must not go on unrecorded")
+        } catch (e: ConversationTurnRefusedException) {
+            assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+        }
+        assertEquals(1, rig.requestCount)
         assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt",
             boundToThisRig = { false }))
     }

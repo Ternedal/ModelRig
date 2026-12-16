@@ -53,8 +53,12 @@ object ConversationRecording {
         checkStop()
         if (client.availability(reg) != ConversationClient.Availability.AVAILABLE) { checkStop(); return null }
         checkStop()
-        // Another rig's conversation is not recorded here: its authority is that rig.
-        if (!boundToThisRig()) return null
+        // P2.5a.2: this rig keeps conversations, and the conversation could not be bound to
+        // it (bound to another rig meanwhile, or gone). Not a reason to send it unrecorded:
+        // the turn stops here, before the model and before any fallback.
+        if (!boundToThisRig()) {
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
+        }
         checkStop()
         try {
             client.ensure(conversationRef, title, source, model, reg)

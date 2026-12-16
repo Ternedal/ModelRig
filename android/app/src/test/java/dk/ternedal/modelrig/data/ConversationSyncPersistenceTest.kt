@@ -212,15 +212,69 @@ class ConversationSyncPersistenceTest {
     fun concurrentApplyAndSaveGiveOneRowPerId() {
         val id = boundConversation()
         val page = (1..6).map { RemoteMessage(it.toLong(), "user", "m$it", "windows", "cccccccc-0000-4000-8000-00000000000$it") }
+        val failures = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
         val threads = (1..4).map { n ->
             Thread {
-                if (n == 4) page.forEach { chatDb.addMessage(id, it.role, it.content, clientId = it.clientMessageId) }
-                else chatDb.syncLocal().applyFromRig(conv, rigA, page, 6)
+                try {
+                    if (n == 4) page.forEach { chatDb.addMessage(id, it.role, it.content, clientId = it.clientMessageId) }
+                    else assertTrue(chatDb.syncLocal().applyFromRig(conv, rigA, page, 6).accepted)
+                } catch (t: Throwable) {
+                    failures.add(t)
+                }
             }
         }
         threads.forEach { it.start() }
         threads.forEach { it.join(10_000) }
+        assertTrue("all finished", threads.none { it.isAlive })
+        assertEquals("no worker failed: $failures", emptyList<Throwable>(), failures.toList())
         assertEquals(page.map { it.clientMessageId }.toSet(), rows(id).map { it.first }.toSet())
         assertEquals(6, rows(id).size)
+    }
+
+    private fun media(id: Long) = chatDb.readableDatabase
+        .rawQuery("SELECT client_id, content, provisional, media_jobs FROM message WHERE conv_id=? ORDER BY id", arrayOf(id.toString()))
+        .use { c -> buildList { while (c.moveToNext()) add(listOf(c.getString(0) ?: "", c.getString(1), c.getInt(2).toString(), c.getString(3))) } }
+
+    // P2.2b.1: a row with its own words and no id (an older app) is never taken for the rig's
+    // message, even when it shows the same job: both texts stay, the job is shown once.
+    @Test
+    fun aRowWithItsOwnWordsIsNotAdopted() {
+        val id = boundConversation()
+        chatDb.writableDatabase.insert("message", null, ContentValues().apply {
+            put("conv_id", id); put("role", "assistant"); put("content", "Lokal tekst"); put("created_at", 1L)
+            put("media_jobs", ChatDb.encodeMediaJobs(listOf(job)))
+        })
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig svar", "windows", a, listOf(job))), 1)
+        assertEquals(1, r.added)
+        assertEquals(0, r.replaced)
+        assertEquals(listOf("Lokal tekst", "Rig svar"), chatDb.loadMessages(id).map { it.second })
+        assertEquals(listOf(job.jobId), jobsShown(id))
+        val again = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig svar", "windows", a, listOf(job))), 1)
+        assertEquals(0, again.added + again.replaced)
+        assertEquals(1L, chatDb.syncLocal().rigSeq(ref, rigA))
+    }
+
+    // P2.2b.2: the pull came first; the phone's own later save of the same message adds the
+    // refs it holds, and keeps the rig's text and complete state. Repeated: nothing more.
+    @Test
+    fun aLocalSaveAfterThePullAddsItsRefsAndKeepsTheRigsText() {
+        val id = boundConversation()
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig tekst", "windows", a, listOf(job))), 1)
+        chatDb.addMessage(id, "assistant", "lokal tekst", listOf(job2), clientId = a, provisional = true)
+        chatDb.addMessage(id, "assistant", "lokal tekst", listOf(job2), clientId = a, provisional = true)
+        val j3 = MediaJobRef("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", MediaJobRef.Kind.IMAGE)
+        chatDb.addMessage(id, "assistant", "", listOf(j3), clientId = a) // media-only save
+        assertEquals(listOf(listOf(a, "Rig tekst", "0", ChatDb.encodeMediaJobs(listOf(job, job2, j3)))), media(id))
+    }
+
+    // P2.2b: the local save came first with other refs and other text: the rig's text wins,
+    // both sets of refs are kept, once.
+    @Test
+    fun aLocalSaveBeforeThePullKeepsItsRefsUnderTheRigsText() {
+        val id = boundConversation()
+        chatDb.addMessage(id, "assistant", "lokal", listOf(job), clientId = a, provisional = true)
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig", "windows", a, listOf(job2))), 1)
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig", "windows", a, listOf(job2))), 1)
+        assertEquals(listOf(listOf(a, "Rig", "0", ChatDb.encodeMediaJobs(listOf(job, job2)))), media(id))
     }
 }

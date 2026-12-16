@@ -115,11 +115,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
     }
 
-    /** U1-S3 (P2.5a): the rig this conversation is bound to, or null while unbound or gone. */
-    fun rigKeyOf(convId: Long): String? =
-        readableDatabase.rawQuery("SELECT rig_key FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+    /** U1-S3 (P2.5a): this conversation's binding to a rig. */
+    fun bindingOf(convId: Long?): dk.ternedal.modelrig.logic.RecordedRigTurn.Binding {
+        if (convId == null) return dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Unbound
+        return readableDatabase.rawQuery("SELECT rig_key FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+            when {
+                !c.moveToFirst() -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Gone
+                c.isNull(0) -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Unbound
+                else -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Bound(c.getString(0))
+            }
         }
+    }
 
     /**
      * U1-S3 (P2.5): the rig a conversation's authority lives on. Unbound: bind it to [rigKey].
@@ -214,7 +220,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                             // A restore saved this message's jobs without an id (the app died before
                             // its own save): that row becomes this message, under the rig's id.
                             val adopt = if (incomingIds.isEmpty()) null else rows.firstOrNull { r ->
-                                r.clientId.isNullOrEmpty() && r.role == m.role && r.media.any { it.jobId in incomingIds }
+                                // Only what a restore writes: an assistant row with no text and no
+                                // id. A row with its own words is never taken for another message.
+                                r.clientId.isNullOrEmpty() && r.role == "assistant" && m.role == "assistant" &&
+                                    r.content.isEmpty() && r.media.any { it.jobId in incomingIds }
                             }
                             if (adopt != null) {
                                 val elsewhere = shownElsewhere(adopt.id)
@@ -420,8 +429,20 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // from the rig, the phone's own save does not add a second copy; the rig's text
         // stays (it is the authority), a provisional save never overwrites a complete one.
         if (id != null) {
-            val present = db.rawQuery("SELECT 1 FROM message WHERE conv_id=? AND client_id=?", arrayOf(convId.toString(), id)).use { it.moveToFirst() }
-            if (present) return
+            val present = db.rawQuery(
+                "SELECT id, media_jobs FROM message WHERE conv_id=? AND client_id=?", arrayOf(convId.toString(), id),
+            ).use { if (it.moveToFirst()) it.getLong(0) to decodeMediaJobs(it.getString(1)) else null }
+            if (present != null) {
+                // P2.2b.2: the text and provisional state stay the rig's; media refs this save
+                // holds that the conversation does not yet show are added to the same row.
+                if (media.isNotEmpty()) {
+                    db.execSQL(
+                        "UPDATE message SET media_jobs=? WHERE id=?",
+                        arrayOf<Any>(encodeMediaJobs(present.second + media), present.first),
+                    )
+                }
+                return
+            }
         }
         db.insert("message", null, ContentValues().apply {
             put("conv_id", convId)

@@ -60,13 +60,16 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
      *  -- e.g. cloud+tools on 4G with Tailscale off, where the normal client
      *  hangs its full read timeout on a blackholed tailnet route (on-device
      *  14/7). False on ANY failure; never throws. */
-    fun quickHealth(): Boolean = try {
+    fun quickHealth(registerCall: ((okhttp3.Call) -> Unit)? = null): Boolean = try {
         val quick = OkHttpClient.Builder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
-        quick.newCall(Request.Builder().url("$base/healthz").get().build())
-            .execute().use { it.isSuccessful }
+        // U1-S3 (P2.5b): registered like every other call of the turn, so Stop reaches it
+        // (a call registered after Stop is cancelled before it is sent).
+        val call = quick.newCall(Request.Builder().url("$base/healthz").get().build())
+        registerCall?.invoke(call)
+        call.execute().use { it.isSuccessful }
     } catch (_: Exception) {
         false
     }
