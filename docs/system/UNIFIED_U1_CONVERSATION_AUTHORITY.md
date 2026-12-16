@@ -119,6 +119,7 @@ Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introd
 | **U1-S3a** | Android writes to the authority: rig turns recorded by the rig, cloud turns written afterwards (section 9) | S2; O5, O6 (decided) |
 | **U1-S3b** | Android reads from the authority: conversations and messages another device wrote appear (section 10) | S3a |
 | U1-S3c | deletes and renames from the rig; a retry after a restart reusing the saved client id; a conversation list that marks where a conversation lives | S3b |
+| **U1-S4** | the Windows desktop writes to and reads from the authority, as Android does (section 11) | S2, S3 |
 | U1-S3 | Android client: sync list/messages, offline queue with `client_message_id`, opt-in upload of local conversations | S1 |
 | U1-S4 | desktop (Windows) client: same | S1 |
 | U1-S5 | physical journey on the rig: steps 1–8 of the brief on Windows + Pixel, with disconnect/restart and a revoked device | S2–S4; Anders |
@@ -182,3 +183,13 @@ Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introd
 **Known limits (S3c).** Nothing local is deleted or renamed from the rig. Messages from another device are added after the phone's own, by arrival, not interleaved by time. A conversation started on this phone before the switch was on, and not yet sent to the rig, stays local. With several rig profiles, a conversation pulled from one rig is sent to another rig on the next turn there.
 
 **Evidence (local JVM tests; the database test runs in CI only, Robolectric could not be downloaded here).** `ConversationSyncTest` against a MockWebServer rig with two-message pages: a conversation from another device appears once, a second sync adds nothing, a new message arrives alone; what the phone already holds (by client id) is not added twice and `rig_seq` still moves; a reply the phone never received arrives; no sync without the rig (only the probe); a conversation deleted meanwhile is skipped. `ConversationSyncPersistenceTest` (Robolectric): created under its rig id, messages in order with their client ids, the phone's own saves carry theirs, `rig_seq` never backwards, schema version unchanged.
+
+## 11. Slice 4: the Windows desktop (writes and reads)
+
+The same rules as Android (sections 9 and 10), on the desktop's own clients (`desktop/.../net/ConversationClient.kt`, `ConversationAuthority.kt`, `DesktopChatDb`):
+
+- **Only against the rig.** The desktop's local source can be a plain Ollama (`/api/chat`) or the rig's backend (`/api/v1/chat`). Recording and sync apply only to the rig (`localPath == /api/v1/chat`) and only while it keeps conversations (O6). A plain Ollama is not even probed.
+- **Writes.** A normal chat turn the rig runs carries the two U1-S2 headers (`ChatRouter(localRecord = ...)` passes them to the local source only; the cloud source never gets them). A turn the cloud answered (cloud preferred, or the opt-in fallback) is written to the rig afterwards (O5), user first, the reply under the derived id. Recorded-turn refusals are typed (`ConversationTurnRefusedException`, `ConversationGoneException`), shown in the app's own words, and end the turn: the router does not fall back to the cloud. Tools and document chat are not recorded (U1-S2b).
+- **Reads.** Opening the conversation panel pulls in the background into the desktop's database (`conversation.rig_seq`, `message.client_id`, added in place like `ref`), deduped by client id; the desktop saves its own messages with theirs.
+
+**Evidence (desktop JVM tests; not physical).** `ConversationAuthorityClientTest` with real HTTP servers for rig and cloud: the reply id equals the Go derivation; titles and labels cleaned; a recorded turn carries the headers and the same body; five refusals are typed, show no server text and reach the cloud zero times; the cloud never gets the recording headers on a fallback; recording follows the rig (off, not the rig, fails closed on a create the rig refuses); a cloud turn is written user-first with the derived reply id; a conversation from another device appears once. `DesktopConversationSyncDbTest` (real SQLite): created under its rig id, messages and client ids, `rig_seq` never backwards, own saves carry their id.

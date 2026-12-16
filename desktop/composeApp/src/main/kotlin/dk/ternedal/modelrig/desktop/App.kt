@@ -443,16 +443,25 @@ fun App() {
                 // only after ChatRouter identifies the source that actually answered.
                 // RAG executes through the local worker, so its metadata is the
                 // captured local model regardless of normal-chat route preference.
+                // U1-S4: the user message's client id in the rig's conversation authority.
+                val userMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
                 val cid = withContext(Dispatchers.IO) {
                     val id = convId ?: db.newConversation(
                         source = if (useRag) "rag" else PendingChatConversationProvenance.source,
                         model = if (useRag) turnConfig.ragConversationModel() else PendingChatConversationProvenance.model,
                         title = text,
                     )
-                    db.addMessage(id, "user", text)
+                    db.addMessage(id, "user", text, clientId = userMessageId)
                     id
                 }
                 if (convId == null) convId = cid
+                // O6: only when the local source is the rig's backend, and only while the rig
+                // keeps conversations (probed per turn in ConversationRecording).
+                val localIsRig = turnConfig.localPath == "/api/v1/chat"
+                val rigConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
+                    turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
+                )
+                var convRef: String? = null
 
                 var answeredSource: ChatResult.Source? = null
                 val err = withContext(Dispatchers.IO) {
@@ -487,6 +496,12 @@ fun App() {
                                     }
                                 }
                         } else {
+                            convRef = db.conversationRef(cid)
+                            // U1-S4: the rig records the turn it runs (U1-S2); null records nothing.
+                            val recorded = ConversationRecording.forRigTurn(
+                                rigConversations, localIsRig, convRef, userMessageId, text,
+                                title = text, model = turnConfig.localModel,
+                            )
                             val local = OllamaClient(
                                 baseUrl = turnConfig.localUrl,
                                 chatPath = turnConfig.localPath,
@@ -504,6 +519,7 @@ fun App() {
                                 autoFallback = turnConfig.autoCloudFallback,
                                 localSystem = turnConfig.localSystem,
                                 cloudSystem = turnConfig.cloudSystem,
+                                localRecord = recorded,
                             ).chatStream(history) { src, delta ->
                                 answeredSource = src
                                 scope.launch {
@@ -524,7 +540,8 @@ fun App() {
                 if (err == null || cancelled) {
                     val finalText = messages[assistantIdx].text
                     withContext(Dispatchers.IO) {
-                        db.addMessage(cid, "assistant", finalText)
+                        db.addMessage(cid, "assistant", finalText,
+                            clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId))
                         answeredSource?.let { source ->
                             val provenance = turnConfig.completedProvenance(source)
                             // Provenance failure must not relabel an already-produced answer as interrupted.
@@ -532,6 +549,18 @@ fun App() {
                             runCatching {
                                 db.updateConversationRoute(cid, provenance.source, provenance.model)
                             }
+                        }
+                    }
+                    // O5: a turn the cloud answered did not pass the rig; write it there, to
+                    // the rig only, in the background.
+                    if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {
+                        val reply = finalText
+                        val ref = convRef
+                        scope.launch(Dispatchers.IO) {
+                            ConversationRecording.recordCloudTurn(
+                                rigConversations, localIsRig, ref, userMessageId, text, reply,
+                                title = text, model = turnConfig.cloudModel,
+                            )
                         }
                     }
                 }
@@ -776,6 +805,9 @@ fun App() {
                     if (showConvos) {
                         ConversationsPanel(
                             db = db,
+                            syncClient = if (localPath == "/api/v1/chat") {
+                                dk.ternedal.modelrig.desktop.net.ConversationClient(localUrl, deviceToken.ifBlank { null })
+                            } else null,
                             activeConvId = convId,
                             presentation = conversationBrowserPresentation,
                             onDeleted = { deletedId ->
@@ -1130,6 +1162,7 @@ fun App() {
 @Composable
 private fun ConversationsPanel(
     db: DesktopChatDb,
+    syncClient: dk.ternedal.modelrig.desktop.net.ConversationClient?,
     activeConvId: Long?,
     presentation: KalivConversationBrowserPresentation,
     onOpen: (Long) -> Unit,
@@ -1140,6 +1173,15 @@ private fun ConversationsPanel(
     // that reads as "no conversations"; every later failure is fixed Danish copy
     // chosen by the operation, never the exception's text.
     var listState by remember { mutableStateOf(loadConversationList(::recordConversationLoadFailure) { db.listConversations() }) }
+    // U1-S4: conversations another device wrote on the rig appear here. Only while the rig
+    // keeps conversations (O6) and the local source is the rig; a failure leaves the list.
+    LaunchedEffect(Unit) {
+        val client = syncClient ?: return@LaunchedEffect
+        val pulled = withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal()) }.getOrNull() }
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0)) {
+            listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
+        }
+    }
     val convos = listState.conversations
     var panelError by remember {
         mutableStateOf(if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null)

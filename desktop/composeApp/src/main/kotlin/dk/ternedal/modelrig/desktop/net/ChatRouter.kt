@@ -104,6 +104,9 @@ class ChatRouter(
     private val autoFallback: Boolean = false,
     private val localSystem: String? = null,
     private val cloudSystem: String? = null,
+    // U1-S4: when the local source is the rig and the rig keeps conversations, the
+    // turn it runs is recorded there (U1-S2 headers). Never sent to the cloud source.
+    private val localRecord: RecordedTurn? = null,
 ) {
     private enum class Target { LOCAL, CLOUD }
 
@@ -121,13 +124,14 @@ class ChatRouter(
     }
 
     /**
-     * A refusal by the rig ends the turn (#2576). The rig refused in order to
+     * A refusal by the rig ends the turn (#2576), and so does a recorded turn the rig
+     * would not run (U1-S2/S4: already answered, running, or its conversation unavailable). The rig refused in order to
      * keep the conversation on the machine, so the next source is not tried and
      * the refusal is not wrapped as "all chat sources failed": it is rethrown as
      * it is. Only for the local source; the cloud client talks to no rig.
      */
     private fun isLocalRefusal(target: Target, e: Exception): Boolean =
-        target == Target.LOCAL && e is RigRefusedException
+        target == Target.LOCAL && (e is RigRefusedException || e is ConversationTurnRefusedException || e is ConversationGoneException)
 
     fun chat(messages: List<ChatMessage>): ChatResult {
         val order =
@@ -176,7 +180,9 @@ class ChatRouter(
             if (client == null) continue
             var emitted = 0
             try {
-                client.chatStream(model, messagesFor(t, messages)) { d -> emitted++; onDelta(src, d) }
+                client.chatStream(model, messagesFor(t, messages), record = if (t == Target.LOCAL) localRecord else null) { d ->
+                    emitted++; onDelta(src, d)
+                }
                 return src
             } catch (e: Exception) {
                 if (isLocalRefusal(t, e)) throw e

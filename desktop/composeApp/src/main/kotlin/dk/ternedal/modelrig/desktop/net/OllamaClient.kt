@@ -161,7 +161,7 @@ class OllamaClient(
      * Uses stream=true; each line is a partial ChatResponse whose message.content
      * is the delta.
      */
-    fun chatStream(model: String, messages: List<ChatMessage>, onDelta: (String) -> Unit) {
+    fun chatStream(model: String, messages: List<ChatMessage>, record: RecordedTurn? = null, onDelta: (String) -> Unit) {
         val payload = json.encodeToString(
             ChatRequest.serializer(),
             ChatRequest(model = model, messages = messages, stream = true, think = think),
@@ -172,10 +172,20 @@ class OllamaClient(
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(payload))
         authorize(builder, "chat")
+        // U1-S2: the rig records this turn; the headers only name it, the body is unchanged.
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
 
         val resp = sendLines(builder.build(), "chat stream")
         if (resp.statusCode() !in 200..299) {
-            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))?.let { throw RigRefusedException(it) }
+            val errorBody = RigRefusal.boundedBody(resp.body())
+            RigRefusal.fromErrorBody(resp.statusCode(), errorBody)?.let { throw RigRefusedException(it) }
+            if (record != null) {
+                if (resp.statusCode() == 410) throw ConversationGoneException()
+                ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)?.let { throw it }
+            }
             throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
         }
         // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not

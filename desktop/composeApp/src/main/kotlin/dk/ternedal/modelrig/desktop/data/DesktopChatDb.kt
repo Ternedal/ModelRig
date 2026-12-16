@@ -90,6 +90,20 @@ class DesktopChatDb(
                 found
             }
             if (!hasRef) st.execute("ALTER TABLE conversation ADD COLUMN ref TEXT")
+            // U1-S4: the last rig seq this desktop has taken, and each message's client id
+            // in the rig's conversation authority (see syncLocal); added the same way.
+            val hasRigSeq = st.executeQuery("PRAGMA table_info(conversation)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "rig_seq") found = true
+                found
+            }
+            if (!hasRigSeq) st.execute("ALTER TABLE conversation ADD COLUMN rig_seq INTEGER NOT NULL DEFAULT 0")
+            val hasClientId = st.executeQuery("PRAGMA table_info(message)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "client_id") found = true
+                found
+            }
+            if (!hasClientId) st.execute("ALTER TABLE message ADD COLUMN client_id TEXT")
             st.execute(
                 """CREATE TABLE IF NOT EXISTS setting(
                     key   TEXT PRIMARY KEY,
@@ -186,11 +200,10 @@ class DesktopChatDb(
      * overlap can never save the same job twice, whichever writes first. A message that
      * would then carry neither text nor media is not written.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "") = synchronized(persistLock) {
-        addMessageLocked(convId, role, content, mediaJobs)
-    }
+    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "", clientId: String? = null) =
+        synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId) }
 
-    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: String) {
+    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: String, clientId: String? = null) {
         val media = if (mediaJobs.isEmpty()) "" else {
             val known = mediaJobIds(convId)
             val fresh = DesktopMediaContract.decodeRefs(mediaJobs).filter { it.jobId !in known }
@@ -206,9 +219,10 @@ class DesktopChatDb(
             ps.setLong(1, convId)
             ps.executeQuery().use { if (!it.next()) return }
         }
-        conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs) VALUES (?,?,?,?,?)").use { ps ->
+        conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id) VALUES (?,?,?,?,?,?)").use { ps ->
             ps.setLong(1, convId); ps.setString(2, role); ps.setString(3, content); ps.setLong(4, now)
             ps.setString(5, media)
+            ps.setString(6, clientId?.takeIf { isConversationRef(it) })
             ps.executeUpdate()
         }
         conn.prepareStatement("UPDATE conversation SET updated_at=? WHERE id=?").use { ps ->
@@ -220,6 +234,72 @@ class DesktopChatDb(
     // `(role, content)` keep compiling while the UI can also read the
     // timestamp for the guide's identity row ("Kaliv · 14:32").
     data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "")
+
+    /** U1-S4: this database as the desktop's side of [dk.ternedal.modelrig.desktop.ConversationSync]. */
+    fun syncLocal(): dk.ternedal.modelrig.desktop.ConversationSync.Local = object : dk.ternedal.modelrig.desktop.ConversationSync.Local {
+        override fun byRef(ref: String): Long? =
+            conn.prepareStatement("SELECT id FROM conversation WHERE ref=?").use { ps ->
+                ps.setString(1, ref); ps.executeQuery().use { if (it.next()) it.getLong(1) else null }
+            }
+
+        override fun create(ref: String, title: String, source: String, model: String): Long {
+            require(isConversationRef(ref)) { "not a conversation ref" }
+            val now = System.currentTimeMillis()
+            return synchronized(persistLock) {
+                conn.prepareStatement(
+                    "INSERT INTO conversation(title, source, model, created_at, updated_at, ref) VALUES (?,?,?,?,?,?)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS,
+                ).use { ps ->
+                    ps.setString(1, title.take(48)); ps.setString(2, source); ps.setString(3, model)
+                    ps.setLong(4, now); ps.setLong(5, now); ps.setString(6, ref)
+                    ps.executeUpdate()
+                    ps.generatedKeys.use { it.next(); it.getLong(1) }
+                }
+            }
+        }
+
+        override fun clientIds(convId: Long): Set<String> =
+            conn.prepareStatement("SELECT client_id FROM message WHERE conv_id=? AND client_id IS NOT NULL AND client_id<>''").use { ps ->
+                ps.setLong(1, convId)
+                ps.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } }
+            }
+
+        override fun rigSeq(convId: Long): Long =
+            conn.prepareStatement("SELECT rig_seq FROM conversation WHERE id=?").use { ps ->
+                ps.setLong(1, convId); ps.executeQuery().use { if (it.next()) it.getLong(1) else 0L }
+            }
+
+        override fun addFromRig(convId: Long, messages: List<dk.ternedal.modelrig.desktop.net.ConversationClient.RemoteMessage>, lastSeq: Long) {
+            synchronized(persistLock) {
+                val auto = conn.autoCommit
+                conn.autoCommit = false
+                try {
+                    val now = System.currentTimeMillis()
+                    conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id) VALUES (?,?,?,?,'',?)").use { ps ->
+                        for (m in messages) {
+                            ps.setLong(1, convId); ps.setString(2, m.role); ps.setString(3, m.content); ps.setLong(4, now)
+                            ps.setString(5, m.clientMessageId)
+                            ps.executeUpdate()
+                        }
+                    }
+                    // Never backwards: an older page applied late does not undo a newer one.
+                    conn.prepareStatement(
+                        "UPDATE conversation SET rig_seq=MAX(rig_seq, ?)" + (if (messages.isEmpty()) "" else ", updated_at=?") + " WHERE id=?",
+                    ).use { ps ->
+                        ps.setLong(1, lastSeq)
+                        if (messages.isEmpty()) ps.setLong(2, convId) else { ps.setLong(2, now); ps.setLong(3, convId) }
+                        ps.executeUpdate()
+                    }
+                    conn.commit()
+                } catch (e: Exception) {
+                    conn.rollback()
+                    throw e
+                } finally {
+                    conn.autoCommit = auto
+                }
+            }
+        }
+    }
 
     fun loadMessages(convId: Long): List<MsgRow> {
         val out = mutableListOf<MsgRow>()
