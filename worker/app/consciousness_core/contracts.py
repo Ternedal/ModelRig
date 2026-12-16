@@ -11,6 +11,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .strict_literals import StrictFalse, StrictTrue
+
 
 UnitInterval = Annotated[
     float,
@@ -41,11 +43,11 @@ class CognitiveProfile(StrictModel):
     multimodal_capacity: UnitInterval
     tool_reasoning: UnitInterval
     uncertainty_calibration: UnitInterval
-    ephemeral: Literal[True]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    action_authority: Literal[False]
-    production_activation: Literal[False]
+    ephemeral: StrictTrue
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    action_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class PersonalitySnapshot(StrictModel):
@@ -67,7 +69,7 @@ class ThoughtRequest(StrictModel):
     embodiment_state_ref: NonEmptyRef | None
     cognitive_profile_ref: NonEmptyRef
     requested_reasoning_mode: Literal["fast", "normal", "deep", "verify"]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class Hypothesis(StrictModel):
@@ -94,10 +96,10 @@ class PredictedOutcome(StrictModel):
 
 
 class ProposalAuthority(StrictModel):
-    identity: Literal[False]
-    persistent_state: Literal[False]
-    durable_memory: Literal[False]
-    action: Literal[False]
+    identity: StrictFalse
+    persistent_state: StrictFalse
+    durable_memory: StrictFalse
+    action: StrictFalse
 
 
 class ThoughtProposal(StrictModel):
@@ -117,4 +119,4 @@ class ThoughtProposal(StrictModel):
     state_mutations: Annotated[list[Any], Field(max_length=0)]
     actions: Annotated[list[Any], Field(max_length=0)]
     authority: ProposalAuthority
-    production_activation: Literal[False]
+    production_activation: StrictFalse
