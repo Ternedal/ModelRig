@@ -763,3 +763,28 @@ func TestInterruptedInitializationIsMadeDurableOnRetry(t *testing.T) {
 		}
 	}
 }
+
+// Review 6350085093 (non-blocking): an unreadable delete-list size refuses to
+// open instead of skipping the bound.
+func TestUnreadableTombstoneSizeRefusesToOpen(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	mustCreate(t, s, convA, winDev)
+	if _, _, err := s.Delete(convA, winDev); err != nil {
+		t.Fatal(err)
+	}
+	denied := errors.New("access denied")
+	_, err := openWith(dir, func(s *Store) {
+		s.statSize = func(p string) (int64, error) {
+			if strings.HasSuffix(p, tombstoneFile) {
+				return 0, denied
+			}
+			return statFileSize(p)
+		}
+	})
+	// The injected error itself must be the reason, so an Open that fails
+	// for any other cause does not pass this test (review on #2601).
+	if !errors.Is(err, denied) {
+		t.Fatalf("Open = %v, want the unreadable delete-list size to refuse it", err)
+	}
+}
