@@ -2,6 +2,7 @@ package dk.ternedal.modelrig.net
 
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -101,6 +102,69 @@ class BoundedErrorReadTest {
                     assertEquals(call.name, call.failed, e.message)
                 }
             }
+        }
+    }
+
+    // ---- every route that looks for the refusal measures what it received (review 6368483692) ------
+
+    /** The five streaming calls read their error answer through the same helper as chat and toolsChat. */
+    private val streamingCalls = listOf(
+        Call("voiceConverseStream", "voice stream failed (403)") {
+            it.voiceConverseStream("UklGRg==", onTranscript = {}, onChunk = { _, _, _, _ -> }, onDone = { _, _, _ -> }, onError = { _, _ -> })
+        },
+        Call("voiceConverse", "voice failed (403)") { it.voiceConverse("UklGRg==") },
+        Call("chatStream", "chat failed (403)") { it.chatStream("rig-model", listOf("user" to "hej"), onDelta = {}) },
+        Call("ragChatStream", "rag chat failed (403)") {
+            it.ragChatStream("hvad står der?", "rig-model", null, onSources = {}, onDelta = {})
+        },
+        Call("toolsChatStream", "tools chat failed (403)") { it.toolsChatStream("hej") },
+    )
+
+    private fun withBytes(status: Int, bytes: ByteArray, block: (ModelRigClient) -> Unit) {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(Buffer().write(bytes)))
+            block(ModelRigClient(server.url("/").toString().trimEnd('/'), "device-token"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+
+    @Test
+    fun `a byte order mark counts toward the bound, on every route that looks for the refusal`() {
+        // A mark and a refusal of bound - 3 bytes: exactly the bound received, so a refusal. A mark
+        // and a refusal of bound - 2 bytes: one byte past it. Decoding drops the mark, so a route
+        // that measured the decoded text would take the second for a refusal too.
+        for (call in refusingCalls + streamingCalls) {
+            withBytes(403, bom + refusalOf(bound - 3).toByteArray()) { client ->
+                try {
+                    call.make(client)
+                    fail("${call.name}: expected the refusal")
+                } catch (e: RigRefusedException) {
+                    assertSame(call.name, RigRefusal.EGRESS_LOCK, e.refusal)
+                }
+            }
+            withBytes(403, bom + refusalOf(bound - 2).toByteArray()) { client ->
+                try {
+                    call.make(client)
+                    fail("${call.name}: expected a failure")
+                } catch (e: RigRefusedException) {
+                    fail("${call.name}: ${bound + 1} bytes received were taken for a refusal")
+                } catch (e: ModelRigException) {
+                    assertEquals(call.name, call.failed, e.message)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the streaming calls do not read on past the bound either`() {
+        for (call in streamingCalls) {
+            val failure = failureWhileHeld(bound + 1, call.name) { call.make(it) }
+            assertTrue("${call.name}: ${failure::class.java.name}: ${failure.message}", failure is ModelRigException)
+            assertEquals(call.name, call.failed, failure.message)
         }
     }
 
