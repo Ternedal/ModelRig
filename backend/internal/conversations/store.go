@@ -144,6 +144,10 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 	if err := s.ensureDir(dir); err != nil {
 		return nil, fmt.Errorf("conversation store directory: %w", err)
 	}
+	// Before anything in the directory is read or changed (owner.go).
+	if err := claimOwnership(dir); err != nil {
+		return nil, err
+	}
 	if err := s.loadTombstones(); err != nil {
 		return nil, err
 	}

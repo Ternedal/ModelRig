@@ -76,6 +76,16 @@ func (c *turnClaims) release(key string) {
 	delete(c.held, key)
 }
 
+// conversationTurnStage is nil in the product. Tests set it to hold an attempt
+// at a named step, so they can prove the claim already covers that step.
+var conversationTurnStage func(step string)
+
+func conversationTurnStep(step string) {
+	if hook := conversationTurnStage; hook != nil {
+		hook(step)
+	}
+}
+
 func conversationTurnClaimKey(st *conversations.Store, convID, clientID string) string {
 	return fmt.Sprintf("%p\x00%s\x00%s", st, convID, clientID)
 }
@@ -244,6 +254,7 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 	// Before any model call: a new turn records the user message; a retried turn
 	// is recognised by its client id and text; a completed one is not run again.
 	prior, seen, err := st.MessageByClientID(convID, clientID)
+	conversationTurnStep("looked-up")
 	if err != nil {
 		writeConversationErr(w, err, nil)
 		return
@@ -289,6 +300,7 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 	if !ok {
 		return // refused, failed or cut off: the user message stays unanswered
 	}
+	conversationTurnStep("reply-complete")
 	if _, _, _, err := st.Append(convID, conversations.AppendInput{
 		ClientMessageID: replyID, Role: "assistant", Content: reply,
 	}, dv.ID); err != nil {
