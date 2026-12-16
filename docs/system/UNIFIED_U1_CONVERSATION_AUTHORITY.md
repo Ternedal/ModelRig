@@ -117,7 +117,8 @@ Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introd
 | **U1-S2** | turns write to the authority on `POST /api/v1/chat` (section 8) | S1; O2 (decided) |
 | U1-S2b | the same for `/tools/chat`, `/rag/chat` and `/voice/converse` (worker-forwarded, other stream formats) | S2 |
 | **U1-S3a** | Android writes to the authority: rig turns recorded by the rig, cloud turns written afterwards (section 9) | S2; O5, O6 (decided) |
-| U1-S3b | Android reads from the authority: conversations started on another device appear, and the user message's client id is saved for a retry after a restart | S3a |
+| **U1-S3b** | Android reads from the authority: conversations and messages another device wrote appear (section 10) | S3a |
+| U1-S3c | deletes and renames from the rig; the user message's client id saved for a retry after a restart; a conversation list that marks where a conversation lives | S3b |
 | U1-S3 | Android client: sync list/messages, offline queue with `client_message_id`, opt-in upload of local conversations | S1 |
 | U1-S4 | desktop (Windows) client: same | S1 |
 | U1-S5 | physical journey on the rig: steps 1–8 of the brief on Windows + Pixel, with disconnect/restart and a revoked device | S2–S4; Anders |
@@ -171,3 +172,15 @@ Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introd
 **Unchanged.** The model request (headers only; the body byte for byte), what goes to the cloud (#2248), tools and document chat, and the local database, which still keeps every message on the phone.
 
 **Evidence (local JVM tests, not physical).** `ConversationClientTest`: the reply id equals the Go derivation for a shared vector; availability per status; the `PUT`/`POST` shapes; 410 and other failures; a recorded turn carries the two headers and the same body as an unrecorded one; each refusal is typed with the app's text and no server text; an unrecorded turn keeps its old errors; titles and labels are cleaned to what the rig accepts. `ConversationRecordingTest`: a rig without conversations records nothing; image-only and unknown-ref turns are not even probed; a rig turn ensures then names; a conversation that cannot be kept stops the turn; a cloud turn is written user-first with the derived reply id; a cloud turn that cannot be written reports false; a refused recorded turn never reaches the cloud (five refusals, cloud request count 0). The app wiring in `AppUi.kt` is not covered by a unit test.
+
+## 10. Slice 3b: Android reads from the authority
+
+**When.** Each time the conversation list opens, in the background (`ConversationsScreen`), and only while the rig keeps conversations (O6). A failure leaves the list as it is.
+
+**What** (`ConversationSync.pull`). Pull only, into the phone's own database, which stays what the screen shows. For each rig conversation newer than what the phone has taken (`conversation.rig_seq`, added in place like `ref`, no version bump): a conversation the phone does not have is created under the same id (`conversation.ref`); messages after `rig_seq` are added in order, except those **this device** wrote (`device_id`), which the phone saved when it sent them; `rig_seq` moves forward only, in the same transaction as the messages. A conversation holding only this device's messages makes no empty copy. A conversation deleted between list and read is skipped.
+
+**A phone without its own device id** (paired before the rig returned one) does not sync at all: it cannot tell its own messages from others' and would show them twice.
+
+**Known limits (S3c).** Nothing local is deleted or renamed from the rig. Messages from another device are added after the phone's own, by arrival, not interleaved by time. A conversation started on this phone before the switch was on, and not yet sent to the rig, stays local. With several rig profiles, a conversation pulled from one rig is sent to another rig on the next turn there.
+
+**Evidence (local JVM tests; the database test runs in CI only, Robolectric could not be downloaded here).** `ConversationSyncTest` against a MockWebServer rig with two-message pages: a conversation from another device appears once, a second sync adds nothing, a new message arrives alone; this device's own messages are not added twice and `rig_seq` still moves; only-own conversations make no copy; no sync without the rig or without an own device id (then the rig is not even asked); a conversation deleted meanwhile is skipped. `ConversationSyncPersistenceTest` (Robolectric): created under its rig id, messages in order, `rig_seq` never backwards, schema version unchanged.

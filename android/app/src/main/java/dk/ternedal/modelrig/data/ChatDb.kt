@@ -67,6 +67,75 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         db.execSQL("PRAGMA foreign_keys=ON")
         ensureMediaJobsColumn(db)
         ensureConversationRefColumn(db)
+        ensureRigSeqColumn(db)
+    }
+
+    /**
+     * U1-S3b: `conversation.rig_seq` -- the last message seq this phone has taken from the
+     * rig's conversation authority. Added like `ref` and `media_jobs`: no version bump.
+     */
+    private fun ensureRigSeqColumn(db: SQLiteDatabase) {
+        if (db.isReadOnly) return
+        val present = db.rawQuery("PRAGMA table_info(conversation)", null).use { c ->
+            val name = c.getColumnIndex("name")
+            var found = false
+            while (name >= 0 && c.moveToNext()) if (c.getString(name) == "rig_seq") found = true
+            found
+        }
+        if (!present) db.execSQL(RIG_SEQ_COLUMN_SQL)
+    }
+
+    /** U1-S3b: this database as the phone's side of [dk.ternedal.modelrig.logic.ConversationSync]. */
+    fun syncLocal(): dk.ternedal.modelrig.logic.ConversationSync.Local = object : dk.ternedal.modelrig.logic.ConversationSync.Local {
+        override fun byRef(ref: String): Long? =
+            readableDatabase.rawQuery("SELECT id FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
+                if (c.moveToFirst()) c.getLong(0) else null
+            }
+
+        override fun create(ref: String, title: String, source: String, model: String): Long {
+            require(isConversationRef(ref)) { "not a conversation ref" }
+            val now = System.currentTimeMillis()
+            return writableDatabase.insert("conversation", null, ContentValues().apply {
+                put("title", title.take(48))
+                put("source", source)
+                put("model", model)
+                put("created_at", now)
+                put("updated_at", now)
+                put("ref", ref)
+            })
+        }
+
+        override fun rigSeq(convId: Long): Long =
+            readableDatabase.rawQuery("SELECT rig_seq FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+            }
+
+        override fun addFromRig(convId: Long, messages: List<dk.ternedal.modelrig.net.ConversationClient.RemoteMessage>, lastSeq: Long) {
+            synchronized(persistLock) {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    val now = System.currentTimeMillis()
+                    for (m in messages) {
+                        db.insert("message", null, ContentValues().apply {
+                            put("conv_id", convId)
+                            put("role", m.role)
+                            put("content", m.content)
+                            put("created_at", now)
+                        })
+                    }
+                    // Never backwards: an older page applied late does not undo a newer one.
+                    db.execSQL(
+                        "UPDATE conversation SET rig_seq=MAX(rig_seq, ?)" +
+                            (if (messages.isEmpty()) "" else ", updated_at=?") + " WHERE id=?",
+                        if (messages.isEmpty()) arrayOf<Any>(lastSeq, convId) else arrayOf<Any>(lastSeq, now, convId),
+                    )
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+        }
     }
 
     /**
@@ -425,6 +494,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
          */
         const val SCHEMA_VERSION = 3
         private const val CONVERSATION_REF_COLUMN_SQL = "ALTER TABLE conversation ADD COLUMN ref TEXT"
+        private const val RIG_SEQ_COLUMN_SQL = "ALTER TABLE conversation ADD COLUMN rig_seq INTEGER NOT NULL DEFAULT 0"
         private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
         fun isConversationRef(value: String?): Boolean = value != null && CONVERSATION_REF.matches(value)

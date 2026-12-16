@@ -85,6 +85,56 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         }
     }
 
+    /** A conversation as the rig lists it (U1-S3b). */
+    data class RemoteConversation(val id: String, val title: String, val source: String, val model: String, val lastSeq: Long)
+
+    /** A message as the rig keeps it (U1-S3b). */
+    data class RemoteMessage(val seq: Long, val role: String, val content: String, val deviceId: String)
+
+    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean)
+
+    /** One page of the rig's conversations, newest first. */
+    fun list(cursor: String? = null, limit: Int = 100): Page<RemoteConversation> {
+        val q = "?limit=$limit" + (cursor?.let { "&cursor=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "")
+        http.newCall(request("$base$PATH$q").get().build()).execute().use { resp ->
+            if (resp.code != 200) throw ModelRigException("conversation list failed (${resp.code})")
+            val root = JSONObject(resp.body?.string().orEmpty())
+            val arr = root.optJSONArray("conversations")
+            val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                val o = arr!!.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id")
+                if (!isUuid(id) || o.optBoolean("unavailable")) return@mapNotNull null
+                RemoteConversation(id, o.optString("title"), o.optString("source"), o.optString("model"), o.optLong("last_seq"))
+            }
+            val next = root.optString("next_cursor").takeIf { it.isNotEmpty() }
+            return Page(items, next, root.optBoolean("has_more"))
+        }
+    }
+
+    /**
+     * One page of a conversation's messages after [afterSeq], in order. A deleted
+     * conversation throws [ConversationGoneException].
+     */
+    fun messages(id: String, afterSeq: Long, limit: Int = 200): Page<RemoteMessage> {
+        require(isUuid(id)) { "conversation id must be a lowercase UUID" }
+        http.newCall(request("$base$PATH/$id/messages?after_seq=$afterSeq&limit=$limit").get().build()).execute().use { resp ->
+            when (resp.code) {
+                200 -> Unit
+                410 -> throw ConversationGoneException()
+                else -> throw ModelRigException("conversation messages failed (${resp.code})")
+            }
+            val root = JSONObject(resp.body?.string().orEmpty())
+            val arr = root.optJSONArray("messages")
+            val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                val o = arr!!.optJSONObject(i) ?: return@mapNotNull null
+                val role = o.optString("role")
+                if (role != "user" && role != "assistant") return@mapNotNull null
+                RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"))
+            }
+            return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"))
+        }
+    }
+
     private fun request(url: String): Request.Builder =
         Request.Builder().url(url).also { b -> token?.let { b.header("Authorization", "Bearer $it") } }
 

@@ -173,6 +173,7 @@ fun AppUi(
                 )
                 Screen.Convos -> ConversationsScreen(
                     db,
+                    store = store,
                     activeConvId = openConvId,
                     onOpen = { openConvId = it; screen = Screen.Chat },
                     onNew = { openConvId = null; screen = Screen.Chat },
@@ -3316,6 +3317,7 @@ private fun ChatScreen(
 @Composable
 private fun ConversationsScreen(
     db: ChatDb,
+    store: TokenStore,
     activeConvId: Long?,
     onOpen: (Long) -> Unit,
     onNew: () -> Unit,
@@ -3326,6 +3328,22 @@ private fun ConversationsScreen(
     val ioScope = rememberCoroutineScope()
     var convos by remember { mutableStateOf(db.listConversations()) }
     var ioStatus by remember { mutableStateOf<String?>(null) }
+    // U1-S3b: conversations written on the rig by another device appear here. Only while
+    // the rig keeps conversations (O6); a failure leaves the list as it is.
+    LaunchedEffect(Unit) {
+        val pulled = withContext(Dispatchers.IO) {
+            runCatching {
+                dk.ternedal.modelrig.logic.ConversationSync.pull(
+                    dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
+                    db.syncLocal(),
+                    store.deviceId,
+                )
+            }.getOrNull()
+        }
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0)) {
+            convos = db.listConversations()
+        }
+    }
     var query by remember { mutableStateOf("") }
 
     // Full backup of all conversations as JSON via SAF -- the user picks where
