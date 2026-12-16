@@ -358,6 +358,11 @@ fun App() {
                     val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
+                            // U1-S4: the tools turn sends the history too; a conversation bound
+                            // to another rig is not sent here (as Android, #2610 P2.5a).
+                            ConversationRecording.checkBinding(
+                                db.bindingOf(cid), ConversationSync.rigKey(turnConfig.deviceToken.ifBlank { null }),
+                            )
                             ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                 .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
                                     conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
@@ -461,6 +466,8 @@ fun App() {
                 val rigConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
                     turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
                 )
+                // The rig this turn talks to (turnConfig is read once per turn).
+                val rigKey = ConversationSync.rigKey(turnConfig.deviceToken.ifBlank { null })
                 var convRef: String? = null
 
                 var answeredSource: ChatResult.Source? = null
@@ -498,9 +505,11 @@ fun App() {
                         } else {
                             convRef = db.conversationRef(cid)
                             // U1-S4: the rig records the turn it runs (U1-S2); null records nothing.
-                            val recorded = ConversationRecording.forRigTurn(
+                            val recorded = ConversationRecording.prepareTurn(
                                 rigConversations, localIsRig, convRef, userMessageId, text,
-                                title = text, model = turnConfig.localModel,
+                                model = turnConfig.localModel, rigKey = rigKey,
+                                binding = { db.bindingOf(cid) },
+                                bind = { rigKey != null && db.bindRig(cid, rigKey) },
                             )
                             val local = OllamaClient(
                                 baseUrl = turnConfig.localUrl,
@@ -540,8 +549,11 @@ fun App() {
                 if (err == null || cancelled) {
                     val finalText = messages[assistantIdx].text
                     withContext(Dispatchers.IO) {
+                        // An interrupted reply is provisional: the rig's complete one under the
+                        // same id replaces it on the next sync.
                         db.addMessage(cid, "assistant", finalText,
-                            clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId))
+                            clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
+                            provisional = err != null)
                         answeredSource?.let { source ->
                             val provenance = turnConfig.completedProvenance(source)
                             // Provenance failure must not relabel an already-produced answer as interrupted.
@@ -560,6 +572,7 @@ fun App() {
                             ConversationRecording.recordCloudTurn(
                                 rigConversations, localIsRig, ref, userMessageId, text, reply,
                                 title = text, model = turnConfig.cloudModel,
+                                boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
                             )
                         }
                     }
@@ -808,6 +821,7 @@ fun App() {
                             syncClient = if (localPath == "/api/v1/chat") {
                                 dk.ternedal.modelrig.desktop.net.ConversationClient(localUrl, deviceToken.ifBlank { null })
                             } else null,
+                            syncRigKey = ConversationSync.rigKey(deviceToken.ifBlank { null }),
                             activeConvId = convId,
                             presentation = conversationBrowserPresentation,
                             onDeleted = { deletedId ->
@@ -1163,6 +1177,7 @@ fun App() {
 private fun ConversationsPanel(
     db: DesktopChatDb,
     syncClient: dk.ternedal.modelrig.desktop.net.ConversationClient?,
+    syncRigKey: String?,
     activeConvId: Long?,
     presentation: KalivConversationBrowserPresentation,
     onOpen: (Long) -> Unit,
@@ -1177,8 +1192,9 @@ private fun ConversationsPanel(
     // keeps conversations (O6) and the local source is the rig; a failure leaves the list.
     LaunchedEffect(Unit) {
         val client = syncClient ?: return@LaunchedEffect
-        val pulled = withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal()) }.getOrNull() }
-        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0)) {
+        val key = syncRigKey ?: return@LaunchedEffect
+        val pulled = withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal(), key) }.getOrNull() }
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0)) {
             listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
         }
     }

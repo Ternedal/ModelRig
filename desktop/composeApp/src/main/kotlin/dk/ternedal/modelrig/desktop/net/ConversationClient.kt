@@ -31,7 +31,11 @@ class ConversationClient(baseUrl: String, private val token: String?) {
     enum class Availability { AVAILABLE, OFF, UNAVAILABLE, UNAUTHORIZED, UNREACHABLE }
 
     data class RemoteConversation(val id: String, val title: String, val source: String, val model: String, val lastSeq: Long)
-    data class RemoteMessage(val seq: Long, val role: String, val content: String, val deviceId: String, val clientMessageId: String)
+    data class RemoteMessage(
+        val seq: Long, val role: String, val content: String, val deviceId: String, val clientMessageId: String,
+        // The picture/clip jobs the rig holds for this message (#2419), job ids only.
+        val mediaJobs: List<DesktopMediaJobRef> = emptyList(),
+    )
     data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean)
 
     private val base = baseUrl.trimEnd('/')
@@ -127,7 +131,17 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             val role = o.str("role")
             val cid = o.str("client_message_id")
             if ((role != "user" && role != "assistant") || !isUuid(cid)) return@mapNotNull null
-            RemoteMessage(o.long("seq"), role, o.str("content"), o.str("device_id"), cid)
+            val media = (o["media_jobs"] as? JsonArray).orEmpty().mapNotNull { j ->
+                val jo = j as? JsonObject ?: return@mapNotNull null
+                val jobId = jo.str("job_id")
+                val kind = when (jo.str("kind")) {
+                    "image" -> DesktopMediaKind.IMAGE
+                    "video" -> DesktopMediaKind.VIDEO
+                    else -> return@mapNotNull null
+                }
+                DesktopMediaJobRef(jobId, kind).takeIf { DesktopMediaContract.isJobId(jobId) }
+            }
+            RemoteMessage(o.long("seq"), role, o.str("content"), o.str("device_id"), cid, media)
         }
         return Page(items, null, root.bool("has_more"))
     }
@@ -192,7 +206,11 @@ data class RecordedTurn(val conversationId: String, val clientMessageId: String)
 }
 
 /** The conversation is deleted on the rig: its id may not be used again (410). */
-class ConversationGoneException : RuntimeException("Samtalen er slettet på rig'en og kan ikke bruges igen.")
+class ConversationGoneException : RuntimeException(TEXT) {
+    companion object {
+        const val TEXT = "Samtalen er slettet på rig'en og kan ikke bruges igen."
+    }
+}
 
 /**
  * The rig would not run a turn it was asked to record (U1-S2). The rig decided: never
@@ -204,25 +222,47 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val IN_PROGRESS = "turn_in_progress"
         const val UNRECORDABLE = "unrecordable_turn"
         const val STORE_UNAVAILABLE = "conversation_store_unavailable"
+        const val CONFLICT = "conversation_conflict"
+        const val LIMIT = "conversation_limit"
+        const val INVALID = "conversation_invalid"
+        const val REFUSED = "conversation_refused"
+        const val UNCERTAIN = "conversation_uncertain"
+        const val OTHER_RIG = "conversation_other_rig"
         private val json = Json { ignoreUnknownKeys = true }
 
+        /** The app's own sentence for a reason. Anything unknown gets the generic one. */
         fun textFor(reason: String): String = when (reason) {
             ALREADY_RECORDED -> "Beskeden er allerede besvaret og gemt på rig'en. Åbn samtalen igen for at se svaret."
             IN_PROGRESS -> "Rig'en er allerede i gang med at besvare denne besked."
-            UNRECORDABLE -> "Beskeden kunne ikke gemmes i samtalen på rig'en, så den blev ikke sendt."
-            else -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
+            UNRECORDABLE, INVALID -> "Beskeden kunne ikke gemmes i samtalen på rig'en, så den blev ikke sendt."
+            CONFLICT -> "Rig'en har allerede en anden besked under samme id, så denne blev ikke sendt."
+            LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
+            UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
+            OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
+            STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
+            else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
 
-        fun fromResponse(status: Int, body: String?): ConversationTurnRefusedException? {
+        /**
+         * How the rig answered a recorded turn it did not complete (U1-S2). Every status is
+         * typed (as Android, #2610 P2.4a): no 5xx is evidence that the turn was left
+         * unanswered and unrecorded, so a 5xx is UNCERTAIN, never a reason for the cloud.
+         * Only the rig's reason codes are read; nothing from its body is ever shown.
+         */
+        fun fromResponse(status: Int, body: String?): ConversationTurnRefusedException {
             val reason = body?.takeIf { it.length <= 4096 }?.let {
                 runCatching { ((json.parseToJsonElement(it) as? JsonObject)?.get("reason") as? JsonPrimitive)?.contentOrNull }.getOrNull()
             }
-            return when {
-                status == 409 && (reason == ALREADY_RECORDED || reason == IN_PROGRESS) -> ConversationTurnRefusedException(reason)
-                status == 400 && reason == UNRECORDABLE -> ConversationTurnRefusedException(reason)
-                status == 503 || status == 404 -> ConversationTurnRefusedException(STORE_UNAVAILABLE)
-                else -> null
+            val code = when (status) {
+                409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS) reason else CONFLICT
+                400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
+                413 -> INVALID
+                404, 503 -> STORE_UNAVAILABLE
+                507 -> LIMIT
+                in 500..599 -> UNCERTAIN
+                else -> REFUSED
             }
+            return ConversationTurnRefusedException(code)
         }
     }
 }

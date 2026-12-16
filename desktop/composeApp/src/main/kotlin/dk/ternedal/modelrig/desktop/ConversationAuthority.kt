@@ -4,19 +4,67 @@ import dk.ternedal.modelrig.desktop.net.ConversationClient
 import dk.ternedal.modelrig.desktop.net.ConversationGoneException
 import dk.ternedal.modelrig.desktop.net.ConversationTurnRefusedException
 import dk.ternedal.modelrig.desktop.net.RecordedTurn
+import java.security.MessageDigest
 
 /**
  * Unified U1-S4: when a desktop chat turn is written to the rig's conversation
  * authority, and how conversations on the rig reach the desktop. The same rules as
- * Android's U1-S3 (`ConversationRecording`, `ConversationSync`); see the design doc,
- * section 11.
+ * Android's U1-S3 after its review (#2610): `ConversationRecording`, `ConversationSync`,
+ * `RecordedRigTurn`. See the design doc, section 11.
  */
 object ConversationRecording {
+
+    /** A conversation's local binding to a rig (`conversation.rig_key`). */
+    sealed interface Binding {
+        data object Gone : Binding
+        data object Unbound : Binding
+        data class Bound(val rigKey: String) : Binding
+    }
+
+    /**
+     * Nothing of a conversation bound to another rig is sent to [rigKey] -- not its history,
+     * not to the model, not to the cloud -- nor anything of one that is gone.
+     */
+    fun checkBinding(binding: Binding, rigKey: String?) {
+        when (binding) {
+            Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+            Binding.Unbound -> Unit
+            is Binding.Bound -> if (binding.rigKey != rigKey) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
+            }
+        }
+    }
+
+    /**
+     * The whole preflight of a normal chat turn: the binding, whether the rig records the
+     * turn (O6), and the binding again right before the chat (a sync may have bound the
+     * conversation elsewhere meanwhile). Returns the record, or null for an unrecorded turn.
+     */
+    fun prepareTurn(
+        client: ConversationClient,
+        localIsRig: Boolean,
+        conversationRef: String?,
+        userMessageId: String,
+        userText: String,
+        model: String,
+        rigKey: String?,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+    ): RecordedTurn? {
+        checkBinding(binding(), rigKey)
+        val recorded = forRigTurn(
+            client, localIsRig, conversationRef, userMessageId, userText, title = userText, model = model,
+            boundToThisRig = { rigKey != null && bind() },
+        )
+        checkBinding(binding(), rigKey)
+        return recorded
+    }
 
     /**
      * The ids for a rig turn, or null when nothing is to be recorded: the local source is
      * not the rig, the rig does not keep conversations now, the conversation has no rig id,
-     * or the turn has no text. Fails closed once the rig keeps conversations.
+     * or the turn has no text. Fails closed once the rig keeps conversations: a create the
+     * rig refuses, or a conversation that cannot be bound to this rig, ends the turn.
      */
     fun forRigTurn(
         client: ConversationClient,
@@ -26,9 +74,11 @@ object ConversationRecording {
         userText: String,
         title: String,
         model: String,
+        boundToThisRig: () -> Boolean = { true },
     ): RecordedTurn? {
         if (!localIsRig || conversationRef == null || userText.isBlank()) return null
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return null
+        if (!boundToThisRig()) throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
         try {
             client.ensure(conversationRef, title, "rig", model)
         } catch (e: ConversationGoneException) {
@@ -39,7 +89,7 @@ object ConversationRecording {
         return RecordedTurn(conversationRef, userMessageId)
     }
 
-    /** O5: writes a turn the cloud answered to the rig. Never throws. */
+    /** O5: writes a turn the cloud answered to the rig, if the conversation is this rig's. Never throws. */
     fun recordCloudTurn(
         client: ConversationClient,
         localIsRig: Boolean,
@@ -49,10 +99,12 @@ object ConversationRecording {
         reply: String,
         title: String,
         model: String,
+        boundToThisRig: () -> Boolean = { true },
     ): Boolean {
         if (!localIsRig || conversationRef == null || userText.isBlank() || reply.isBlank()) return false
         return try {
             if (client.availability() != ConversationClient.Availability.AVAILABLE) return false
+            if (!boundToThisRig()) return false
             client.ensure(conversationRef, title, "cloud", model)
             client.append(conversationRef, userMessageId, "user", userText)
             client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)
@@ -64,35 +116,48 @@ object ConversationRecording {
 }
 
 /**
- * Pull only, into the desktop's own database. Messages whose client id the conversation
- * already holds are skipped: nothing the desktop sent comes twice, and a reply the rig
- * recorded but the desktop never received arrives.
+ * Pull only, into the desktop's own database. Each page is applied by the database in one
+ * transaction: deduped by client id, the rig's text winning over a provisional or different
+ * local copy, media reconciled, the cursor moved with it -- or none of it.
  */
 object ConversationSync {
 
+    data class Applied(val accepted: Boolean, val created: Boolean, val added: Int, val replaced: Int)
+
     interface Local {
-        fun byRef(ref: String): Long?
-        fun create(ref: String, title: String, source: String, model: String): Long
-        fun clientIds(convId: Long): Set<String>
-        fun rigSeq(convId: Long): Long
-        fun addFromRig(convId: Long, messages: List<ConversationClient.RemoteMessage>, lastSeq: Long)
+        /** The rig seq taken so far (0 if unknown), or null when the conversation is another rig's. */
+        fun rigSeq(ref: String, rigKey: String): Long?
+        fun applyFromRig(
+            conv: ConversationClient.RemoteConversation,
+            rigKey: String,
+            messages: List<ConversationClient.RemoteMessage>,
+            lastSeq: Long,
+        ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int)
+    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0)
 
-    fun pull(client: ConversationClient, local: Local, maxPages: Int = 50): Result {
+    private val single = Any()
+
+    /** A rig's key: a hash of its device token, never the token. Null without a token. */
+    fun rigKey(token: String?): String? {
+        if (token.isNullOrBlank()) return null
+        val d = MessageDigest.getInstance("SHA-256").digest(("kaliv-u1-rig\u0000" + token).toByteArray(Charsets.UTF_8))
+        return d.copyOf(12).joinToString("") { "%02x".format(it) }
+    }
+
+    fun pull(client: ConversationClient, local: Local, rigKey: String, maxPages: Int = 50): Result = synchronized(single) {
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return Result(0, 0)
         var created = 0
         var added = 0
+        var replaced = 0
         var cursor: String? = null
         var pages = 0
         do {
             val page = client.list(cursor)
             for (rc in page.items) {
-                var convId = local.byRef(rc.id)
-                val have = convId?.let { local.rigSeq(it) } ?: 0L
+                val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
-                val known = convId?.let { local.clientIds(it) }.orEmpty().toMutableSet()
                 var after = have
                 var msgPages = 0
                 while (msgPages < maxPages) {
@@ -102,16 +167,12 @@ object ConversationSync {
                         break
                     }
                     if (msgs.items.isEmpty()) break
-                    val fresh = msgs.items.filter { it.clientMessageId !in known && it.content.isNotEmpty() }
-                    if (convId == null && fresh.isNotEmpty()) {
-                        convId = local.create(rc.id, rc.title, rc.source, rc.model)
-                        created++
-                    }
-                    if (convId != null) {
-                        local.addFromRig(convId, fresh, msgs.items.last().seq)
-                        added += fresh.size
-                        known += fresh.map { it.clientMessageId }
-                    }
+                    val usable = msgs.items.filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
+                    val applied = local.applyFromRig(rc, rigKey, usable, msgs.items.last().seq)
+                    if (!applied.accepted) break
+                    if (applied.created) created++
+                    added += applied.added
+                    replaced += applied.replaced
                     after = msgs.items.last().seq
                     msgPages++
                     if (!msgs.hasMore) break
@@ -120,6 +181,6 @@ object ConversationSync {
             cursor = page.next
             pages++
         } while (page.hasMore && cursor != null && pages < maxPages)
-        return Result(created, added)
+        return Result(created, added, replaced)
     }
 }

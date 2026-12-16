@@ -72,24 +72,34 @@ class ConversationAuthorityClientTest {
         assertEquals(plain.body, recorded.body)
     }
 
+    private fun routerTo(rig: Rig, cloud: Rig, record: RecordedTurn?, preferLocal: Boolean = true) = ChatRouter(
+        local = OllamaClient(rig.base, "/api/v1/chat", "t"), localModel = "qwen",
+        cloud = OllamaClient(cloud.base, "/api/chat", "k", think = false), cloudModel = "c",
+        preferLocal = preferLocal, autoFallback = true, localRecord = record,
+    )
+
+    // As Android after #2610 (P2.4): every answer to a recorded turn is typed, and none
+    // reaches the cloud -- the authority's reasons, missing reasons, 4xx and every 5xx.
     @Test
-    fun theRigsReasonsAreTypedAndNeverReachTheCloud() {
+    fun theRigsAnswersToARecordedTurnAreTypedAndNeverReachTheCloud() {
         val cases = listOf(
             409 to """{"reason":"turn_already_recorded"}""",
             409 to """{"reason":"turn_in_progress"}""",
+            409 to "",
             400 to """{"reason":"unrecordable_turn","detail":"token=super-secret"}""",
+            400 to "not json",
+            401 to "", 403 to "", 404 to "", 413 to "",
             503 to """{"error":"conversation store unavailable"}""",
+            507 to """{"error":"budget"}""",
             410 to """{"error":"conversation deleted"}""",
+            500 to """{"error":"conversation write failed"}""",
+            502 to "<html>super-secret</html>", 504 to "",
         )
         for ((status, body) in cases) {
             Rig { _, _ -> status to body }.use { rig ->
                 Rig { _, _ -> 200 to reply }.use { cloud ->
                     val e = assertFailsWith<RuntimeException> {
-                        ChatRouter(
-                            local = OllamaClient(rig.base, "/api/v1/chat", "t"), localModel = "qwen",
-                            cloud = OllamaClient(cloud.base, "/api/chat", "k", think = false), cloudModel = "c",
-                            autoFallback = true, localRecord = RecordedTurn(conv, userId),
-                        ).chatStream(turn) { _, _ -> }
+                        routerTo(rig, cloud, RecordedTurn(conv, userId)).chatStream(turn) { _, _ -> }
                     }
                     assertTrue(e is ConversationTurnRefusedException || e is ConversationGoneException, "HTTP $status: $e")
                     assertTrue(!e.message.orEmpty().contains("super-secret"))
@@ -99,15 +109,46 @@ class ConversationAuthorityClientTest {
         }
     }
 
+    // P2.4b: an empty, cut or error 200 stream before any answer is uncertain, not the cloud's.
     @Test
-    fun theCloudNeverGetsTheRecordingHeaders() = Rig { _, _ -> 502 to "" }.use { rig ->
+    fun anAmbiguousStreamOnARecordedTurnIsUncertain() {
+        val bodies = listOf(
+            "",
+            "{\"error\":\"model failed\"}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":false}\n",
+            "not json\n",
+        )
+        for (b in bodies) {
+            Rig { _, _ -> 200 to b }.use { rig ->
+                Rig { _, _ -> 200 to reply }.use { cloud ->
+                    val e = assertFailsWith<ConversationTurnRefusedException> {
+                        routerTo(rig, cloud, RecordedTurn(conv, userId)).chatStream(turn) { _, _ -> }
+                    }
+                    assertEquals(ConversationTurnRefusedException.UNCERTAIN, e.reason, "body <$b>")
+                    assertEquals(0, cloud.hits.get())
+                }
+            }
+        }
+    }
+
+    // An unrecorded turn keeps the opt-in fallback, as before U1.
+    @Test
+    fun anUnrecordedTurnStillFallsBack() {
+        for (status in listOf(409, 500, 507)) {
+            Rig { _, _ -> status to "" }.use { rig ->
+                Rig { _, _ -> 200 to reply }.use { cloud ->
+                    assertEquals(ChatResult.Source.CLOUD, routerTo(rig, cloud, null).chatStream(turn) { _, _ -> })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theCloudNeverGetsTheRecordingHeaders() = Rig { _, _ -> 200 to reply }.use { rig ->
         Rig { _, _ -> 200 to reply }.use { cloud ->
-            ChatRouter(
-                local = OllamaClient(rig.base, "/api/v1/chat", "t"), localModel = "qwen",
-                cloud = OllamaClient(cloud.base, "/api/chat", "k", think = false), cloudModel = "c",
-                autoFallback = true, localRecord = RecordedTurn(conv, userId),
-            ).chatStream(turn) { _, _ -> }
+            routerTo(rig, cloud, RecordedTurn(conv, userId), preferLocal = false).chatStream(turn) { _, _ -> }
             assertNull(cloud.seen.single().headers["x-kaliv-conversation-id"])
+            assertEquals(0, rig.hits.get())
         }
     }
 
@@ -133,51 +174,127 @@ class ConversationAuthorityClientTest {
         }
     }
 
-    // O5: user first, the reply under the rig's own derived id.
+    private val keyA = ConversationSync.rigKey("t")!!
+
+    private fun prepare(rig: Rig, binding: () -> ConversationRecording.Binding, bind: () -> Boolean = { true }) =
+        ConversationRecording.prepareTurn(
+            ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "qwen", keyA, binding, bind,
+        )
+
+    // As Android after #2610 (P2.5a): a conversation bound to another rig sends nothing
+    // here, however this rig's probe would answer; one that cannot be bound while this rig
+    // keeps conversations stops the turn; the binding is read again after the preflight.
+    @Test
+    fun aConversationOfAnotherRigSendsNothingHere() {
+        for (probe in listOf(200, 404, 503)) {
+            Rig { m, _ -> if (m == "GET") probe to """{"conversations":[]}""" else 201 to "" }.use { rig ->
+                val e = assertFailsWith<ConversationTurnRefusedException> {
+                    prepare(rig, { ConversationRecording.Binding.Bound("rig-b") })
+                }
+                assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+                assertEquals(0, rig.hits.get())
+            }
+        }
+        Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                prepare(rig, { ConversationRecording.Binding.Unbound }, bind = { false })
+            }
+            assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+            assertTrue(rig.seen.none { it.method == "PUT" }, "no create")
+        }
+        Rig { _, _ -> 404 to "" }.use { rig ->
+            var calls = 0
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                prepare(rig, { if (calls++ == 0) ConversationRecording.Binding.Unbound else ConversationRecording.Binding.Bound("rig-b") })
+            }
+            assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+        }
+        Rig { _, _ -> 404 to "" }.use { rig ->
+            val e = assertFailsWith<ConversationTurnRefusedException> { prepare(rig, { ConversationRecording.Binding.Gone }) }
+            assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
+            assertEquals(0, rig.hits.get())
+        }
+        Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
+            assertEquals(RecordedTurn(conv, userId), prepare(rig, { ConversationRecording.Binding.Bound(keyA) }))
+        }
+    }
+
+    // O5: user first, the reply under the rig's own derived id; not for another rig's conversation.
     @Test
     fun aCloudTurnIsWrittenToTheRig() = Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
         assertTrue(ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c"))
         val posts = rig.seen.filter { it.method == "POST" }
         assertTrue(posts[0].body.contains(userId) && posts[0].body.contains("\"user\""))
         assertTrue(posts[1].body.contains(ConversationClient.replyMessageId(userId)) && posts[1].body.contains("Sky"))
+        val before = rig.hits.get()
+        assertTrue(!ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c",
+            boundToThisRig = { false }))
+        assertTrue(rig.seen.toList().drop(before).none { it.method != "GET" })
     }
 
     private class FakeLocal : ConversationSync.Local {
-        val convs = mutableMapOf<Long, String>()
-        val msgs = mutableMapOf<Long, MutableList<String>>()
-        val ids = mutableMapOf<Long, MutableSet<String>>()
-        val seqs = mutableMapOf<Long, Long>()
-        private var next = 1L
-        override fun byRef(ref: String) = convs.entries.firstOrNull { it.value == ref }?.key
-        override fun create(ref: String, title: String, source: String, model: String) = (next++).also { convs[it] = ref }
-        override fun clientIds(convId: Long): Set<String> = ids[convId].orEmpty()
-        override fun rigSeq(convId: Long) = seqs[convId] ?: 0L
-        override fun addFromRig(convId: Long, messages: List<ConversationClient.RemoteMessage>, lastSeq: Long) {
-            msgs.getOrPut(convId) { mutableListOf() }.addAll(messages.map { it.content })
-            ids.getOrPut(convId) { mutableSetOf() }.addAll(messages.map { it.clientMessageId })
-            seqs[convId] = maxOf(seqs[convId] ?: 0L, lastSeq)
+        val convs = mutableMapOf<String, String?>()
+        val rows = mutableMapOf<String, LinkedHashMap<String, String>>()
+        val seqs = mutableMapOf<String, Long>()
+        @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
+            ref !in convs -> 0L
+            convs[ref] != null && convs[ref] != rigKey -> null
+            else -> seqs[ref] ?: 0L
+        }
+        @Synchronized override fun applyFromRig(
+            conv: ConversationClient.RemoteConversation, rigKey: String,
+            messages: List<ConversationClient.RemoteMessage>, lastSeq: Long,
+        ): ConversationSync.Applied {
+            if (convs[conv.id] != null && convs[conv.id] != rigKey) return ConversationSync.Applied(false, false, 0, 0)
+            var created = false; var added = 0
+            for (m in messages) {
+                if (rows[conv.id]?.containsKey(m.clientMessageId) == true) continue
+                if (conv.id !in convs) { convs[conv.id] = rigKey; created = true }
+                rows.getOrPut(conv.id) { LinkedHashMap() }[m.clientMessageId] = m.content; added++
+            }
+            if (conv.id in convs) seqs[conv.id] = maxOf(seqs[conv.id] ?: 0L, lastSeq)
+            return ConversationSync.Applied(true, created, added, 0)
         }
     }
 
-    // The journey: Android writes, the desktop opens its list and sees it once.
-    @Test
-    fun aConversationFromAnotherDeviceAppearsOnce() {
+    private fun twoMessageRig(media: Boolean = false): Rig {
         val m1 = "cccccccc-0000-4000-8000-000000000001"
         val m2 = "cccccccc-0000-4000-8000-000000000002"
-        Rig { _, p ->
+        val mediaJobs = if (media) ""","media_jobs":[{"job_id":"0123456789abcdef0123456789abcdef","kind":"image"}]""" else ""
+        return Rig { _, p ->
             when {
                 p.startsWith("/api/v1/conversations?") ->
                     200 to """{"conversations":[{"id":"$conv","title":"Ferie","source":"rig","model":"qwen","last_seq":2}],"has_more":false}"""
                 p.contains("after_seq=0") -> 200 to """{"messages":[
                     {"seq":1,"role":"user","content":"Hvor?","device_id":"phone","client_message_id":"$m1"},
-                    {"seq":2,"role":"assistant","content":"Bornholm","device_id":"phone","client_message_id":"$m2"}],"has_more":false}"""
+                    {"seq":2,"role":"assistant","content":"${if (media) "" else "Bornholm"}","device_id":"phone","client_message_id":"$m2"$mediaJobs}],"has_more":false}"""
                 else -> 200 to """{"messages":[],"has_more":false}"""
             }
-        }.use { rig ->
-            val local = FakeLocal()
-            assertEquals(ConversationSync.Result(1, 2), ConversationSync.pull(ConversationClient(rig.base, "t"), local))
-            assertEquals<List<String>?>(listOf("Hvor?", "Bornholm"), local.msgs[local.byRef(conv)!!])
-            assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), local))
         }
+    }
+
+    // The journey: Android writes, the desktop opens its list and sees it once.
+    @Test
+    fun aConversationFromAnotherDeviceAppearsOnce() = twoMessageRig().use { rig ->
+        val local = FakeLocal()
+        assertEquals(ConversationSync.Result(1, 2), ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA))
+        assertEquals(listOf("Hvor?", "Bornholm"), local.rows[conv]!!.values.toList())
+        assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA))
+    }
+
+    // A media-only message from the rig is taken with its job, not dropped.
+    @Test
+    fun aMediaOnlyMessageIsTaken() = twoMessageRig(media = true).use { rig ->
+        val page = ConversationClient(rig.base, "t").messages(conv, 0)
+        assertEquals("0123456789abcdef0123456789abcdef", page.items[1].mediaJobs.single().jobId)
+        assertEquals(ConversationSync.Result(1, 2), ConversationSync.pull(ConversationClient(rig.base, "t"), FakeLocal(), keyA))
+    }
+
+    // Another rig's conversation is left alone.
+    @Test
+    fun anotherRigsConversationIsLeftAlone() = twoMessageRig().use { rig ->
+        val local = FakeLocal().apply { convs[conv] = "rig-b" }
+        assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA))
+        assertTrue(conv !in local.rows)
     }
 }

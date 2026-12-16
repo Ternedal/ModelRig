@@ -104,6 +104,29 @@ class DesktopChatDb(
                 found
             }
             if (!hasClientId) st.execute("ALTER TABLE message ADD COLUMN client_id TEXT")
+            // U1-S4 (as Android after #2610): a reply saved incomplete gives way to the rig's,
+            // and the rig a conversation is bound to (a hash of its token, never the token).
+            val hasProvisional = st.executeQuery("PRAGMA table_info(message)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "provisional") found = true
+                found
+            }
+            if (!hasProvisional) st.execute("ALTER TABLE message ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0")
+            val hasRigKey = st.executeQuery("PRAGMA table_info(conversation)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "rig_key") found = true
+                found
+            }
+            if (!hasRigKey) st.execute("ALTER TABLE conversation ADD COLUMN rig_key TEXT")
+            // One row per client id per conversation, one conversation per rig id. Best effort
+            // on an existing file that already holds duplicates: the transactional re-check in
+            // applyFromRig holds either way.
+            runCatching {
+                st.execute("CREATE UNIQUE INDEX IF NOT EXISTS message_conv_client ON message(conv_id, client_id) WHERE client_id IS NOT NULL AND client_id <> ''")
+            }
+            runCatching {
+                st.execute("CREATE UNIQUE INDEX IF NOT EXISTS conversation_ref_unique ON conversation(ref) WHERE ref IS NOT NULL AND ref <> ''")
+            }
             st.execute(
                 """CREATE TABLE IF NOT EXISTS setting(
                     key   TEXT PRIMARY KEY,
@@ -200,15 +223,41 @@ class DesktopChatDb(
      * overlap can never save the same job twice, whichever writes first. A message that
      * would then carry neither text nor media is not written.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: String = "", clientId: String? = null) =
-        synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId) }
+    fun addMessage(
+        convId: Long, role: String, content: String, mediaJobs: String = "", clientId: String? = null,
+        provisional: Boolean = false,
+    ) = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
-    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: String, clientId: String? = null) {
+    private fun addMessageLocked(
+        convId: Long, role: String, content: String, mediaJobs: String, clientId: String? = null,
+        provisional: Boolean = false,
+    ) {
         val media = if (mediaJobs.isEmpty()) "" else {
             val known = mediaJobIds(convId)
             val fresh = DesktopMediaContract.decodeRefs(mediaJobs).filter { it.jobId !in known }
             if (fresh.isEmpty() && content.isEmpty()) return
             DesktopMediaContract.encodeRefs(fresh)
+        }
+        // U1-S4: a message the rig already gave under this id is not a second row. Its text
+        // and complete state stay the rig's; media refs this save holds that the
+        // conversation does not show yet are added to it.
+        val id = clientId?.takeIf { isConversationRef(it) }
+        if (id != null) {
+            val present = conn.prepareStatement("SELECT id, media_jobs FROM message WHERE conv_id=? AND client_id=?").use { ps ->
+                ps.setLong(1, convId); ps.setString(2, id)
+                ps.executeQuery().use { if (it.next()) it.getLong(1) to it.getString(2).orEmpty() else null }
+            }
+            if (present != null) {
+                if (media.isNotEmpty()) {
+                    val merged = DesktopMediaContract.encodeRefs(
+                        DesktopMediaContract.decodeRefs(present.second) + DesktopMediaContract.decodeRefs(media),
+                    )
+                    conn.prepareStatement("UPDATE message SET media_jobs=? WHERE id=?").use { ps ->
+                        ps.setString(1, merged); ps.setLong(2, present.first); ps.executeUpdate()
+                    }
+                }
+                return
+            }
         }
         val now = System.currentTimeMillis()
         // Guard against a race: if the conversation was deleted between the send
@@ -219,10 +268,11 @@ class DesktopChatDb(
             ps.setLong(1, convId)
             ps.executeQuery().use { if (!it.next()) return }
         }
-        conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id) VALUES (?,?,?,?,?,?)").use { ps ->
+        conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id, provisional) VALUES (?,?,?,?,?,?,?)").use { ps ->
             ps.setLong(1, convId); ps.setString(2, role); ps.setString(3, content); ps.setLong(4, now)
             ps.setString(5, media)
-            ps.setString(6, clientId?.takeIf { isConversationRef(it) })
+            ps.setString(6, id)
+            ps.setInt(7, if (provisional) 1 else 0)
             ps.executeUpdate()
         }
         conn.prepareStatement("UPDATE conversation SET updated_at=? WHERE id=?").use { ps ->
@@ -235,68 +285,165 @@ class DesktopChatDb(
     // timestamp for the guide's identity row ("Kaliv · 14:32").
     data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "")
 
-    /** U1-S4: this database as the desktop's side of [dk.ternedal.modelrig.desktop.ConversationSync]. */
-    fun syncLocal(): dk.ternedal.modelrig.desktop.ConversationSync.Local = object : dk.ternedal.modelrig.desktop.ConversationSync.Local {
-        override fun byRef(ref: String): Long? =
-            conn.prepareStatement("SELECT id FROM conversation WHERE ref=?").use { ps ->
-                ps.setString(1, ref); ps.executeQuery().use { if (it.next()) it.getLong(1) else null }
-            }
+    /**
+     * U1-S4: binds an unbound conversation to [rigKey] and says whether it is that rig's.
+     * False for a conversation bound to another rig, or gone.
+     */
+    fun bindRig(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
+        conn.prepareStatement("UPDATE conversation SET rig_key=? WHERE id=? AND rig_key IS NULL").use { ps ->
+            ps.setString(1, rigKey); ps.setLong(2, convId); ps.executeUpdate()
+        }
+        conn.prepareStatement("SELECT rig_key FROM conversation WHERE id=?").use { ps ->
+            ps.setLong(1, convId)
+            ps.executeQuery().use { it.next() && it.getString(1) == rigKey }
+        }
+    }
 
-        override fun create(ref: String, title: String, source: String, model: String): Long {
-            require(isConversationRef(ref)) { "not a conversation ref" }
-            val now = System.currentTimeMillis()
-            return synchronized(persistLock) {
-                conn.prepareStatement(
-                    "INSERT INTO conversation(title, source, model, created_at, updated_at, ref) VALUES (?,?,?,?,?,?)",
-                    java.sql.Statement.RETURN_GENERATED_KEYS,
-                ).use { ps ->
-                    ps.setString(1, title.take(48)); ps.setString(2, source); ps.setString(3, model)
-                    ps.setLong(4, now); ps.setLong(5, now); ps.setString(6, ref)
-                    ps.executeUpdate()
-                    ps.generatedKeys.use { it.next(); it.getLong(1) }
+    /** U1-S4: this conversation's binding to a rig. */
+    fun bindingOf(convId: Long): dk.ternedal.modelrig.desktop.ConversationRecording.Binding =
+        conn.prepareStatement("SELECT rig_key FROM conversation WHERE id=?").use { ps ->
+            ps.setLong(1, convId)
+            ps.executeQuery().use { rs ->
+                when {
+                    !rs.next() -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.Gone
+                    rs.getString(1) == null -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.Unbound
+                    else -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.Bound(rs.getString(1))
                 }
             }
         }
 
-        override fun clientIds(convId: Long): Set<String> =
-            conn.prepareStatement("SELECT client_id FROM message WHERE conv_id=? AND client_id IS NOT NULL AND client_id<>''").use { ps ->
-                ps.setLong(1, convId)
-                ps.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } }
-            }
+    private data class SyncRow(
+        val id: Long, val clientId: String?, val role: String, val content: String,
+        val provisional: Boolean, val media: List<DesktopMediaJobRef>,
+    )
 
-        override fun rigSeq(convId: Long): Long =
-            conn.prepareStatement("SELECT rig_seq FROM conversation WHERE id=?").use { ps ->
-                ps.setLong(1, convId); ps.executeQuery().use { if (it.next()) it.getLong(1) else 0L }
+    private fun rowsOf(convId: Long): List<SyncRow> = conn.prepareStatement(
+        "SELECT id, client_id, role, content, provisional, media_jobs FROM message WHERE conv_id=? ORDER BY id",
+    ).use { ps ->
+        ps.setLong(1, convId)
+        ps.executeQuery().use { rs ->
+            buildList {
+                while (rs.next()) add(SyncRow(
+                    rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                    rs.getInt(5) != 0, DesktopMediaContract.decodeRefs(rs.getString(6)),
+                ))
             }
+        }
+    }
 
-        override fun addFromRig(convId: Long, messages: List<dk.ternedal.modelrig.desktop.net.ConversationClient.RemoteMessage>, lastSeq: Long) {
-            synchronized(persistLock) {
-                val auto = conn.autoCommit
-                conn.autoCommit = false
-                try {
-                    val now = System.currentTimeMillis()
-                    conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id) VALUES (?,?,?,?,'',?)").use { ps ->
-                        for (m in messages) {
-                            ps.setLong(1, convId); ps.setString(2, m.role); ps.setString(3, m.content); ps.setLong(4, now)
-                            ps.setString(5, m.clientMessageId)
-                            ps.executeUpdate()
+    private fun conversationByRef(ref: String): Pair<Long, String?>? =
+        conn.prepareStatement("SELECT id, rig_key FROM conversation WHERE ref=?").use { ps ->
+            ps.setString(1, ref)
+            ps.executeQuery().use { if (it.next()) it.getLong(1) to it.getString(2) else null }
+        }
+
+    /** U1-S4: this database as the desktop's side of [dk.ternedal.modelrig.desktop.ConversationSync]. */
+    fun syncLocal(): dk.ternedal.modelrig.desktop.ConversationSync.Local = object : dk.ternedal.modelrig.desktop.ConversationSync.Local {
+        override fun rigSeq(ref: String, rigKey: String): Long? {
+            val (id, key) = conversationByRef(ref) ?: return 0L
+            if (key != null && key != rigKey) return null
+            return conn.prepareStatement("SELECT rig_seq FROM conversation WHERE id=?").use { ps ->
+                ps.setLong(1, id); ps.executeQuery().use { if (it.next()) it.getLong(1) else 0L }
+            }
+        }
+
+        override fun applyFromRig(
+            conv: dk.ternedal.modelrig.desktop.net.ConversationClient.RemoteConversation,
+            rigKey: String,
+            messages: List<dk.ternedal.modelrig.desktop.net.ConversationClient.RemoteMessage>,
+            lastSeq: Long,
+        ): dk.ternedal.modelrig.desktop.ConversationSync.Applied = synchronized(persistLock) {
+            require(isConversationRef(conv.id)) { "not a conversation ref" }
+            val auto = conn.autoCommit
+            conn.autoCommit = false
+            try {
+                // Re-read inside the transaction: what the desktop saved meanwhile counts.
+                val existing = conversationByRef(conv.id)
+                if (existing?.second != null && existing.second != rigKey) {
+                    conn.rollback()
+                    return dk.ternedal.modelrig.desktop.ConversationSync.Applied(false, false, 0, 0)
+                }
+                var convId = existing?.first
+                var created = false
+                var added = 0
+                var replaced = 0
+                val now = System.currentTimeMillis()
+                for (m in messages) {
+                    // #2475: one media job is shown once per conversation, whichever wrote first.
+                    val rows = convId?.let { rowsOf(it) }.orEmpty()
+                    val ex = rows.firstOrNull { it.clientId == m.clientMessageId }
+                    fun shownElsewhere(except: Long?): Set<String> =
+                        rows.filter { it.id != except }.flatMap { r -> r.media.map { it.jobId } }.toSet()
+                    if (ex == null) {
+                        val incomingIds = m.mediaJobs.map { it.jobId }.toSet()
+                        // Only what a restore writes -- an assistant row with no text and no id --
+                        // is taken for the rig's message. A row with its own words never is.
+                        val adopt = if (incomingIds.isEmpty()) null else rows.firstOrNull { r ->
+                            r.clientId.isNullOrEmpty() && r.role == "assistant" && m.role == "assistant" &&
+                                r.content.isEmpty() && r.media.any { it.jobId in incomingIds }
+                        }
+                        if (adopt != null) {
+                            val elsewhere = shownElsewhere(adopt.id)
+                            val merged = adopt.media + m.mediaJobs.filter { j -> adopt.media.none { it.jobId == j.jobId } && j.jobId !in elsewhere }
+                            conn.prepareStatement("UPDATE message SET client_id=?, content=?, media_jobs=?, provisional=0 WHERE id=?").use { ps ->
+                                ps.setString(1, m.clientMessageId); ps.setString(2, m.content)
+                                ps.setString(3, DesktopMediaContract.encodeRefs(merged)); ps.setLong(4, adopt.id)
+                                ps.executeUpdate()
+                            }
+                            replaced++
+                            continue
+                        }
+                        val fresh = m.mediaJobs.filter { it.jobId !in shownElsewhere(null) }
+                        if (m.content.isEmpty() && fresh.isEmpty()) continue
+                        if (convId == null) {
+                            convId = conn.prepareStatement(
+                                "INSERT INTO conversation(title, source, model, created_at, updated_at, ref, rig_key) VALUES (?,?,?,?,?,?,?)",
+                                java.sql.Statement.RETURN_GENERATED_KEYS,
+                            ).use { ps ->
+                                ps.setString(1, conv.title.take(48)); ps.setString(2, conv.source); ps.setString(3, conv.model)
+                                ps.setLong(4, now); ps.setLong(5, now); ps.setString(6, conv.id); ps.setString(7, rigKey)
+                                check(ps.executeUpdate() == 1) { "conversation insert failed" }
+                                ps.generatedKeys.use { it.next(); it.getLong(1) }
+                            }
+                            created = true
+                        }
+                        conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id) VALUES (?,?,?,?,?,?)").use { ps ->
+                            ps.setLong(1, convId!!); ps.setString(2, m.role); ps.setString(3, m.content); ps.setLong(4, now)
+                            ps.setString(5, DesktopMediaContract.encodeRefs(fresh)); ps.setString(6, m.clientMessageId)
+                            check(ps.executeUpdate() == 1) { "message insert failed" }
+                        }
+                        added++
+                    } else {
+                        // The rig is the authority for the text; media is merged, local refs kept.
+                        val elsewhere = shownElsewhere(ex.id)
+                        val merged = ex.media + m.mediaJobs.filter { j -> ex.media.none { it.jobId == j.jobId } && j.jobId !in elsewhere }
+                        if (ex.provisional || ex.content != m.content || merged != ex.media) {
+                            conn.prepareStatement("UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?").use { ps ->
+                                ps.setString(1, m.content); ps.setString(2, DesktopMediaContract.encodeRefs(merged)); ps.setLong(3, ex.id)
+                                ps.executeUpdate()
+                            }
+                            replaced++
                         }
                     }
+                }
+                convId?.let { id ->
                     // Never backwards: an older page applied late does not undo a newer one.
                     conn.prepareStatement(
-                        "UPDATE conversation SET rig_seq=MAX(rig_seq, ?)" + (if (messages.isEmpty()) "" else ", updated_at=?") + " WHERE id=?",
+                        "UPDATE conversation SET rig_key=COALESCE(rig_key, ?), rig_seq=MAX(rig_seq, ?)" +
+                            (if (added + replaced > 0) ", updated_at=?" else "") + " WHERE id=?",
                     ).use { ps ->
-                        ps.setLong(1, lastSeq)
-                        if (messages.isEmpty()) ps.setLong(2, convId) else { ps.setLong(2, now); ps.setLong(3, convId) }
+                        ps.setString(1, rigKey); ps.setLong(2, lastSeq)
+                        if (added + replaced > 0) { ps.setLong(3, now); ps.setLong(4, id) } else ps.setLong(3, id)
                         ps.executeUpdate()
                     }
-                    conn.commit()
-                } catch (e: Exception) {
-                    conn.rollback()
-                    throw e
-                } finally {
-                    conn.autoCommit = auto
                 }
+                conn.commit()
+                dk.ternedal.modelrig.desktop.ConversationSync.Applied(true, created, added, replaced)
+            } catch (e: Exception) {
+                conn.rollback()
+                throw e
+            } finally {
+                conn.autoCommit = auto
             }
         }
     }
