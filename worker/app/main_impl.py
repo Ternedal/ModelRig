@@ -1465,6 +1465,11 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
         )
     except Exception as e:  # noqa: BLE001 -- the write ran; whatever failed after it ends the turn answered
         return _executed_without_answer(res["tool"], orig_origin, raw_result, approved_actions, e)
+    # #2612 review 6381343545: the loop kept queued work (a media job, a timer from a later
+    # step) and answered with its own fixed sentence about THAT. The approved write must not
+    # vanish from the answer: its receipt comes first, the queued work's sentence after.
+    if (out.get("status") == "answered" and out.get("answer_fallback") and not approved_actions):
+        out["answer"] = (_receipt_of(res["tool"], raw_result) + " " + (out.get("answer") or "")).strip()
     # #2612 review 6379477864 P2.2a: a follow-up that answered with nothing is a missing
     # answer too. The turn keeps what the loop gathered (media, actions) and says what ran.
     if (out.get("status") == "answered" and not (out.get("answer") or "").strip()

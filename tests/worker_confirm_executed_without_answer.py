@@ -241,23 +241,23 @@ check(isinstance(ok_call, dict) and ok_call.get("tool_calls", [{}])[0]["function
 
 print("== a secret or private result never reaches the chat (review 6379477864 P2.1a) ==")
 import dataclasses  # noqa: E402
-SECRET = "HEMMELIG-TYPE-TEXT-42"
-TOKEN = "plan-token-abc123"
-IMAGE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
-TITLE = "Privat vindue – kontoudtog"
+SYNTH_TYPED = "HEMMELIG-TYPE-TEXT-42"
+SYNTH_PLAN = "plan-ref-abc123"
+SYNTH_IMAGE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+SYNTH_TITLE = "Privat vindue – kontoudtog"
 import json as _json  # noqa: E402
-_secret_result = _json.dumps({"image_base64": IMAGE, "plan_token": TOKEN, "type_text": SECRET,
-                              "window": {"title": TITLE}}, sort_keys=True)
+_desktop_result = _json.dumps({"image_base64": SYNTH_IMAGE, "plan_token": SYNTH_PLAN, "type_text": SYNTH_TYPED,
+                              "window": {"title": SYNTH_TITLE}}, sort_keys=True)
 t.REGISTRY["fake_desktop_secret"] = t.Tool(
     name="fake_desktop_secret", risk="desktop", network="none", sensitivity="secret",
     description="synthetic secret desktop tool", params={"type": "object", "properties": {}},
-    run=lambda a: _secret_result)
+    run=lambda a: _desktop_result)
 t.REGISTRY["fake_private_read"] = t.Tool(
     name="fake_private_read", risk="read", network="public", sensitivity="private",
     network_destinations=("example.invalid",),
     description="synthetic private public-read", params={"type": "object", "properties": {}},
     run=lambda a: "PRIVAT-KONNEKTOR-DATA: issue #9 'lønforhandling'")
-for tool_name, leaks in (("fake_desktop_secret", (SECRET, TOKEN, IMAGE, TITLE)),
+for tool_name, leaks in (("fake_desktop_secret", (SYNTH_TYPED, SYNTH_PLAN, SYNTH_IMAGE, SYNTH_TITLE)),
                          ("fake_private_read", ("PRIVAT-KONNEKTOR-DATA", "lønforhandling"))):
     _script[:] = [call(tool_name, {}), oc.OllamaError("down")]
     _n["i"] = 0
@@ -271,8 +271,10 @@ for tool_name, leaks in (("fake_desktop_secret", (SECRET, TOKEN, IMAGE, TITLE)),
     check(r.status_code == 200 and d.get("status") == "executed", f"{tool_name}: executed turn ({r.status_code})")
     check(d.get("answer") == "Handlingen blev kørt efter din godkendelse, men resultatet vises ikke her. Modellens svar mangler.",
           f"{tool_name}: the neutral sentence ({d.get('answer')!r})")
-    for leak in leaks:
-        check(leak not in wire, f"{tool_name}: {leak[:20]!r} is not on the wire")
+    # The labels name the synthetic value by position only: a test log is a log (CodeQL,
+    # review 6381343545).
+    for i, leak in enumerate(leaks):
+        check(leak not in wire, f"{tool_name}: synthetic value #{i} is not on the wire")
     check("TOOL_OUTPUT" not in wire, f"{tool_name}: no data envelope on the wire")
 
 print("== a job queued after the approved write survives an unexpected error (P2.2b) ==")
@@ -292,11 +294,14 @@ check(r.status_code == 200 and d.get("status") == "executed", f"queued image the
 check(len(jobs) == 1 and jobs[0].get("job_id") == _job, f"queued image then TypeError: the job reference is kept ({jobs!r})")
 check(d.get("answer_fallback") == "continuation_failed", f"queued image: answer_fallback ({d.get('answer_fallback')!r})")
 check("notat-billede" in notes_text(), "queued image: the note was written")
+check(d.get("answer") == "Noten er gemt. Billedet er på vej — det vises her, når det er færdigt.",
+      f"queued image: the note's receipt AND the image's sentence (review 6381343545) ({d.get('answer')!r})")
 cid, r = approve_after([call(_img.TOOL_NAME, {"prompt": "a dog"}),
                         {"content": "", "tool_calls": [{"function": {"name": [], "arguments": {}}}]}], "notat-billede-2")
 d = r.json()
 jobs = d.get("media_jobs") or []
 check(len(jobs) == 1 and d.get("status") == "executed", f"queued image then a malformed call: the job is kept ({jobs!r})")
+check((d.get("answer") or "").startswith("Noten er gemt. "), f"queued image then a malformed call: the receipt comes first ({d.get('answer')!r})")
 
 print("== the happy path is unchanged ==")
 cid, r = approve_after([{"content": "Noten er gemt.", "tool_calls": []}], "notat-ok")
