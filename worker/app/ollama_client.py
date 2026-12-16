@@ -326,7 +326,55 @@ async def chat_tools(messages: list[dict], tools: list[dict],
         raise OllamaError(f"cannot reach Ollama at {url}: {e}") from e
     if r.status_code != 200:
         raise OllamaError(f"chat failed ({r.status_code}): {r.text[:200]}")
-    return r.json().get("message", {}) or {}
+    # #2612 reviews P2.2/P2.2a: the answer must have the shape the callers rely on. Anything
+    # else is the model failing (OllamaError), never an empty success or a crash further on.
+    try:
+        body = r.json()
+    except ValueError as e:
+        raise OllamaError("chat answer is not JSON") from e
+    return valid_chat_message(body)
+
+
+def valid_chat_message(body: object) -> dict:
+    """The "message" of a non-streaming /api/chat answer, checked; OllamaError if malformed.
+
+    A message is an object. "content" is a string (absent or null reads as ""). "tool_calls"
+    is absent, null or a list; each call an object whose "function" is an object with a
+    non-empty string "name" and "arguments" that are an object or a string (a string is
+    parsed by the caller). Nothing else passes.
+    """
+    if not isinstance(body, dict):
+        raise OllamaError("chat answer is not an object")
+    message = body.get("message")
+    if not isinstance(message, dict):
+        raise OllamaError("chat answer has no message object")
+    content = message.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise OllamaError("chat answer content is not a string")
+    calls = message.get("tool_calls")
+    if calls is None:
+        calls = []
+    if not isinstance(calls, list):
+        raise OllamaError("chat answer tool_calls is not a list")
+    for call in calls:
+        fn = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(fn, dict):
+            raise OllamaError("chat answer has a tool call without a function object")
+        name = fn.get("name")
+        if not isinstance(name, str) or not name:
+            raise OllamaError("chat answer has a tool call without a name")
+        args = fn.get("arguments", {})
+        if args is not None and not isinstance(args, (dict, str)):
+            raise OllamaError("chat answer has tool call arguments of the wrong type")
+    checked = dict(message)
+    checked["content"] = content
+    if calls:
+        checked["tool_calls"] = calls
+    else:
+        checked.pop("tool_calls", None)
+    return checked
 
 
 async def chat_stream(messages: list[dict], model: str | None = None,
