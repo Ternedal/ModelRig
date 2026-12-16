@@ -326,7 +326,18 @@ async def chat_tools(messages: list[dict], tools: list[dict],
         raise OllamaError(f"cannot reach Ollama at {url}: {e}") from e
     if r.status_code != 200:
         raise OllamaError(f"chat failed ({r.status_code}): {r.text[:200]}")
-    return r.json().get("message", {}) or {}
+    # #2612 review P2.2: an answer that is not a JSON object with an object "message" is the
+    # model failing, not a crash of the caller.
+    try:
+        body = r.json()
+    except ValueError as e:
+        raise OllamaError("chat answer is not JSON") from e
+    message = body.get("message") if isinstance(body, dict) else None
+    if message is None:
+        return {}
+    if not isinstance(message, dict):
+        raise OllamaError("chat answer has no message object")
+    return message
 
 
 async def chat_stream(messages: list[dict], model: str | None = None,

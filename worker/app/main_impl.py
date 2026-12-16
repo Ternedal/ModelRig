@@ -988,6 +988,15 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
                 return kept
             raise _ollama_http_error(e)
         calls = msg.get("tool_calls") or []
+        # #2612 review P2.2: a tool call that is not an object with an object "function" is a
+        # malformed model answer. It is handled as a model failure (what is queued is kept),
+        # never an AttributeError further down.
+        if not isinstance(calls, list) or not all(
+                isinstance(c, dict) and isinstance(c.get("function", {}) or {}, dict) for c in calls):
+            kept = _keep_queued("model_answer_malformed")
+            if kept is not None:
+                return kept
+            raise HTTPException(status_code=502, detail="the model's answer is malformed")
         _logger.info("level=info tool_loop step=%d has_calls=%s", step, bool(calls))
         if not calls:
             return {"status": "answered", "answer": msg.get("content", ""),
@@ -1312,35 +1321,63 @@ async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type:
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 
-def _executed_without_answer(tool: str, origin: str, e: HTTPException) -> dict:
+def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_actions: list,
+                             e: Exception) -> dict:
     """#2587: the approved write ran; what came after it failed. The turn ends answered.
 
-    GATE.confirm returned, so the tool itself reported success (a tool error is a ToolError
-    and a 503, a refusal at execution a ToolDenied and a 409, both before this point). The
-    model's follow-up, or a later step of the continuation, then failed: Ollama down (502),
-    the egress lock's refusal (403, GuardRefusal), or anything else the loop raises. That
-    used to reach the client as an error, which the apps read as "the decision did not
-    arrive, try again", and the retry met a used confirmation (409) and "outcome unknown",
-    although the write had run. Now the turn says what ran, in a fixed sentence, and
+    GATE.confirm returned, so the tool ran without an exception (a tool error is a ToolError
+    and a 503, a refusal at execution a ToolDenied and a 409, both before this point). That is
+    not the same as the tool having done what was asked: cancel_job of an unknown job and an
+    invalid set_timer return text that says nothing happened (review 6378614073 P2.1). So the
+    answer is the tool's OWN result, not a claim of success: Anders' decision 16/12 was to
+    follow the tool's result. A timer the approved write produced is answered as the timer path
+    always is (the device decides) and travels as a client action.
+
+    The model's follow-up, or a later step, then failed: Ollama down or a malformed answer
+    (502), the egress lock's refusal (403, GuardRefusal), or anything else -- including an
+    unexpected exception (P2.2). That used to reach the client as an error, which the apps read
+    as "the decision did not arrive, try again", and the retry met a used confirmation (409).
     ``answer_fallback`` names why the model's own words are missing (a code, never an
     exception text). A refusal also travels as ``refusal``, as on #2579's queued turns.
     """
     refusal = e if isinstance(e, GuardRefusal) else None
     if refusal is not None:
         fallback = refusal.reason
-    elif e.status_code == 502:
+    elif isinstance(e, HTTPException) and e.status_code == 502:
         fallback = "model_unavailable"
     else:
         fallback = "continuation_failed"
-    _logger.warning("level=warn tools_confirm executed_without_answer tool=%s fallback=%s status=%s",
-                    tool, fallback, e.status_code)
+    _logger.warning("level=warn tools_confirm executed_without_answer tool=%s fallback=%s error=%s",
+                    tool, fallback, type(e).__name__)
+    if approved_actions:
+        from .timer_tool import honest_answer as _timer_answer
+        answer = _timer_answer(approved_actions)
+    else:
+        said = (tool_result or "").strip()
+        if len(said) > _TOOL_RESULT_SHOWN_MAX:
+            said = said[:_TOOL_RESULT_SHOWN_MAX].rstrip() + " …"
+        answer = (f"Værktøjet svarede: {said}\nModellens svar mangler." if said
+                  else "Værktøjet svarede ikke med noget. Modellens svar mangler.")
     out = {"status": "executed", "executed_write": tool, "tool": tool, "tools_used": [tool],
-           "answer": "Handlingen er udført. Modellens svar mangler.", "answer_fallback": fallback,
-           "sources": [], "media_jobs": [], "media_refusals": [], "client_actions": [],
+           "answer": answer, "answer_fallback": fallback,
+           "sources": [], "media_jobs": [], "media_refusals": [], "client_actions": list(approved_actions),
            "context": [], "origin": origin}
     if refusal is not None:
         out["refusal"] = {"reason": refusal.reason, "detail": refusal.detail}
     return out
+
+
+def _unwrapped(result: "str | None") -> str:
+    """The tool's own text inside tools.wrap_as_data's envelope."""
+    text = result or ""
+    head, tail = "<<<TOOL_OUTPUT_DATA_NOT_INSTRUCTIONS>>>\n", "\n<<<END_TOOL_OUTPUT>>>"
+    if text.startswith(head) and text.endswith(tail):
+        text = text[len(head):-len(tail)]
+    return text
+
+
+# How much of an approved write's own result text the fallback answer shows.
+_TOOL_RESULT_SHOWN_MAX = 600
 
 
 @app.post("/tools/confirm/chat")
@@ -1378,6 +1415,7 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
 
     messages = list(res.get("messages") or [])
     messages.append({"role": "tool", "content": res["result"]})
+    raw_result = _unwrapped(res.get("result"))
     # Agent v2: after an approved write the model may keep going in the same loop
     # -- read more and then answer, or propose ANOTHER write (which gets its own
     # card). The continuation stays on the ORIGINAL model's local/cloud footing:
@@ -1394,8 +1432,8 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
             actor=_tool_actor_of(request),
             initial_client_actions=approved_actions,
         )
-    except HTTPException as e:
-        return _executed_without_answer(res["tool"], orig_origin, e)
+    except Exception as e:  # noqa: BLE001 -- the write ran; whatever failed after it ends the turn answered
+        return _executed_without_answer(res["tool"], orig_origin, raw_result, approved_actions, e)
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
     # #2535 review P2.1: the rig has no receipt from the device, so the model's prose
