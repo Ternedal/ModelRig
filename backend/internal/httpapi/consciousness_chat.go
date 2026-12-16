@@ -96,11 +96,13 @@ type consciousnessExactEventStepReceipt struct {
 	ProductionActivation        bool     `json:"production_activation"`
 }
 
-// handleConsciousnessChat is an additive pre-turn observer around the existing
+// consciousnessChatTurn is an additive pre-turn observer around the existing
 // normal-chat owner. Flag-off delegates immediately without touching the body or
 // worker. Flag-on may submit one bounded final user message to C21-A, then always
 // restores the original body and delegates model/memory semantics unchanged.
-func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request) {
+// The route entry is handleConsciousnessChat (conversation_turn.go), which only
+// adds U1-S2 recording around this when the client asks for it.
+func (s *server) consciousnessChatTurn(w http.ResponseWriter, r *http.Request) {
 	if os.Getenv(consciousnessChatFlag) != "1" {
 		s.handleMemory4Chat(w, r)
 		return

@@ -18,7 +18,7 @@ import (
 
 // P1.1: a repeated DELETE reports the real purge state, not purged=true.
 func TestRepeatedDeleteReportsTheRealPurgeState(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "privat", winDev)
@@ -50,7 +50,7 @@ func TestRepeatedDeleteReportsTheRealPurgeState(t *testing.T) {
 // P1.1 / P1.4: a removal whose directory entry cannot be made durable is not
 // reported as purged.
 func TestDeleteIsNotPurgedUntilTheDirectoryIsSynced(t *testing.T) {
-	s := open(t, t.TempDir())
+	s := open(t, storeDir(t))
 	mustCreate(t, s, convA, winDev)
 	dirFails := false
 	failOnce := false
@@ -101,7 +101,7 @@ func corruptAndTear(t *testing.T, path string, mutate func([]string) []string, t
 // P1.2: the prefix is validated before any byte is cut. A corrupt complete
 // line followed by a torn tail leaves the whole file untouched.
 func TestCorruptPrefixWithTornTailIsLeftUntouched(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "a", winDev)
@@ -121,7 +121,7 @@ func TestCorruptPrefixWithTornTailIsLeftUntouched(t *testing.T) {
 // P1.2: a whole event that only lacks its newline is not an interrupted write
 // of ours; it is not cut and the conversation is not guessed at.
 func TestCompleteEventWithoutNewlineIsNotCut(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "måske kvitteret", winDev)
@@ -138,7 +138,7 @@ func TestCompleteEventWithoutNewlineIsNotCut(t *testing.T) {
 		t.Fatal("bytes changed")
 	}
 	for _, tail := range []string{"garbage", `{"v":1}x`, "]"} {
-		dir := t.TempDir()
+		dir := storeDir(t)
 		s := open(t, dir)
 		mustCreate(t, s, convA, winDev)
 		before := corruptAndTear(t, s.path(convA), func(l []string) []string { return l }, tail)
@@ -153,12 +153,12 @@ func TestCompleteEventWithoutNewlineIsNotCut(t *testing.T) {
 
 // P1.2: the torn tail that is cut is made durable (fsynced).
 func TestCuttingATornTailIsSynced(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	corruptAndTear(t, s.path(convA), func(l []string) []string { return l }, `{"v":1,"re`)
 	var synced []string
-	s2, err := openWith(dir, func(s *Store) {
+	s2, err := restartWith(dir, func(s *Store) {
 		s.fileSync = func(f *os.File) error { synced = append(synced, f.Name()); return f.Sync() }
 	})
 	if err != nil {
@@ -172,7 +172,7 @@ func TestCuttingATornTailIsSynced(t *testing.T) {
 	}
 	// If that fsync fails, the conversation is not served as healthy.
 	corruptAndTear(t, s2.path(convA), func(l []string) []string { return l }, `{"v":1,"re`)
-	s3, _ := openWith(dir, func(s *Store) { s.fileSync = func(*os.File) error { return errors.New("fsync failed") } })
+	s3, _ := restartWith(dir, func(s *Store) { s.fileSync = func(*os.File) error { return errors.New("fsync failed") } })
 	if _, err := s3.Get(convA); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Get after failed sync = %v", err)
 	}
@@ -187,7 +187,7 @@ func TestDamagedTombstoneNeverUndoesADelete(t *testing.T) {
 	}
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := storeDir(t)
 			s := open(t, dir)
 			mustCreate(t, s, convA, winDev)
 			mustCreate(t, s, convB, winDev)
@@ -232,7 +232,7 @@ func TestDamagedTombstoneNeverUndoesADelete(t *testing.T) {
 // P1.3: a damaged last tombstone that names no conversation could be any
 // delete; the store refuses to open instead of guessing.
 func TestTombstoneThatNamesNoConversationRefusesToOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustCreate(t, s, convB, winDev)
@@ -244,7 +244,7 @@ func TestTombstoneThatNamesNoConversationRefusesToOpen(t *testing.T) {
 	if err := os.WriteFile(tp, append(raw, []byte(`{"id":"1c6f3a`)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(dir); err == nil {
+	if _, err := restart(dir); err == nil {
 		t.Fatal("Open accepted a tombstone it cannot attribute")
 	}
 	if after, _ := os.ReadFile(tp); !bytes.Equal(after, append(raw, []byte(`{"id":"1c6f3a`)...)) {
@@ -256,9 +256,9 @@ func TestTombstoneThatNamesNoConversationRefusesToOpen(t *testing.T) {
 // for an append, log + directory for a create, tombstone + directory for a
 // delete. fileSync and dirSync are the package's only fsync paths.
 func TestEveryAcknowledgedWriteIsSynced(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	var got []string
-	s, err := openWith(dir, func(s *Store) {
+	s, err := restartWith(dir, func(s *Store) {
 		s.fileSync = func(f *os.File) error { got = append(got, "file:"+filepath.Base(f.Name())); return f.Sync() }
 		s.dirSync = func(d string) error { got = append(got, "dir"); return syncDirectory(d) }
 	})
@@ -292,7 +292,7 @@ func TestEveryAcknowledgedWriteIsSynced(t *testing.T) {
 	}
 	expect("delete", "file:"+tombstoneFile, "dir")
 	// A replay writes nothing and syncs nothing.
-	s2, _ := openWith(dir, func(s *Store) {
+	s2, _ := restartWith(dir, func(s *Store) {
 		s.fileSync = func(f *os.File) error { got = append(got, "file:"+filepath.Base(f.Name())); return f.Sync() }
 	})
 	mustCreate(t, s2, "2d7a4b9c-3e4f-4a6b-8c1d-2e3f4a5b6c7d", winDev)
@@ -306,8 +306,8 @@ func TestEveryAcknowledgedWriteIsSynced(t *testing.T) {
 // §4: byte budgets refuse writes instead of growing without bound, and a log
 // over budget is not read at start.
 func TestByteBudgets(t *testing.T) {
-	dir := t.TempDir()
-	s, _ := openWith(dir, func(s *Store) { s.maxConvBytes = 2048 })
+	dir := storeDir(t)
+	s, _ := restartWith(dir, func(s *Store) { s.maxConvBytes = 2048 })
 	mustCreate(t, s, convA, winDev)
 	var err error
 	n := 0
@@ -322,7 +322,7 @@ func TestByteBudgets(t *testing.T) {
 		t.Fatalf("log grew past its budget: %d", size)
 	}
 	// The store-wide budget holds across conversations.
-	s2, _ := openWith(t.TempDir(), func(s *Store) { s.maxStoreBytes = 1500 })
+	s2, _ := restartWith(storeDir(t), func(s *Store) { s.maxStoreBytes = 1500 })
 	mustCreate(t, s2, convA, winDev)
 	mustCreate(t, s2, convB, winDev)
 	err = nil
@@ -338,7 +338,7 @@ func TestByteBudgets(t *testing.T) {
 	}
 	// At start, a log above the per-conversation budget is not read.
 	before, _ := os.ReadFile(s.path(convA))
-	s3, _ := openWith(dir, func(s *Store) { s.maxConvBytes = 512 })
+	s3, _ := restartWith(dir, func(s *Store) { s.maxConvBytes = 512 })
 	if _, err := s3.Get(convA); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("over-budget log at start = %v", err)
 	}
@@ -353,7 +353,7 @@ func TestByteBudgets(t *testing.T) {
 
 // §4: a message page is bounded by bytes as well as by count.
 func TestMessagePageIsBoundedByBytes(t *testing.T) {
-	s, _ := openWith(t.TempDir(), func(s *Store) { s.maxPageBytes = 1000 })
+	s, _ := restartWith(storeDir(t), func(s *Store) { s.maxPageBytes = 1000 })
 	mustCreate(t, s, convA, winDev)
 	for i := 1; i <= 5; i++ {
 		mustAppend(t, s, convA, i, "user", strings.Repeat("z", 400), winDev)
@@ -373,7 +373,7 @@ func TestMessagePageIsBoundedByBytes(t *testing.T) {
 // §4: the conversation list pages with a cursor, so a new client can find
 // every conversation, not only the first page.
 func TestListPagesThroughEveryConversation(t *testing.T) {
-	s := open(t, t.TempDir())
+	s := open(t, storeDir(t))
 	base := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	tick := 0
 	s.now = func() time.Time { tick++; return base.Add(time.Duration(tick%4) * time.Second) } // ties included
@@ -423,7 +423,7 @@ func TestListPagesThroughEveryConversation(t *testing.T) {
 // P1.4: the seams the other tests observe are, by default, the real fsyncs;
 // a no-op default would make every durability test above vacuous.
 func TestDefaultSyncSeamsAreTheRealOnes(t *testing.T) {
-	s := open(t, t.TempDir())
+	s := open(t, storeDir(t))
 	if reflect.ValueOf(s.fileSync).Pointer() != reflect.ValueOf((*os.File).Sync).Pointer() {
 		t.Fatal("default fileSync is not (*os.File).Sync")
 	}
@@ -431,7 +431,7 @@ func TestDefaultSyncSeamsAreTheRealOnes(t *testing.T) {
 		t.Fatal("default dirSync is not syncDirectory")
 	}
 	if runtime.GOOS != "windows" {
-		if err := syncDirectory(filepath.Join(t.TempDir(), "missing")); err == nil {
+		if err := syncDirectory(filepath.Join(storeDir(t), "missing")); err == nil {
 			t.Fatal("syncDirectory does not touch the directory")
 		}
 	}
@@ -454,7 +454,7 @@ func logBytesOnDisk(t *testing.T, dir string) int64 {
 // bytes in the store budget, also across a restart, and frees them only when
 // the removal is durable.
 func TestFailedPurgesStayInTheBudget(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	removeFails := true
 	setup := func(s *Store) {
 		s.maxStoreBytes = 4000
@@ -465,7 +465,7 @@ func TestFailedPurgesStayInTheBudget(t *testing.T) {
 			return nil
 		}
 	}
-	s, _ := openWith(dir, setup)
+	s, _ := restartWith(dir, setup)
 	var err error
 	cycles := 0
 	for ; err == nil && cycles < 50; cycles++ {
@@ -491,7 +491,7 @@ func TestFailedPurgesStayInTheBudget(t *testing.T) {
 		t.Fatalf("budget %d, on disk %d", s.total, disk)
 	}
 	// After a restart the unremoved logs still count.
-	s2, _ := openWith(dir, setup)
+	s2, _ := restartWith(dir, setup)
 	if disk := logBytesOnDisk(t, dir); s2.total != disk || disk == 0 {
 		t.Fatalf("after restart budget %d, on disk %d", s2.total, disk)
 	}
@@ -520,9 +520,9 @@ func TestFailedPurgesStayInTheBudget(t *testing.T) {
 // list cannot grow without limit; deleting always works; a deleted id is
 // never reused, also across restart.
 func TestDeletedIDsAreBoundedAndNeverReused(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	setup := func(s *Store) { s.maxIDs = 5 }
-	s, _ := openWith(dir, setup)
+	s, _ := restartWith(dir, setup)
 	id := func(i int) string { return fmt.Sprintf("%08x-0000-4000-8000-000000000000", i) }
 	mustCreate(t, s, id(0), winDev) // stays live
 	for i := 1; i <= 3; i++ {
@@ -541,7 +541,7 @@ func TestDeletedIDsAreBoundedAndNeverReused(t *testing.T) {
 			t.Fatalf("delete at the bound: %v", err)
 		}
 	}
-	s2, _ := openWith(dir, setup)
+	s2, _ := restartWith(dir, setup)
 	if len(s2.tombs) != 5 {
 		t.Fatalf("tombstones after restart = %d", len(s2.tombs))
 	}
@@ -563,7 +563,7 @@ func TestDeletedIDsAreBoundedAndNeverReused(t *testing.T) {
 // because its undo also failed (append and create), combined with a failed
 // purge, are counted before the next write; the disk never exceeds the budget.
 func TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	var syncFails, truncFails, removeFails bool
 	setup := func(s *Store) {
 		s.maxStoreBytes = 3000
@@ -580,7 +580,7 @@ func TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite(t *testing.T) {
 			return nil
 		}
 	}
-	s, _ := openWith(dir, setup)
+	s, _ := restartWith(dir, setup)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "kort", winDev)
 
@@ -613,7 +613,7 @@ func TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite(t *testing.T) {
 	if disk > 3000 || s.total != disk {
 		t.Fatalf("disk %d bytes against budget 3000; accounted %d", disk, s.total)
 	}
-	s2, _ := openWith(dir, setup)
+	s2, _ := restartWith(dir, setup)
 	if s2.total != logBytesOnDisk(t, dir) {
 		t.Fatalf("after restart accounted %d, disk %d", s2.total, logBytesOnDisk(t, dir))
 	}
@@ -622,12 +622,12 @@ func TestBytesLeftByFailedUndoAreCountedBeforeTheNextWrite(t *testing.T) {
 // P1.5 rest: a size that cannot be read at start makes the budget unknown;
 // writes are refused until a recount from disk succeeds.
 func TestUnknownSizeRefusesWritesUntilRecounted(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustCreate(t, s, convB, winDev)
 	statFails := true
-	s2, err := openWith(dir, func(s *Store) {
+	s2, err := restartWith(dir, func(s *Store) {
 		s.statSize = func(p string) (int64, error) {
 			if statFails && strings.Contains(p, convB) {
 				return 0, errors.New("access denied")
@@ -654,7 +654,7 @@ func TestUnknownSizeRefusesWritesUntilRecounted(t *testing.T) {
 // Review 6347780969, non-blocking: a delete list far beyond what this store
 // can have written is not read into memory; duplicates delete nothing new.
 func TestTombstoneListIsBoundedAtStart(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	if _, _, err := s.Delete(convA, winDev); err != nil {
@@ -665,14 +665,14 @@ func TestTombstoneListIsBoundedAtStart(t *testing.T) {
 	if err := os.WriteFile(tp, bytes.Repeat(line, 3), 0o600); err != nil { // duplicates
 		t.Fatal(err)
 	}
-	s2, err := openWith(dir, func(s *Store) { s.maxIDs = 3 })
+	s2, err := restartWith(dir, func(s *Store) { s.maxIDs = 3 })
 	if err != nil || len(s2.tombs) != 1 {
 		t.Fatalf("duplicates: err %v, %d tombstones", err, len(s2.tombs))
 	}
 	if err := os.WriteFile(tp, bytes.Repeat(line, 40), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openWith(dir, func(s *Store) { s.maxIDs = 3 }); err == nil {
+	if _, err := restartWith(dir, func(s *Store) { s.maxIDs = 3 }); err == nil {
 		t.Fatal("an oversized delete list was read")
 	}
 }
@@ -699,18 +699,18 @@ func recordDirSyncs(synced *[]string) func(*Store) {
 // ancestor chain up to the root, deepest first, for a new directory and for
 // one that already exists.
 func TestOpenMakesTheStoreDirectoryChainDurable(t *testing.T) {
-	root := t.TempDir()
+	root := storeDir(t)
 	dir := filepath.Join(root, "a", "b", "conversations")
 	want := strings.Join(ancestorChain(dir), "|")
 	var synced []string
-	if _, err := openWith(dir, recordDirSyncs(&synced)); err != nil {
+	if _, err := restartWith(dir, recordDirSyncs(&synced)); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(synced, "|"); got != want {
 		t.Fatalf("new dir synced\n%s\nwant\n%s", got, want)
 	}
 	synced = nil
-	if _, err := openWith(dir, recordDirSyncs(&synced)); err != nil {
+	if _, err := restartWith(dir, recordDirSyncs(&synced)); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(synced, "|"); got != want {
@@ -723,11 +723,11 @@ func TestOpenMakesTheStoreDirectoryChainDurable(t *testing.T) {
 // retry still syncs every ancestor, including the ones a crash may have left
 // non-durable.
 func TestInterruptedInitializationIsMadeDurableOnRetry(t *testing.T) {
-	root := t.TempDir()
+	root := storeDir(t)
 	dir := filepath.Join(root, "a", "b", "conversations")
 	// First attempt: directories created, every sync fails (the process
 	// "stops" before any directory entry is durable).
-	if _, err := openWith(dir, func(s *Store) {
+	if _, err := restartWith(dir, func(s *Store) {
 		s.dirSync = func(string) error { return errors.New("stopped before sync") }
 	}); err == nil {
 		t.Fatal("Open succeeded with no durable directory entry")
@@ -736,7 +736,7 @@ func TestInterruptedInitializationIsMadeDurableOnRetry(t *testing.T) {
 		t.Fatalf("precondition: directories should exist: %v", err)
 	}
 	var synced []string
-	if _, err := openWith(dir, recordDirSyncs(&synced)); err != nil {
+	if _, err := restartWith(dir, recordDirSyncs(&synced)); err != nil {
 		t.Fatal(err)
 	}
 	has := map[string]bool{}
@@ -751,7 +751,7 @@ func TestInterruptedInitializationIsMadeDurableOnRetry(t *testing.T) {
 	// A failure anywhere in the chain fails Open.
 	for _, d := range ancestorChain(dir) {
 		d := d
-		if _, err := openWith(dir, func(s *Store) {
+		if _, err := restartWith(dir, func(s *Store) {
 			s.dirSync = func(p string) error {
 				if p == d {
 					return errors.New("dir fsync failed")
@@ -767,14 +767,14 @@ func TestInterruptedInitializationIsMadeDurableOnRetry(t *testing.T) {
 // Review 6350085093 (non-blocking): an unreadable delete-list size refuses to
 // open instead of skipping the bound.
 func TestUnreadableTombstoneSizeRefusesToOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	if _, _, err := s.Delete(convA, winDev); err != nil {
 		t.Fatal(err)
 	}
 	denied := errors.New("access denied")
-	_, err := openWith(dir, func(s *Store) {
+	_, err := restartWith(dir, func(s *Store) {
 		s.statSize = func(p string) (int64, error) {
 			if strings.HasSuffix(p, tombstoneFile) {
 				return 0, denied

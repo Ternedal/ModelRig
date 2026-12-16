@@ -69,6 +69,15 @@ type Store struct {
 	// tombBroken is set when a failed tombstone write could not be undone;
 	// deletes then refuse until the store is reopened.
 	tombBroken error
+	// closed is set by Close, or when a newer Open of the same directory in
+	// this process took over (owner.go): every call then fails closed.
+	closed   bool
+	ownerKey string
+	// turns counts chat turns in progress (BeginTurn); closing refuses new
+	// ones while Close waits for these to end (idle).
+	turns   int
+	closing bool
+	idle    *sync.Cond
 
 	// Seams. fileSync and dirSync are the only ways this package fsyncs, so a
 	// test that observes them observes every durability step. fault injects a
@@ -138,12 +147,23 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 		maxPageBytes:  MaxPageBytes,
 		maxIDs:        MaxConversationIDs,
 	}
+	s.idle = sync.NewCond(&s.mu)
 	if setup != nil {
 		setup(s)
 	}
 	if err := s.ensureDir(dir); err != nil {
 		return nil, fmt.Errorf("conversation store directory: %w", err)
 	}
+	// Before anything in the directory is read or changed (owner.go).
+	if err := claimOwnership(s, dir); err != nil {
+		return nil, err
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			_ = s.Close() // a store that failed to open owns nothing
+		}
+	}()
 	if err := s.loadTombstones(); err != nil {
 		return nil, err
 	}
@@ -190,6 +210,7 @@ func openWith(dir string, setup func(*Store)) (*Store, error) {
 		s.total += c.size
 		s.convs[id] = c
 	}
+	opened = true
 	return s, nil
 }
 
@@ -200,6 +221,9 @@ func (s *Store) clock() time.Time { return s.now().UTC() }
 // lookup returns the live conversation or the error that explains its absence.
 // Callers hold s.mu.
 func (s *Store) lookup(id string) (*conv, error) {
+	if s.closed {
+		return nil, errStoreClosed
+	}
 	if _, deleted := s.tombs[id]; deleted {
 		return nil, ErrGone
 	}
@@ -267,6 +291,9 @@ func (s *Store) Create(id string, in CreateInput, device string) (Conversation, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return Conversation{}, false, errStoreClosed
+	}
 	if _, deleted := s.tombs[id]; deleted {
 		return Conversation{}, false, ErrGone
 	}
@@ -310,6 +337,31 @@ func (s *Store) Get(id string) (Conversation, error) {
 		return Conversation{}, err
 	}
 	return c.meta, nil
+}
+
+// MessageByClientID returns the message a client id was recorded under, and
+// whether there is one. It reads only; a turn uses it to tell a retried turn
+// from a new one before any model call (U1-S2).
+func (s *Store) MessageByClientID(id, clientMessageID string) (Message, bool, error) {
+	if !ValidID(id) {
+		return Message{}, false, ErrNotFound
+	}
+	if !ValidID(clientMessageID) {
+		return Message{}, false, invalid("client_message_id", "must be a lowercase UUID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.lookup(id)
+	if err != nil {
+		return Message{}, false, err
+	}
+	idx, ok := c.byClient[clientMessageID]
+	if !ok {
+		return Message{}, false, nil
+	}
+	m := c.msgs[idx]
+	m.MediaJobs = cloneJobs(m.MediaJobs)
+	return m, true, nil
 }
 
 // listKey orders conversations most recently updated first, then by id.
@@ -365,6 +417,10 @@ func (s *Store) List(limit int, cursor string) ([]Conversation, string, bool, er
 		after = &c
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, "", false, errStoreClosed
+	}
 	all := make([]Conversation, 0, len(s.convs))
 	for _, c := range s.convs {
 		if after == nil || listBefore(*after, c.meta) {
@@ -516,6 +572,9 @@ func (s *Store) Delete(id, device string) (purged, alreadyDeleted bool, err erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return false, false, errStoreClosed
+	}
 	if _, deleted := s.tombs[id]; deleted {
 		return s.settlePurge(id), true, nil
 	}

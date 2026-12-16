@@ -27,6 +27,7 @@ const (
 )
 
 type convRig struct {
+	conv       *conversations.Store // the open store; closed before a restart, as a process exit would
 	t          *testing.T
 	dir        string
 	devices    *store.Store
@@ -70,9 +71,16 @@ func (r *convRig) restart() {
 	}))
 	r.t.Cleanup(worker.Close)
 	cfg := config.Config{ClaimMax: 5, RequestTimeout: 2 * time.Second, DataPath: filepath.Join(r.dir, "state.json")}
+	if r.conv != nil {
+		_ = r.conv.Close()
+	}
 	conv, err := OpenConversationsFromEnv(cfg)
 	if err != nil {
 		r.t.Fatalf("OpenConversationsFromEnv: %v", err)
+	}
+	r.conv = conv
+	if conv != nil {
+		r.t.Cleanup(func() { _ = conv.Close() })
 	}
 	up := proxy.New(worker.URL, 2*time.Second)
 	r.h = New(Deps{Cfg: cfg, Store: r.devices, Ollama: up, Worker: up, WorkerSlow: up, Conversations: conv})
@@ -337,11 +345,7 @@ func TestConversationDeleteIsFinalForEveryDevice(t *testing.T) {
 func TestConversationHandlersRefuseARequestWithoutADevice(t *testing.T) {
 	r := newConvRig(t, "1")
 	cfg := config.Config{DataPath: filepath.Join(r.dir, "state.json")}
-	conv, err := OpenConversationsFromEnv(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &server{Deps: Deps{Cfg: cfg, Store: r.devices, Conversations: conv}}
+	s := &server{Deps: Deps{Cfg: cfg, Store: r.devices, Conversations: r.conv}}
 	for name, h := range map[string]http.HandlerFunc{
 		"list": s.handleConversationsList, "get": s.handleConversationGet, "put": s.handleConversationPut,
 		"patch": s.handleConversationPatch, "delete": s.handleConversationDelete,
