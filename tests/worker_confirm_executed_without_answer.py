@@ -6,10 +6,11 @@ A note_append is parked, approved and executed. Then the model's follow-up (or a
 step) fails. Before #2587 the confirm request answered 502 or 403, the apps read that as
 "the decision did not arrive", and a retry met the used confirmation (409). Now:
 
-- the turn is ``executed`` with ``executed_write``, and the answer is the tool's OWN result,
-  never a claim of success (review 6378614073 P2.1: cancel_job of an unknown job and an
-  invalid set_timer return text that says nothing happened); an approved timer is answered
-  as the timer path always is and travels as a client action;
+- the turn is ``executed`` with ``executed_write``, and the answer is the tool's RECEIPT, a
+  fixed sentence true of its result, never the raw result (review 6379477864 P2.1a: a secret
+  desktop result or a private read must not end up in the chat); a tool without a receipt
+  gets a neutral sentence; cancel_job of an unknown job and an invalid set_timer say nothing
+  happened (review 6378614073 P2.1); an approved timer travels as a client action;
 - ``answer_fallback`` names why the model's words are missing: ``model_unavailable``
   (Ollama down, or a malformed model answer), the egress lock's code ``egress_lock_unverified``
   (with ``refusal``), or ``continuation_failed`` (anything else, also an unexpected exception,
@@ -41,6 +42,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import main  # noqa: E402
 from app import ollama_client as oc  # noqa: E402
 from app import ollama_egress_lock as lock  # noqa: E402
+from app import tools as t  # noqa: E402
 
 _script: list = []
 _n = {"i": 0}
@@ -52,7 +54,8 @@ async def _fake_chat_tools(messages, tools, model=None, base_url=None, api_key=N
     step = _script[i] if i < len(_script) else {"content": "Færdig.", "tool_calls": []}
     if isinstance(step, Exception):
         raise step
-    return step
+    # Through the real validator, as an answer from /api/chat would be (review 6379477864 P2.2a).
+    return oc.valid_chat_message({"message": step})
 
 
 _REAL_CHAT_TOOLS = main.oc.chat_tools
@@ -100,10 +103,9 @@ def executed_without_answer(r, fallback: str, text: str, cid: str, label: str):
     check(d.get("status") == "executed", f"{label}: status executed ({d.get('status')!r})")
     check(d.get("executed_write") == "note_append", f"{label}: names the write that ran")
     answer = d.get("answer") or ""
-    check(answer.startswith("Værktøjet svarede: ") and answer.endswith("\nModellens svar mangler."),
-          f"{label}: the answer is the tool's own result ({answer[:80]!r})")
-    check("TOOL_OUTPUT" not in answer, f"{label}: without the data envelope")
-    check("udført" not in answer, f"{label}: no claim of success of its own")
+    check(answer == "Noten er gemt. Modellens svar mangler.", f"{label}: note_append's receipt ({answer[:80]!r})")
+    check("TOOL_OUTPUT" not in str(d) and "appended " not in str(d) and _tmp not in str(d),
+          f"{label}: no raw result, no envelope, no rig path on the wire")
     check(d.get("answer_fallback") == fallback, f"{label}: answer_fallback {fallback!r} ({d.get('answer_fallback')!r})")
     check(text in notes_text(), f"{label}: the note really was written")
     again = client.post("/tools/confirm/chat", json={"confirmation_id": cid, "decision": "approve"})
@@ -134,16 +136,33 @@ print("== a read, then the model fails: still executed ==")
 cid, r = approve_after([call("current_datetime", {}), oc.OllamaError("boom")], "notat-efter-laes")
 executed_without_answer(r, "model_unavailable", "notat-efter-laes", cid, "read then failure")
 
-print("== the model's answer is malformed (review 6378614073 P2.2) ==")
-cid, r = approve_after([{"content": "", "tool_calls": "not a list"}], "notat-forkert-form")
-executed_without_answer(r, "model_unavailable", "notat-forkert-form", cid, "tool_calls not a list")
-cid, r = approve_after([{"content": "", "tool_calls": ["not an object"]}], "notat-forkert-kald")
-executed_without_answer(r, "model_unavailable", "notat-forkert-kald", cid, "a call not an object")
-cid, r = approve_after([{"content": "", "tool_calls": [{"function": "x"}]}], "notat-forkert-fn")
-executed_without_answer(r, "model_unavailable", "notat-forkert-fn", cid, "function not an object")
+print("== the model's answer is malformed (reviews 6378614073 P2.2, 6379477864 P2.2a) ==")
+shapes = {
+    "tool_calls not a list": {"content": "", "tool_calls": "not a list"},
+    "tool_calls false": {"content": "", "tool_calls": False},
+    "tool_calls an object": {"content": "", "tool_calls": {}},
+    "a call not an object": {"content": "", "tool_calls": ["x"]},
+    "function a string": {"content": "", "tool_calls": [{"function": "x"}]},
+    "function null": {"content": "", "tool_calls": [{"function": None}]},
+    "name not a string": {"content": "", "tool_calls": [{"function": {"name": [], "arguments": {}}}]},
+    "name empty": {"content": "", "tool_calls": [{"function": {"name": "", "arguments": {}}}]},
+    "arguments a number": {"content": "", "tool_calls": [{"function": {"name": "rig_status", "arguments": 3}}]},
+    "content an object": {"content": {"unexpected": "object"}, "tool_calls": []},
+}
+for i, (label, shape) in enumerate(shapes.items()):
+    text = f"notat-form-{i}"
+    cid, r = approve_after([shape], text)
+    d = executed_without_answer(r, "model_unavailable", text, cid, label)
+    check(isinstance(d.get("answer"), str), f"{label}: the answer is a string")
 cid, r = approve_after([ValueError("boom")], "notat-uventet")
 d = executed_without_answer(r, "continuation_failed", "notat-uventet", cid, "unexpected exception")
 check("boom" not in str(d), "unexpected exception: no exception text on the wire")
+
+print("== an empty answer from the follow-up is a missing answer too (P2.2a) ==")
+cid, r = approve_after([{"content": "", "tool_calls": []}], "notat-tomt")
+executed_without_answer(r, "model_answer_empty", "notat-tomt", cid, "empty answer")
+cid, r = approve_after([{"content": "   "}], "notat-blankt")
+executed_without_answer(r, "model_answer_empty", "notat-blankt", cid, "blank answer")
 
 print("== the answer follows the tool's result, not the absence of an exception (P2.1) ==")
 _script[:] = [call("cancel_job", {"job_id": "job-findes-ikke"}), oc.OllamaError("down")]
@@ -152,8 +171,8 @@ parked = client.post("/tools/chat", json={"message": "stop jobbet", "rag": False
 r = client.post("/tools/confirm/chat", json={"confirmation_id": parked.get("confirmation_id"), "decision": "approve"})
 d = r.json()
 check(r.status_code == 200 and d.get("status") == "executed", f"cancel unknown job: executed turn ({r.status_code})")
-check("findes ikke" in (d.get("answer") or "") and "udført" not in (d.get("answer") or ""),
-      f"cancel unknown job: says what the tool said, not 'udført' ({d.get('answer')!r})")
+check(d.get("answer") == "Jobbet findes ikke eller er allerede afsluttet. Intet blev annulleret. Modellens svar mangler.",
+      f"cancel unknown job: the receipt says nothing was cancelled ({d.get('answer')!r})")
 
 from app import timer_tool as _tt  # noqa: E402
 from app.timer_tool import TOOL_NAME as TIMER  # noqa: E402
@@ -167,8 +186,8 @@ if parked.get("status") == "confirmation_required":
     r = client.post("/tools/confirm/chat", json={"confirmation_id": parked.get("confirmation_id"), "decision": "approve"})
     d = r.json()
     check(r.status_code == 200 and d.get("status") == "executed", f"invalid timer: executed turn ({r.status_code})")
-    check("ikke sat nogen timer" in (d.get("answer") or "") and not d.get("client_actions"),
-          f"invalid timer: says no timer was set, no client action ({d.get('answer')!r})")
+    check(d.get("answer") == "Der blev ikke sat nogen timer. Modellens svar mangler." and not d.get("client_actions"),
+          f"invalid timer: the receipt says no timer was set, no client action ({d.get('answer')!r})")
 else:
     check(False, f"invalid timer: the write did not park ({parked!r})")
 
@@ -207,10 +226,77 @@ def _with_body(body: bytes):
 
 
 check(isinstance(_with_body(b"not json"), oc.OllamaError), "a body that is not JSON -> OllamaError")
-check(isinstance(_with_body(b'["a"]'), oc.OllamaError) is False and _with_body(b'["a"]') == {},
-      "a JSON list without message -> {} (as before: no message)")
+check(isinstance(_with_body(b'["a"]'), oc.OllamaError), "a top-level JSON list -> OllamaError (was {}: review 6379477864)")
+check(isinstance(_with_body(b'{}'), oc.OllamaError), "no message -> OllamaError")
 check(isinstance(_with_body(b'{"message":"x"}'), oc.OllamaError), "a message that is not an object -> OllamaError")
+check(isinstance(_with_body(b'{"message":{"content":{"a":1}}}'), oc.OllamaError), "content an object -> OllamaError")
+check(isinstance(_with_body(b'{"message":{"content":"","tool_calls":false}}'), oc.OllamaError), "tool_calls false -> OllamaError")
+check(isinstance(_with_body(b'{"message":{"content":"","tool_calls":[{"function":{"name":[]}}]}}'), oc.OllamaError),
+      "a name that is not a string -> OllamaError")
 check(_with_body(b'{"message":{"content":"hej"}}') == {"content": "hej"}, "a normal answer is unchanged")
+check(_with_body(b'{"message":{"content":null,"tool_calls":null}}') == {"content": ""}, "null content and calls read as none")
+ok_call = _with_body(b'{"message":{"content":"","tool_calls":[{"function":{"name":"rig_status","arguments":{}}}]}}')
+check(isinstance(ok_call, dict) and ok_call.get("tool_calls", [{}])[0]["function"]["name"] == "rig_status",
+      "a well-formed tool call passes")
+
+print("== a secret or private result never reaches the chat (review 6379477864 P2.1a) ==")
+import dataclasses  # noqa: E402
+SECRET = "HEMMELIG-TYPE-TEXT-42"
+TOKEN = "plan-token-abc123"
+IMAGE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+TITLE = "Privat vindue – kontoudtog"
+import json as _json  # noqa: E402
+_secret_result = _json.dumps({"image_base64": IMAGE, "plan_token": TOKEN, "type_text": SECRET,
+                              "window": {"title": TITLE}}, sort_keys=True)
+t.REGISTRY["fake_desktop_secret"] = t.Tool(
+    name="fake_desktop_secret", risk="desktop", network="none", sensitivity="secret",
+    description="synthetic secret desktop tool", params={"type": "object", "properties": {}},
+    run=lambda a: _secret_result)
+t.REGISTRY["fake_private_read"] = t.Tool(
+    name="fake_private_read", risk="read", network="public", sensitivity="private",
+    network_destinations=("example.invalid",),
+    description="synthetic private public-read", params={"type": "object", "properties": {}},
+    run=lambda a: "PRIVAT-KONNEKTOR-DATA: issue #9 'lønforhandling'")
+for tool_name, leaks in (("fake_desktop_secret", (SECRET, TOKEN, IMAGE, TITLE)),
+                         ("fake_private_read", ("PRIVAT-KONNEKTOR-DATA", "lønforhandling"))):
+    _script[:] = [call(tool_name, {}), oc.OllamaError("down")]
+    _n["i"] = 0
+    parked = client.post("/tools/chat", json={"message": "kør", "rag": False, "model": "qwen3:14b"}).json()
+    if parked.get("status") != "confirmation_required":
+        check(False, f"{tool_name}: did not park ({parked!r})")
+        continue
+    r = client.post("/tools/confirm/chat", json={"confirmation_id": parked.get("confirmation_id"), "decision": "approve"})
+    wire = r.text
+    d = r.json()
+    check(r.status_code == 200 and d.get("status") == "executed", f"{tool_name}: executed turn ({r.status_code})")
+    check(d.get("answer") == "Handlingen blev kørt efter din godkendelse, men resultatet vises ikke her. Modellens svar mangler.",
+          f"{tool_name}: the neutral sentence ({d.get('answer')!r})")
+    for leak in leaks:
+        check(leak not in wire, f"{tool_name}: {leak[:20]!r} is not on the wire")
+    check("TOOL_OUTPUT" not in wire, f"{tool_name}: no data envelope on the wire")
+
+print("== a job queued after the approved write survives an unexpected error (P2.2b) ==")
+from app import image_generate_tool as _img  # noqa: E402
+_job = "0123456789abcdef0123456789abcdef"
+_ref = _json.dumps({"schema": _img.JOB_REFERENCE_SCHEMA, "job_id": _job, "state": "queued",
+                    "status_url": _img.STATUS_URL_PREFIX + _job})
+t.REGISTRY[_img.TOOL_NAME] = t.Tool(
+    name=_img.TOOL_NAME, risk="read", network="none", sensitivity="private",
+    description="synthetic image tool", params={"type": "object", "properties": {}},
+    run=lambda a: _ref + "\nBilledet er sat i kø.")
+_orig_valid = oc.valid_chat_message
+cid, r = approve_after([call(_img.TOOL_NAME, {"prompt": "a cat"}), TypeError("name was a list")], "notat-billede")
+d = r.json()
+jobs = d.get("media_jobs") or []
+check(r.status_code == 200 and d.get("status") == "executed", f"queued image then TypeError: executed turn ({r.status_code})")
+check(len(jobs) == 1 and jobs[0].get("job_id") == _job, f"queued image then TypeError: the job reference is kept ({jobs!r})")
+check(d.get("answer_fallback") == "continuation_failed", f"queued image: answer_fallback ({d.get('answer_fallback')!r})")
+check("notat-billede" in notes_text(), "queued image: the note was written")
+cid, r = approve_after([call(_img.TOOL_NAME, {"prompt": "a dog"}),
+                        {"content": "", "tool_calls": [{"function": {"name": [], "arguments": {}}}]}], "notat-billede-2")
+d = r.json()
+jobs = d.get("media_jobs") or []
+check(len(jobs) == 1 and d.get("status") == "executed", f"queued image then a malformed call: the job is kept ({jobs!r})")
 
 print("== the happy path is unchanged ==")
 cid, r = approve_after([{"content": "Noten er gemt.", "tool_calls": []}], "notat-ok")
@@ -220,7 +306,6 @@ check(d.get("answer") == "Noten er gemt.", f"happy path: the model's own answer 
 check("answer_fallback" not in d, "happy path: no answer_fallback")
 
 print("== a tool that fails at execution is still an error, not executed ==")
-from app import tools as t  # noqa: E402
 
 _orig_execute = t.EXECUTOR.execute
 

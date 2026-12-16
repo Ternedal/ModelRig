@@ -977,107 +977,119 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         if on_phase is not None:
             await on_phase(name)
 
-    for step in range(TOOL_MAX_STEPS):
-        await _phase("generating")
+    # #2612 review 6379477864 P2.2b: whatever a step raises that is not already a controlled
+    # HTTP answer must not throw away what this turn already queued (a rendering job, a timer
+    # action): the turn ends answered with the references, as on a model failure (#2462).
+    try:
+        for step in range(TOOL_MAX_STEPS):
+            await _phase("generating")
+            try:
+                msg = await oc.chat_tools(messages, tools=_schema, model=model,
+                                          base_url=cloud_base_url, api_key=cloud_key)
+            except oc.OllamaError as e:
+                kept = _keep_queued_after_model_failure(e)
+                if kept is not None:
+                    return kept
+                raise _ollama_http_error(e)
+            calls = msg.get("tool_calls") or []
+            # #2612 review P2.2: a tool call that is not an object with an object "function" is a
+            # malformed model answer. It is handled as a model failure (what is queued is kept),
+            # never an AttributeError further down.
+            if not isinstance(calls, list) or not all(
+                    isinstance(c, dict) and isinstance(c.get("function", {}) or {}, dict) for c in calls):
+                kept = _keep_queued("model_answer_malformed")
+                if kept is not None:
+                    return kept
+                raise HTTPException(status_code=502, detail="the model's answer is malformed")
+            _logger.info("level=info tool_loop step=%d has_calls=%s", step, bool(calls))
+            if not calls:
+                return {"status": "answered", "answer": msg.get("content", ""),
+                        "tool": tools_used[-1] if tools_used else None,
+                        "tools_used": tools_used, "sources": sources,
+                        "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
+                        # De udsnit der FAKTISK laa i konteksten. "sources" er
+                        # navnene; dette er hvad der blev laest. Vi paastaar IKKE
+                        # hvilken saetning i svaret der brugte hvilket udsnit --
+                        # det ved ingen her, og et gaet ville se ud som et bevis.
+                        "context": context or [],
+                        "origin": origin}
+            fn = (calls[0] or {}).get("function", {}) or {}
+            name = fn.get("name", "")
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                import json as _json
+                try:
+                    args = _json.loads(args)
+                except Exception:
+                    kept = _keep_queued("tool_arguments_invalid")
+                    if kept is not None:
+                        return kept
+                    raise HTTPException(status_code=400, detail="tool arguments are not valid JSON")
+            messages.append({"role": "assistant", "content": msg.get("content", ""),
+                             "tool_calls": calls[:1]})
+            # Modellen har valgt et vaerktoej; naa er det gaten og vaerktoejet der
+            # arbejder, ikke modellen. Fasen skal skifte HER, ikke da turen startede.
+            await _phase("tool_run")
+            try:
+                result = await asyncio.to_thread(
+                    t.GATE.propose_as, actor, name, args, conversation_id,
+                    messages=messages, model=model, origin=origin,
+                )
+            except t.ToolDenied as e:
+                kept = _keep_queued("tool_denied")  # a later call in the turn; the queued job stands
+                if kept is not None:
+                    return kept
+                m = str(e)
+                if m.startswith("unknown tool"):
+                    raise HTTPException(status_code=404, detail=m)
+                if "disabled" in m:
+                    raise HTTPException(status_code=403, detail=m)
+                raise HTTPException(status_code=400, detail=m)
+            except t.ToolError as e:
+                kept = _keep_queued("tool_error")
+                if kept is not None:
+                    return kept
+                raise HTTPException(status_code=503, detail=str(e))
+            if result["status"] == "confirmation_required":
+                # media_jobs too: a picture queued earlier in this turn is already rendering,
+                # and without its reference here the client could never show its bubble.
+                return {**result, "extra_tool_calls_ignored": len(calls) - 1,
+                        "tools_used": tools_used, "sources": sources,
+                        "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
+            tools_used.append(name)
+            last_result = result["result"]
+            if name in _MEDIA_TOOLS:
+                ref = _image_job_ref(result["result"])
+                if ref is not None:
+                    media_jobs.append(ref)
+                else:
+                    code = _media_refusal(result["result"])
+                    if code is not None and len(media_refusals) < TOOL_MAX_STEPS:
+                        media_refusals.append({"tool": name, "code": code})
+            if name == _TIMER_TOOL:
+                action = _client_action(result["result"])
+                if action is not None:
+                    client_actions.append(action)
+            messages.append({"role": "tool", "content": result["result"]})
         try:
-            msg = await oc.chat_tools(messages, tools=_schema, model=model,
-                                      base_url=cloud_base_url, api_key=cloud_key)
+            answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
         except oc.OllamaError as e:
             kept = _keep_queued_after_model_failure(e)
             if kept is not None:
                 return kept
             raise _ollama_http_error(e)
-        calls = msg.get("tool_calls") or []
-        # #2612 review P2.2: a tool call that is not an object with an object "function" is a
-        # malformed model answer. It is handled as a model failure (what is queued is kept),
-        # never an AttributeError further down.
-        if not isinstance(calls, list) or not all(
-                isinstance(c, dict) and isinstance(c.get("function", {}) or {}, dict) for c in calls):
-            kept = _keep_queued("model_answer_malformed")
-            if kept is not None:
-                return kept
-            raise HTTPException(status_code=502, detail="the model's answer is malformed")
-        _logger.info("level=info tool_loop step=%d has_calls=%s", step, bool(calls))
-        if not calls:
-            return {"status": "answered", "answer": msg.get("content", ""),
-                    "tool": tools_used[-1] if tools_used else None,
-                    "tools_used": tools_used, "sources": sources,
-                    "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
-                    # De udsnit der FAKTISK laa i konteksten. "sources" er
-                    # navnene; dette er hvad der blev laest. Vi paastaar IKKE
-                    # hvilken saetning i svaret der brugte hvilket udsnit --
-                    # det ved ingen her, og et gaet ville se ud som et bevis.
-                    "context": context or [],
-                    "origin": origin}
-        fn = (calls[0] or {}).get("function", {}) or {}
-        name = fn.get("name", "")
-        args = fn.get("arguments") or {}
-        if isinstance(args, str):
-            import json as _json
-            try:
-                args = _json.loads(args)
-            except Exception:
-                kept = _keep_queued("tool_arguments_invalid")
-                if kept is not None:
-                    return kept
-                raise HTTPException(status_code=400, detail="tool arguments are not valid JSON")
-        messages.append({"role": "assistant", "content": msg.get("content", ""),
-                         "tool_calls": calls[:1]})
-        # Modellen har valgt et vaerktoej; naa er det gaten og vaerktoejet der
-        # arbejder, ikke modellen. Fasen skal skifte HER, ikke da turen startede.
-        await _phase("tool_run")
-        try:
-            result = await asyncio.to_thread(
-                t.GATE.propose_as, actor, name, args, conversation_id,
-                messages=messages, model=model, origin=origin,
-            )
-        except t.ToolDenied as e:
-            kept = _keep_queued("tool_denied")  # a later call in the turn; the queued job stands
-            if kept is not None:
-                return kept
-            m = str(e)
-            if m.startswith("unknown tool"):
-                raise HTTPException(status_code=404, detail=m)
-            if "disabled" in m:
-                raise HTTPException(status_code=403, detail=m)
-            raise HTTPException(status_code=400, detail=m)
-        except t.ToolError as e:
-            kept = _keep_queued("tool_error")
-            if kept is not None:
-                return kept
-            raise HTTPException(status_code=503, detail=str(e))
-        if result["status"] == "confirmation_required":
-            # media_jobs too: a picture queued earlier in this turn is already rendering,
-            # and without its reference here the client could never show its bubble.
-            return {**result, "extra_tool_calls_ignored": len(calls) - 1,
-                    "tools_used": tools_used, "sources": sources,
-                    "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
-        tools_used.append(name)
-        last_result = result["result"]
-        if name in _MEDIA_TOOLS:
-            ref = _image_job_ref(result["result"])
-            if ref is not None:
-                media_jobs.append(ref)
-            else:
-                code = _media_refusal(result["result"])
-                if code is not None and len(media_refusals) < TOOL_MAX_STEPS:
-                    media_refusals.append({"tool": name, "code": code})
-        if name == _TIMER_TOOL:
-            action = _client_action(result["result"])
-            if action is not None:
-                client_actions.append(action)
-        messages.append({"role": "tool", "content": result["result"]})
-    try:
-        answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
-    except oc.OllamaError as e:
-        kept = _keep_queued_after_model_failure(e)
+        return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
+                "tools_used": tools_used, "answer": answer, "origin": origin,
+                "tool_result": last_result, "steps_exhausted": True,
+                "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        kept = _keep_queued("continuation_failed")
         if kept is not None:
+            _logger.warning("level=warn tool_loop unexpected=%s kept=1", type(e).__name__)
             return kept
-        raise _ollama_http_error(e)
-    return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
-            "tools_used": tools_used, "answer": answer, "origin": origin,
-            "tool_result": last_result, "steps_exhausted": True,
-            "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
+        raise
 
 
 async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" = None) -> dict:
@@ -1330,8 +1342,11 @@ def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_
     not the same as the tool having done what was asked: cancel_job of an unknown job and an
     invalid set_timer return text that says nothing happened (review 6378614073 P2.1). So the
     answer is the tool's OWN result, not a claim of success: Anders' decision 16/12 was to
-    follow the tool's result. A timer the approved write produced is answered as the timer path
-    always is (the device decides) and travels as a client action.
+    follow the tool's result. The answer is the tool's own RECEIPT (tools.Tool.receipt): a
+    fixed sentence true of that result, never the raw result, which can hold secrets, tokens,
+    private data or rig paths (review 6379477864 P2.1a). A tool without a receipt gets a
+    neutral sentence that claims nothing about the outcome. A timer the approved write
+    produced is answered as the timer path always is and travels as a client action.
 
     The model's follow-up, or a later step, then failed: Ollama down or a malformed answer
     (502), the egress lock's refusal (403, GuardRefusal), or anything else -- including an
@@ -1353,11 +1368,7 @@ def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_
         from .timer_tool import honest_answer as _timer_answer
         answer = _timer_answer(approved_actions)
     else:
-        said = (tool_result or "").strip()
-        if len(said) > _TOOL_RESULT_SHOWN_MAX:
-            said = said[:_TOOL_RESULT_SHOWN_MAX].rstrip() + " …"
-        answer = (f"Værktøjet svarede: {said}\nModellens svar mangler." if said
-                  else "Værktøjet svarede ikke med noget. Modellens svar mangler.")
+        answer = _receipt_of(tool, tool_result) + " Modellens svar mangler."
     out = {"status": "executed", "executed_write": tool, "tool": tool, "tools_used": [tool],
            "answer": answer, "answer_fallback": fallback,
            "sources": [], "media_jobs": [], "media_refusals": [], "client_actions": list(approved_actions),
@@ -1368,7 +1379,7 @@ def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_
 
 
 def _unwrapped(result: "str | None") -> str:
-    """The tool's own text inside tools.wrap_as_data's envelope."""
+    """The tool's own text inside tools.wrap_as_data's envelope (for the receipt only)."""
     text = result or ""
     head, tail = "<<<TOOL_OUTPUT_DATA_NOT_INSTRUCTIONS>>>\n", "\n<<<END_TOOL_OUTPUT>>>"
     if text.startswith(head) and text.endswith(tail):
@@ -1376,8 +1387,28 @@ def _unwrapped(result: "str | None") -> str:
     return text
 
 
-# How much of an approved write's own result text the fallback answer shows.
-_TOOL_RESULT_SHOWN_MAX = 600
+def _receipt_of(tool: str, raw_result: str) -> str:
+    """What may be said about an approved run when the model's words are missing (#2612).
+
+    The tool's own receipt if it has one and it can speak to this result; otherwise a neutral
+    sentence. Never the raw result. A receipt that raises or returns something that is not a
+    short string is ignored: a receipt is a claim, so a broken one must not make one."""
+    from . import tools as t
+    spec = t.REGISTRY.get(tool)
+    fn = getattr(spec, "receipt", None) if spec is not None else None
+    said = None
+    if fn is not None:
+        try:
+            said = fn(raw_result or "")
+        except Exception:  # noqa: BLE001
+            said = None
+    if isinstance(said, str) and said.strip() and len(said) <= _RECEIPT_MAX:
+        return said.strip()
+    return "Handlingen blev kørt efter din godkendelse, men resultatet vises ikke her."
+
+
+# A receipt is one or two fixed sentences.
+_RECEIPT_MAX = 300
 
 
 @app.post("/tools/confirm/chat")
@@ -1434,6 +1465,16 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
         )
     except Exception as e:  # noqa: BLE001 -- the write ran; whatever failed after it ends the turn answered
         return _executed_without_answer(res["tool"], orig_origin, raw_result, approved_actions, e)
+    # #2612 review 6379477864 P2.2a: a follow-up that answered with nothing is a missing
+    # answer too. The turn keeps what the loop gathered (media, actions) and says what ran.
+    if (out.get("status") == "answered" and not (out.get("answer") or "").strip()
+            and not out.get("answer_fallback")):
+        if approved_actions:
+            from .timer_tool import honest_answer as _timer_answer
+            out["answer"] = _timer_answer(approved_actions)
+        else:
+            out["answer"] = _receipt_of(res["tool"], raw_result) + " Modellens svar mangler."
+        out["answer_fallback"] = "model_answer_empty"
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
     # #2535 review P2.1: the rig has no receipt from the device, so the model's prose
