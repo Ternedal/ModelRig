@@ -1312,6 +1312,37 @@ async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type:
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 
+def _executed_without_answer(tool: str, origin: str, e: HTTPException) -> dict:
+    """#2587: the approved write ran; what came after it failed. The turn ends answered.
+
+    GATE.confirm returned, so the tool itself reported success (a tool error is a ToolError
+    and a 503, a refusal at execution a ToolDenied and a 409, both before this point). The
+    model's follow-up, or a later step of the continuation, then failed: Ollama down (502),
+    the egress lock's refusal (403, GuardRefusal), or anything else the loop raises. That
+    used to reach the client as an error, which the apps read as "the decision did not
+    arrive, try again", and the retry met a used confirmation (409) and "outcome unknown",
+    although the write had run. Now the turn says what ran, in a fixed sentence, and
+    ``answer_fallback`` names why the model's own words are missing (a code, never an
+    exception text). A refusal also travels as ``refusal``, as on #2579's queued turns.
+    """
+    refusal = e if isinstance(e, GuardRefusal) else None
+    if refusal is not None:
+        fallback = refusal.reason
+    elif e.status_code == 502:
+        fallback = "model_unavailable"
+    else:
+        fallback = "continuation_failed"
+    _logger.warning("level=warn tools_confirm executed_without_answer tool=%s fallback=%s status=%s",
+                    tool, fallback, e.status_code)
+    out = {"status": "executed", "executed_write": tool, "tool": tool, "tools_used": [tool],
+           "answer": "Handlingen er udført. Modellens svar mangler.", "answer_fallback": fallback,
+           "sources": [], "media_jobs": [], "media_refusals": [], "client_actions": [],
+           "context": [], "origin": origin}
+    if refusal is not None:
+        out["refusal"] = {"reason": refusal.reason, "detail": refusal.detail}
+    return out
+
+
 @app.post("/tools/confirm/chat")
 async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> dict:  # type: ignore[assignment]
     """Approve or deny a pending write, and get the model's answer back.
@@ -1355,13 +1386,16 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
     orig_origin = res.get("origin", "local")
     cont_base = req.cloud_base_url if orig_origin == "cloud" else None
     cont_key = req.cloud_key if orig_origin == "cloud" else None
-    out = await _run_tool_loop(
-        messages, res.get("model"), cont_base, cont_key,
-        res.get("conversation_id"), orig_origin, [], [res["tool"]],
-        # A further write proposed here belongs to whoever approved this one.
-        actor=_tool_actor_of(request),
-        initial_client_actions=approved_actions,
-    )
+    try:
+        out = await _run_tool_loop(
+            messages, res.get("model"), cont_base, cont_key,
+            res.get("conversation_id"), orig_origin, [], [res["tool"]],
+            # A further write proposed here belongs to whoever approved this one.
+            actor=_tool_actor_of(request),
+            initial_client_actions=approved_actions,
+        )
+    except HTTPException as e:
+        return _executed_without_answer(res["tool"], orig_origin, e)
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
     # #2535 review P2.1: the rig has no receipt from the device, so the model's prose
