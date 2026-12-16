@@ -60,13 +60,16 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
      *  -- e.g. cloud+tools on 4G with Tailscale off, where the normal client
      *  hangs its full read timeout on a blackholed tailnet route (on-device
      *  14/7). False on ANY failure; never throws. */
-    fun quickHealth(): Boolean = try {
+    fun quickHealth(registerCall: ((okhttp3.Call) -> Unit)? = null): Boolean = try {
         val quick = OkHttpClient.Builder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
-        quick.newCall(Request.Builder().url("$base/healthz").get().build())
-            .execute().use { it.isSuccessful }
+        // U1-S3 (P2.5b): registered like every other call of the turn, so Stop reaches it
+        // (a call registered after Stop is cancelled before it is sent).
+        val call = quick.newCall(Request.Builder().url("$base/healthz").get().build())
+        registerCall?.invoke(call)
+        call.execute().use { it.isSuccessful }
     } catch (_: Exception) {
         false
     }
@@ -346,6 +349,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         messages: List<Pair<String, String>>,
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         imageB64: String? = null,
+        record: RecordedTurn? = null,
         onDelta: (String) -> Unit,
     ) {
         val arr = JSONArray()
@@ -369,40 +373,69 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
 
         val builder = Request.Builder().url("$base/api/v1/chat").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
+        // U1-S2: the rig records this turn in the conversation authority. The headers
+        // only name the turn; the body is the same either way.
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
 
         val call = http.newCall(builder.build())
         registerCall?.invoke(call)
-        call.execute().use { resp ->
-            if (!resp.isSuccessful) {
-                // A refusal is a few short fields: one byte past the bound is read so
-                // that a longer body is seen as longer, and is then not read as one.
-                val errorBody = boundedErrorText(resp)
-                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
-                throw ModelRigException("chat failed (${resp.code})")
-            }
-            val source = resp.body?.source() ?: throw ModelRigException("empty response body")
-            // One contract for every stream (StreamContract): the body running
-            // out is not completion -- a proxy timeout ends it identically --
-            // and an in-stream {"error"} line is a failure, not an empty delta
-            // to drop on the floor. Both bit here before 1.58.49.
-            var sawDone = false
-            var sawContent = false
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                when (val ev = StreamContract.parse(line)) {
-                    is StreamEvent.Delta -> { sawContent = true; onDelta(ev.text) }
-                    is StreamEvent.Done -> {
-                        if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
-                        sawDone = true
+        var emitted = false
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    // A refusal is a few short fields: one byte past the bound is read so
+                    // that a longer body is seen as longer, and is then not read as one.
+                    val errorBody = boundedErrorText(resp)
+                    RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                    if (record != null) {
+                        if (resp.code == 410) throw ConversationGoneException()
+                        // P2.4: every answer to a recorded turn is typed and fails closed: the
+                        // authority's decisions by status, any other 5xx as uncertain.
+                        throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
                     }
-                    is StreamEvent.Failure -> {
-                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal, afterContent(sawContent)) }
-                        throw ModelRigException(ClientErrorText.remote("chat"))
-                    }
-                    else -> {}
+                    throw ModelRigException("chat failed (${resp.code})")
                 }
+                val source = resp.body?.source() ?: throw ModelRigException("empty response body")
+                // One contract for every stream (StreamContract): the body running
+                // out is not completion -- a proxy timeout ends it identically --
+                // and an in-stream {"error"} line is a failure, not an empty delta
+                // to drop on the floor. Both bit here before 1.58.49.
+                var sawDone = false
+                var sawContent = false
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    when (val ev = StreamContract.parse(line)) {
+                        is StreamEvent.Delta -> { sawContent = true; emitted = true; onDelta(ev.text) }
+                        is StreamEvent.Done -> {
+                            if (ev.trailingDelta.isNotEmpty()) { sawContent = true; emitted = true; onDelta(ev.trailingDelta) }
+                            sawDone = true
+                        }
+                        is StreamEvent.Failure -> {
+                            ev.refusal?.let { refusal -> throw RigRefusedException(refusal, afterContent(sawContent)) }
+                            throw ModelRigException(ClientErrorText.remote("chat"))
+                        }
+                        else -> {}
+                    }
+                }
+                StreamContract.terminalFailure(sawDone, sawContent)?.let { throw ModelRigException(it) }
             }
-            StreamContract.terminalFailure(sawDone, sawContent)?.let { throw ModelRigException(it) }
+        } catch (e: Exception) {
+            // P2.4: a recorded turn that ends before any answer, for a reason that is not the
+            // rig's typed decision, has an unknown fate on the rig: a broken connection, an
+            // empty or cut 200 stream, an error event, a 5xx. It may still be running there, or
+            // already recorded, so it is not the cloud's to answer: the user retries the same
+            // message. Stop, the egress refusal (#2576) and the authority's own answers keep
+            // their type; an unrecorded turn and any failure after the first byte are unchanged.
+            if (record != null && !emitted && !call.isCanceled() &&
+                e !is RigRefusedException && e !is ConversationTurnRefusedException &&
+                e !is ConversationGoneException && e !is java.util.concurrent.CancellationException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
         }
     }
 
