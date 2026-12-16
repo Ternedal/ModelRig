@@ -176,7 +176,7 @@ class ConversationAuthorityClientTest {
         }.use { rig ->
             val local = FakeLocal()
             assertEquals(ConversationSync.Result(1, 2), ConversationSync.pull(ConversationClient(rig.base, "t"), local))
-            assertEquals(listOf("Hvor?", "Bornholm"), local.msgs[local.byRef(conv)])
+            assertEquals<List<String>?>(listOf("Hvor?", "Bornholm"), local.msgs[local.byRef(conv)!!])
             assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), local))
         }
     }
