@@ -336,6 +336,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         messages: List<Pair<String, String>>,
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         imageB64: String? = null,
+        record: RecordedTurn? = null,
         onDelta: (String) -> Unit,
     ) {
         val arr = JSONArray()
@@ -359,6 +360,12 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
 
         val builder = Request.Builder().url("$base/api/v1/chat").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
+        // U1-S2: the rig records this turn in the conversation authority. The headers
+        // only name the turn; the body is the same either way.
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
 
         val call = http.newCall(builder.build())
         registerCall?.invoke(call)
@@ -368,6 +375,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 // that a longer body is seen as longer, and is then not read as one.
                 val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
                 RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                if (record != null) {
+                    if (resp.code == 410) throw ConversationGoneException()
+                    ConversationTurnRefusedException.fromResponse(resp.code, errorBody)?.let { throw it }
+                }
                 throw ModelRigException("chat failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
