@@ -252,6 +252,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val INVALID = "conversation_invalid"
         const val REFUSED = "conversation_refused"
         const val UNCERTAIN = "conversation_uncertain"
+        const val OTHER_RIG = "conversation_other_rig"
 
         /** The app's own sentence for a reason. Anything unknown gets the generic one. */
         fun textFor(reason: String): String = when (reason) {
@@ -260,26 +261,29 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             UNRECORDABLE, INVALID -> "Beskeden kunne ikke gemmes i samtalen på rig'en, så den blev ikke sendt."
             CONFLICT -> "Rig'en har allerede en anden besked under samme id, så denne blev ikke sendt."
             LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
-            UNCERTAIN -> "Forbindelsen til rig'en blev afbrudt, før svaret kom. Rig'en kan stadig være i gang – prøv igen om lidt."
+            UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
+            OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
             STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
             else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
 
         /**
-         * How the rig answered a recorded turn that it did not run (U1-S2), or null for a
-         * model failure after the turn was taken (500/502/504: unanswered, a normal error).
-         * Only the rig's reason codes are read; nothing from its body is ever shown.
+         * How the rig answered a recorded turn it did not complete (U1-S2). Every status is
+         * typed: there is no machine-readable signal that a 5xx left the turn unanswered and
+         * unrecorded (it can be a failed journal write before the model, or a proxy), so any
+         * other 5xx is UNCERTAIN, never a reason for the cloud (P2.4a). Only the rig's reason
+         * codes are read; nothing from its body is ever shown.
          */
-        fun fromResponse(status: Int, body: String?): ConversationTurnRefusedException? {
+        fun fromResponse(status: Int, body: String?): ConversationTurnRefusedException {
             val reason = body?.takeIf { it.length <= 4096 }
                 ?.let { runCatching { org.json.JSONObject(it).opt("reason") as? String }.getOrNull() }
             val code = when (status) {
-                500, 502, 504 -> return null
                 409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS) reason else CONFLICT
                 400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
                 413 -> INVALID
                 404, 503 -> STORE_UNAVAILABLE
                 507 -> LIMIT
+                in 500..599 -> UNCERTAIN
                 else -> REFUSED
             }
             return ConversationTurnRefusedException(code)

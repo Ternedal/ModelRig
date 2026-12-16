@@ -98,6 +98,29 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
     }
 
+    private data class SyncRow(
+        val id: Long, val clientId: String?, val role: String, val content: String,
+        val provisional: Boolean, val media: List<MediaJobRef>,
+    )
+
+    private fun rowsOf(db: SQLiteDatabase, convId: Long): List<SyncRow> = db.rawQuery(
+        "SELECT id, client_id, role, content, provisional, media_jobs FROM message WHERE conv_id=? ORDER BY id",
+        arrayOf(convId.toString()),
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(SyncRow(
+                c.getLong(0), if (c.isNull(1)) null else c.getString(1), c.getString(2), c.getString(3),
+                c.getInt(4) != 0, decodeMediaJobs(c.getString(5)),
+            ))
+        }
+    }
+
+    /** U1-S3 (P2.5a): the rig this conversation is bound to, or null while unbound or gone. */
+    fun rigKeyOf(convId: Long): String? =
+        readableDatabase.rawQuery("SELECT rig_key FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+        }
+
     /**
      * U1-S3 (P2.5): the rig a conversation's authority lives on. Unbound: bind it to [rigKey].
      * Returns whether the conversation belongs to [rigKey], so one rig's conversation is never
@@ -178,17 +201,37 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                 var added = 0
                 var replaced = 0
                 for (m in messages) {
-                    val media = encodeMediaJobs(m.mediaJobs)
-                    var existing: Triple<Long, String, Boolean>? = null
-                    convId?.let { id ->
-                        db.rawQuery(
-                            "SELECT id, content, provisional FROM message WHERE conv_id=? AND client_id=?",
-                            arrayOf(id.toString(), m.clientMessageId),
-                        ).use { c -> if (c.moveToFirst()) existing = Triple(c.getLong(0), c.getString(1), c.getInt(2) != 0) }
-                    }
-                    val ex = existing
+                    // P2.2b (#2475): one media job is shown once per conversation, whichever of a
+                    // restore and a pull wrote first. Every row of the conversation, read inside
+                    // this transaction: (row id, client id, role, content, provisional, jobs).
+                    val rows = convId?.let { id -> rowsOf(db, id) }.orEmpty()
+                    val ex = rows.firstOrNull { it.clientId == m.clientMessageId }
+                    fun shownElsewhere(except: Long?): Set<String> =
+                        rows.filter { it.id != except }.flatMap { r -> r.media.map { it.jobId } }.toSet()
                     when {
                         ex == null -> {
+                            val incomingIds = m.mediaJobs.map { it.jobId }.toSet()
+                            // A restore saved this message's jobs without an id (the app died before
+                            // its own save): that row becomes this message, under the rig's id.
+                            val adopt = if (incomingIds.isEmpty()) null else rows.firstOrNull { r ->
+                                r.clientId.isNullOrEmpty() && r.role == m.role && r.media.any { it.jobId in incomingIds }
+                            }
+                            if (adopt != null) {
+                                val elsewhere = shownElsewhere(adopt.id)
+                                val merged = adopt.media + m.mediaJobs.filter { j ->
+                                    adopt.media.none { it.jobId == j.jobId } && j.jobId !in elsewhere
+                                }
+                                db.execSQL(
+                                    "UPDATE message SET client_id=?, content=?, media_jobs=?, provisional=0 WHERE id=?",
+                                    arrayOf<Any>(m.clientMessageId, m.content, encodeMediaJobs(merged), adopt.id),
+                                )
+                                replaced++
+                                continue
+                            }
+                            val elsewhere = shownElsewhere(null)
+                            val fresh = m.mediaJobs.filter { it.jobId !in elsewhere }
+                            // Nothing left to show: not written (the #2475 rule for every save).
+                            if (m.content.isEmpty() && fresh.isEmpty()) continue
                             if (convId == null) {
                                 val id = db.insert("conversation", null, ContentValues().apply {
                                     put("title", conv.title.take(48)); put("source", conv.source); put("model", conv.model)
@@ -200,19 +243,26 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                             }
                             val row = db.insert("message", null, ContentValues().apply {
                                 put("conv_id", convId); put("role", m.role); put("content", m.content)
-                                put("created_at", now); put("media_jobs", media); put("client_id", m.clientMessageId)
+                                put("created_at", now); put("media_jobs", encodeMediaJobs(fresh)); put("client_id", m.clientMessageId)
                             })
                             check(row != -1L) { "message insert failed" }
                             added++
                         }
-                        // The rig is the authority: a provisional (incomplete) local reply, or
-                        // one whose text differs, is replaced by the rig's under the same id.
-                        ex.third || ex.second != m.content -> {
-                            db.execSQL(
-                                "UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?",
-                                arrayOf<Any>(m.content, media, ex.first),
-                            )
-                            replaced++
+                        else -> {
+                            // The rig is the authority for the text: a provisional (incomplete) local
+                            // reply, or one whose text differs, takes the rig's. Media is merged: the
+                            // rig's jobs are added unless another row shows them; local ones stay.
+                            val elsewhere = shownElsewhere(ex.id)
+                            val merged = ex.media + m.mediaJobs.filter { j ->
+                                ex.media.none { it.jobId == j.jobId } && j.jobId !in elsewhere
+                            }
+                            if (ex.provisional || ex.content != m.content || merged != ex.media) {
+                                db.execSQL(
+                                    "UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?",
+                                    arrayOf<Any>(m.content, encodeMediaJobs(merged), ex.id),
+                                )
+                                replaced++
+                            }
                         }
                     }
                 }

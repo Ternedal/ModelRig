@@ -173,6 +173,20 @@ class ConversationSyncTest {
         assertEquals(ConversationSync.Result(0, 0, 0), r)
     }
 
+    // P2.1b: only the reply is cleaned for display; the user's own words are kept exactly,
+    // imported or already on the phone, and a repeated pull changes nothing.
+    @Test
+    fun theUsersWordsAreNeverCleaned() {
+        val local = FakeLocal()
+        local.hold(convB, msg(convB, "user", "Hej 👋  der"), "Hej 👋  der")
+        msg(convB, "assistant", "Svar 👋")
+        msg(convB, "user", "Ny 🎉 ")
+        val clean: (String) -> String = { it.replace(" 👋", "").replace(" 🎉", "") }
+        assertEquals(ConversationSync.Result(0, 2, 0), ConversationSync.pull(client(), local, rigA, normalize = clean))
+        assertEquals(listOf("Hej 👋  der", "Svar", "Ny 🎉 "), local.texts(convB))
+        assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(client(), local, rigA, normalize = clean))
+    }
+
     // P2.2: a page that fails to apply is not acknowledged; the next pull reads it again.
     @Test
     fun aFailedPageIsReadAgain() {

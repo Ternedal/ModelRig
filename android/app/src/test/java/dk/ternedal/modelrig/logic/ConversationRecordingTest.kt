@@ -207,20 +207,61 @@ class ConversationRecordingTest {
         assertEquals(0, cloud.requestCount)
     }
 
-    // Only a model failure after the rig took the turn (500/502/504: over, unanswered) is
-    // left to the fallback, as is every failure of a turn that is not recorded.
+    // P2.4a/b: no 5xx and no ambiguous 200 stream is evidence that a recorded turn was left
+    // unanswered and unrecorded, so none of them reaches the cloud.
     @Test
-    fun aModelFailureOrAnUnrecordedTurnStillFallsBack() {
-        for (status in listOf(500, 502, 504)) {
-            enqueue(status)
-            cloudAnswers()
-            assertTrue("HTTP $status", localFirst(RecordedTurn(conv, userId)) {})
+    fun anyOtherPreOutputEndOfARecordedTurnIsUncertainNotTheCloud() {
+        val answers = listOf(
+            MockResponse().setResponseCode(500).setBody("""{"error":"conversation write failed"}"""),
+            MockResponse().setResponseCode(500),
+            MockResponse().setResponseCode(502).setBody("<html>bad gateway</html>"),
+            MockResponse().setResponseCode(504),
+            MockResponse().setResponseCode(599),
+            MockResponse().setResponseCode(200), // empty 200 body
+            MockResponse().setResponseCode(200).setBody("""{"error":"model failed"}""" + "\n"),
+            MockResponse().setResponseCode(200).setBody("""{"type":"error","detail":"x"}""" + "\n"),
+            MockResponse().setResponseCode(200).setBody("""{"phase":"thinking"}""" + "\n"), // cut: no content, no done
+        )
+        for ((n, answer) in answers.withIndex()) {
+            rig.enqueue(answer)
+            var cloudEntered = 0
+            try {
+                localFirst(RecordedTurn(conv, userId)) { cloudEntered++ }
+                fail("answer $n must not be answered")
+            } catch (e: ConversationTurnRefusedException) {
+                assertEquals("answer $n", ConversationTurnRefusedException.UNCERTAIN, e.reason)
+            }
+            assertEquals("answer $n reached the cloud", 0, cloudEntered)
         }
-        for (status in listOf(409, 507)) {
+        assertEquals(0, cloud.requestCount)
+    }
+
+    // The egress refusal (#2576) keeps its own type on a recorded turn; never the cloud.
+    @Test
+    fun theEgressRefusalKeepsItsTypeOnARecordedTurn() {
+        rig.enqueue(MockResponse().setResponseCode(200)
+            .setBody("""{"error":"refused","reason":"egress_lock_unverified","status":403}""" + "\n"))
+        var cloudEntered = 0
+        try {
+            localFirst(RecordedTurn(conv, userId)) { cloudEntered++ }
+            fail("must not be answered")
+        } catch (_: dk.ternedal.modelrig.net.RigRefusedException) {
+            // expected
+        }
+        assertEquals(0, cloudEntered)
+    }
+
+    // An unrecorded turn keeps the opt-in fallback, as before U1.
+    @Test
+    fun anUnrecordedTurnStillFallsBack() {
+        for (status in listOf(409, 500, 502, 507)) {
             enqueue(status)
             cloudAnswers()
             assertTrue("unrecorded HTTP $status", localFirst(null) {})
         }
+        rig.enqueue(MockResponse().setResponseCode(200))
+        cloudAnswers()
+        assertTrue("unrecorded empty 200", localFirst(null) {})
     }
 
     // P2.5: Stop during the preflight cancels the probe, and the turn goes no further.

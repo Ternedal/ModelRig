@@ -136,4 +136,91 @@ class ConversationSyncPersistenceTest {
             }) != -1L)
         }
     }
+
+    private val job = MediaJobRef("0123456789abcdef0123456789abcdef", MediaJobRef.Kind.IMAGE)
+    private val job2 = MediaJobRef("fedcba9876543210fedcba9876543210", MediaJobRef.Kind.VIDEO)
+
+    private fun boundConversation(): Long {
+        val id = chatDb.newConversation("rig", "qwen", "Ferie")
+        chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, id))
+        assertTrue(chatDb.bindRig(id, rigA))
+        return id
+    }
+
+    private fun jobsShown(id: Long) = chatDb.loadMessagesWithMedia(id).flatMap { m -> m.mediaJobs.map { it.jobId } }
+
+    // P2.2b: a restore wrote the job first (no client id); the pull adopts that row under the
+    // rig's id instead of a second bubble with the same job.
+    @Test
+    fun restoreThenPullShowsTheJobOnce() {
+        val id = boundConversation()
+        assertEquals(listOf(job), chatDb.addMissingMediaJobs(id, listOf(dk.ternedal.modelrig.net.RecentMediaJob(job, ref))))
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Her er billedet", "windows", a, listOf(job))), 1)
+        assertEquals(0, r.added)
+        assertEquals(1, r.replaced)
+        assertEquals(listOf(job.jobId), jobsShown(id))
+        assertEquals(listOf(Triple(a, "Her er billedet", 0)), rows(id))
+        // Again: nothing.
+        val again = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Her er billedet", "windows", a, listOf(job))), 1)
+        assertEquals(0, again.added + again.replaced)
+    }
+
+    // P2.2b: the pull wrote it first; the restore then finds the job shown and adds nothing.
+    @Test
+    fun pullThenRestoreShowsTheJobOnce() {
+        val id = boundConversation()
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "", "windows", a, listOf(job))), 1)
+        assertEquals(emptyList<MediaJobRef>(), chatDb.addMissingMediaJobs(id, listOf(dk.ternedal.modelrig.net.RecentMediaJob(job, ref))))
+        assertEquals(listOf(job.jobId), jobsShown(id))
+    }
+
+    // P2.2b: the same id and text with other or more refs: the rig's are added, local ones kept,
+    // and a job another row already shows is not shown twice.
+    @Test
+    fun theSameMessageWithOtherRefsIsMerged() {
+        val id = boundConversation()
+        chatDb.addMessage(id, "assistant", "Billeder", listOf(job), clientId = a)
+        chatDb.addMessage(id, "assistant", "Andet", listOf(job2), clientId = u)
+        val r = chatDb.syncLocal().applyFromRig(conv, rigA, listOf(
+            RemoteMessage(2, "assistant", "Billeder", "windows", a, listOf(job2, MediaJobRef("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", MediaJobRef.Kind.IMAGE))),
+        ), 2)
+        assertEquals(1, r.replaced)
+        assertEquals(listOf(job.jobId, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", job2.jobId), jobsShown(id))
+    }
+
+    // P2.2: a page whose second insert fails leaves nothing behind, not even the cursor; the
+    // same page applies once the fault is gone.
+    @Test
+    fun aFailedInsertRollsBackThePageAndTheCursor() {
+        val id = boundConversation()
+        chatDb.writableDatabase.execSQL(
+            "CREATE TRIGGER boom BEFORE INSERT ON message WHEN NEW.content='boom' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        val page = listOf(RemoteMessage(1, "user", "ok", "windows", u), RemoteMessage(2, "assistant", "boom", "windows", a))
+        val failed = runCatching { chatDb.syncLocal().applyFromRig(conv, rigA, page, 2) }
+        assertTrue(failed.isFailure)
+        assertTrue(rows(id).isEmpty())
+        assertEquals(0L, chatDb.syncLocal().rigSeq(ref, rigA))
+        chatDb.writableDatabase.execSQL("DROP TRIGGER boom")
+        assertEquals(2, chatDb.syncLocal().applyFromRig(conv, rigA, page, 2).added)
+        assertEquals(2L, chatDb.syncLocal().rigSeq(ref, rigA))
+    }
+
+    // P2.2: pages applied at the same moment, and the phone's own save meanwhile, give each
+    // client id one row.
+    @Test
+    fun concurrentApplyAndSaveGiveOneRowPerId() {
+        val id = boundConversation()
+        val page = (1..6).map { RemoteMessage(it.toLong(), "user", "m$it", "windows", "cccccccc-0000-4000-8000-00000000000$it") }
+        val threads = (1..4).map { n ->
+            Thread {
+                if (n == 4) page.forEach { chatDb.addMessage(id, it.role, it.content, clientId = it.clientMessageId) }
+                else chatDb.syncLocal().applyFromRig(conv, rigA, page, 6)
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(10_000) }
+        assertEquals(page.map { it.clientMessageId }.toSet(), rows(id).map { it.first }.toSet())
+        assertEquals(6, rows(id).size)
+    }
 }

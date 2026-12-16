@@ -76,7 +76,9 @@ object ConversationSync {
                     if (msgs.items.isEmpty()) break
                     val items = msgs.items
                         .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
-                        .map { it.copy(content = normalize(it.content)) }
+                        // P2.1b: only the reply is shown cleaned (as the chat shows it); the
+                        // user's own words stay exactly as the rig holds them.
+                        .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
                     val applied = local.applyFromRig(rc, rigKey, items, msgs.items.last().seq)
                     if (!applied.accepted) break
                     if (applied.created) created++

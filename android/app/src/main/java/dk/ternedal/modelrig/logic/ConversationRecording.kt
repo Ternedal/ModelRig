@@ -42,13 +42,20 @@ object ConversationRecording {
         boundToThisRig: () -> Boolean = { true },
         // P2.5: Stop reaches the probe and the create; a stopped preflight ends the turn.
         register: ((okhttp3.Call) -> Unit)? = null,
+        // P2.5b: the turn's sticky Stop; checked between the calls, so a Stop that lands
+        // while no call is open (after the probe, during the binding) still ends the turn.
+        stopped: () -> Boolean = { false },
     ): RecordedTurn? {
         if (conversationRef == null || userText.isBlank()) return null
         var last: okhttp3.Call? = null
         val reg: (okhttp3.Call) -> Unit = { last = it; register?.invoke(it) }
-        if (client.availability(reg) != ConversationClient.Availability.AVAILABLE) return null
+        fun checkStop() { if (stopped()) throw java.io.IOException("Canceled") }
+        checkStop()
+        if (client.availability(reg) != ConversationClient.Availability.AVAILABLE) { checkStop(); return null }
+        checkStop()
         // Another rig's conversation is not recorded here: its authority is that rig.
         if (!boundToThisRig()) return null
+        checkStop()
         try {
             client.ensure(conversationRef, title, source, model, reg)
         } catch (e: ConversationGoneException) {
@@ -58,6 +65,7 @@ object ConversationRecording {
             throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
         }
         if (last?.isCanceled() == true) throw java.io.IOException("Canceled")
+        checkStop()
         return RecordedTurn(conversationRef, userMessageId)
     }
 

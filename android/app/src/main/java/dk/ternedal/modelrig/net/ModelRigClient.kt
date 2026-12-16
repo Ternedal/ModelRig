@@ -379,10 +379,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                     if (record != null) {
                         if (resp.code == 410) throw ConversationGoneException()
-                        // P2.4: every answer the conversation authority gives a recorded turn
-                        // before its model call is the rig deciding; only a model failure
-                        // (500/502/504: the rig's turn is over, unanswered) is left as an error.
-                        ConversationTurnRefusedException.fromResponse(resp.code, errorBody)?.let { throw it }
+                        // P2.4: every answer to a recorded turn is typed and fails closed: the
+                        // authority's decisions by status, any other 5xx as uncertain.
+                        throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
                     }
                     throw ModelRigException("chat failed (${resp.code})")
                 }
@@ -410,11 +409,17 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 }
                 StreamContract.terminalFailure(sawDone, sawContent)?.let { throw ModelRigException(it) }
             }
-        } catch (e: java.io.IOException) {
-            // P2.4: a recorded turn whose connection broke before any answer may still be
-            // running, or already recorded, on the rig. That is not evidence that the rig
-            // failed, so it is not the cloud's to answer: the user retries the same message.
-            if (record != null && !emitted && !call.isCanceled()) {
+        } catch (e: Exception) {
+            // P2.4: a recorded turn that ends before any answer, for a reason that is not the
+            // rig's typed decision, has an unknown fate on the rig: a broken connection, an
+            // empty or cut 200 stream, an error event, a 5xx. It may still be running there, or
+            // already recorded, so it is not the cloud's to answer: the user retries the same
+            // message. Stop, the egress refusal (#2576) and the authority's own answers keep
+            // their type; an unrecorded turn and any failure after the first byte are unchanged.
+            if (record != null && !emitted && !call.isCanceled() &&
+                e !is RigRefusedException && e !is ConversationTurnRefusedException &&
+                e !is ConversationGoneException && e !is java.util.concurrent.CancellationException
+            ) {
                 throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
             }
             throw e
