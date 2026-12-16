@@ -68,6 +68,24 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         ensureMediaJobsColumn(db)
         ensureConversationRefColumn(db)
         ensureRigSeqColumn(db)
+        ensureClientIdColumn(db)
+    }
+
+    /**
+     * U1-S3b: `message.client_id` -- the message's client id in the rig's conversation
+     * authority (the user message's own, or the reply's derived one). A sync adds only the
+     * rig's messages whose id this conversation does not hold, so nothing comes twice and a
+     * reply the rig recorded but the phone never received still arrives. No version bump.
+     */
+    private fun ensureClientIdColumn(db: SQLiteDatabase) {
+        if (db.isReadOnly) return
+        val present = db.rawQuery("PRAGMA table_info(message)", null).use { c ->
+            val name = c.getColumnIndex("name")
+            var found = false
+            while (name >= 0 && c.moveToNext()) if (c.getString(name) == "client_id") found = true
+            found
+        }
+        if (!present) db.execSQL(CLIENT_ID_COLUMN_SQL)
     }
 
     /**
@@ -105,6 +123,12 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             })
         }
 
+        override fun clientIds(convId: Long): Set<String> =
+            readableDatabase.rawQuery(
+                "SELECT client_id FROM message WHERE conv_id=? AND client_id IS NOT NULL AND client_id<>''",
+                arrayOf(convId.toString()),
+            ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+
         override fun rigSeq(convId: Long): Long =
             readableDatabase.rawQuery("SELECT rig_seq FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
                 if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
@@ -122,6 +146,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                             put("role", m.role)
                             put("content", m.content)
                             put("created_at", now)
+                            put("client_id", m.clientMessageId)
                         })
                     }
                     // Never backwards: an older page applied late does not undo a newer one.
@@ -240,10 +265,21 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * can never save the same job twice, whichever writes first. A message that would then
      * carry neither text nor media is not written.
      */
-    fun addMessage(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef> = emptyList()) =
-        synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs) }
+    fun addMessage(
+        convId: Long,
+        role: String,
+        content: String,
+        mediaJobs: List<MediaJobRef> = emptyList(),
+        clientId: String? = null,
+    ) = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId) }
 
-    private fun addMessageLocked(convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef>) {
+    private fun addMessageLocked(
+        convId: Long,
+        role: String,
+        content: String,
+        mediaJobs: List<MediaJobRef>,
+        clientId: String? = null,
+    ) {
         val media = if (mediaJobs.isEmpty()) emptyList() else {
             val known = mediaJobIds(convId)
             val fresh = mediaJobs.filter { it.jobId !in known }
@@ -264,6 +300,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("content", content)
             put("created_at", now)
             put("media_jobs", encodeMediaJobs(media))
+            if (clientId != null && isConversationRef(clientId)) put("client_id", clientId)
         })
         db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
     }
@@ -495,6 +532,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         const val SCHEMA_VERSION = 3
         private const val CONVERSATION_REF_COLUMN_SQL = "ALTER TABLE conversation ADD COLUMN ref TEXT"
         private const val RIG_SEQ_COLUMN_SQL = "ALTER TABLE conversation ADD COLUMN rig_seq INTEGER NOT NULL DEFAULT 0"
+        private const val CLIENT_ID_COLUMN_SQL = "ALTER TABLE message ADD COLUMN client_id TEXT"
         private val CONVERSATION_REF = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
         fun isConversationRef(value: String?): Boolean = value != null && CONVERSATION_REF.matches(value)

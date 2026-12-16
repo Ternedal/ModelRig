@@ -46,9 +46,17 @@ class ConversationSyncPersistenceTest {
         assertEquals(ref, chatDb.conversationRef(id))
         assertEquals(0L, local.rigSeq(id))
 
-        local.addFromRig(id, listOf(RemoteMessage(1, "user", "Hvor?", "windows"), RemoteMessage(2, "assistant", "Bornholm", "windows")), 2)
+        val u = "cccccccc-0000-4000-8000-000000000001"
+        val a = "cccccccc-0000-4000-8000-000000000002"
+        local.addFromRig(id, listOf(RemoteMessage(1, "user", "Hvor?", "windows", u), RemoteMessage(2, "assistant", "Bornholm", "windows", a)), 2)
         assertEquals(listOf("user" to "Hvor?", "assistant" to "Bornholm"), chatDb.loadMessages(id))
         assertEquals(2L, local.rigSeq(id))
+        assertEquals(setOf(u, a), local.clientIds(id))
+
+        // What the phone saves itself carries its client id too.
+        val mine = "dddddddd-0000-4000-8000-000000000003"
+        chatDb.addMessage(id, "user", "Hvornår?", clientId = mine)
+        assertEquals(setOf(u, a, mine), local.clientIds(id))
 
         // Never backwards, and the database version is unchanged.
         local.addFromRig(id, emptyList(), 1)

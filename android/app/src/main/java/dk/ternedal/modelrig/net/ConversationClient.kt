@@ -89,7 +89,7 @@ class ConversationClient(baseUrl: String, private val token: String?) {
     data class RemoteConversation(val id: String, val title: String, val source: String, val model: String, val lastSeq: Long)
 
     /** A message as the rig keeps it (U1-S3b). */
-    data class RemoteMessage(val seq: Long, val role: String, val content: String, val deviceId: String)
+    data class RemoteMessage(val seq: Long, val role: String, val content: String, val deviceId: String, val clientMessageId: String)
 
     data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean)
 
@@ -129,7 +129,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 val o = arr!!.optJSONObject(i) ?: return@mapNotNull null
                 val role = o.optString("role")
                 if (role != "user" && role != "assistant") return@mapNotNull null
-                RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"))
+                val cid = o.optString("client_message_id")
+                if (!isUuid(cid)) return@mapNotNull null
+                RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid)
             }
             return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"))
         }

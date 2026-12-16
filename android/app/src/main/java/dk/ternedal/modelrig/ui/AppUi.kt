@@ -1651,7 +1651,7 @@ private fun ChatScreen(
                     model = if (useCloud) cModel else rigModel,
                     title = t,
                 )
-                db.addMessage(id, "user", t)
+                db.addMessage(id, "user", t, clientId = userMessageId)
                 id
             }
             // #2475: the conversation's rig-facing id. A media job the turn queues records it,
@@ -1860,7 +1860,10 @@ private fun ChatScreen(
             val saved = (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)
             if (saved) {
-                withContext(Dispatchers.IO) { db.addMessage(cid, "assistant", finalText, jobs) }
+                withContext(Dispatchers.IO) {
+                    db.addMessage(cid, "assistant", finalText, jobs,
+                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId))
+                }
             }
             if (proposal != null) {
                 // Nothing to show yet -- unless the turn queued media: then its bubble stays.
@@ -2049,7 +2052,10 @@ private fun ChatScreen(
             if (cidNow != null && (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)) {
                 if (proposal != null) messages[i] = messages[i].copy(mediaJobs = jobs)
-                withContext(Dispatchers.IO) { db.addMessage(cidNow, "assistant", finalText, jobs) }
+                withContext(Dispatchers.IO) {
+                    db.addMessage(cidNow, "assistant", finalText, jobs,
+                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId))
+                }
             }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
             // rig only. In the background: the answer is already on screen and saved here.
@@ -3336,7 +3342,6 @@ private fun ConversationsScreen(
                 dk.ternedal.modelrig.logic.ConversationSync.pull(
                     dk.ternedal.modelrig.net.ConversationClient(store.baseUrl ?: "", store.token),
                     db.syncLocal(),
-                    store.deviceId,
                 )
             }.getOrNull()
         }
