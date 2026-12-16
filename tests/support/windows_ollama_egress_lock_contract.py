@@ -134,17 +134,32 @@ def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 6) ->
 PY_ENV = {**os.environ, "PYTHONHOME": sys.base_prefix, "NO_PROXY": "*"}
 # An HTTP error status is still an answer from the server: the connection went out and came
 # back, exactly what the lock must stop. curl's reach() already counts any status as reached;
-# the Python probe used to call it FAILED (#2597: three different Python-probe misses on one PR,
-# never a curl one). Counting it as REACHED makes the blocked side stricter, not weaker.
+# the Python probe used to call it FAILED. On #2597 test-windows-tool-isolation failed three
+# times: twice on this Python probe, never on curl, and once on the watchdog's attestation
+# (fixed in #2598). Counting an HTTP error as REACHED makes the blocked side stricter, not
+# weaker. tests/workflow_egress_probe_semantics.py runs PROBE and probe_reached against a
+# local server (200, 403, 503, a closed port) on Linux.
 PROBE = ("import sys,urllib.request,urllib.error\n"
          "try:\n urllib.request.urlopen(sys.argv[1],timeout=8); print('REACHED')\n"
          "except urllib.error.HTTPError as e: print('REACHED http', e.code)\n"
          "except Exception as e: print('FAILED', type(e).__name__, str(e)[:120])")
 
 
+def probe_reached(stdout: str) -> bool:
+    """The probe's verdict from its first line, matched exactly: 'REACHED' or 'REACHED http <code>'.
+
+    Not a substring test: a failure's own text (an exception message) may contain the word.
+    """
+    first = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
+    if first == "REACHED":
+        return True
+    parts = first.split(" ")
+    return len(parts) == 3 and parts[0] == "REACHED" and parts[1] == "http" and parts[2].isdigit()
+
+
 def py_reach(exe: Path, url: str) -> bool:
     out = subprocess.run([str(exe), "-c", PROBE, url], capture_output=True, text=True, timeout=30, env=PY_ENV)
-    reached = "REACHED" in out.stdout
+    reached = probe_reached(out.stdout)
     if not reached:  # say why, so the next miss is a diagnosis and not a guess
         print(f"  INFO: python probe {Path(exe).name} -> {url}: {(out.stdout or out.stderr).strip()[:200]!r}")
     return reached
