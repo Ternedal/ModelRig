@@ -50,6 +50,7 @@ internal object ClientErrorCopy {
         RagStreamParser.EMPTY,
         ToolsClientErrors.INTERRUPTED,
         RigRefusalText.EGRESS_LOCK,
+        RigRefusalText.EGRESS_LOCK_INTERRUPTED,
     )
 
     /** The message itself when it is entirely known vocabulary, otherwise null. */
