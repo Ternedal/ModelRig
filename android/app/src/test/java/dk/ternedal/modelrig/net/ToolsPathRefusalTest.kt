@@ -268,8 +268,10 @@ class ToolsPathRefusalTest {
             "the bubble's text is what both turns save",
             2, Regex(Regex.escape("val finalText = messages[")).findAll(source).count(),
         )
-        assertTrue(source.contains("db.addMessage(cid, \"assistant\", finalText, jobs)"))
-        assertTrue(source.contains("db.addMessage(cidNow, \"assistant\", finalText, jobs)"))
+        // Both turns save the bubble's text and its media references (U1-S3 adds the reply's
+        // client id and whether it is provisional, after them).
+        assertTrue(source.contains("db.addMessage(cid, \"assistant\", finalText, jobs,"))
+        assertTrue(source.contains("db.addMessage(cidNow, \"assistant\", finalText, jobs,"))
         assertEquals(
             "the media notice stays beside the answer on both turns",
             2, Regex(Regex.escape("MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->")).findAll(source).count(),

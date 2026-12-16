@@ -27,8 +27,10 @@ internal class UserFacingException(message: String) : RuntimeException(message)
 internal fun safeErrorText(err: Throwable, fallback: String): String = when (err) {
     is RigRefusedException -> RigRefusalText.of(err.refusal, err.act)
     // The app's own sentences, chosen by reason code (U1-S3).
-    is dk.ternedal.modelrig.net.ConversationTurnRefusedException -> err.message ?: fallback
-    is dk.ternedal.modelrig.net.ConversationGoneException -> err.message ?: fallback
+    // The app's own sentences, chosen by reason code -- never the exception's message.
+    is dk.ternedal.modelrig.net.ConversationTurnRefusedException ->
+        dk.ternedal.modelrig.net.ConversationTurnRefusedException.textFor(err.reason)
+    is dk.ternedal.modelrig.net.ConversationGoneException -> dk.ternedal.modelrig.net.ConversationGoneException.TEXT
     is ModelRigException, is Agent3TaskHttpException, is UserFacingException ->
         err.message?.takeIf { it.isNotBlank() } ?: fallback
     is java.io.IOException -> "$fallback — forbindelsen til rig'en fejlede."

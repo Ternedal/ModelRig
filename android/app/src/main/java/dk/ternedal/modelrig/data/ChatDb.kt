@@ -69,6 +69,46 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         ensureConversationRefColumn(db)
         ensureRigSeqColumn(db)
         ensureClientIdColumn(db)
+        ensureU1Columns(db)
+    }
+
+    /**
+     * U1-S3: `message.provisional` (1 = a reply the phone saved incomplete, e.g. stopped;
+     * the rig's complete reply under the same id replaces it), `conversation.rig_key` (the
+     * rig a conversation's authority lives on), and unique indexes so one client id is one
+     * row per conversation and one rig id one conversation. Added in place, no version bump.
+     */
+    private fun ensureU1Columns(db: SQLiteDatabase) {
+        if (db.isReadOnly) return
+        fun has(table: String, col: String) = db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            val name = c.getColumnIndex("name")
+            var found = false
+            while (name >= 0 && c.moveToNext()) if (c.getString(name) == col) found = true
+            found
+        }
+        if (!has("message", "provisional")) db.execSQL("ALTER TABLE message ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0")
+        if (!has("conversation", "rig_key")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_key TEXT")
+        // Best effort on an existing file: if it already holds duplicates the index is not
+        // made, and the transactional re-check in applyFromRig still holds.
+        runCatching {
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS message_conv_client ON message(conv_id, client_id) WHERE client_id IS NOT NULL AND client_id <> ''")
+        }
+        runCatching {
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS conversation_ref_unique ON conversation(ref) WHERE ref IS NOT NULL AND ref <> ''")
+        }
+    }
+
+    /**
+     * U1-S3 (P2.5): the rig a conversation's authority lives on. Unbound: bind it to [rigKey].
+     * Returns whether the conversation belongs to [rigKey], so one rig's conversation is never
+     * recorded on, or merged from, another.
+     */
+    fun bindRig(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
+        val db = writableDatabase
+        db.execSQL("UPDATE conversation SET rig_key=? WHERE id=? AND rig_key IS NULL", arrayOf<Any>(rigKey, convId))
+        db.rawQuery("SELECT rig_key FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+            c.moveToFirst() && c.getString(0) == rigKey
+        }
     }
 
     /**
@@ -105,60 +145,89 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
 
     /** U1-S3b: this database as the phone's side of [dk.ternedal.modelrig.logic.ConversationSync]. */
     fun syncLocal(): dk.ternedal.modelrig.logic.ConversationSync.Local = object : dk.ternedal.modelrig.logic.ConversationSync.Local {
-        override fun byRef(ref: String): Long? =
-            readableDatabase.rawQuery("SELECT id FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
-                if (c.moveToFirst()) c.getLong(0) else null
-            }
-
-        override fun create(ref: String, title: String, source: String, model: String): Long {
-            require(isConversationRef(ref)) { "not a conversation ref" }
-            val now = System.currentTimeMillis()
-            return writableDatabase.insert("conversation", null, ContentValues().apply {
-                put("title", title.take(48))
-                put("source", source)
-                put("model", model)
-                put("created_at", now)
-                put("updated_at", now)
-                put("ref", ref)
-            })
-        }
-
-        override fun clientIds(convId: Long): Set<String> =
-            readableDatabase.rawQuery(
-                "SELECT client_id FROM message WHERE conv_id=? AND client_id IS NOT NULL AND client_id<>''",
-                arrayOf(convId.toString()),
-            ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
-
-        override fun rigSeq(convId: Long): Long =
-            readableDatabase.rawQuery("SELECT rig_seq FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
-                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
-            }
-
-        override fun addFromRig(convId: Long, messages: List<dk.ternedal.modelrig.net.ConversationClient.RemoteMessage>, lastSeq: Long) {
-            synchronized(persistLock) {
-                val db = writableDatabase
-                db.beginTransaction()
-                try {
-                    val now = System.currentTimeMillis()
-                    for (m in messages) {
-                        db.insert("message", null, ContentValues().apply {
-                            put("conv_id", convId)
-                            put("role", m.role)
-                            put("content", m.content)
-                            put("created_at", now)
-                            put("client_id", m.clientMessageId)
-                        })
-                    }
-                    // Never backwards: an older page applied late does not undo a newer one.
-                    db.execSQL(
-                        "UPDATE conversation SET rig_seq=MAX(rig_seq, ?)" +
-                            (if (messages.isEmpty()) "" else ", updated_at=?") + " WHERE id=?",
-                        if (messages.isEmpty()) arrayOf<Any>(lastSeq, convId) else arrayOf<Any>(lastSeq, now, convId),
-                    )
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
+        override fun rigSeq(ref: String, rigKey: String): Long? =
+            readableDatabase.rawQuery("SELECT rig_seq, rig_key FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
+                when {
+                    !c.moveToFirst() -> 0L
+                    !c.isNull(1) && c.getString(1) != rigKey -> null // another rig's conversation
+                    else -> c.getLong(0)
                 }
+            }
+
+        override fun applyFromRig(
+            conv: dk.ternedal.modelrig.net.ConversationClient.RemoteConversation,
+            rigKey: String,
+            messages: List<dk.ternedal.modelrig.net.ConversationClient.RemoteMessage>,
+            lastSeq: Long,
+        ): dk.ternedal.modelrig.logic.ConversationSync.Applied = synchronized(persistLock) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                val now = System.currentTimeMillis()
+                // Re-read inside the transaction: a local save or another pull may have run.
+                var convId: Long? = null
+                db.rawQuery("SELECT id, rig_key FROM conversation WHERE ref=?", arrayOf(conv.id)).use { c ->
+                    if (c.moveToFirst()) {
+                        if (!c.isNull(1) && c.getString(1) != rigKey) {
+                            return@synchronized dk.ternedal.modelrig.logic.ConversationSync.Applied(false, false, 0, 0)
+                        }
+                        convId = c.getLong(0)
+                    }
+                }
+                var created = false
+                var added = 0
+                var replaced = 0
+                for (m in messages) {
+                    val media = encodeMediaJobs(m.mediaJobs)
+                    var existing: Triple<Long, String, Boolean>? = null
+                    convId?.let { id ->
+                        db.rawQuery(
+                            "SELECT id, content, provisional FROM message WHERE conv_id=? AND client_id=?",
+                            arrayOf(id.toString(), m.clientMessageId),
+                        ).use { c -> if (c.moveToFirst()) existing = Triple(c.getLong(0), c.getString(1), c.getInt(2) != 0) }
+                    }
+                    val ex = existing
+                    when {
+                        ex == null -> {
+                            if (convId == null) {
+                                val id = db.insert("conversation", null, ContentValues().apply {
+                                    put("title", conv.title.take(48)); put("source", conv.source); put("model", conv.model)
+                                    put("created_at", now); put("updated_at", now); put("ref", conv.id); put("rig_key", rigKey)
+                                })
+                                check(id != -1L) { "conversation insert failed" }
+                                convId = id
+                                created = true
+                            }
+                            val row = db.insert("message", null, ContentValues().apply {
+                                put("conv_id", convId); put("role", m.role); put("content", m.content)
+                                put("created_at", now); put("media_jobs", media); put("client_id", m.clientMessageId)
+                            })
+                            check(row != -1L) { "message insert failed" }
+                            added++
+                        }
+                        // The rig is the authority: a provisional (incomplete) local reply, or
+                        // one whose text differs, is replaced by the rig's under the same id.
+                        ex.third || ex.second != m.content -> {
+                            db.execSQL(
+                                "UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?",
+                                arrayOf<Any>(m.content, media, ex.first),
+                            )
+                            replaced++
+                        }
+                    }
+                }
+                convId?.let { id ->
+                    db.execSQL("UPDATE conversation SET rig_key=COALESCE(rig_key, ?) WHERE id=?", arrayOf<Any>(rigKey, id))
+                    // Never backwards; moved only with the messages it covers, in this transaction.
+                    db.execSQL(
+                        "UPDATE conversation SET rig_seq=MAX(rig_seq, ?)" + (if (added + replaced == 0) "" else ", updated_at=?") + " WHERE id=?",
+                        if (added + replaced == 0) arrayOf<Any>(lastSeq, id) else arrayOf<Any>(lastSeq, now, id),
+                    )
+                }
+                db.setTransactionSuccessful()
+                dk.ternedal.modelrig.logic.ConversationSync.Applied(true, created, added, replaced)
+            } finally {
+                db.endTransaction()
             }
         }
     }
@@ -271,7 +340,8 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         content: String,
         mediaJobs: List<MediaJobRef> = emptyList(),
         clientId: String? = null,
-    ) = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId) }
+        provisional: Boolean = false,
+    ) = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
     private fun addMessageLocked(
         convId: Long,
@@ -279,6 +349,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         content: String,
         mediaJobs: List<MediaJobRef>,
         clientId: String? = null,
+        provisional: Boolean = false,
     ) {
         val media = if (mediaJobs.isEmpty()) emptyList() else {
             val known = mediaJobIds(convId)
@@ -294,13 +365,22 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         db.rawQuery("SELECT 1 FROM conversation WHERE id=?", arrayOf(convId.toString())).use {
             if (!it.moveToFirst()) return
         }
+        val id = clientId?.takeIf { isConversationRef(it) }
+        // U1-S3 (P2.2): one client id is one row. If a sync already brought this message
+        // from the rig, the phone's own save does not add a second copy; the rig's text
+        // stays (it is the authority), a provisional save never overwrites a complete one.
+        if (id != null) {
+            val present = db.rawQuery("SELECT 1 FROM message WHERE conv_id=? AND client_id=?", arrayOf(convId.toString(), id)).use { it.moveToFirst() }
+            if (present) return
+        }
         db.insert("message", null, ContentValues().apply {
             put("conv_id", convId)
             put("role", role)
             put("content", content)
             put("created_at", now)
             put("media_jobs", encodeMediaJobs(media))
-            if (clientId != null && isConversationRef(clientId)) put("client_id", clientId)
+            if (id != null) put("client_id", id)
+            put("provisional", if (provisional) 1 else 0)
         })
         db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
     }

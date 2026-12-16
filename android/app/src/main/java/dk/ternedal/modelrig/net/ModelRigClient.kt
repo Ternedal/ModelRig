@@ -369,41 +369,55 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
 
         val call = http.newCall(builder.build())
         registerCall?.invoke(call)
-        call.execute().use { resp ->
-            if (!resp.isSuccessful) {
-                // A refusal is a few short fields: one byte past the bound is read so
-                // that a longer body is seen as longer, and is then not read as one.
-                val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
-                RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
-                if (record != null) {
-                    if (resp.code == 410) throw ConversationGoneException()
-                    ConversationTurnRefusedException.fromResponse(resp.code, errorBody)?.let { throw it }
-                }
-                throw ModelRigException("chat failed (${resp.code})")
-            }
-            val source = resp.body?.source() ?: throw ModelRigException("empty response body")
-            // One contract for every stream (StreamContract): the body running
-            // out is not completion -- a proxy timeout ends it identically --
-            // and an in-stream {"error"} line is a failure, not an empty delta
-            // to drop on the floor. Both bit here before 1.58.49.
-            var sawDone = false
-            var sawContent = false
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                when (val ev = StreamContract.parse(line)) {
-                    is StreamEvent.Delta -> { sawContent = true; onDelta(ev.text) }
-                    is StreamEvent.Done -> {
-                        if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
-                        sawDone = true
+        var emitted = false
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    // A refusal is a few short fields: one byte past the bound is read so
+                    // that a longer body is seen as longer, and is then not read as one.
+                    val errorBody = runCatching { resp.peekBody(RigRefusal.MAX_BODY_BYTES + 1).string() }.getOrNull()
+                    RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                    if (record != null) {
+                        if (resp.code == 410) throw ConversationGoneException()
+                        // P2.4: every answer the conversation authority gives a recorded turn
+                        // before its model call is the rig deciding; only a model failure
+                        // (500/502/504: the rig's turn is over, unanswered) is left as an error.
+                        ConversationTurnRefusedException.fromResponse(resp.code, errorBody)?.let { throw it }
                     }
-                    is StreamEvent.Failure -> {
-                        ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
-                        throw ModelRigException(ClientErrorText.remote("chat"))
-                    }
-                    else -> {}
+                    throw ModelRigException("chat failed (${resp.code})")
                 }
+                val source = resp.body?.source() ?: throw ModelRigException("empty response body")
+                // One contract for every stream (StreamContract): the body running
+                // out is not completion -- a proxy timeout ends it identically --
+                // and an in-stream {"error"} line is a failure, not an empty delta
+                // to drop on the floor. Both bit here before 1.58.49.
+                var sawDone = false
+                var sawContent = false
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    when (val ev = StreamContract.parse(line)) {
+                        is StreamEvent.Delta -> { sawContent = true; emitted = true; onDelta(ev.text) }
+                        is StreamEvent.Done -> {
+                            if (ev.trailingDelta.isNotEmpty()) { sawContent = true; emitted = true; onDelta(ev.trailingDelta) }
+                            sawDone = true
+                        }
+                        is StreamEvent.Failure -> {
+                            ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }
+                            throw ModelRigException(ClientErrorText.remote("chat"))
+                        }
+                        else -> {}
+                    }
+                }
+                StreamContract.terminalFailure(sawDone, sawContent)?.let { throw ModelRigException(it) }
             }
-            StreamContract.terminalFailure(sawDone, sawContent)?.let { throw ModelRigException(it) }
+        } catch (e: java.io.IOException) {
+            // P2.4: a recorded turn whose connection broke before any answer may still be
+            // running, or already recorded, on the rig. That is not evidence that the rig
+            // failed, so it is not the cloud's to answer: the user retries the same message.
+            if (record != null && !emitted && !call.isCanceled()) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
         }
     }
 

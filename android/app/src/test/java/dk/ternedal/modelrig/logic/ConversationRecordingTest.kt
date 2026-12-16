@@ -131,6 +131,16 @@ class ConversationRecordingTest {
             400 to """{"reason":"unrecordable_turn"}""",
             503 to """{"error":"conversation store unavailable; nothing was sent"}""",
             410 to """{"error":"conversation deleted"}""",
+            // P2.4: the authority's answers without a known reason are still the rig deciding.
+            409 to "",
+            409 to """{"reason":"something_new"}""",
+            400 to "",
+            400 to "not json",
+            401 to "",
+            403 to "",
+            404 to "",
+            413 to "",
+            507 to """{"error":"conversation budget exhausted"}""",
         )
         for ((status, body) in bodies) {
             enqueue(status, body)
@@ -158,5 +168,83 @@ class ConversationRecordingTest {
             assertEquals("HTTP $status reached the cloud", 0, cloudEntered)
         }
         assertEquals(0, cloud.requestCount)
+    }
+
+    private fun localFirst(record: RecordedTurn?, onCloud: () -> Unit): Boolean =
+        CloudFallbackPolicy.runLocalFirst(
+            hasCloudKey = true,
+            optedIn = { true },
+            register = {},
+            rig = { register, onEmit ->
+                ModelRigClient(rig.url("/").toString(), "t").chatStream(
+                    "qwen", listOf("user" to "Hej"), registerCall = register,
+                    record = record, onDelta = { onEmit() },
+                )
+            },
+            cloud = { register ->
+                onCloud()
+                CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register) {}
+            },
+        )
+
+    private fun cloudAnswers() = cloud.enqueue(MockResponse().setBody(
+        """{"message":{"role":"assistant","content":"svar"},"done":false}""" + "\n" + """{"done":true}""" + "\n",
+    ))
+
+    // P2.4: a broken connection before any answer may still be a turn the rig runs or has
+    // recorded. Not evidence the rig is down: no cloud answer, the user retries the same id.
+    @Test
+    fun aBrokenConnectionOnARecordedTurnIsNotAnsweredByTheCloud() {
+        rig.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        var cloudEntered = 0
+        try {
+            localFirst(RecordedTurn(conv, userId)) { cloudEntered++ }
+            fail("must not be answered")
+        } catch (e: ConversationTurnRefusedException) {
+            assertEquals(ConversationTurnRefusedException.UNCERTAIN, e.reason)
+        }
+        assertEquals(0, cloudEntered)
+        assertEquals(0, cloud.requestCount)
+    }
+
+    // Only a model failure after the rig took the turn (500/502/504: over, unanswered) is
+    // left to the fallback, as is every failure of a turn that is not recorded.
+    @Test
+    fun aModelFailureOrAnUnrecordedTurnStillFallsBack() {
+        for (status in listOf(500, 502, 504)) {
+            enqueue(status)
+            cloudAnswers()
+            assertTrue("HTTP $status", localFirst(RecordedTurn(conv, userId)) {})
+        }
+        for (status in listOf(409, 507)) {
+            enqueue(status)
+            cloudAnswers()
+            assertTrue("unrecorded HTTP $status", localFirst(null) {})
+        }
+    }
+
+    // P2.5: Stop during the preflight cancels the probe, and the turn goes no further.
+    @Test
+    fun stopDuringThePreflightEndsTheTurn() {
+        rig.enqueue(MockResponse().setBody("""{"enabled":true}""").setHeadersDelay(2, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            ConversationRecording.forRigTurn(client(), conv, userId, "Hej", "Hej", "rig", "qwen",
+                register = { call -> call.cancel() })
+            fail("a stopped preflight must not go on")
+        } catch (e: java.io.IOException) {
+            assertEquals("Canceled", e.message)
+        }
+        assertTrue(rig.requestCount <= 1)
+    }
+
+    // P2.5: a conversation bound to another rig is not recorded here, nor created.
+    @Test
+    fun anotherRigsConversationIsNotRecordedHere() {
+        enqueue(200, """{"enabled":true}""")
+        assertNull(ConversationRecording.forRigTurn(client(), conv, userId, "Hej", "Hej", "rig", "qwen",
+            boundToThisRig = { false }))
+        assertTrue(rig.requestCount <= 1)
+        assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt",
+            boundToThisRig = { false }))
     }
 }
