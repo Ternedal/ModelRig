@@ -27,6 +27,9 @@ import sys
 import threading
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support.source_code import code_of  # noqa: E402
+
 CONTRACT = Path(__file__).resolve().parent / "support" / "windows_ollama_egress_lock_contract.py"
 
 passed = failed = 0
@@ -44,7 +47,7 @@ def check(cond: bool, label: str) -> None:
 
 def lift(names: set[str]) -> dict:
     """Execute only the named top-level assignments and functions of the contract."""
-    tree = ast.parse(CONTRACT.read_text(encoding="utf-8"))
+    tree = ast.parse(code_of(CONTRACT))
     keep = []
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in node.targets):
@@ -89,8 +92,8 @@ def closed_port() -> int:
 
 
 def main() -> int:
-    ns = lift({"PROBE", "probe_verdict"})
-    probe, verdict = ns["PROBE"], ns["probe_verdict"]
+    ns = lift({"PROBE", "probe_verdict", "probe_result"})
+    probe, verdict, result = ns["PROBE"], ns["probe_verdict"], ns["probe_result"]
 
     def reached(out: str) -> bool:
         return verdict(out) == "reached"
@@ -108,11 +111,36 @@ def main() -> int:
     check(verdict("REACHED\nFAILED OSError x\n") == "unknown", "both kinds of verdict is unknown")
     check(verdict("FAILED\n") == "unknown", "FAILED without a type is unknown")
 
-    print("== the contract's blocked checks need a clear FAILED ==")
-    source = CONTRACT.read_text(encoding="utf-8")
-    check("not py_reach(" not in source, "no blocked check is written as 'not py_reach' (unknown would count as blocked)")
-    check(source.count("py_blocked(daemon_exe, NET_URL)") == 2, "both daemon-blocked checks use py_blocked")
-    check('return _probe(exe, url) == "failed"' in source, "py_blocked is true only on 'failed'")
+    print("== an abnormal end is unknown, whatever was printed (review 6369245070) ==")
+    check(result(0, "FAILED OSError x\n") == "failed", "exit 0 + FAILED is failed")
+    check(result(0, "REACHED\n") == "reached", "exit 0 + REACHED is reached")
+    check(result(7, "FAILED OSError x\n") == "unknown", "exit 7 + FAILED is unknown, not a block")
+    check(result(1, "REACHED\n") == "unknown", "exit 1 + REACHED is unknown")
+    check(result(-9, "") == "unknown", "killed is unknown")
+
+    print("== the contract's blocked checks need a clear FAILED (structure, not text) ==")
+    tree = ast.parse(code_of(CONTRACT))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    negated_reach = [n for n in ast.walk(tree)
+                     if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)
+                     and isinstance(n.operand, ast.Call) and isinstance(n.operand.func, ast.Name)
+                     and n.operand.func.id == "py_reach"]
+    check(not negated_reach, "no blocked check is 'not py_reach(...)' (unknown would count as blocked)")
+    blocked_on_daemon = [c for c in calls if c.func.id == "py_blocked"
+                         and c.args and isinstance(c.args[0], ast.Name) and c.args[0].id == "daemon_exe"]
+    check(len(blocked_on_daemon) == 2, f"both daemon-blocked checks call py_blocked(daemon_exe, ...) ({len(blocked_on_daemon)})")
+    fn = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    def returns_probe_equals(name: str, value: str) -> bool:
+        body = fn.get(name)
+        ret = [n for n in ast.walk(body) if isinstance(n, ast.Return)] if body else []
+        return (len(ret) == 1 and isinstance(ret[0].value, ast.Compare)
+                and isinstance(ret[0].value.left, ast.Call) and getattr(ret[0].value.left.func, "id", "") == "_probe"
+                and isinstance(ret[0].value.ops[0], ast.Eq)
+                and isinstance(ret[0].value.comparators[0], ast.Constant) and ret[0].value.comparators[0].value == value)
+    check(returns_probe_equals("py_blocked", "failed"), "py_blocked is true only on 'failed'")
+    check(returns_probe_equals("py_reach", "reached"), "py_reach is true only on 'reached'")
+    probe_calls = [n for n in ast.walk(fn["_probe"]) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "probe_result"] if "_probe" in fn else []
+    check(len(probe_calls) == 1, "_probe takes its verdict from probe_result (exit code and output)")
 
     print("== PROBE against a local server ==")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Status)
@@ -136,6 +164,14 @@ def main() -> int:
         noisy = "print('startup notice')\n" + probe
         out = run_probe(noisy, f"{base}/200")
         check(verdict(out) == "reached", f"noise then a real connection -> reached, so not blocked ({out.strip()!r})")
+
+        print("== a probe that connected and then died, through a real process ==")
+        dying = probe.replace("print('REACHED')", "print('FAILED OSError faked'); sys.exit(7)")
+        assert dying != probe
+        done = subprocess.run([sys.executable, "-I", "-c", dying, f"{base}/200"], capture_output=True, text=True,
+                              timeout=30, env={"NO_PROXY": "*", "no_proxy": "*"})
+        check(done.returncode == 7 and result(done.returncode, done.stdout) == "unknown",
+              f"connected, printed FAILED, exit 7 -> unknown ({done.returncode}, {done.stdout.strip()!r})")
     finally:
         server.shutdown()
 

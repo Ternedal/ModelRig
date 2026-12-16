@@ -169,9 +169,16 @@ def probe_verdict(stdout: str) -> str:
     return "unknown"
 
 
+def probe_result(returncode: int, stdout: str) -> str:
+    """The verdict of a finished probe. It ends with 0 after printing either verdict; any other
+    end is 'unknown', whatever it printed (review 6369245070: a process that connected and then
+    died must not read as blocked)."""
+    return probe_verdict(stdout) if returncode == 0 else "unknown"
+
+
 def _probe(exe: Path, url: str) -> str:
     out = subprocess.run([str(exe), "-c", PROBE, url], capture_output=True, text=True, timeout=30, env=PY_ENV)
-    verdict = probe_verdict(out.stdout)
+    verdict = probe_result(out.returncode, out.stdout)
     if verdict != "reached":  # say why, so the next miss is a diagnosis and not a guess
         print(f"  INFO: python probe {Path(exe).name} -> {url}: {verdict}: {(out.stdout or out.stderr).strip()[:200]!r}")
     return verdict
