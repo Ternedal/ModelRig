@@ -919,10 +919,20 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         reference away: no bubble, and a retry of the turn queued a second render. The turn now
         ends answered with the references and a fixed sentence; ``answer_fallback`` names why the
         model's own words are missing (a code, never an exception text)."""
-        if not media_jobs and not client_actions:
+        # #2612 review 6381439342: a media refusal is part of what the turn did too (the app shows
+        # its specific notice from media_refusals); a model failure after it must not erase it.
+        if not media_jobs and not client_actions and not media_refusals:
             return None
         kinds = {job.get("kind") for job in media_jobs}
-        if not media_jobs:
+        if not media_jobs and not client_actions:
+            refused = {r.get("tool") for r in media_refusals}
+            if refused == {_IMAGE_TOOL}:
+                text = "Billedet kunne ikke laves."
+            elif refused == {_VIDEO_TOOL}:
+                text = "Klippet kunne ikke laves."
+            else:
+                text = "Det bestilte kunne ikke laves."
+        elif not media_jobs:
             from .timer_tool import honest_answer as _timer_answer
             text = _timer_answer(client_actions)
         elif len(media_jobs) == 1 and kinds == {"image"}:
@@ -931,8 +941,8 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             text = "Klippet er på vej — det vises her, når det er færdigt. Det tager et par minutter."
         else:
             text = "Det er på vej — det vises her, når det er færdigt."
-        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d actions=%d", reason,
-                        len(media_jobs), len(client_actions))
+        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d actions=%d refusals=%d", reason,
+                        len(media_jobs), len(client_actions), len(media_refusals))
         return {"status": "answered", "answer": text, "answer_fallback": reason,
                 "tool": tools_used[-1] if tools_used else None, "tools_used": tools_used,
                 "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,

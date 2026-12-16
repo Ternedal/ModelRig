@@ -263,14 +263,16 @@ for tool_name, leaks in (("fake_desktop_secret", (SYNTH_TYPED, SYNTH_PLAN, SYNTH
     _n["i"] = 0
     parked = client.post("/tools/chat", json={"message": "kør", "rag": False, "model": "qwen3:14b"}).json()
     if parked.get("status") != "confirmation_required":
-        check(False, f"{tool_name}: did not park ({parked!r})")
+        check(False, f"{tool_name}: did not park (status {parked.get('status')!r})")
         continue
     r = client.post("/tools/confirm/chat", json={"confirmation_id": parked.get("confirmation_id"), "decision": "approve"})
     wire = r.text
     d = r.json()
-    check(r.status_code == 200 and d.get("status") == "executed", f"{tool_name}: executed turn ({r.status_code})")
+    # No response text in these labels (review 6381439342): if the protection failed, the log
+    # would carry exactly what it protects.
+    check(r.status_code == 200 and d.get("status") == "executed", f"{tool_name}: executed turn (HTTP {r.status_code})")
     check(d.get("answer") == "Handlingen blev kørt efter din godkendelse, men resultatet vises ikke her. Modellens svar mangler.",
-          f"{tool_name}: the neutral sentence ({d.get('answer')!r})")
+          f"{tool_name}: the neutral sentence")
     # The labels name the synthetic value by position only: a test log is a log (CodeQL,
     # review 6381343545).
     for i, leak in enumerate(leaks):
@@ -302,6 +304,19 @@ d = r.json()
 jobs = d.get("media_jobs") or []
 check(len(jobs) == 1 and d.get("status") == "executed", f"queued image then a malformed call: the job is kept ({jobs!r})")
 check((d.get("answer") or "").startswith("Noten er gemt. "), f"queued image then a malformed call: the receipt comes first ({d.get('answer')!r})")
+
+print("== a media refusal after the approved write survives a model failure (review 6381439342) ==")
+t.REGISTRY[_img.TOOL_NAME] = dataclasses.replace(
+    t.REGISTRY[_img.TOOL_NAME], run=lambda a: "Billedgenerering er ikke tilgængelig lige nu (backend_unavailable).")
+cid, r = approve_after([call(_img.TOOL_NAME, {"prompt": "a cat"}), oc.OllamaError("down")], "notat-afvist-billede")
+d = r.json()
+check(r.status_code == 200 and d.get("status") == "executed", f"refused image then failure: executed turn ({r.status_code})")
+check(d.get("media_refusals") == [{"tool": _img.TOOL_NAME, "code": "backend_unavailable"}],
+      f"refused image then failure: the refusal code is kept ({d.get('media_refusals')!r})")
+check(d.get("media_jobs") == [], "refused image then failure: no job")
+check(d.get("answer") == "Noten er gemt. Billedet kunne ikke laves.",
+      f"refused image then failure: the receipt and the refusal's sentence ({d.get('answer')!r})")
+check("notat-afvist-billede" in notes_text(), "refused image then failure: the note was written")
 
 print("== the happy path is unchanged ==")
 cid, r = approve_after([{"content": "Noten er gemt.", "tool_calls": []}], "notat-ok")
