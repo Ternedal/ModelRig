@@ -334,7 +334,8 @@ class RagVoiceRefusalTest {
         assertTrue(source.contains("""voiceError = friendlyError(ModelRigException("voice failed (${'$'}status)"))"""))
         val client = File("src/main/java/dk/ternedal/modelrig/net/ModelRigClient.kt").readText()
         val voiceReader = client.substring(client.indexOf("fun voiceConverseStream("), client.indexOf("fun voiceConverse("))
-        val thrown = voiceReader.indexOf("ev.refusal?.let { refusal -> throw RigRefusedException(refusal) }")
+        // The refusal carries whether a spoken chunk came first (review 6366510789 on #2591).
+        val thrown = voiceReader.indexOf("ev.refusal?.let { refusal -> throw RigRefusedException(refusal, afterContent(sawReply)) }")
         val worded = voiceReader.indexOf("onError(ev.status, ev.message)")
         assertTrue("the refusal is thrown before the status is handed to the overlay", thrown in 0 until worded)
     }
