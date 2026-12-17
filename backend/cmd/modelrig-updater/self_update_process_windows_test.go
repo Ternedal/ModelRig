@@ -42,9 +42,13 @@ func deadReplacementParent(t *testing.T) int {
 // powershell.exe that writes nothing until it has waited for its parent and replaced the file,
 // and a cold Windows PowerShell start on a loaded CI runner (go test runs packages in parallel)
 // can take most of the old 15 s on its own: on 17/12 the helper had written nothing after 15 s
-// (run 50093565379, job 154445958962) and the rerun passed unchanged. The helper's own bounds
-// are 120 s for the parent and 45 s for a sharing violation, so 60 s still fails a hung helper
-// well inside them. A pass returns as soon as the marker appears.
+// (run 50093565379, job 154445958962) and the rerun passed unchanged; the slow start is a
+// hypothesis, not measured. 60 s is a test observation limit, not a product timeout. It is
+// longer than the helper's 45 s sharing-violation deadline, so a helper that gives up on a held
+// file has logged "Updater replacement failed" before this expires and the test fails on the
+// missing marker; it is shorter than the helper's 120 s wait for its parent, and a helper that
+// never logs fails here too. A pass returns as soon as the marker appears (about 2 s on CI,
+// review 6398151478).
 const replacementLogWait = 60 * time.Second
 
 func waitForReplacementLog(t *testing.T, path, marker string) {
