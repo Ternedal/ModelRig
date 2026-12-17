@@ -103,65 +103,88 @@ function Stop-StrayWorkers {
         }
 }
 
+# The only command lines a launcher of this script can have: Start-Process runs cmd.exe with
+# /k and the quoted .cmd path (see "start" below). Compared whole and case-insensitively, never
+# as a pattern or a substring (review 6391484491 on #2621: a looser pattern let
+# `cmd.exe /k echo C:\x\cmd.exe /k "<target>"` through).
+$launcherCommandForms = @('"{0}" /k "{1}"', '{0} /k "{1}"')
+$cmdExe = if ($env:ComSpec) { $env:ComSpec } else { Join-Path $env:SystemRoot "System32\cmd.exe" }
+$launcherExeNames = @($cmdExe, "cmd.exe", "cmd")
+
 function Get-LauncherIdentity {
-    # What the state file records for a launcher it started: the exact command line and the
-    # creation time of that process. Together with the PID they name ONE process; a reused PID
-    # has another creation time (review 6390662329 on #2621).
+    # What the state file records for a launcher it started: its exact command line and its
+    # start time in UTC ticks, read through a handle to the process (the same source -Stop
+    # compares against, to the tick). Ticks as a string of digits: ConvertFrom-Json in
+    # PowerShell 7 turns an ISO date string into a local DateTime.
     param([int]$ProcessId)
+    try {
+        $handle = [System.Diagnostics.Process]::GetProcessById($ProcessId)
+        $ticks = [string]$handle.StartTime.ToUniversalTime().Ticks
+    } catch { return $null }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-    if ($null -eq $proc -or -not $proc.CommandLine -or $null -eq $proc.CreationDate) { return $null }
-    return @{
-        command_line = [string]$proc.CommandLine
-        # UTC ticks as a string of digits: ConvertFrom-Json in PowerShell 7 turns an ISO date
-        # string back into a local DateTime, which would not compare exactly.
-        created = [string]$proc.CreationDate.ToUniversalTime().Ticks
-    }
+    if ($null -eq $proc -or -not $proc.CommandLine) { return $null }
+    return @{ command_line = [string]$proc.CommandLine; created = $ticks }
 }
 
-function Test-DevLauncher {
-    # A PID from a state file is acted on only if it is still the very launcher that file
-    # recorded (reviews 6390409546 and 6390662329 on #2621: a PID alone can have been reused,
-    # and the state file sits in a user-writable directory). All of these must hold, and any
-    # missing piece refuses:
-    # - the recorded command line runs exactly <this dir>\<leaf> with cmd.exe /k (the form
-    #   Start-Process gives below), not merely mentions it;
-    # - the live process is cmd.exe with exactly that command line;
-    # - its creation time (UTC ticks) is within one second of the recorded one: a later
-    #   process under the same PID is not.
-    # A state file from before this (no recorded identity) is refused; its PID is named.
+function Test-LauncherCommandLine {
+    param([string]$CommandLine, [string]$Target)
+    foreach ($form in $launcherCommandForms) {
+        foreach ($exe in $launcherExeNames) {
+            if ($CommandLine.Trim() -ieq [string]::Format($form, $exe, $Target)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Resolve-DevLauncher {
+    # Whether a PID from a state file is still the very launcher that file recorded
+    # (reviews 6390409546, 6390662329 and 6391484491 on #2621). Returns a verdict:
+    # - "gone":       no process under that PID, or one that is not cmd.exe, so not a launcher;
+    # - "verified":   a handle is open on it (Windows does not reuse a PID while a handle is
+    #                 open, so what is stopped below is the process checked here), its command
+    #                 line is exactly one of the launcher forms for <dir>\<leaf> and exactly the
+    #                 recorded one, it runs cmd.exe, and its start time is the recorded one to
+    #                 the tick;
+    # - "unresolved": a live cmd.exe that is not proven to be it (another start time, another
+    #                 line, a state file without the identity). Never stopped, never forgotten.
     param([int]$ProcessId, [string]$RuntimeDir, [string]$Leaf, [string]$CommandLine, [string]$Created)
-    if ($ProcessId -le 0 -or -not $Leaf -or -not $CommandLine -or -not $Created) { return $false }
-    $target = Join-Path $RuntimeDir $Leaf
-    $expected = '^"?(?:[A-Za-z]:\\[^"]*\\)?cmd(?:\.exe)?"?\s+/k\s+"' + [regex]::Escape($target) + '"\s*$'
-    if ($CommandLine -notmatch $expected) { return $false }
-    $recordedTicks = [long]0
-    if (-not [long]::TryParse($Created, [ref]$recordedTicks) -or $recordedTicks -le 0) { return $false }
+    if ($ProcessId -le 0) { return @{ verdict = "gone"; process = $null } }
+    try { $handle = [System.Diagnostics.Process]::GetProcessById($ProcessId) } catch { return @{ verdict = "gone"; process = $null } }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-    if ($null -eq $proc -or $proc.Name -ne 'cmd.exe' -or $null -eq $proc.CreationDate) { return $false }
-    if ([string]$proc.CommandLine -cne $CommandLine) { return $false }
-    $driftTicks = [Math]::Abs($proc.CreationDate.ToUniversalTime().Ticks - $recordedTicks)
-    if ($driftTicks -ge [TimeSpan]::TicksPerSecond) { return $false }
-    return $true
+    if ($null -ne $proc -and $proc.Name -ne 'cmd.exe') { $handle.Dispose(); return @{ verdict = "gone"; process = $null } }
+    $unresolved = @{ verdict = "unresolved"; process = $null }
+    if ($null -eq $proc -or -not $CommandLine -or -not $Created) { $handle.Dispose(); return $unresolved }
+    if (-not (Test-LauncherCommandLine -CommandLine $CommandLine -Target (Join-Path $RuntimeDir $Leaf))) { $handle.Dispose(); return $unresolved }
+    if ([string]$proc.CommandLine -cne $CommandLine) { $handle.Dispose(); return $unresolved }
+    if ([string]$proc.ExecutablePath -ine $cmdExe) { $handle.Dispose(); return $unresolved }
+    $recordedTicks = [long]0
+    if (-not [long]::TryParse($Created, [ref]$recordedTicks)) { $handle.Dispose(); return $unresolved }
+    try { $startTicks = $handle.StartTime.ToUniversalTime().Ticks } catch { $handle.Dispose(); return $unresolved }
+    if ($startTicks -ne $recordedTicks) { $handle.Dispose(); return $unresolved }
+    return @{ verdict = "verified"; process = $handle }
 }
 
 function Stop-DevLauncher {
-    # The launcher and what it started (/T): the backend or worker under it. Checked after:
-    # taskkill's exit code, and the PID must be gone. Returns $false if it is not.
-    param([int]$ProcessId)
-    & taskkill.exe /PID $ProcessId /T /F 2>$null | Out-Null
+    # The verified launcher and what it started (/T). Its handle is still open, so the PID is
+    # the same process. Checked after: taskkill's exit code, and that process having exited.
+    param([System.Diagnostics.Process]$Process)
+    $processId = $Process.Id
+    & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
     $code = $LASTEXITCODE
-    Start-Sleep -Milliseconds 500
-    $still = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if ($code -ne 0 -or $null -ne $still) {
-        Write-Host "  Kunne IKKE stoppe launcher pid $ProcessId (taskkill exit $code, koerer stadig: $($null -ne $still))." -ForegroundColor Red
+    $exited = $Process.WaitForExit(5000)
+    $Process.Dispose()
+    if ($code -ne 0 -or -not $exited) {
+        Write-Host "  Kunne IKKE stoppe launcher pid $processId (taskkill exit $code, afsluttet: $exited)." -ForegroundColor Red
         return $false
     }
     return $true
 }
 
 function Stop-DevProcesses {
-    # Returns $false if a launcher this appliance recorded could not be stopped; its state file
-    # is then kept, so a second -Stop can try again.
+    # Returns $false if a launcher this appliance may have started is still there: one that
+    # could not be stopped, or a live cmd.exe under a recorded PID that is not proven to be
+    # it. Its state file is then kept, and -Stop fails, so the release appliance is not
+    # started over it (review 6391484491).
     $allStopped = $true
     Stop-StrayWorkers
     foreach ($dir in @($runtimeDir, $legacyRuntimeDir)) {
@@ -178,16 +201,26 @@ function Stop-DevProcesses {
                 $createdProperty = $state.PSObject.Properties["${role}_created"]
                 $line = if ($null -ne $lineProperty) { [string]$lineProperty.Value } else { "" }
                 $created = if ($null -ne $createdProperty) { [string]$createdProperty.Value } else { "" }
-                if (Test-DevLauncher -ProcessId $processId -RuntimeDir $dir -Leaf "$role.cmd" -CommandLine $line -Created $created) {
-                    if (-not (Stop-DevLauncher -ProcessId $processId)) { $keep = $true }
+                $found = Resolve-DevLauncher -ProcessId $processId -RuntimeDir $dir -Leaf "$role.cmd" -CommandLine $line -Created $created
+                if ($found.verdict -eq "verified") {
+                    if (-not (Stop-DevLauncher -Process $found.process)) { $keep = $true }
+                } elseif ($found.verdict -eq "unresolved") {
+                    $keep = $true
+                    Write-Host "  pid $processId (${role} i $candidate) er en koerende cmd.exe, der ikke kan bevises at vaere launcheren; den stoppes ikke." -ForegroundColor Red
                 } else {
-                    Write-Host "  Springer pid $processId over (${role} i $candidate): ikke den launcher, state-filen registrerede." -ForegroundColor DarkGray
+                    Write-Host "  pid $processId (${role}) koerer ikke laengere som launcher." -ForegroundColor DarkGray
                 }
             }
         } catch {
-            Write-Host "  Kunne ikke laese $candidate ($($_.Exception.Message)); ingen pid derfra stoppes." -ForegroundColor Yellow
+            $keep = $true
+            Write-Host "  Kunne ikke laese $candidate ($($_.Exception.Message)); intet derfra stoppes." -ForegroundColor Red
         }
-        if ($keep) { $allStopped = $false } else { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue }
+        if ($keep) {
+            $allStopped = $false
+            Write-Host "  $candidate bevares. Luk launcher-vinduet selv, og slet filen, naar intet fra den koerer." -ForegroundColor Yellow
+        } else {
+            Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+        }
     }
     if (Test-Path -LiteralPath $legacyRuntimeDir) {
         Write-Host "  NB: $legacyRuntimeDir er en rest fra en aeldre dev-appliance og goer checkoutet urent" -ForegroundColor Yellow
