@@ -882,6 +882,13 @@ private fun ChatScreen(
 
     val messages = remember { mutableStateListOf<Msg>() }
     var convId by remember { mutableStateOf<Long?>(null) }
+    // U1-S3c: the rig reported this conversation deleted; it is kept here, read-only, until
+    // the user deletes it (#2541, 17/12). Nothing can be sent in it, to the rig or the cloud.
+    var rigDeleted by remember { mutableStateOf(false) }
+    LaunchedEffect(convId) {
+        val id = convId
+        rigDeleted = id != null && withContext(Dispatchers.IO) { db.isRigDeleted(id) }
+    }
     // Navigation generation distinguishes A -> B -> A from an unchanged target.
     var voiceNavigationRevision by remember { mutableStateOf(0) }
     var input by remember { mutableStateOf("") }
@@ -1620,6 +1627,7 @@ private fun ChatScreen(
         val t = input.trim()
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && pendingImageB64 == null) || busy) return@onSend
+        if (rigDeleted) return@onSend
         // An open confirmation card blocks a new turn (desktop #933).
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
@@ -1847,6 +1855,10 @@ private fun ChatScreen(
             }
             activeCall = null
             if (activeStop === turnStop) activeStop = null
+            // U1-S3c: the rig answered 410 for this conversation: it is deleted there.
+            if (err is dk.ternedal.modelrig.net.ConversationGoneException && rigKey != null) {
+                if (withContext(Dispatchers.IO) { db.markRigDeleted(cid, rigKey) } && convId == cid) rigDeleted = true
+            }
             // A parked write proposal: surface the card. Nothing has executed. The card carries no
             // media references: what the turn queued before it is saved with this turn, below.
             proposal?.let { pendingTool = it.copy(mediaJobs = emptyList()) }
@@ -1909,7 +1921,7 @@ private fun ChatScreen(
     // duplicate DB row. Uses the CURRENT mode/model/RAG settings, which is
     // usually what you want (you just hit retry right after the failure).
     val retry: (Int) -> Unit = retry@{ i ->
-        if (busy) return@retry
+        if (busy || rigDeleted) return@retry
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
         if (!errMsg.error) return@retry
@@ -2067,6 +2079,9 @@ private fun ChatScreen(
             }
             activeCall = null
             if (activeStop === turnStop) activeStop = null
+            if (err is dk.ternedal.modelrig.net.ConversationGoneException && rigKey != null && cidNow != null) {
+                if (withContext(Dispatchers.IO) { db.markRigDeleted(cidNow, rigKey) } && convId == cidNow) rigDeleted = true
+            }
             // Same as the main path: a parked write proposal surfaces the card, without references.
             proposal?.let { pendingTool = it.copy(mediaJobs = emptyList()) }
             val cur = messages.getOrNull(i) ?: run { busy = false; return@launch }
@@ -3252,10 +3267,21 @@ private fun ChatScreen(
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
                 }
-                val canSendNow = input.isNotBlank() || pendingImageB64 != null
+                val canSendNow = (input.isNotBlank() || pendingImageB64 != null) && !rigDeleted
+                if (rigDeleted) {
+                    Text(
+                        dk.ternedal.modelrig.logic.RigDeletedText.BANNER,
+                        color = KalivTheme.colors.textMuted, fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp).padding(bottom = 6.dp),
+                    )
+                }
                 ChatComposer(
                     text = input,
-                    placeholder = if (rigOffline) "Skriv — den lægges i kø" else "Skriv til Kaliv …",
+                    placeholder = when {
+                        rigDeleted -> dk.ternedal.modelrig.logic.RigDeletedText.PLACEHOLDER
+                        rigOffline -> "Skriv — den lægges i kø"
+                        else -> "Skriv til Kaliv …"
+                    },
                     onAttach = if (mode != "rig" || !ragMode) ({
                         if (!busy) {
                             pendingImageError = null
@@ -3269,7 +3295,7 @@ private fun ChatScreen(
                                 // Stemme kraever riggen: ASR koerer rig-side, ogsaa
                                 // naar svaret gaar via cloud (voiceConverseStream
                                 // rammer altid store.baseUrl).
-                                enabled = (!busy || voiceBusy) && !rigOffline,
+                                enabled = (!busy || voiceBusy) && !rigOffline && !rigDeleted,
                                 onClickLabel = if (recording) "Stop optagelse" else "Optag tale",
                                 role = Role.Button,
                                 onClick = {
@@ -3307,7 +3333,9 @@ private fun ChatScreen(
                         }
                     }) else null,
                     onSend = {
-                        if (rigOffline) {
+                        if (rigDeleted) {
+                            // U1-S3c: read-only; nothing is sent or queued.
+                        } else if (rigOffline) {
                             // Riggen er væk: beskeden LÆGGES i kø. Den sendes
                             // først når du selv trykker Send nu bagefter —
                             // se OfflineQueueCard for hvorfor.
@@ -3326,7 +3354,7 @@ private fun ChatScreen(
                             value = input,
                             onValueChange = { input = it },
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
+                            enabled = !busy && !rigDeleted,
                             maxLines = 5,
                             textStyle = TextStyle(
                                 fontFamily = KalivType.Inter,
@@ -3386,7 +3414,8 @@ private fun ConversationsScreen(
                 )
             }.getOrNull()
         }
-        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0)) {
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 ||
+                pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
             convos = db.listConversations()
         }
     }
@@ -3520,6 +3549,7 @@ private fun ConversationsScreen(
             timeLabel = timeLabel(c.updatedAt),
             cloud = c.source == "cloud",
             active = c.id == activeConvId,
+            rigDeleted = c.rigDeletedAt != null,
         )
     val startOfTodayMs = remember(convos) {
         val cal = java.util.Calendar.getInstance()

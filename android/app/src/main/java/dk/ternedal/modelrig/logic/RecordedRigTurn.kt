@@ -55,6 +55,8 @@ object RecordedRigTurn {
     /** A conversation's local binding to a rig (`conversation.rig_key`). */
     sealed interface Binding {
         data object Gone : Binding
+        /** U1-S3c: the rig reported the conversation deleted; it is read-only here. */
+        data object DeletedOnRig : Binding
         data object Unbound : Binding
         data class Bound(val rigKey: String) : Binding
     }
@@ -66,6 +68,7 @@ object RecordedRigTurn {
     fun checkBinding(binding: Binding, rigKey: String?) {
         when (binding) {
             Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+            Binding.DeletedOnRig -> throw dk.ternedal.modelrig.net.ConversationGoneException()
             Binding.Unbound -> Unit
             is Binding.Bound -> if (binding.rigKey != rigKey) {
                 throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)

@@ -41,9 +41,11 @@ class ConversationSyncTest {
         val seqs = mutableMapOf<String, Long>()
         val rows = mutableMapOf<String, LinkedHashMap<String, Row>>() // ref -> client id -> row
         var failNext = 0
+        val deleted = mutableSetOf<String>()
         @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
             ref !in convs -> 0L
             convs[ref] != null && convs[ref] != rigKey -> null
+            ref in deleted -> null
             else -> seqs[ref] ?: 0L
         }
         @Synchronized override fun applyFromRig(conv: RemoteConversation, rigKey: String, messages: List<RemoteMessage>, lastSeq: Long): ConversationSync.Applied {
@@ -65,6 +67,10 @@ class ConversationSyncTest {
             if (conv.id in convs) { convs[conv.id] = convs[conv.id] ?: rigKey; seqs[conv.id] = maxOf(seqs[conv.id] ?: 0L, lastSeq) }
             return ConversationSync.Applied(true, created, added, replaced)
         }
+        @Synchronized override fun boundRefs(rigKey: String): List<String> =
+            convs.filter { it.value == rigKey && it.key !in deleted }.keys.toList()
+        @Synchronized override fun markRigDeleted(ref: String, rigKey: String): Boolean =
+            convs[ref] == rigKey && deleted.add(ref)
         @Synchronized fun hold(ref: String, clientId: String, content: String, provisional: Boolean = false, rigKey: String? = null) {
             if (ref !in convs) convs[ref] = rigKey
             rows.getOrPut(ref) { LinkedHashMap() }[clientId] = Row(content, provisional, 0)
@@ -334,6 +340,70 @@ class ConversationSyncTest {
         try {
             assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), FakeLocal(), rigA, maxListPages = 7))
             assertEquals("probe + exactly the guard's pages", 1 + 7, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (#2541, 17/12: "markér som slettet, behold lokalt"): only the rig's own 410
+    // marks a conversation deleted; absence, 404 or an error does not; another rig's
+    // conversation is never asked for; an incomplete walk asks for nothing.
+    @Test
+    fun onlyTheRigsOwn410MarksAConversationDeleted() {
+        fun cid(i: Int) = "aaaaaaaa-0000-4000-8000-%012d".format(i)
+        val listed = cid(1); val gone = cid(2); val missing = cid(3); val broken = cid(4); val other = cid(5); val goneOnRead = cid(6)
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                MockResponse().setBody(JSONObject().put("conversations", JSONArray()
+                    .put(JSONObject().put("id", listed).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 0))
+                    .put(JSONObject().put("id", goneOnRead).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 5)),
+                ).put("has_more", false).toString())
+            } else if (path.startsWith("/api/v1/conversations/")) {
+                val id = path.substringAfter("/conversations/").substringBefore("/")
+                asked.add(id)
+                when (id) {
+                    gone, goneOnRead -> MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    missing -> MockResponse().setResponseCode(404).setBody("""{"error":"not found"}""")
+                    broken -> MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}""")
+                    else -> MockResponse().setBody("""{"messages":[],"has_more":false}""")
+                }
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal()
+            for (ref in listOf(listed, gone, missing, broken, goneOnRead)) local.convs[ref] = rigA
+            local.convs[other] = "rig-b"
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(2, r.markedDeleted)
+            assertEquals(setOf(gone, goneOnRead), local.deleted)
+            assertTrue("another rig's conversation is never asked for: $asked", other !in asked)
+            assertTrue("a listed conversation is not probed: $asked", asked.count { it == listed } == 0)
+            // Marked once: the next pull neither asks again nor counts it.
+            asked.clear()
+            val again = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(0, again.markedDeleted)
+            assertTrue("a marked conversation is not asked for again: $asked", gone !in asked && goneOnRead !in asked)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun anIncompleteListWalkMarksNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000009"
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"same"}""")
+            else if (path.startsWith("/api/v1/conversations/")) MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(0, r.markedDeleted)
+            assertTrue(local.deleted.isEmpty())
+            val capped = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA, maxListPages = 1)
+            assertEquals(0, capped.markedDeleted)
         } finally {
             server.shutdown()
         }

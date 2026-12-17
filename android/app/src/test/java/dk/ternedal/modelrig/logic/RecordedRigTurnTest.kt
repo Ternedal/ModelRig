@@ -256,6 +256,12 @@ class RecordedRigTurnTest {
     @Test
     fun aGoneConversationSendsNothing() {
         expectRefused(ConversationTurnRefusedException.REFUSED) { run(binding = { RecordedRigTurn.Binding.Gone }) }
+        // U1-S3c: a conversation deleted on the rig sends nothing, to the rig or the cloud.
+        try {
+            run(binding = { RecordedRigTurn.Binding.DeletedOnRig })
+            org.junit.Assert.fail("a rig-deleted conversation was sent")
+        } catch (_: dk.ternedal.modelrig.net.ConversationGoneException) {
+        }
         assertTrue(seen.isEmpty())
     }
 

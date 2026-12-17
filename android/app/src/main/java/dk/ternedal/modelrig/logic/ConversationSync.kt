@@ -18,7 +18,14 @@ import dk.ternedal.modelrig.net.ConversationGoneException
  *   by the rig's: the rig is the authority;
  * - `rig_seq` moves forward only with the page it covers, so a failed page is read again.
  *
- * One pull at a time per process. Nothing is deleted or renamed locally (S3c).
+ * One pull at a time per process.
+ *
+ * U1-S3c (#2541, 17/12: "markér som slettet, behold lokalt"): a conversation the rig
+ * answers 410 for is marked deleted on the rig (`conversation.rig_deleted_at`) and kept,
+ * read-only, until the user deletes it here. Only an explicit 410 marks: absence from the
+ * list alone does not. A bound conversation missing from a list walked to its end is asked
+ * for (one message read); 404, an error or anything else leaves it as it is. Renames are
+ * not followed yet.
  */
 object ConversationSync {
 
@@ -29,6 +36,12 @@ object ConversationSync {
         /** The last rig seq taken for this rig id (0 if none), or null if it is another rig's. */
         fun rigSeq(ref: String, rigKey: String): Long?
 
+        /** U1-S3c: the rig ids of this rig's conversations not yet marked deleted. */
+        fun boundRefs(rigKey: String): List<String>
+
+        /** U1-S3c: marks this rig's conversation deleted on the rig; false if it was not. */
+        fun markRigDeleted(ref: String, rigKey: String): Boolean
+
         /** Applies one page atomically; not accepted if the conversation is another rig's. */
         fun applyFromRig(
             conv: ConversationClient.RemoteConversation,
@@ -38,7 +51,12 @@ object ConversationSync {
         ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0)
+    data class Result(
+        val conversationsCreated: Int,
+        val messagesAdded: Int,
+        val messagesReplaced: Int = 0,
+        val markedDeleted: Int = 0,
+    )
 
     private val single = Any()
 
@@ -63,12 +81,16 @@ object ConversationSync {
         var created = 0
         var added = 0
         var replaced = 0
+        var marked = 0
         var cursor: String? = null
         var pages = 0
         val seenCursors = HashSet<String>()
+        val listed = HashSet<String>()
+        var walkedToEnd = false
         do {
             val page = client.list(cursor)
             for (rc in page.items) {
+                listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
                 var after = have
@@ -77,7 +99,8 @@ object ConversationSync {
                     val msgs = try {
                         client.messages(rc.id, after)
                     } catch (_: ConversationGoneException) {
-                        break // deleted between list and read: S3c decides what the phone does
+                        if (local.markRigDeleted(rc.id, rigKey)) marked++ // deleted between list and read
+                        break
                     }
                     if (msgs.items.isEmpty()) break
                     val items = msgs.items
@@ -96,11 +119,26 @@ object ConversationSync {
                 }
             }
             val next = page.next
+            if (!page.hasMore) walkedToEnd = true
             if (next != null && !seenCursors.add(next)) break
             cursor = next
             pages++
         } while (page.hasMore && cursor != null && pages < maxListPages)
-        Result(created, added, replaced)
+        // Only a list walked to its end says what the rig no longer lists; even then only
+        // the rig's own 410 marks a conversation deleted.
+        if (walkedToEnd) {
+            for (ref in local.boundRefs(rigKey)) {
+                if (ref in listed) continue
+                try {
+                    client.messages(ref, 0, limit = 1)
+                } catch (_: ConversationGoneException) {
+                    if (local.markRigDeleted(ref, rigKey)) marked++
+                } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
+                    // 404 or another refusal: not a deletion; leave it as it is
+                }
+            }
+        }
+        Result(created, added, replaced, marked)
     }
 
     /**

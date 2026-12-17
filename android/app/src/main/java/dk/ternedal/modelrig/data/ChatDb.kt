@@ -22,6 +22,9 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         val source: String,
         val model: String,
         val updatedAt: Long,
+        // U1-S3c: when the rig reported this conversation deleted (epoch ms), else null.
+        // Kept locally and read-only until the user deletes it here (#2541, 17/12).
+        val rigDeletedAt: Long? = null,
     )
 
     data class PresetMeta(
@@ -88,6 +91,8 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
         if (!has("message", "provisional")) db.execSQL("ALTER TABLE message ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0")
         if (!has("conversation", "rig_key")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_key TEXT")
+        // U1-S3c: set once the rig answers 410 for this conversation; never cleared.
+        if (!has("conversation", "rig_deleted_at")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_deleted_at INTEGER")
         // Best effort on an existing file: if it already holds duplicates the index is not
         // made, and the transactional re-check in applyFromRig still holds.
         runCatching {
@@ -118,9 +123,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     /** U1-S3 (P2.5a): this conversation's binding to a rig. */
     fun bindingOf(convId: Long?): dk.ternedal.modelrig.logic.RecordedRigTurn.Binding {
         if (convId == null) return dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Unbound
-        return readableDatabase.rawQuery("SELECT rig_key FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+        return readableDatabase.rawQuery("SELECT rig_key, rig_deleted_at FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
             when {
                 !c.moveToFirst() -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Gone
+                !c.isNull(1) -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.DeletedOnRig
                 c.isNull(0) -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Unbound
                 else -> dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Bound(c.getString(0))
             }
@@ -175,13 +181,29 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     /** U1-S3b: this database as the phone's side of [dk.ternedal.modelrig.logic.ConversationSync]. */
     fun syncLocal(): dk.ternedal.modelrig.logic.ConversationSync.Local = object : dk.ternedal.modelrig.logic.ConversationSync.Local {
         override fun rigSeq(ref: String, rigKey: String): Long? =
-            readableDatabase.rawQuery("SELECT rig_seq, rig_key FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
+            readableDatabase.rawQuery("SELECT rig_seq, rig_key, rig_deleted_at FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
                 when {
                     !c.moveToFirst() -> 0L
                     !c.isNull(1) && c.getString(1) != rigKey -> null // another rig's conversation
+                    !c.isNull(2) -> null // deleted on the rig (S3c): nothing more is taken
                     else -> c.getLong(0)
                 }
             }
+
+        override fun boundRefs(rigKey: String): List<String> =
+            readableDatabase.rawQuery(
+                "SELECT ref FROM conversation WHERE rig_key=? AND ref IS NOT NULL AND ref <> '' AND rig_deleted_at IS NULL",
+                arrayOf(rigKey),
+            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+
+        override fun markRigDeleted(ref: String, rigKey: String): Boolean = synchronized(persistLock) {
+            writableDatabase.compileStatement(
+                "UPDATE conversation SET rig_deleted_at=? WHERE ref=? AND rig_key=? AND rig_deleted_at IS NULL",
+            ).use { st ->
+                st.bindLong(1, System.currentTimeMillis()); st.bindString(2, ref); st.bindString(3, rigKey)
+                st.executeUpdateDelete() > 0
+            }
+        }
 
         override fun applyFromRig(
             conv: dk.ternedal.modelrig.net.ConversationClient.RemoteConversation,
@@ -195,9 +217,9 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                 val now = System.currentTimeMillis()
                 // Re-read inside the transaction: a local save or another pull may have run.
                 var convId: Long? = null
-                db.rawQuery("SELECT id, rig_key FROM conversation WHERE ref=?", arrayOf(conv.id)).use { c ->
+                db.rawQuery("SELECT id, rig_key, rig_deleted_at FROM conversation WHERE ref=?", arrayOf(conv.id)).use { c ->
                     if (c.moveToFirst()) {
-                        if (!c.isNull(1) && c.getString(1) != rigKey) {
+                        if ((!c.isNull(1) && c.getString(1) != rigKey) || !c.isNull(2)) {
                             return@synchronized dk.ternedal.modelrig.logic.ConversationSync.Applied(false, false, 0, 0)
                         }
                         convId = c.getLong(0)
@@ -521,11 +543,11 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     fun listConversations(): List<ConvMeta> {
         val out = mutableListOf<ConvMeta>()
         readableDatabase.rawQuery(
-            "SELECT id, title, source, model, updated_at FROM conversation ORDER BY updated_at DESC",
+            "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation ORDER BY updated_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) out.add(
-                ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4)),
+                ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5)),
             )
         }
         return out
@@ -538,11 +560,27 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
 
     fun conversationMeta(convId: Long): ConvMeta? =
         readableDatabase.rawQuery(
-            "SELECT id, title, source, model, updated_at FROM conversation WHERE id=?",
+            "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation WHERE id=?",
             arrayOf(convId.toString()),
         ).use { c ->
-            if (c.moveToFirst()) ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4)) else null
+            if (c.moveToFirst()) ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5)) else null
         }
+
+    /** U1-S3c: whether the rig has reported this conversation deleted (read-only here). */
+    fun isRigDeleted(convId: Long?): Boolean = convId != null &&
+        readableDatabase.rawQuery("SELECT rig_deleted_at FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+            c.moveToFirst() && !c.isNull(0)
+        }
+
+    /** U1-S3c: a turn on this conversation was answered 410 by the rig it is bound to. */
+    fun markRigDeleted(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
+        writableDatabase.compileStatement(
+            "UPDATE conversation SET rig_deleted_at=? WHERE id=? AND rig_key=? AND rig_deleted_at IS NULL",
+        ).use { st ->
+            st.bindLong(1, System.currentTimeMillis()); st.bindLong(2, convId); st.bindString(3, rigKey)
+            st.executeUpdateDelete() > 0
+        }
+    }
 
     fun deleteConversation(convId: Long) {
         writableDatabase.delete("conversation", "id=?", arrayOf(convId.toString()))
