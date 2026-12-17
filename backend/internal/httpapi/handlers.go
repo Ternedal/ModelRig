@@ -345,6 +345,11 @@ func (s *server) handleRagSourceDelete(w http.ResponseWriter, r *http.Request) {
 // if the optional Voice backends aren't installed on the rig.
 func (s *server) handleVoiceConverse(w http.ResponseWriter, r *http.Request) {
 	// WorkerSlow: the first voice turn loads Whisper into VRAM (minutes).
+	// U1-S2b-3: with the two U1 recording headers the turn is recorded.
+	if convID, clientID, requested, problem := conversationTurnRequest(r); requested {
+		s.recordedVoiceTurn(w, r, convID, clientID, problem, "/voice/converse/upload", false)
+		return
+	}
 	s.WorkerSlow.Forward(w, r, "/voice/converse/upload")
 }
 
@@ -354,6 +359,11 @@ func (s *server) handleVoiceConverseStream(w http.ResponseWriter, r *http.Reques
 	// as they arrive, so the phone gets each sentence's audio the moment it's
 	// ready instead of waiting for the whole reply. Long timeout for the same
 	// reason as the buffered path (Whisper load, big cloud models).
+	// U1-S2b-3: with the two U1 recording headers the turn is recorded.
+	if convID, clientID, requested, problem := conversationTurnRequest(r); requested {
+		s.recordedVoiceTurn(w, r, convID, clientID, problem, "/voice/converse/stream", true)
+		return
+	}
 	s.WorkerSlow.Forward(w, r, "/voice/converse/stream")
 }
 
