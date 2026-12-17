@@ -173,6 +173,112 @@ class DesktopConversationSyncDbTest {
         assertEquals(page.map { it.clientMessageId }, rows(db, id).map { it[0] }.sorted())
     }
 
+    private fun trigger(db: DesktopChatDb, sql: String) = withSql(db) { it.createStatement().use { st -> st.execute(sql) } }
+
+    // #2613 P2.1: while a sync transaction is open on the shared connection, every other
+    // operation waits; when the sync rolls back, theirs run on their own and survive.
+    @Test
+    fun otherOperationsWaitForTheSyncAndSurviveItsRollback() = withDatabase { db ->
+        val id = bound(db)
+        val other = db.newConversation("rig", "qwen", "Anden")
+        trigger(db, "CREATE TRIGGER boom BEFORE INSERT ON message WHEN NEW.content='boom' BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        val inTx = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        db.syncWriteHook = { inTx.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        val syncResult = java.util.concurrent.atomic.AtomicReference<Result<Any>>()
+        val sync = Thread {
+            syncResult.set(runCatching {
+                db.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "ok", "p", u), RemoteMessage(2, "assistant", "boom", "p", a)), 2)
+            })
+        }
+        sync.start()
+        assertTrue(inTx.await(5, java.util.concurrent.TimeUnit.SECONDS), "the sync holds an open transaction")
+        db.syncWriteHook = null
+        var created = -1L
+        var seenDuring: List<Any>? = null
+        val writer = Thread {
+            created = db.newConversation("cloud", "c", "Ny")
+            db.renameConversation(other, "Omdøbt")
+            db.updateConversationRoute(other, "cloud", "cloud-model")
+            db.putSetting("u1Probe", "ja")
+            seenDuring = db.loadMessages(id)
+        }
+        writer.start()
+        val deadline = System.currentTimeMillis() + 5000
+        while (writer.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertEquals(Thread.State.BLOCKED, writer.state, "a writer waits for the open sync")
+        assertEquals(-1L, created, "no success inside the sync's transaction")
+        release.countDown()
+        sync.join(5000); writer.join(5000)
+        assertTrue(syncResult.get().isFailure, "the sync rolled back")
+        assertEquals(emptyList<Any>(), seenDuring, "no rolled-back row was read")
+        assertTrue(created > 0)
+        val metas = db.listConversations().associateBy { it.id }
+        assertTrue(created in metas, "the new conversation survived the rollback")
+        assertEquals("Omdøbt", metas[other]!!.title)
+        assertEquals("cloud" to "cloud-model", metas[other]!!.source to metas[other]!!.model)
+        assertEquals("ja", db.getSetting("u1Probe"))
+        assertTrue(rows(db, id).isEmpty())
+        assertEquals(0L, db.syncLocal().rigSeq(ref, rigA))
+    }
+
+    // check(...) on every write: an insert or an update SQLite silently ignores aborts the
+    // page and keeps the cursor (RAISE(IGNORE) would pass without the checks).
+    @Test
+    fun anIgnoredWriteAbortsThePage() = withDatabase { db ->
+        val id = bound(db)
+        trigger(db, "CREATE TRIGGER skip BEFORE INSERT ON message WHEN NEW.content='skip' BEGIN SELECT RAISE(IGNORE); END")
+        val page = listOf(RemoteMessage(1, "user", "ok", "p", u), RemoteMessage(2, "assistant", "skip", "p", a))
+        assertTrue(runCatching { db.syncLocal().applyFromRig(conv, rigA, page, 2) }.isFailure)
+        assertTrue(rows(db, id).isEmpty())
+        assertEquals(0L, db.syncLocal().rigSeq(ref, rigA))
+        trigger(db, "DROP TRIGGER skip")
+
+        db.addMessage(id, "assistant", "lokal", clientId = a, provisional = true)
+        trigger(db, "CREATE TRIGGER keep BEFORE UPDATE ON message BEGIN SELECT RAISE(IGNORE); END")
+        assertTrue(runCatching { db.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Rig", "p", a)), 2) }.isFailure)
+        assertEquals(listOf(listOf(a, "lokal", "1", "")), rows(db, id))
+        assertEquals(0L, db.syncLocal().rigSeq(ref, rigA))
+    }
+
+    // The provisional flag alone makes a local copy give way, and a different complete
+    // local copy gives way too.
+    @Test
+    fun provisionalAloneAndDifferentTextEachGiveWay() = withDatabase { db ->
+        val id = bound(db)
+        db.addMessage(id, "assistant", "Bornholm", clientId = a, provisional = true)
+        assertEquals(1, db.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Bornholm", "p", a)), 2).replaced)
+        assertEquals(listOf(listOf(a, "Bornholm", "0", "")), rows(db, id))
+        db.addMessage(id, "user", "lokal tekst", clientId = u)
+        assertEquals(1, db.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(3, "user", "riggens tekst", "p", u)), 3).replaced)
+        assertEquals("riggens tekst", rows(db, id)[1][1])
+    }
+
+    // The unique indexes themselves: one row per client id per conversation, one conversation
+    // per rig id; rows without an id are free.
+    @Test
+    fun theUniqueIndexesHold() = withDatabase { db ->
+        val id = bound(db)
+        withSql(db) { c ->
+            fun insert(cid: String?) = runCatching {
+                c.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id) VALUES (?,?,?,?,?,?)").use { ps ->
+                    ps.setLong(1, id); ps.setString(2, "user"); ps.setString(3, "x"); ps.setLong(4, 1); ps.setString(5, ""); ps.setString(6, cid)
+                    ps.executeUpdate()
+                }
+            }
+            assertTrue(insert(u).isSuccess)
+            assertTrue(insert(u).isFailure)
+            assertTrue(insert(null).isSuccess && insert(null).isSuccess)
+            assertTrue(insert("").isSuccess && insert("").isSuccess)
+            val dup = runCatching {
+                c.prepareStatement("INSERT INTO conversation(title, source, model, created_at, updated_at, ref) VALUES ('t','rig','q',1,1,?)").use { ps ->
+                    ps.setString(1, ref); ps.executeUpdate()
+                }
+            }
+            assertTrue(dup.isFailure)
+        }
+    }
+
     private fun withDatabase(block: (DesktopChatDb) -> Unit) {
         val p = Files.createTempFile("modelrig-sync-", ".db")
         path = p

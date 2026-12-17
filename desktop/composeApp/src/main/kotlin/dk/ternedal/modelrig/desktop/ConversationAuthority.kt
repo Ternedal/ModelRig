@@ -184,3 +184,65 @@ object ConversationSync {
         return Result(created, added, replaced)
     }
 }
+
+/**
+ * U1-S4: the normal (non-RAG, non-tools) chat turn, shared by the screen and its tests
+ * (ChatGPT P2.2/P2.3 on #2613). The settings are the turn's own snapshot.
+ */
+internal object DesktopChatTurn {
+    const val RIG_CHAT_PATH = "/api/v1/chat"
+
+    /**
+     * The rig a turn talks to, or null when the local source is not the rig (a direct
+     * Ollama): a token kept in the settings does not make another source that rig (P2.2).
+     */
+    fun rigKeyFor(localPath: String, deviceToken: String?): String? =
+        if (localPath == RIG_CHAT_PATH) ConversationSync.rigKey(deviceToken?.ifBlank { null }) else null
+
+    fun run(
+        config: KalivChatTurnConfig,
+        conversationRef: String?,
+        userMessageId: String,
+        userText: String,
+        history: List<dk.ternedal.modelrig.desktop.net.ChatMessage>,
+        binding: () -> ConversationRecording.Binding,
+        bind: (rigKey: String) -> Boolean,
+        cloudBaseUrl: String = "https://ollama.com",
+        onDelta: (dk.ternedal.modelrig.desktop.net.ChatResult.Source, String) -> Unit,
+    ): dk.ternedal.modelrig.desktop.net.ChatResult.Source {
+        val token = config.deviceToken.ifBlank { null }
+        val localIsRig = config.localPath == RIG_CHAT_PATH
+        val rigKey = rigKeyFor(config.localPath, token)
+        val recorded = ConversationRecording.prepareTurn(
+            ConversationClient(config.localUrl, token), localIsRig, conversationRef, userMessageId, userText,
+            model = config.localModel, rigKey = rigKey, binding = binding,
+            bind = { rigKey != null && bind(rigKey) },
+        )
+        val local = dk.ternedal.modelrig.desktop.net.OllamaClient(
+            baseUrl = config.localUrl, chatPath = config.localPath, bearer = token,
+        )
+        val cloud = if (config.cloudKey.isNotBlank()) {
+            dk.ternedal.modelrig.desktop.net.OllamaClient(baseUrl = cloudBaseUrl, chatPath = "/api/chat", bearer = config.cloudKey, think = false)
+        } else null
+        return dk.ternedal.modelrig.desktop.net.ChatRouter(
+            local = local,
+            localModel = config.localModel,
+            cloud = cloud,
+            cloudModel = config.cloudModel,
+            preferLocal = config.preferLocal,
+            autoFallback = config.autoCloudFallback,
+            localSystem = config.localSystem,
+            cloudSystem = config.cloudSystem,
+            localRecord = recorded,
+        ).chatStream(history, onDelta)
+    }
+}
+
+/** U1-S4 (P2.4): what the chat shows for an error. The authority's refusals by type. */
+internal object ChatErrorText {
+    fun of(err: Throwable, safe: (String?) -> String): String = when (err) {
+        is ConversationTurnRefusedException -> ConversationTurnRefusedException.textFor(err.reason)
+        is ConversationGoneException -> ConversationGoneException.TEXT
+        else -> safe(err.message)
+    }
+}

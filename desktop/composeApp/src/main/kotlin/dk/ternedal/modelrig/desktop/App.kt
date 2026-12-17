@@ -361,7 +361,7 @@ fun App() {
                             // U1-S4: the tools turn sends the history too; a conversation bound
                             // to another rig is not sent here (as Android, #2610 P2.5a).
                             ConversationRecording.checkBinding(
-                                db.bindingOf(cid), ConversationSync.rigKey(turnConfig.deviceToken.ifBlank { null }),
+                                db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
                             )
                             ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                 .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
@@ -425,7 +425,7 @@ fun App() {
                         }
                     }.onFailure { e ->
                         messages[assistantIdxT] = messages[assistantIdxT].copy(
-                            text = "Fejl: ${apiErrorHint(e.message)}", streaming = false,
+                            text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
                         )
                     }
                     busy = false
@@ -466,8 +466,9 @@ fun App() {
                 val rigConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
                     turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
                 )
-                // The rig this turn talks to (turnConfig is read once per turn).
-                val rigKey = ConversationSync.rigKey(turnConfig.deviceToken.ifBlank { null })
+                // The rig this turn talks to (turnConfig is read once per turn); none for a
+                // direct Ollama, whatever token the settings keep.
+                val rigKey = DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken)
                 var convRef: String? = null
 
                 var answeredSource: ChatResult.Source? = null
@@ -504,32 +505,13 @@ fun App() {
                                 }
                         } else {
                             convRef = db.conversationRef(cid)
-                            // U1-S4: the rig records the turn it runs (U1-S2); null records nothing.
-                            val recorded = ConversationRecording.prepareTurn(
-                                rigConversations, localIsRig, convRef, userMessageId, text,
-                                model = turnConfig.localModel, rigKey = rigKey,
+                            // U1-S4: the shared turn -- binding (route-aware), recording (O6),
+                            // routing and fallback (DesktopChatTurn).
+                            answeredSource = DesktopChatTurn.run(
+                                turnConfig, convRef, userMessageId, text, history,
                                 binding = { db.bindingOf(cid) },
-                                bind = { rigKey != null && db.bindRig(cid, rigKey) },
-                            )
-                            val local = OllamaClient(
-                                baseUrl = turnConfig.localUrl,
-                                chatPath = turnConfig.localPath,
-                                bearer = turnConfig.deviceToken.ifBlank { null },
-                            )
-                            val cloud = if (turnConfig.cloudKey.isNotBlank())
-                                OllamaClient(baseUrl = "https://ollama.com", chatPath = "/api/chat", bearer = turnConfig.cloudKey, think = false)
-                            else null
-                            answeredSource = ChatRouter(
-                                local = local,
-                                localModel = turnConfig.localModel,
-                                cloud = cloud,
-                                cloudModel = turnConfig.cloudModel,
-                                preferLocal = turnConfig.preferLocal,
-                                autoFallback = turnConfig.autoCloudFallback,
-                                localSystem = turnConfig.localSystem,
-                                cloudSystem = turnConfig.cloudSystem,
-                                localRecord = recorded,
-                            ).chatStream(history) { src, delta ->
+                                bind = { key -> db.bindRig(cid, key) },
+                            ) { src, delta ->
                                 answeredSource = src
                                 scope.launch {
                                     lastSource = src
@@ -543,8 +525,8 @@ fun App() {
                 val cur = messages[assistantIdx]
                 val cancelled = err != null && cur.text.isNotEmpty()
                 val msg = if (err == null) cur.text
-                    else if (cur.text.isEmpty()) "Fejl: ${apiErrorHint(err.message)}"
-                    else cur.text + "\n[afbrudt: ${apiErrorHint(err.message)}]"
+                    else if (cur.text.isEmpty()) "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}"
+                    else cur.text + "\n[afbrudt: ${ChatErrorText.of(err, ::apiErrorHint)}]"
                 messages[assistantIdx] = cur.copy(text = msg, streaming = false)
                 if (err == null || cancelled) {
                     val finalText = messages[assistantIdx].text
@@ -821,7 +803,7 @@ fun App() {
                             syncClient = if (localPath == "/api/v1/chat") {
                                 dk.ternedal.modelrig.desktop.net.ConversationClient(localUrl, deviceToken.ifBlank { null })
                             } else null,
-                            syncRigKey = ConversationSync.rigKey(deviceToken.ifBlank { null }),
+                            syncRigKey = DesktopChatTurn.rigKeyFor(localPath, deviceToken),
                             activeConvId = convId,
                             presentation = conversationBrowserPresentation,
                             onDeleted = { deletedId ->

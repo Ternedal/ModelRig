@@ -145,19 +145,21 @@ class DesktopChatDb(
     }
 
     fun newConversation(source: String, model: String, title: String): Long {
-        val now = System.currentTimeMillis()
-        conn.prepareStatement(
-            "INSERT INTO conversation(title, source, model, created_at, updated_at, ref) VALUES (?,?,?,?,?,?)",
-            Statement.RETURN_GENERATED_KEYS,
-        ).use { ps ->
-            ps.setString(1, title.take(48))
-            ps.setString(2, source)
-            ps.setString(3, model)
-            ps.setLong(4, now)
-            ps.setLong(5, now)
-            ps.setString(6, newConversationRef())
-            ps.executeUpdate()
-            ps.generatedKeys.use { rs -> rs.next(); return rs.getLong(1) }
+        return synchronized(persistLock) {
+            val now = System.currentTimeMillis()
+            conn.prepareStatement(
+                "INSERT INTO conversation(title, source, model, created_at, updated_at, ref) VALUES (?,?,?,?,?,?)",
+                Statement.RETURN_GENERATED_KEYS,
+            ).use { ps ->
+                ps.setString(1, title.take(48))
+                ps.setString(2, source)
+                ps.setString(3, model)
+                ps.setLong(4, now)
+                ps.setLong(5, now)
+                ps.setString(6, newConversationRef())
+                ps.executeUpdate()
+                ps.generatedKeys.use { rs -> rs.next(); return rs.getLong(1) }
+            }
         }
     }
 
@@ -168,19 +170,21 @@ class DesktopChatDb(
      * Rows from before get theirs here. Null only when the conversation is gone.
      */
     fun conversationRef(convId: Long): String? {
-        fun read(): String? = conn.prepareStatement("SELECT ref FROM conversation WHERE id=?").use { ps ->
-            ps.setLong(1, convId)
-            ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1).orEmpty() else null }
+        return synchronized(persistLock) {
+            fun read(): String? = conn.prepareStatement("SELECT ref FROM conversation WHERE id=?").use { ps ->
+                ps.setLong(1, convId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1).orEmpty() else null }
+            }
+            val current = read() ?: return null
+            if (isConversationRef(current)) return current
+            // Only fills an empty ref: a concurrent caller that won keeps its value.
+            conn.prepareStatement("UPDATE conversation SET ref=? WHERE id=? AND (ref IS NULL OR ref='')").use { ps ->
+                ps.setString(1, newConversationRef())
+                ps.setLong(2, convId)
+                ps.executeUpdate()
+            }
+            return read()?.takeIf { isConversationRef(it) }
         }
-        val current = read() ?: return null
-        if (isConversationRef(current)) return current
-        // Only fills an empty ref: a concurrent caller that won keeps its value.
-        conn.prepareStatement("UPDATE conversation SET ref=? WHERE id=? AND (ref IS NULL OR ref='')").use { ps ->
-            ps.setString(1, newConversationRef())
-            ps.setLong(2, convId)
-            ps.executeUpdate()
-        }
-        return read()?.takeIf { isConversationRef(it) }
     }
 
     private val persistLock = Any()
@@ -199,15 +203,18 @@ class DesktopChatDb(
         }
 
     /** Every media job id this conversation already shows (any message). */
-    fun mediaJobIds(convId: Long): Set<String> =
+    fun mediaJobIds(convId: Long): Set<String> = synchronized(persistLock) {
         loadMessages(convId).flatMap { row -> DesktopMediaContract.decodeRefs(row.mediaJobs).map { it.jobId } }.toSet()
+    }
 
     fun updateConversationRoute(convId: Long, source: String, model: String) {
-        conn.prepareStatement("UPDATE conversation SET source=?, model=? WHERE id=?").use { ps ->
-            ps.setString(1, source)
-            ps.setString(2, model)
-            ps.setLong(3, convId)
-            ps.executeUpdate()
+        return synchronized(persistLock) {
+            conn.prepareStatement("UPDATE conversation SET source=?, model=? WHERE id=?").use { ps ->
+                ps.setString(1, source)
+                ps.setString(2, model)
+                ps.setLong(3, convId)
+                ps.executeUpdate()
+            }
         }
     }
 
@@ -300,7 +307,7 @@ class DesktopChatDb(
     }
 
     /** U1-S4: this conversation's binding to a rig. */
-    fun bindingOf(convId: Long): dk.ternedal.modelrig.desktop.ConversationRecording.Binding =
+    fun bindingOf(convId: Long): dk.ternedal.modelrig.desktop.ConversationRecording.Binding = synchronized(persistLock) {
         conn.prepareStatement("SELECT rig_key FROM conversation WHERE id=?").use { ps ->
             ps.setLong(1, convId)
             ps.executeQuery().use { rs ->
@@ -311,6 +318,14 @@ class DesktopChatDb(
                 }
             }
         }
+    }
+
+    /**
+     * Test seam (#2613 P2.1): called inside the open sync transaction after each write, so a
+     * test can hold it there and try other operations against the shared connection.
+     */
+    @Volatile
+    internal var syncWriteHook: (() -> Unit)? = null
 
     private data class SyncRow(
         val id: Long, val clientId: String?, val role: String, val content: String,
@@ -340,10 +355,12 @@ class DesktopChatDb(
     /** U1-S4: this database as the desktop's side of [dk.ternedal.modelrig.desktop.ConversationSync]. */
     fun syncLocal(): dk.ternedal.modelrig.desktop.ConversationSync.Local = object : dk.ternedal.modelrig.desktop.ConversationSync.Local {
         override fun rigSeq(ref: String, rigKey: String): Long? {
-            val (id, key) = conversationByRef(ref) ?: return 0L
-            if (key != null && key != rigKey) return null
-            return conn.prepareStatement("SELECT rig_seq FROM conversation WHERE id=?").use { ps ->
-                ps.setLong(1, id); ps.executeQuery().use { if (it.next()) it.getLong(1) else 0L }
+            return synchronized(persistLock) {
+                val (id, key) = conversationByRef(ref) ?: return 0L
+                if (key != null && key != rigKey) return null
+                return conn.prepareStatement("SELECT rig_seq FROM conversation WHERE id=?").use { ps ->
+                    ps.setLong(1, id); ps.executeQuery().use { if (it.next()) it.getLong(1) else 0L }
+                }
             }
         }
 
@@ -388,9 +405,10 @@ class DesktopChatDb(
                             conn.prepareStatement("UPDATE message SET client_id=?, content=?, media_jobs=?, provisional=0 WHERE id=?").use { ps ->
                                 ps.setString(1, m.clientMessageId); ps.setString(2, m.content)
                                 ps.setString(3, DesktopMediaContract.encodeRefs(merged)); ps.setLong(4, adopt.id)
-                                ps.executeUpdate()
+                                check(ps.executeUpdate() == 1) { "message adopt failed" }
                             }
                             replaced++
+                            syncWriteHook?.invoke()
                             continue
                         }
                         val fresh = m.mediaJobs.filter { it.jobId !in shownElsewhere(null) }
@@ -413,6 +431,7 @@ class DesktopChatDb(
                             check(ps.executeUpdate() == 1) { "message insert failed" }
                         }
                         added++
+                        syncWriteHook?.invoke()
                     } else {
                         // The rig is the authority for the text; media is merged, local refs kept.
                         val elsewhere = shownElsewhere(ex.id)
@@ -420,9 +439,10 @@ class DesktopChatDb(
                         if (ex.provisional || ex.content != m.content || merged != ex.media) {
                             conn.prepareStatement("UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?").use { ps ->
                                 ps.setString(1, m.content); ps.setString(2, DesktopMediaContract.encodeRefs(merged)); ps.setLong(3, ex.id)
-                                ps.executeUpdate()
+                                check(ps.executeUpdate() == 1) { "message update failed" }
                             }
                             replaced++
+                            syncWriteHook?.invoke()
                         }
                     }
                 }
@@ -434,7 +454,7 @@ class DesktopChatDb(
                     ).use { ps ->
                         ps.setString(1, rigKey); ps.setLong(2, lastSeq)
                         if (added + replaced > 0) { ps.setLong(3, now); ps.setLong(4, id) } else ps.setLong(3, id)
-                        ps.executeUpdate()
+                        check(ps.executeUpdate() == 1) { "conversation cursor update failed" }
                     }
                 }
                 conn.commit()
@@ -449,54 +469,64 @@ class DesktopChatDb(
     }
 
     fun loadMessages(convId: Long): List<MsgRow> {
-        val out = mutableListOf<MsgRow>()
-        conn.prepareStatement("SELECT role, content, created_at, media_jobs FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
-            ps.setLong(1, convId)
-            ps.executeQuery().use { rs ->
-                while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty()))
+        return synchronized(persistLock) {
+            val out = mutableListOf<MsgRow>()
+            conn.prepareStatement("SELECT role, content, created_at, media_jobs FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
+                ps.setLong(1, convId)
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty()))
+                }
             }
+            return out
         }
-        return out
     }
 
     fun listConversations(): List<ConvMeta> {
-        val out = mutableListOf<ConvMeta>()
-        conn.createStatement().use { st ->
-            st.executeQuery(
-                "SELECT id, title, source, model, updated_at FROM conversation ORDER BY updated_at DESC",
-            ).use { rs ->
-                while (rs.next()) {
-                    out.add(ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5)))
+        return synchronized(persistLock) {
+            val out = mutableListOf<ConvMeta>()
+            conn.createStatement().use { st ->
+                st.executeQuery(
+                    "SELECT id, title, source, model, updated_at FROM conversation ORDER BY updated_at DESC",
+                ).use { rs ->
+                    while (rs.next()) {
+                        out.add(ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5)))
+                    }
                 }
             }
+            return out
         }
-        return out
     }
 
     fun latestConversationId(): Long? {
-        conn.createStatement().use { st ->
-            st.executeQuery("SELECT id FROM conversation ORDER BY updated_at DESC LIMIT 1").use { rs ->
-                return if (rs.next()) rs.getLong(1) else null
+        return synchronized(persistLock) {
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT id FROM conversation ORDER BY updated_at DESC LIMIT 1").use { rs ->
+                    return if (rs.next()) rs.getLong(1) else null
+                }
             }
         }
     }
 
     fun conversationMeta(convId: Long): ConvMeta? {
-        conn.prepareStatement(
-            "SELECT id, title, source, model, updated_at FROM conversation WHERE id=?",
-        ).use { ps ->
-            ps.setLong(1, convId)
-            ps.executeQuery().use { rs ->
-                return if (rs.next()) {
-                    ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5))
-                } else null
+        return synchronized(persistLock) {
+            conn.prepareStatement(
+                "SELECT id, title, source, model, updated_at FROM conversation WHERE id=?",
+            ).use { ps ->
+                ps.setLong(1, convId)
+                ps.executeQuery().use { rs ->
+                    return if (rs.next()) {
+                        ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5))
+                    } else null
+                }
             }
         }
     }
 
     fun deleteConversation(convId: Long) {
-        conn.prepareStatement("DELETE FROM conversation WHERE id=?").use { ps ->
-            ps.setLong(1, convId); ps.executeUpdate()
+        return synchronized(persistLock) {
+            conn.prepareStatement("DELETE FROM conversation WHERE id=?").use { ps ->
+                ps.setLong(1, convId); ps.executeUpdate()
+            }
         }
     }
 
@@ -504,8 +534,10 @@ class DesktopChatDb(
     // (UPDATE conversation SET title=? WHERE id=?). Title is trimmed by the
     // caller; an empty title is allowed (the list falls back to "(uden titel)").
     fun renameConversation(convId: Long, newTitle: String) {
-        conn.prepareStatement("UPDATE conversation SET title=? WHERE id=?").use { ps ->
-            ps.setString(1, newTitle); ps.setLong(2, convId); ps.executeUpdate()
+        return synchronized(persistLock) {
+            conn.prepareStatement("UPDATE conversation SET title=? WHERE id=?").use { ps ->
+                ps.setString(1, newTitle); ps.setLong(2, convId); ps.executeUpdate()
+            }
         }
     }
 
@@ -527,31 +559,37 @@ class DesktopChatDb(
     // ---- presets (saved system instructions per source, for quick-switch) ----
 
     fun savePreset(source: String, name: String, prompt: String): Long {
-        conn.prepareStatement(
-            "INSERT INTO preset(source, name, prompt, created_at) VALUES (?,?,?,?)",
-            Statement.RETURN_GENERATED_KEYS,
-        ).use { ps ->
-            ps.setString(1, source); ps.setString(2, name.take(40)); ps.setString(3, prompt)
-            ps.setLong(4, System.currentTimeMillis())
-            ps.executeUpdate()
-            ps.generatedKeys.use { rs -> rs.next(); return rs.getLong(1) }
+        return synchronized(persistLock) {
+            conn.prepareStatement(
+                "INSERT INTO preset(source, name, prompt, created_at) VALUES (?,?,?,?)",
+                Statement.RETURN_GENERATED_KEYS,
+            ).use { ps ->
+                ps.setString(1, source); ps.setString(2, name.take(40)); ps.setString(3, prompt)
+                ps.setLong(4, System.currentTimeMillis())
+                ps.executeUpdate()
+                ps.generatedKeys.use { rs -> rs.next(); return rs.getLong(1) }
+            }
         }
     }
 
     fun listPresets(source: String): List<PresetMeta> {
-        val out = mutableListOf<PresetMeta>()
-        conn.prepareStatement("SELECT id, source, name, prompt FROM preset WHERE source=? ORDER BY created_at DESC").use { ps ->
-            ps.setString(1, source)
-            ps.executeQuery().use { rs ->
-                while (rs.next()) out.add(PresetMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+        return synchronized(persistLock) {
+            val out = mutableListOf<PresetMeta>()
+            conn.prepareStatement("SELECT id, source, name, prompt FROM preset WHERE source=? ORDER BY created_at DESC").use { ps ->
+                ps.setString(1, source)
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) out.add(PresetMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+                }
             }
+            return out
         }
-        return out
     }
 
     fun deletePreset(id: Long) {
-        conn.prepareStatement("DELETE FROM preset WHERE id=?").use { ps ->
-            ps.setLong(1, id); ps.executeUpdate()
+        return synchronized(persistLock) {
+            conn.prepareStatement("DELETE FROM preset WHERE id=?").use { ps ->
+                ps.setLong(1, id); ps.executeUpdate()
+            }
         }
     }
 
@@ -654,23 +692,27 @@ class DesktopChatDb(
         return protected
     }
 
-    private fun getRawSetting(key: String): String? = conn.prepareStatement(
+    private fun getRawSetting(key: String): String? = synchronized(persistLock) { conn.prepareStatement(
         "SELECT value FROM setting WHERE key = ?",
     ).use { st ->
         st.setString(1, key)
         st.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
-    }
+    } }
 
     private fun putRawSetting(key: String, value: String) {
-        conn.prepareStatement(
-            "INSERT INTO setting(key, value) VALUES(?, ?) " +
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        ).use { st ->
-            st.setString(1, key); st.setString(2, value); st.executeUpdate()
+        return synchronized(persistLock) {
+            conn.prepareStatement(
+                "INSERT INTO setting(key, value) VALUES(?, ?) " +
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ).use { st ->
+                st.setString(1, key); st.setString(2, value); st.executeUpdate()
+            }
         }
     }
 
     override fun close() {
-        conn.close()
+        return synchronized(persistLock) {
+            conn.close()
+        }
     }
 }

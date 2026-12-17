@@ -162,24 +162,26 @@ class OllamaClient(
      * is the delta.
      */
     fun chatStream(model: String, messages: List<ChatMessage>, record: RecordedTurn? = null, onDelta: (String) -> Unit) {
-        val payload = json.encodeToString(
-            ChatRequest.serializer(),
-            ChatRequest(model = model, messages = messages, stream = true, think = think),
-        )
-        val builder = HttpRequest.newBuilder()
-            .uri(endpoint(chatPath, "chat"))
-            .timeout(requestTimeout)
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(payload))
-        authorize(builder, "chat")
-        // U1-S2: the rig records this turn; the headers only name it, the body is unchanged.
-        record?.let {
-            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
-            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
-        }
-
         var emitted = false
+        val reply = StringBuilder()
+        // #2613 P2.3: the whole recorded request -- building it included -- is inside the
+        // recorded classification below.
         try {
+            val payload = json.encodeToString(
+                ChatRequest.serializer(),
+                ChatRequest(model = model, messages = messages, stream = true, think = think),
+            )
+            val builder = HttpRequest.newBuilder()
+                .uri(endpoint(chatPath, "chat"))
+                .timeout(requestTimeout)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+            authorize(builder, "chat")
+            // U1-S2: the rig records this turn; the headers only name it, the body is unchanged.
+            record?.let {
+                builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+                builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+            }
             val resp = sendLines(builder.build(), "chat stream")
             if (resp.statusCode() !in 200..299) {
                 val errorBody = RigRefusal.boundedBody(resp.body())
@@ -197,7 +199,7 @@ class OllamaClient(
             // cleanly, so completion requires Ollama's explicit done=true line, and
             // an undecodable line is an error rather than silently skipped.
             var sawDone = false
-            resp.body().forEach { line ->
+            resp.body().use { lines -> lines.forEach { line ->
                 if (line.isBlank()) return@forEach
                 val item = runCatching {
                     json.decodeFromString(ChatResponse.serializer(), line)
@@ -206,13 +208,22 @@ class OllamaClient(
                 }
                 item.error?.takeIf { it.isNotBlank() }
                     ?.let { throw OllamaException(OllamaClientErrors.remote("chat stream")) }
-                if (item.message.content.isNotEmpty()) { emitted = true; onDelta(item.message.content) }
+                if (item.message.content.isNotEmpty()) {
+                    emitted = true
+                    reply.append(item.message.content)
+                    onDelta(item.message.content)
+                }
                 if (item.done) sawDone = true
-            }
+            } }
             if (!sawDone) {
                 throw OllamaException(
                     "chat stream ended without done=true — the response was interrupted and is not complete"
                 )
+            }
+            // #2613 P2.3: a recorded turn is a success only with a reply the rig records
+            // (non-blank). done=true without one is not an answer: uncertain, not the cloud's.
+            if (record != null && reply.isBlank()) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
             }
         } catch (e: Exception) {
             // As Android (#2610 P2.4b): a recorded turn that ends before any answer for a

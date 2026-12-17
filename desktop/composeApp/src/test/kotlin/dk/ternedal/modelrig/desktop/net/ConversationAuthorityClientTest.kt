@@ -297,4 +297,227 @@ class ConversationAuthorityClientTest {
         assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA))
         assertTrue(conv !in local.rows)
     }
+
+    // --- #2613 review (P2.2/P2.3/P2.4) ---
+
+    // Each status gives its exact reason (a generic refusal for all would not pass).
+    @Test
+    fun eachAnswerGivesItsExactReason() {
+        val R = ConversationTurnRefusedException
+        val expected = listOf(
+            Triple(409, """{"reason":"turn_already_recorded"}""", R.ALREADY_RECORDED),
+            Triple(409, """{"reason":"turn_in_progress"}""", R.IN_PROGRESS),
+            Triple(409, "", R.CONFLICT),
+            Triple(400, """{"reason":"unrecordable_turn"}""", R.UNRECORDABLE),
+            Triple(400, "", R.INVALID),
+            Triple(413, "", R.INVALID),
+            Triple(401, "", R.REFUSED),
+            Triple(403, "", R.REFUSED),
+            Triple(404, "", R.STORE_UNAVAILABLE),
+            Triple(503, "", R.STORE_UNAVAILABLE),
+            Triple(507, "", R.LIMIT),
+            Triple(500, """{"error":"conversation write failed"}""", R.UNCERTAIN),
+            Triple(502, "", R.UNCERTAIN),
+        )
+        for ((status, body, reason) in expected) {
+            Rig { _, _ -> status to body }.use { rig ->
+                val e = assertFailsWith<ConversationTurnRefusedException>("HTTP $status") {
+                    OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("qwen", turn, record = RecordedTurn(conv, userId)) {}
+                }
+                assertEquals(reason, e.reason, "HTTP $status <$body>")
+            }
+        }
+        Rig { _, _ -> 410 to "" }.use { rig ->
+            assertFailsWith<ConversationGoneException> {
+                OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("qwen", turn, record = RecordedTurn(conv, userId)) {}
+            }
+        }
+        Rig { _, _ -> 403 to """{"error":"refused","reason":"egress_lock_unverified"}""" }.use { rig ->
+            val e = assertFailsWith<RigRefusedException> {
+                OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("qwen", turn, record = RecordedTurn(conv, userId)) {}
+            }
+            assertEquals(RigRefusal.EGRESS_LOCK, e.refusal)
+        }
+    }
+
+    // P2.3: done=true without a reply the rig records is not an answer.
+    @Test
+    fun aTerminalStreamWithoutAReplyIsUncertain() {
+        val bodies = listOf(
+            "{\"done\":true}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"  \\n \"},\"done\":true}\n",
+        )
+        for (b in bodies) {
+            Rig { _, _ -> 200 to b }.use { rig ->
+                Rig { _, _ -> 200 to reply }.use { cloud ->
+                    val e = assertFailsWith<ConversationTurnRefusedException>("body <$b>") {
+                        routerTo(rig, cloud, RecordedTurn(conv, userId)).chatStream(turn) { _, _ -> }
+                    }
+                    assertEquals(ConversationTurnRefusedException.UNCERTAIN, e.reason)
+                    assertEquals(0, cloud.hits.get())
+                }
+            }
+        }
+        // Unrecorded: unchanged (an empty terminal reply stays what it was before U1).
+        Rig { _, _ -> 200 to "{\"done\":true}\n" }.use { rig ->
+            OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("qwen", turn) {}
+        }
+    }
+
+    // P2.3: a request that cannot be built, or a rig that cannot be reached, on a recorded
+    // turn is uncertain and never reaches the cloud.
+    @Test
+    fun aRequestThatFailsBeforeAnyByteIsUncertain() {
+        Rig { _, _ -> 200 to reply }.use { cloud ->
+            for (base in listOf("http://bad host", "http://127.0.0.1:1")) {
+                val e = assertFailsWith<ConversationTurnRefusedException>(base) {
+                    ChatRouter(
+                        local = OllamaClient(base, "/api/v1/chat", "t"), localModel = "qwen",
+                        cloud = OllamaClient(cloud.base, "/api/chat", "k", think = false), cloudModel = "c",
+                        autoFallback = true, localRecord = RecordedTurn(conv, userId),
+                    ).chatStream(turn) { _, _ -> }
+                }
+                assertEquals(ConversationTurnRefusedException.UNCERTAIN, e.reason)
+            }
+            assertEquals(0, cloud.hits.get())
+        }
+    }
+
+    // Cloud first, the cloud fails, the rig (recorded) refuses: one cloud try, no re-fallback;
+    // the cloud never sees either header, the rig sees both.
+    @Test
+    fun cloudFirstThenARecordedRefusalTriesTheCloudOnce() = Rig { _, _ -> 409 to """{"reason":"turn_in_progress"}""" }.use { rig ->
+        Rig { _, _ -> 502 to "" }.use { cloud ->
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                routerTo(rig, cloud, RecordedTurn(conv, userId), preferLocal = false).chatStream(turn) { _, _ -> }
+            }
+            assertEquals(ConversationTurnRefusedException.IN_PROGRESS, e.reason)
+            assertEquals(1, cloud.hits.get())
+            val c = cloud.seen.single()
+            assertNull(c.headers["x-kaliv-conversation-id"])
+            assertNull(c.headers["x-kaliv-client-message-id"])
+            val r = rig.seen.single()
+            assertEquals(conv, r.headers["x-kaliv-conversation-id"])
+            assertEquals(userId, r.headers["x-kaliv-client-message-id"])
+        }
+    }
+
+    // Two pulls held at the same time never apply concurrently.
+    @Test
+    fun pullsRunOneAtATime() = twoMessageRig().use { rig ->
+        val inside = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val base = FakeLocal()
+        val local = object : ConversationSync.Local {
+            override fun rigSeq(ref: String, rigKey: String) = base.rigSeq(ref, rigKey)
+            override fun applyFromRig(conv: ConversationClient.RemoteConversation, rigKey: String,
+                                      messages: List<ConversationClient.RemoteMessage>, lastSeq: Long): ConversationSync.Applied {
+                most.accumulateAndGet(inside.incrementAndGet(), ::maxOf)
+                entered.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                try { return base.applyFromRig(conv, rigKey, messages, lastSeq) } finally { inside.decrementAndGet() }
+            }
+        }
+        val t1 = Thread { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
+        val t2 = Thread { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
+        t1.start()
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        t2.start()
+        val deadline = System.currentTimeMillis() + 5000
+        while (t2.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertEquals(Thread.State.BLOCKED, t2.state, "the second pull waits")
+        release.countDown()
+        t1.join(5000); t2.join(5000)
+        assertEquals(1, most.get())
+        assertEquals(listOf("Hvor?", "Bornholm"), base.rows[conv]!!.values.toList())
+    }
+
+    // P2.4: what the chat shows for each refusal: the app's own sentence by type; never the
+    // exception's or the server's text.
+    @Test
+    fun theChatShowsEachRefusalByType() {
+        val safe: (String?) -> String = { "SAFE" }
+        val R = ConversationTurnRefusedException
+        for (reason in listOf(R.ALREADY_RECORDED, R.IN_PROGRESS, R.UNRECORDABLE, R.STORE_UNAVAILABLE, R.CONFLICT,
+            R.LIMIT, R.INVALID, R.REFUSED, R.UNCERTAIN, R.OTHER_RIG)) {
+            assertEquals(R.textFor(reason), dk.ternedal.modelrig.desktop.ChatErrorText.of(ConversationTurnRefusedException(reason), safe))
+        }
+        assertTrue(dk.ternedal.modelrig.desktop.ChatErrorText.of(ConversationTurnRefusedException(R.ALREADY_RECORDED), safe).contains("Åbn samtalen igen"))
+        val unknown = dk.ternedal.modelrig.desktop.ChatErrorText.of(ConversationTurnRefusedException("token=super-secret"), safe)
+        assertEquals(R.textFor("anything"), unknown)
+        assertTrue(!unknown.contains("super-secret"))
+        assertEquals(ConversationGoneException.TEXT, dk.ternedal.modelrig.desktop.ChatErrorText.of(ConversationGoneException(), safe))
+        assertEquals("SAFE", dk.ternedal.modelrig.desktop.ChatErrorText.of(OllamaException("raw super-secret"), safe))
+    }
+
+    // --- P2.2: the shared turn, route-aware ---
+
+    private fun config(local: Rig, cloud: Rig, path: String, preferLocal: Boolean) = dk.ternedal.modelrig.desktop.KalivChatTurnConfig(
+        localUrl = local.base, localPath = path, localModel = "qwen", deviceToken = "t",
+        cloudKey = "k", cloudModel = "c", localSystem = "", cloudSystem = "",
+        preferLocal = preferLocal, autoCloudFallback = true, toolsMode = false, ragMode = false, ragSourceFilter = null,
+    )
+
+    // A conversation bound to rig A, the local source switched to a direct Ollama, rig A's
+    // token still in the settings: nothing goes out, not to the model, not to the cloud.
+    @Test
+    fun aRigBoundConversationDoesNotFollowTheTokenToADirectOllama() {
+        for (preferLocal in listOf(true, false)) {
+            Rig { _, _ -> 200 to reply }.use { ollama ->
+                Rig { _, _ -> 200 to reply }.use { cloud ->
+                    val e = assertFailsWith<ConversationTurnRefusedException>("preferLocal=$preferLocal") {
+                        dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+                            config(ollama, cloud, "/api/chat", preferLocal), conv, userId, "ny",
+                            listOf(ChatMessage("user", "fra A"), ChatMessage("assistant", "svar fra A"), ChatMessage("user", "ny")),
+                            binding = { ConversationRecording.Binding.Bound(keyA) }, bind = { true },
+                            cloudBaseUrl = cloud.base,
+                        ) { _, _ -> }
+                    }
+                    assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+                    assertEquals(0, ollama.hits.get())
+                    assertEquals(0, cloud.hits.get())
+                }
+            }
+        }
+    }
+
+    // An unbound conversation on a direct Ollama works as before: no conversation probe.
+    @Test
+    fun anUnboundConversationOnADirectOllamaIsUnchanged() = Rig { _, _ -> 200 to reply }.use { ollama ->
+        Rig { _, _ -> 200 to reply }.use { cloud ->
+            var bound = false
+            val src = dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+                config(ollama, cloud, "/api/chat", true), conv, userId, "Hej", turn,
+                binding = { ConversationRecording.Binding.Unbound }, bind = { bound = true; true },
+                cloudBaseUrl = cloud.base,
+            ) { _, _ -> }
+            assertEquals(ChatResult.Source.LOCAL, src)
+            assertTrue(ollama.seen.none { it.path.startsWith("/api/v1/conversations") })
+            assertNull(ollama.seen.single().headers["x-kaliv-conversation-id"])
+            assertTrue(!bound)
+        }
+    }
+
+    // On the rig itself, the same conversation is recorded and sent.
+    @Test
+    fun aRigBoundConversationOnItsRigIsRecorded() = Rig { m, p ->
+        when {
+            m == "GET" -> 200 to """{"conversations":[]}"""
+            m == "PUT" -> 201 to ""
+            else -> 200 to reply
+        }
+    }.use { rig ->
+        Rig { _, _ -> 200 to reply }.use { cloud ->
+            dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+                config(rig, cloud, "/api/v1/chat", true), conv, userId, "Hej", turn,
+                binding = { ConversationRecording.Binding.Bound(keyA) }, bind = { it == keyA },
+                cloudBaseUrl = cloud.base,
+            ) { _, _ -> }
+            assertEquals(userId, rig.seen.last().headers["x-kaliv-client-message-id"])
+            assertEquals(0, cloud.hits.get())
+        }
+    }
 }
