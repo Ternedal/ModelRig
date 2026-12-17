@@ -4,6 +4,7 @@ import json
 from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .strict_literals import StrictFalse
 
 SCHEMA = "kaliv-capability/v2"
 
@@ -100,7 +101,7 @@ class CapabilityDescriptorV2(StrictModel):
     network: Network
     termination: Termination
     replay: Replay
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def validate_cross_fields(self) -> "CapabilityDescriptorV2":

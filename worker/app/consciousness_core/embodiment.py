@@ -12,6 +12,7 @@ import math
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 
 UnitInterval = Annotated[
@@ -71,7 +72,7 @@ class SemanticBodyIntent(StrictModel):
     intent: BoundedText
     expressive_intensity: UnitInterval
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PerformedBodyStateRef(StrictModel):
@@ -87,7 +88,7 @@ class PerformedBodyStateRef(StrictModel):
     motor_state_ref: NonEmptyRef
     motor_sequence: Annotated[int, Field(ge=0, strict=True)]
     source_ref: NonEmptyRef
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 ObservationScalar = str | float | int | bool
@@ -108,7 +109,7 @@ class EmbodimentObservation(StrictModel):
     confidence: UnitInterval
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
     observed_sequence: Annotated[int, Field(ge=0, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def bound_values(self) -> "EmbodimentObservation":
@@ -146,7 +147,7 @@ class EmbodimentState(StrictModel):
     tracking_health: TrackingHealth
     observation_confidence: UnitInterval
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=64)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class InferredEmbodimentState(StrictModel):
@@ -165,7 +166,7 @@ class InferredEmbodimentState(StrictModel):
         list[NonEmptyRef],
         Field(min_length=1, max_length=32),
     ]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _digest(payload: Mapping[str, Any]) -> str:

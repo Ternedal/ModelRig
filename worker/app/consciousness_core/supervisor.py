@@ -12,6 +12,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .contracts import CognitiveProfile, PersonalitySnapshot
 from .continuity import PostWakeContinuityState
@@ -81,14 +82,14 @@ class CognitionEvent(StrictModel):
     summary: BoundedText
     salience: UnitInterval
     observed_sequence: Annotated[int, Field(ge=0, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class SupervisorPolicy(StrictModel):
     schema: Literal["kaliv-consciousness-core/supervisor-policy/v1"]
     min_cycle_interval_ms: Annotated[int, Field(ge=0, le=60000, strict=True)]
     max_events_per_cycle: Annotated[int, Field(ge=1, le=16, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class SupervisorState(StrictModel):
@@ -102,7 +103,7 @@ class SupervisorState(StrictModel):
     last_cycle_id: CycleId | None
     last_cycle_monotonic_ms: Annotated[int | None, Field(ge=0, strict=True)]
     last_cycle_clock_sequence: Annotated[int | None, Field(ge=0, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def unique_events(self) -> "SupervisorState":
@@ -122,10 +123,10 @@ class SupervisorPlan(StrictModel):
     selected_event_ids: Annotated[list[EventId], Field(max_length=16)]
     wait_remaining_ms: Annotated[int | None, Field(ge=0, strict=True)]
     thought_engine_calls_authorized: Literal[0, 1]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def decision_shape(self) -> "SupervisorPlan":
@@ -167,11 +168,11 @@ class SupervisorCycleReceipt(StrictModel):
     internal_timer_created: Literal[False]
     automatic_repeat: Literal[False]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
     raw_chain_of_thought_persisted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class SupervisorCycleResult(StrictModel):
@@ -182,7 +183,7 @@ class SupervisorCycleResult(StrictModel):
     reduction: PostCycleReductionResult
     next_supervisor_state: SupervisorState
     receipt: SupervisorCycleReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

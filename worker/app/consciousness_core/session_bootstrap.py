@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .contracts import PersonalitySnapshot
 from .continuity import (
@@ -64,7 +65,7 @@ class ActivePersonBindingSnapshot(StrictModel):
     body_source_ref: NonEmptyRef
     voice_source_ref: NonEmptyRef
     registry_source_ref: NonEmptyRef
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class SessionBootstrapReceipt(StrictModel):
@@ -95,10 +96,10 @@ class SessionBootstrapReceipt(StrictModel):
     cognition_during_gap: Literal[False] | None
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class RuntimeSessionContext(StrictModel):
@@ -109,7 +110,7 @@ class RuntimeSessionContext(StrictModel):
     personality_snapshot: PersonalitySnapshot
     receipt: SessionBootstrapReceipt
     continuity_state: PostWakeContinuityState | None = None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

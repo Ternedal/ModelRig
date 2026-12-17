@@ -10,6 +10,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .self_state_ledger import RuntimeSelfStateCheckpointPlan
 
@@ -52,7 +53,7 @@ class CheckpointPressurePolicy(StrictModel):
         Field(ge=0, le=_MAX_LEDGER_TRANSITIONS, strict=True),
     ] = 2
     checkpoint_after_post_cycle: bool = True
-    production_activation: Literal[False] = False
+    production_activation: StrictFalse = False
 
     @model_validator(mode="after")
     def viable(self) -> "CheckpointPressurePolicy":
@@ -111,10 +112,10 @@ class CheckpointPressureDecision(StrictModel):
     ]
     self_state_store_write_applied: Literal[False]
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "CheckpointPressureDecision":

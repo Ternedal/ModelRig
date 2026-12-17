@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .cycle import self_state_ref
 from .liveness import (
@@ -48,12 +49,12 @@ class CommittedCheckpointLivenessReceipt(StrictModel):
     liveness_witness_ref: NonEmptyRef
     liveness_store_write_applied: bool
     trusted_clock_sampled: bool
-    checkpoint_retry_authority: Literal[False]
+    checkpoint_retry_authority: StrictFalse
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "CommittedCheckpointLivenessReceipt":

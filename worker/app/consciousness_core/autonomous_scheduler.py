@@ -16,6 +16,7 @@ from functools import wraps
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from ..strict_literals import StrictFalse
 
 from .autonomous_tick import (
     AutonomousCognitionTickAdapter,
@@ -87,10 +88,10 @@ class AutonomousSchedulerBridgeStatus(StrictModel):
     ) = None
     internal_thread_created: Literal[False]
     internal_timer_created: Literal[False]
-    retry_authority: Literal[False]
-    execution_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    retry_authority: StrictFalse
+    execution_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def autonomous_scheduler_enabled() -> bool:

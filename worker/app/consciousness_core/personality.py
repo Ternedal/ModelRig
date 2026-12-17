@@ -17,6 +17,7 @@ from collections import defaultdict
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 
 UnitInterval = Annotated[
@@ -74,7 +75,7 @@ class PersonalityIdentitySnapshot(StrictModel):
     ]
     semantic_traits: Annotated[list[IdentityTrait], Field(max_length=128)]
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PersonalityEvidence(StrictModel):
@@ -91,7 +92,7 @@ class PersonalityEvidence(StrictModel):
     source_ref: NonEmptyRef
     immutable_digest: Digest | None = None
     approval_ref: NonEmptyRef | None = None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def enforce_source_domain(self) -> "PersonalityEvidence":
@@ -153,7 +154,7 @@ class PersonalityModel(StrictModel):
     traits: Annotated[list[ResolvedTrait], Field(max_length=256)]
     evidence_count: Annotated[int, Field(ge=0, strict=True)]
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=256)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class TransientTraitModifier(StrictModel):
@@ -163,7 +164,7 @@ class TransientTraitModifier(StrictModel):
     delta: SignedUnit
     confidence: UnitInterval
     source_ref: NonEmptyRef
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PersonalityStateTrait(StrictModel):
@@ -180,7 +181,7 @@ class PersonalityState(StrictModel):
     revision: Annotated[int, Field(ge=1, strict=True)]
     personality_model_ref: NonEmptyRef
     traits: Annotated[list[PersonalityStateTrait], Field(max_length=256)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _digest(payload: Mapping[str, Any]) -> str:

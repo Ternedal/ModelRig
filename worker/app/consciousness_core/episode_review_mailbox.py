@@ -10,6 +10,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_closure_evidence import (
     EpisodeClosureEvidence,
@@ -66,7 +67,7 @@ class EpisodeExperienceReviewRequest(StrictModel):
     durable: Literal[False]
     memory4_called: Literal[False]
     background_work_started: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_bindings(self) -> "EpisodeExperienceReviewRequest":
@@ -100,10 +101,10 @@ class EpisodeReviewMailboxReceipt(StrictModel):
     memory4_called: Literal[False]
     model_calls: Literal[0]
     background_work_started: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_counts(self) -> "EpisodeReviewMailboxReceipt":
@@ -142,7 +143,7 @@ class EpisodeReviewMailboxSnapshot(StrictModel):
     seen_request_count: Annotated[int, Field(ge=0, le=4096, strict=True)]
     closed: bool
     durable: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewMailboxSnapshot":
