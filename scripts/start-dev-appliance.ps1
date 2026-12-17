@@ -46,8 +46,22 @@ if ([string]::IsNullOrWhiteSpace($ApplianceDir)) {
 if ([string]::IsNullOrWhiteSpace($VisionRigDir)) {
     $VisionRigDir = Join-Path (Split-Path -Parent $repoRoot) "VisionRig"
 }
-$runtimeDir = Join-Path $repoRoot "validation\dev-appliance"
+# The runtime directory (the built exe, the .cmd launchers, state.json) lives OUTSIDE the
+# checkout (#2578): the same checkout is the candidate for the freeze gate, and a directory
+# left inside it made Blok 0 stop with "Working tree er ikke ren" / NOT FROZEN. One directory
+# per checkout, named by the checkout's leaf name and a short hash of its full path, so two
+# checkouts never share or stop each other's state. The appliance's data file is not here; it
+# stays in -ApplianceDir (MODELRIG_DATA).
+$runtimeBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
+$checkoutTag = (Split-Path -Leaf $repoRoot) + "-" + (
+    [BitConverter]::ToString(
+        [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($repoRoot.ToLowerInvariant()))
+    ).Replace("-", "").Substring(0, 8).ToLowerInvariant())
+$runtimeDir = Join-Path (Join-Path (Join-Path $runtimeBase "Kaliv") "dev-appliance") $checkoutTag
 $stateFile = Join-Path $runtimeDir "state.json"
+# Where it used to be. Read once by -Stop (a dev appliance started by an older copy of this
+# script) and named, never written to.
+$legacyRuntimeDir = Join-Path $repoRoot "validation\dev-appliance"
 
 function Escape-CmdValue {
     param([string]$Value)
@@ -85,9 +99,10 @@ function Stop-StrayWorkers {
 
 function Stop-DevProcesses {
     Stop-StrayWorkers
-    if (Test-Path -LiteralPath $stateFile) {
+    foreach ($candidate in @($stateFile, (Join-Path $legacyRuntimeDir "state.json"))) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
-            $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
+            $state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json
             foreach ($name in "backend_pid", "worker_pid", "visionrig_pid") {
                 $property = $state.PSObject.Properties[$name]
                 if ($null -ne $property -and $property.Value) {
@@ -95,7 +110,11 @@ function Stop-DevProcesses {
                 }
             }
         } catch { }
-        Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $legacyRuntimeDir) {
+        Write-Host "  NB: $legacyRuntimeDir er en rest fra en aeldre dev-appliance og goer checkoutet urent" -ForegroundColor Yellow
+        Write-Host "      for fryse-tjekket. Den bruges ikke laengere; flyt eller slet den." -ForegroundColor Yellow
     }
     foreach ($port in $BackendPort, $WorkerPort, $VisionRigPort) {
         $owner = Get-ListenerPid -Port $port
