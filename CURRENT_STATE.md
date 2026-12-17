@@ -589,6 +589,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_design_tokens.py`
 - `tests/workflow_desktop_agent3_termination_ui_contract.py`
 - `tests/workflow_desktop_shell_theme_tokens.py`
+- `tests/workflow_dev_appliance_runtime_dir.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_ed25519_runtime.py`

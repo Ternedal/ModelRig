@@ -1,0 +1,39 @@
+name: dev-appliance-launcher-windows
+
+# Functional test of scripts/DevApplianceLauncher.ps1 (#2621, review 6391710635): the real
+# functions against harmless dummy launchers on a Windows runner, under Windows PowerShell 5.1
+# (the rig's shell for start-dev-appliance.ps1) and PowerShell 7. Touches no ModelRig process.
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/DevApplianceLauncher.ps1'
+      - 'scripts/start-dev-appliance.ps1'
+      - 'tests/dev_appliance_launcher_windows.ps1'
+      - '.github/workflows/dev-appliance-launcher-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launcher-functional:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Assert exact checkout authority
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'Checkout SHA mismatch' }
+      - name: Launcher functions under Windows PowerShell 5.1
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/dev_appliance_launcher_windows.ps1
+      - name: Launcher functions under PowerShell 7
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/dev_appliance_launcher_windows.ps1
