@@ -13,6 +13,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+from .strict_literals import StrictTrue
 
 from .home_rig_connector_contract import (
     HomeRigAuditLog,
@@ -55,7 +56,7 @@ class CreateHomeRigGrantReq(HomeRigScopeReq):
 class RevokeHomeRigGrantReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_scope_sha256: str = Field(min_length=64, max_length=64)
-    confirm_revoke: Literal[True]
+    confirm_revoke: StrictTrue
 
 
 def _operator_allowed(request: Request) -> bool:

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .continuous_loop_supervisor import (
     CONTINUOUS_LOOP_FLAG,
@@ -69,13 +70,13 @@ class LivedContinuityOperatorStatus(StrictModel):
     episode_refs_included: Literal[False]
     model_refs_included: Literal[False]
     model_calls: Literal[0]
-    persistence_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    notification_authority: Literal[False]
-    production_activation: Literal[False]
+    persistence_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    notification_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "LivedContinuityOperatorStatus":
@@ -118,13 +119,13 @@ class LivedContinuityCapabilityManifest(StrictModel):
     existing_runtime_gates_required: Literal[True]
     raw_chain_of_thought_persisted: Literal[False]
     operator_status_raw_text_included: Literal[False]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    model_authority: Literal[False]
-    production_activation: Literal[False]
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    model_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_slices(self) -> "LivedContinuityCapabilityManifest":

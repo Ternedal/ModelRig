@@ -12,6 +12,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .contracts import CognitiveProfile, PersonalitySnapshot
 from .continuity import build_post_wake_continuity_state
@@ -73,10 +74,10 @@ class WakeOrientationReceipt(StrictModel):
     automatic_goal_resume: Literal[False]
     automatic_loop_resume: Literal[False]
     self_state_store_write_applied: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class WakeOrientationResult(StrictModel):
@@ -84,7 +85,7 @@ class WakeOrientationResult(StrictModel):
     oriented_workspace: CognitiveWorkspace
     oriented_self_state: PersistentSelfState
     receipt: WakeOrientationReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class WakeFirstCycleReceipt(StrictModel):
@@ -105,11 +106,11 @@ class WakeFirstCycleReceipt(StrictModel):
     automatic_goal_resume: Literal[False]
     automatic_loop_resume: Literal[False]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
     raw_chain_of_thought_persisted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class WakeFirstCycleResult(StrictModel):
@@ -118,7 +119,7 @@ class WakeFirstCycleResult(StrictModel):
     cognitive_cycle: CognitiveCycleResult
     reduction: PostCycleReductionResult
     receipt: WakeFirstCycleReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

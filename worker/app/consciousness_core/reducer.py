@@ -12,6 +12,7 @@ import json
 from typing import Annotated, Any, Mapping, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .cycle import (
     CognitiveCycleResult,
@@ -76,11 +77,11 @@ class CognitiveTransitionReceipt(StrictModel):
     durable_memory_binding_unchanged: Literal[True]
     model_state_mutation_applied: Literal[False]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
     raw_chain_of_thought_persisted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PostCycleReductionResult(StrictModel):
@@ -88,7 +89,7 @@ class PostCycleReductionResult(StrictModel):
     next_workspace: CognitiveWorkspace
     next_self_state: PersistentSelfState
     receipt: CognitiveTransitionReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:
