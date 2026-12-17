@@ -172,9 +172,17 @@ class TimerTool(Tool):
                 f"{label}. Enheden ringer selv; riggen planlægger intet.")
 
 
+def _receipt_set_timer(result: str) -> "str | None":
+    """A valid timer is answered from its client action; this covers the refused one."""
+    if result.startswith("Riggen afviste kaldet") and "Der blev ikke sat nogen timer." in result:
+        return "Der blev ikke sat nogen timer."
+    return None
+
+
 SET_TIMER_CAPABILITY = TimerTool(
     name=TOOL_NAME,
     risk="write",
+    receipt=_receipt_set_timer,
     impact="write",
     idempotent=False,  # two approvals are two timers; the client dedupes on action_id
     schedulable=False,
