@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_review_lifecycle import (
     DEFAULT_EPISODE_REVIEW_MAILBOX_CAPACITY,
@@ -64,20 +65,20 @@ class EpisodeReviewCapabilityManifest(StrictModel):
     exact_request_ref_binding: Literal[True]
     synthetic_cycle_allowed: Literal[False]
     synthetic_user_fact_reconstruction_allowed: Literal[False]
-    episode_derived_completed_turn_authority: Literal[False]
-    direct_memory4_write_authority: Literal[False]
+    episode_derived_completed_turn_authority: StrictFalse
+    direct_memory4_write_authority: StrictFalse
     durable_review_store: Literal[False]
     durable_claim_recovery: Literal[False]
     automatic_semantic_review: Literal[False]
     raw_user_text_in_operator_status: Literal[False]
     raw_chain_of_thought_included: Literal[False]
     notifications_automatic: Literal[False]
-    timers_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    background_worker_authority: Literal[False]
-    execution_authority: Literal[False]
+    timers_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    background_worker_authority: StrictFalse
+    execution_authority: StrictFalse
     model_calls_from_review_control_plane: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_contract(self) -> "EpisodeReviewCapabilityManifest":

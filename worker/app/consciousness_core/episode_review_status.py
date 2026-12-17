@@ -9,6 +9,7 @@ import os
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_review_claim import TrustedEpisodeReviewClaimService
 from .episode_review_lifecycle import (
@@ -70,7 +71,7 @@ class EpisodeReviewStatusSnapshot(StrictModel):
     raw_chain_of_thought_included: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewStatusSnapshot":

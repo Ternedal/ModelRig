@@ -12,6 +12,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 
 NonEmptyRef = Annotated[str, Field(min_length=1, max_length=256)]
@@ -47,7 +48,7 @@ class LivedContinuityInputs(StrictModel):
     wake_orientation_ref: NonEmptyRef | None = None
     episode_closure_evidence_ref: NonEmptyRef | None = None
     episode_review_ref: NonEmptyRef | None = None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_optional_bindings(self) -> "LivedContinuityInputs":
@@ -87,13 +88,13 @@ class LivedContinuityReceipt(StrictModel):
     reference_only: Literal[True]
     raw_chain_of_thought_persisted: Literal[False]
     cognition_during_gap_claimed: Literal[False]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    model_authority: Literal[False]
-    production_activation: Literal[False]
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    model_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

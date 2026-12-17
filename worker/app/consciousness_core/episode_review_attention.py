@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_review_status import EpisodeReviewStatusSnapshot
 
@@ -79,7 +80,7 @@ class EpisodeReviewAttentionSignal(StrictModel):
     claim_ids_included: Literal[False]
     automatic_action: Literal[False]
     notification_sent: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class EpisodeReviewAttentionSnapshot(StrictModel):
@@ -105,7 +106,7 @@ class EpisodeReviewAttentionSnapshot(StrictModel):
     durable_store_write_applied: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewAttentionSnapshot":

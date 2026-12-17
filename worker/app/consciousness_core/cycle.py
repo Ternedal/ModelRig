@@ -12,6 +12,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .contracts import (
     CognitiveProfile,
@@ -93,7 +94,7 @@ class RuntimeWorldState(StrictModel):
     world_id: Annotated[str, Field(pattern=r"^world-[a-f0-9]{32}$")]
     revision: Annotated[int, Field(ge=1, strict=True)]
     observations: Annotated[list[WorldObservation], Field(max_length=512)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def unique_observations(self) -> "RuntimeWorldState":
@@ -117,7 +118,7 @@ class CognitiveWorkspace(StrictModel):
     candidates: Annotated[list[WorkspaceCandidate], Field(max_length=256)]
     selected_candidate_ids: Annotated[list[CandidateId], Field(max_length=16)]
     max_active: Annotated[int, Field(ge=1, le=16, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def validate_selection(self) -> "CognitiveWorkspace":
@@ -152,7 +153,7 @@ class CognitiveContextPacket(StrictModel):
     continuity: ContinuityContextProjection | None = None
     episode: EpisodeContextProjection | None = None
     present_context: PresentContextProjection | None = None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def validate_cycle_and_refs(self) -> "CognitiveContextPacket":
@@ -180,11 +181,11 @@ class CognitiveCycleReceipt(StrictModel):
     self_revision_after: Annotated[int, Field(ge=1, strict=True)]
     self_state_unchanged: Literal[True]
     model_state_mutation_applied: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
     raw_chain_of_thought_persisted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class CognitiveCycleResult(StrictModel):
@@ -192,7 +193,7 @@ class CognitiveCycleResult(StrictModel):
     request: ThoughtRequest
     proposal: ThoughtProposal
     receipt: CognitiveCycleReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:
