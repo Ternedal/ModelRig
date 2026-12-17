@@ -103,51 +103,91 @@ function Stop-StrayWorkers {
         }
 }
 
-function Test-DevLauncher {
-    # A PID from a state file is acted on only if it is still the launcher that file names: a
-    # cmd.exe whose command line runs one of the .cmd files in the same directory, started no
-    # earlier than the state says (review 6390409546 on #2621: a PID alone can have been
-    # reused, and the state file sits in a user-writable directory).
-    param([int]$ProcessId, [string]$RuntimeDir, [string]$StartedAt)
+function Get-LauncherIdentity {
+    # What the state file records for a launcher it started: the exact command line and the
+    # creation time of that process. Together with the PID they name ONE process; a reused PID
+    # has another creation time (review 6390662329 on #2621).
+    param([int]$ProcessId)
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-    if ($null -eq $proc -or $proc.Name -ne 'cmd.exe' -or -not $proc.CommandLine) { return $false }
-    $line = $proc.CommandLine.ToLowerInvariant()
-    $owned = $false
-    foreach ($leaf in "backend.cmd", "worker.cmd", "visionrig.cmd") {
-        if ($line.Contains((Join-Path $RuntimeDir $leaf).ToLowerInvariant())) { $owned = $true }
+    if ($null -eq $proc -or -not $proc.CommandLine -or $null -eq $proc.CreationDate) { return $null }
+    return @{
+        command_line = [string]$proc.CommandLine
+        # UTC ticks as a string of digits: ConvertFrom-Json in PowerShell 7 turns an ISO date
+        # string back into a local DateTime, which would not compare exactly.
+        created = [string]$proc.CreationDate.ToUniversalTime().Ticks
     }
-    if (-not $owned) { return $false }
-    if ($StartedAt) {
-        try {
-            $since = [DateTime]::Parse($StartedAt, $null, [Globalization.DateTimeStyles]::RoundtripKind)
-            if ($proc.CreationDate -lt $since.AddMinutes(-2)) { return $false }
-        } catch { return $false }
+}
+
+function Test-DevLauncher {
+    # A PID from a state file is acted on only if it is still the very launcher that file
+    # recorded (reviews 6390409546 and 6390662329 on #2621: a PID alone can have been reused,
+    # and the state file sits in a user-writable directory). All of these must hold, and any
+    # missing piece refuses:
+    # - the recorded command line runs exactly <this dir>\<leaf> with cmd.exe /k (the form
+    #   Start-Process gives below), not merely mentions it;
+    # - the live process is cmd.exe with exactly that command line;
+    # - its creation time (UTC ticks) is within one second of the recorded one: a later
+    #   process under the same PID is not.
+    # A state file from before this (no recorded identity) is refused; its PID is named.
+    param([int]$ProcessId, [string]$RuntimeDir, [string]$Leaf, [string]$CommandLine, [string]$Created)
+    if ($ProcessId -le 0 -or -not $Leaf -or -not $CommandLine -or -not $Created) { return $false }
+    $target = Join-Path $RuntimeDir $Leaf
+    $expected = '^"?(?:[A-Za-z]:\\[^"]*\\)?cmd(?:\.exe)?"?\s+/k\s+"' + [regex]::Escape($target) + '"\s*$'
+    if ($CommandLine -notmatch $expected) { return $false }
+    $recordedTicks = [long]0
+    if (-not [long]::TryParse($Created, [ref]$recordedTicks) -or $recordedTicks -le 0) { return $false }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
+    if ($null -eq $proc -or $proc.Name -ne 'cmd.exe' -or $null -eq $proc.CreationDate) { return $false }
+    if ([string]$proc.CommandLine -cne $CommandLine) { return $false }
+    $driftTicks = [Math]::Abs($proc.CreationDate.ToUniversalTime().Ticks - $recordedTicks)
+    if ($driftTicks -ge [TimeSpan]::TicksPerSecond) { return $false }
+    return $true
+}
+
+function Stop-DevLauncher {
+    # The launcher and what it started (/T): the backend or worker under it. Checked after:
+    # taskkill's exit code, and the PID must be gone. Returns $false if it is not.
+    param([int]$ProcessId)
+    & taskkill.exe /PID $ProcessId /T /F 2>$null | Out-Null
+    $code = $LASTEXITCODE
+    Start-Sleep -Milliseconds 500
+    $still = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if ($code -ne 0 -or $null -ne $still) {
+        Write-Host "  Kunne IKKE stoppe launcher pid $ProcessId (taskkill exit $code, koerer stadig: $($null -ne $still))." -ForegroundColor Red
+        return $false
     }
     return $true
 }
 
 function Stop-DevProcesses {
+    # Returns $false if a launcher this appliance recorded could not be stopped; its state file
+    # is then kept, so a second -Stop can try again.
+    $allStopped = $true
     Stop-StrayWorkers
     foreach ($dir in @($runtimeDir, $legacyRuntimeDir)) {
         $candidate = Join-Path $dir "state.json"
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        $keep = $false
         try {
             $state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json
-            $startedProperty = $state.PSObject.Properties["started_at"]
-            $startedAt = if ($null -ne $startedProperty) { [string]$startedProperty.Value } else { "" }
-            foreach ($name in "backend_pid", "worker_pid", "visionrig_pid") {
-                $property = $state.PSObject.Properties[$name]
-                if ($null -eq $property -or -not $property.Value) { continue }
-                $processId = [int]$property.Value
-                if (Test-DevLauncher -ProcessId $processId -RuntimeDir $dir -StartedAt $startedAt) {
-                    # The launcher and what it started (/T): the backend or worker under it.
-                    & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
+            foreach ($role in "backend", "worker", "visionrig") {
+                $pidProperty = $state.PSObject.Properties["${role}_pid"]
+                if ($null -eq $pidProperty -or -not $pidProperty.Value) { continue }
+                $processId = [int]$pidProperty.Value
+                $lineProperty = $state.PSObject.Properties["${role}_command_line"]
+                $createdProperty = $state.PSObject.Properties["${role}_created"]
+                $line = if ($null -ne $lineProperty) { [string]$lineProperty.Value } else { "" }
+                $created = if ($null -ne $createdProperty) { [string]$createdProperty.Value } else { "" }
+                if (Test-DevLauncher -ProcessId $processId -RuntimeDir $dir -Leaf "$role.cmd" -CommandLine $line -Created $created) {
+                    if (-not (Stop-DevLauncher -ProcessId $processId)) { $keep = $true }
                 } else {
-                    Write-Host "  Springer pid $processId over ($name i $candidate): ikke denne dev-appliances launcher." -ForegroundColor DarkGray
+                    Write-Host "  Springer pid $processId over (${role} i $candidate): ikke den launcher, state-filen registrerede." -ForegroundColor DarkGray
                 }
             }
-        } catch { }
-        Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+        } catch {
+            Write-Host "  Kunne ikke laese $candidate ($($_.Exception.Message)); ingen pid derfra stoppes." -ForegroundColor Yellow
+        }
+        if ($keep) { $allStopped = $false } else { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue }
     }
     if (Test-Path -LiteralPath $legacyRuntimeDir) {
         Write-Host "  NB: $legacyRuntimeDir er en rest fra en aeldre dev-appliance og goer checkoutet urent" -ForegroundColor Yellow
@@ -166,10 +206,14 @@ function Stop-DevProcesses {
             }
         }
     }
+    return $allStopped
 }
 
 if ($Stop) {
-    Stop-DevProcesses
+    if (-not (Stop-DevProcesses)) {
+        Write-Host "Dev-appliancen er IKKE stoppet helt; state-filen er bevaret. Koer -Stop igen, eller luk vinduet." -ForegroundColor Red
+        exit 1
+    }
     Start-Sleep -Seconds 2
     try { Start-ScheduledTask -TaskName KalivBootstrap -ErrorAction Stop } catch {
         Write-Host "KalivBootstrap kunne ikke startes: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -216,7 +260,7 @@ Write-Host ""
 
 # --- release appliance down, ports free -------------------------------------
 Stop-ReleaseAppliance
-Stop-DevProcesses
+if (-not (Stop-DevProcesses)) { throw "En tidligere dev-appliance-launcher kunne ikke stoppes; se ovenfor." }
 Start-Sleep -Seconds 2
 $requiredPorts = @($BackendPort, $WorkerPort)
 if (-not $SkipVisionRig) { $requiredPorts += $VisionRigPort }
@@ -349,13 +393,22 @@ $visionRig = $null
 if ($visionRigCmd) {
     $visionRig = Start-Process -FilePath "cmd.exe" -ArgumentList "/k", "`"$visionRigCmd`"" -PassThru
 }
-@{
-    head = $head
-    backend_pid = $backend.Id
-    worker_pid = $worker.Id
-    visionrig_pid = $(if ($visionRig) { $visionRig.Id } else { $null })
-    started_at = (Get-Date).ToString("o")
-} | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
+$launchState = [ordered]@{ head = $head; started_at = (Get-Date).ToString("o") }
+foreach ($launched in @(@("backend", $backend), @("worker", $worker), @("visionrig", $visionRig))) {
+    $role = $launched[0]; $proc = $launched[1]
+    $launchState["${role}_pid"] = $null
+    if ($null -eq $proc) { continue }
+    $launchState["${role}_pid"] = $proc.Id
+    # What -Stop will compare against: without it a later -Stop refuses this PID.
+    $identity = Get-LauncherIdentity -ProcessId $proc.Id
+    if ($null -ne $identity) {
+        $launchState["${role}_command_line"] = $identity.command_line
+        $launchState["${role}_created"] = $identity.created
+    } else {
+        Write-Host "  Kunne ikke registrere launcher-identitet for $role (pid $($proc.Id)); -Stop vil springe den over." -ForegroundColor Yellow
+    }
+}
+$launchState | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
 
 $deadline = (Get-Date).AddSeconds(90)
 $backendOk = $false; $workerOk = $false; $visionRigOk = $SkipVisionRig.IsPresent; $version = $null
