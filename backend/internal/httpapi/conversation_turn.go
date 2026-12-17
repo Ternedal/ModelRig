@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"modelrig/internal/conversations"
@@ -211,15 +212,30 @@ func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request)
 type recordedTurnKind struct {
 	maxBody  int64
 	userText func(raw []byte) (string, error)
-	observer func(w http.ResponseWriter) *conversationReplyObserver
+	observer func(w http.ResponseWriter) turnObserver
 	run      func(w http.ResponseWriter, r *http.Request)
+}
+
+// turnObserver passes the response through unchanged and says afterwards what
+// the turn ended in: a complete reply to record, a parked tool confirmation
+// (U1-S2b-2), or nothing (refused, failed, cut off, not understood).
+type turnObserver interface {
+	http.ResponseWriter
+	http.Flusher
+	completed() (turnOutcome, bool)
+}
+
+type turnOutcome struct {
+	content        string
+	media          []conversations.MediaJob
+	confirmationID string // set: the turn is parked on a confirmation card
 }
 
 func (s *server) chatTurnKind() recordedTurnKind {
 	return recordedTurnKind{
 		maxBody:  chatGuardMaxBody,
 		userText: conversationTurnUserText,
-		observer: newConversationReplyObserver,
+		observer: func(w http.ResponseWriter) turnObserver { return newConversationReplyObserver(w) },
 		run:      s.consciousnessChatTurn,
 	}
 }
@@ -335,14 +351,30 @@ func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, cl
 	w.Header().Set(conversationTurnUserSeqHeader, strconv.FormatInt(userSeq, 10))
 	obs := kind.observer(w)
 	kind.run(obs, r)
+	s.recordTurnOutcome(obs, st, convID, clientID, dv.ID)
+}
 
-	reply, ok := obs.completedReply()
+// recordTurnOutcome records what a turn ended in: the reply under the derived
+// id, or (a tool turn parked on a card) the binding that lets the confirmation
+// record the reply later. A refused, failed or cut-off turn records nothing:
+// the user message stays unanswered.
+func (s *server) recordTurnOutcome(obs turnObserver, st *conversations.Store, convID, clientID, deviceID string) {
+	out, ok := obs.completed()
 	if !ok {
-		return // refused, failed or cut off: the user message stays unanswered
+		return
+	}
+	if out.confirmationID != "" {
+		if !toolConfirmations.bind(out.confirmationID, toolConfirmBinding{
+			store: st, convID: convID, clientID: clientID, deviceID: deviceID,
+		}, time.Now()) {
+			log.Printf("conversation turn: confirmation not bound (full)")
+		}
+		return
 	}
 	if _, _, _, err := st.Append(convID, conversations.AppendInput{
-		ClientMessageID: replyID, Role: "assistant", Content: reply,
-	}, dv.ID); err != nil {
+		ClientMessageID: conversationReplyClientID(clientID), Role: "assistant",
+		Content: out.content, MediaJobs: out.media,
+	}, deviceID); err != nil {
 		// The reply has reached the client already; say only that it is not in
 		// the history and why, in a fixed word: no id from the request headers,
 		// no text and no error string (which can carry a path) reach the log.
@@ -491,6 +523,11 @@ func (o *conversationReplyObserver) frame(raw []byte) {
 	}
 }
 
+func (o *conversationReplyObserver) completed() (turnOutcome, bool) {
+	reply, ok := o.completedReply()
+	return turnOutcome{content: reply}, ok
+}
+
 func (o *conversationReplyObserver) completedReply() (string, bool) {
 	if !o.finalized {
 		o.finalized = true
@@ -559,7 +596,7 @@ func (s *server) ragTurnKind() recordedTurnKind {
 	return recordedTurnKind{
 		maxBody:  ragTurnMaxBody,
 		userText: ragTurnUserText,
-		observer: func(w http.ResponseWriter) *conversationReplyObserver {
+		observer: func(w http.ResponseWriter) turnObserver {
 			o := newConversationReplyObserver(w)
 			o.rag = true
 			return o

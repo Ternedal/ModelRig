@@ -415,6 +415,12 @@ func (s *server) handleToolsList(w http.ResponseWriter, r *http.Request) {
 // confirmation_id and executes nothing.
 func (s *server) handleToolsChat(w http.ResponseWriter, r *http.Request) {
 	// WorkerSlow: this is an LLM turn, possibly two. Actor-bound in "bound" mode.
+	// U1-S2b-2: with the two U1 recording headers the turn is recorded.
+	convID, clientID, requested, problem := conversationTurnRequest(r)
+	if requested {
+		s.recordedTurn(w, r, convID, clientID, problem, s.toolTurnKind("/tools/chat", false))
+		return
+	}
 	s.forwardToolActor(w, r, "/tools/chat")
 }
 
@@ -425,6 +431,12 @@ func (s *server) handleToolsChat(w http.ResponseWriter, r *http.Request) {
 // the 2.0.11 contract break the task_ui gate caught (#754).
 func (s *server) handleToolsChatStream(w http.ResponseWriter, r *http.Request) {
 	// WorkerSlow: this is an LLM turn, possibly two. Actor-bound in "bound" mode.
+	// U1-S2b-2: with the two U1 recording headers the turn is recorded.
+	convID, clientID, requested, problem := conversationTurnRequest(r)
+	if requested {
+		s.recordedTurn(w, r, convID, clientID, problem, s.toolTurnKind("/tools/chat/stream", true))
+		return
+	}
 	s.forwardToolActor(w, r, "/tools/chat/stream")
 }
 
@@ -432,6 +444,12 @@ func (s *server) handleToolsChatStream(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleToolsConfirm(w http.ResponseWriter, r *http.Request) {
 	// WorkerSlow: an approval is followed by an LLM turn to phrase the answer.
 	// In "bound" mode only the device that received the proposal may answer it.
+	// U1-S2b-2: with the two U1 headers naming the parked turn, its reply is recorded.
+	convID, clientID, requested, problem := conversationTurnRequest(r)
+	if requested {
+		s.recordedToolConfirm(w, r, convID, clientID, problem)
+		return
+	}
 	s.forwardToolActor(w, r, "/tools/confirm/chat")
 }
 
