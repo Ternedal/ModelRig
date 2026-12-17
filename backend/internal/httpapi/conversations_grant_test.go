@@ -391,3 +391,184 @@ func TestConversationsGrantAdminPersistenceFailure(t *testing.T) {
 		}
 	}
 }
+
+const (
+	convGoneID    = "2d7a4b9c-3e4f-4a6b-8c1d-2e3f4a5b6c7d"
+	convMissingID = "3e8b5c0d-4f5a-4b7c-9d2e-3f4a5b6c7d8e"
+)
+
+func hasGrant(st *store.Store, id, grant string) bool {
+	for _, d := range st.Devices() {
+		if d.ID == id {
+			return d.HasGrant(grant)
+		}
+	}
+	return false
+}
+
+// #2623 review 6394204663 P2.2: an ungranted device learns nothing about
+// whether a conversation exists, is missing or was deleted -- every route and a
+// recorded turn answer byte-for-byte the same -- and nothing changes, compared
+// by content. The grant lifecycle over HTTP keeps agent4:read throughout.
+func TestUngrantedDevicesCannotTellExistingMissingOrDeleted(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	if rec := r.turn(convWinToken, convTestID, "11111111-2222-4333-8444-555555555555",
+		`{"model":"qwen","messages":[{"role":"user","content":"Hemmeligt"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("seed turn: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := r.call("PUT", convBase+"/"+convGoneID, convWinToken, `{"title":"Slettes"}`, nil); rec.Code != http.StatusCreated {
+		t.Fatalf("create gone: %d", rec.Code)
+	}
+	if rec := r.call("DELETE", convBase+"/"+convGoneID, convWinToken, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("delete gone: %d", rec.Code)
+	}
+	before := r.call("GET", convBase+"/"+convTestID+"/messages", convWinToken, "", nil).Body.String()
+	meta := r.call("GET", convBase+"/"+convTestID, convWinToken, "", nil).Body.String()
+	calls := r.modelCalls.Load()
+
+	addUngranted(t, r.devices)
+	if _, _, _, err := r.devices.SetAgent4ReadGrant(convPlainID, true); err != nil {
+		t.Fatal(err)
+	}
+	type req struct{ method, suffix, body string }
+	reqs := []req{
+		{"GET", "", ""}, {"PUT", "", `{"title":"x"}`}, {"PATCH", "", `{"title":"x","base_revision":1}`},
+		{"DELETE", "", ""}, {"GET", "/messages?after_seq=0", ""}, {"POST", "/messages", convMsgBody(2, "user", "x")},
+	}
+	for _, q := range reqs {
+		var first string
+		for _, id := range []string{convTestID, convMissingID, convGoneID} {
+			rec := r.call(q.method, convBase+"/"+id+q.suffix, convPlainToken, q.body, nil)
+			exactGrantRefusal(t, rec, q.method+" "+id+q.suffix)
+			if first == "" {
+				first = rec.Body.String()
+			} else if rec.Body.String() != first {
+				t.Fatalf("%s %s: existing/missing/deleted answer differently: %q vs %q", q.method, q.suffix, first, rec.Body.String())
+			}
+		}
+	}
+	var firstTurn string
+	for _, id := range []string{convTestID, convMissingID, convGoneID} {
+		rec := r.turn(convPlainToken, id, "11111111-2222-4333-8444-666666666666",
+			`{"model":"qwen","messages":[{"role":"user","content":"x"}]}`)
+		exactGrantRefusal(t, rec, "recorded turn "+id)
+		if firstTurn == "" {
+			firstTurn = rec.Body.String()
+		} else if rec.Body.String() != firstTurn {
+			t.Fatalf("recorded turn: existing/missing/deleted answer differently")
+		}
+	}
+	if got := r.call("GET", convBase+"/"+convTestID+"/messages", convWinToken, "", nil).Body.String(); got != before {
+		t.Fatalf("history changed:\n%s\n%s", before, got)
+	}
+	if got := r.call("GET", convBase+"/"+convTestID, convWinToken, "", nil).Body.String(); got != meta {
+		t.Fatalf("metadata changed:\n%s\n%s", meta, got)
+	}
+	if r.modelCalls.Load() != calls {
+		t.Fatalf("the model was called by an ungranted device")
+	}
+
+	// Lifecycle: agent4-only 403 -> add conversations 200 -> revoke 403; agent4 kept.
+	if _, _, _, err := r.devices.SetConversationsGrant(convPlainID, true); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.call("GET", convBase, convPlainToken, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("granted: %d", rec.Code)
+	}
+	if _, _, _, err := r.devices.SetConversationsGrant(convPlainID, false); err != nil {
+		t.Fatal(err)
+	}
+	exactGrantRefusal(t, r.call("GET", convBase, convPlainToken, "", nil), "after revoke")
+	if !hasGrant(r.devices, convPlainID, "agent4:read") {
+		t.Fatal("revoking conversations dropped agent4:read")
+	}
+}
+
+// The pilot for recorded turns is the exact value only.
+func TestARecordedTurnPilotIsAnExactOptIn(t *testing.T) {
+	for _, v := range []string{"Installation", " installation", "installation ", "1", "all", "true"} {
+		r := newTurnRig(t)
+		r.create()
+		addUngranted(t, r.devices)
+		t.Setenv(conversationsScopeEnv, v)
+		exactGrantRefusal(t, r.turn(convPlainToken, convTestID, "11111111-2222-4333-8444-555555555555",
+			`{"model":"qwen","messages":[{"role":"user","content":"Hej"}]}`), "scope="+v)
+		if r.modelCalls.Load() != 0 {
+			t.Fatalf("scope=%q: model called", v)
+		}
+	}
+}
+
+// #2623 review 6394204663 P2.4: every refused administration request leaves the
+// grant exactly as it was -- checked right after each request, with the grant
+// present before a refused revoke and absent before a refused grant -- and is
+// audited with its own reason. Forwarding headers claiming loopback do not help.
+func TestRefusedGrantAdministrationChangesNothing(t *testing.T) {
+	t.Setenv("MODELRIG_ADMIN_KEY", grantAdminTestKey)
+	r := newConvRig(t, "1")
+	t.Setenv(conversationsGrantAdmin, "1")
+	r.restart()
+	addUngranted(t, r.devices)
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	spoof := map[string]string{
+		"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "Forwarded": "for=127.0.0.1",
+		"X-Forwarded-Host": "localhost", "X-Client-IP": "::1",
+	}
+	type tc struct {
+		name, key, remote, bearer string
+		headers                   map[string]string
+		want                      int
+		audit                     string
+	}
+	cases := []tc{
+		{"own bearer", "", "127.0.0.1:1", convPlainToken, nil, http.StatusUnauthorized, "denied_admin_key"},
+		{"remote", grantAdminTestKey, "192.0.2.10:1", "", nil, http.StatusForbidden, "denied_non_loopback"},
+		{"remote spoofing loopback", grantAdminTestKey, "192.0.2.10:1", "", spoof, http.StatusForbidden, "denied_non_loopback"},
+		{"wrong key", "wrong", "127.0.0.1:1", "", nil, http.StatusUnauthorized, "denied_admin_key"},
+	}
+	run := func(c tc, method string) {
+		t.Helper()
+		_, _, _, err := r.devices.SetConversationsGrant(convPlainID, method == "DELETE")
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs.Reset()
+		req := httptest.NewRequest(method, "/api/v1/admin/devices/"+convPlainID+"/grants/conversations", nil)
+		req.RemoteAddr = c.remote
+		if c.key != "" {
+			req.Header.Set("X-Admin-Key", c.key)
+		}
+		if c.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+c.bearer)
+		}
+		for k, v := range c.headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		r.h.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Fatalf("%s %s: %d %s", method, c.name, rec.Code, rec.Body.String())
+		}
+		if got := hasGrant(r.devices, convPlainID, store.ConversationsGrant); got != (method == "DELETE") {
+			t.Fatalf("%s %s: a refused request changed the grant (now %v)", method, c.name, got)
+		}
+		action := map[string]string{"PUT": "grant", "DELETE": "revoke"}[method]
+		if want := `action="` + action + `" result="` + c.audit + `"`; !strings.Contains(logs.String(), want) {
+			t.Fatalf("%s %s: audit lacks %q:\n%s", method, c.name, want, logs.String())
+		}
+	}
+	for _, c := range cases {
+		for _, m := range []string{"PUT", "DELETE"} {
+			run(c, m)
+		}
+	}
+	t.Setenv("MODELRIG_ADMIN_KEY", "")
+	for _, m := range []string{"PUT", "DELETE"} {
+		run(tc{"unconfigured key", "anything", "127.0.0.1:1", "", nil, http.StatusServiceUnavailable, "denied_unconfigured"}, m)
+	}
+}

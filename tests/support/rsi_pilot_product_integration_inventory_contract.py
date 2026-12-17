@@ -291,6 +291,11 @@ def run_contract() -> None:
     # registerConversationRoutes; the sealed server.go is unchanged (its blob stays
     # the #2600 chain tail, checked below by the chain). Exact, never relaxed.
     grant_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "conversation-grant-admin-route-transition.json"
+    conv_go = ROOT / "backend" / "internal" / "httpapi" / "conversations.go"
+    grant_handler_go = ROOT / "backend" / "internal" / "httpapi" / "conversations_grants_admin.go"
+    # The record is mandatory as soon as the grant administration exists in code.
+    if grant_handler_go.is_file() or "grants/conversations" in conv_go.read_text(encoding="utf-8"):
+        assert grant_path.is_file(), "O1 grant administration without its DC-L16 record"
     if grant_path.is_file():
         grant = _load(grant_path)
         assert grant["schema"] == "kaliv-conversation-grant-admin-route-transition/v1"
@@ -337,24 +342,42 @@ def run_contract() -> None:
             "merge_authorized": False,
             "release_authorized": False,
         }
-        conv_src = code_of(ROOT / grant["registered_from"]["path"])
-        register = conv_src[conv_src.index("func (s *server) registerConversationRoutes()"):]
-        register = register[: register.index("\n}\n")]
-        # Exactly these two non-Bearer routes, behind the exact opt-in, before the API switch.
-        assert 'os.Getenv(conversationsGrantAdmin) == "1"' in register
-        assert register.count("s.mux.HandleFunc(") == 2
-        for route in grant["routes"]:
-            assert f'"{route}", s.handleConversationsGrantAdmin' in register, route
-        assert register.index("conversationsGrantAdmin") < register.index("ConversationsAPIEnabled()")
-        after_switch = register[register.index("ConversationsAPIEnabled()"):]
-        assert "s.mux.HandleFunc(" not in after_switch
-        assert after_switch.count("s.mux.Handle(") == after_switch.count("s.authMW(")
-        handler = code_of(ROOT / grant["registered_from"]["handler_path"])
-        for marker in ("isLoopbackRemote(r)", 'os.Getenv("MODELRIG_ADMIN_KEY")',
-                       'constantTimeSecretEqual(r.Header.Get("X-Admin-Key")', "s.Store.SetConversationsGrant(",
-                       "audit=conversations_grant"):
-            assert marker in handler, marker
-        assert "authMW" not in handler and "deviceKey" not in handler
+
+        # Bound to the exact source of the boundary, not to markers: the whole route
+        # registration, the handler, and the loopback / client-IP / key helpers it relies
+        # on. Any added route (Handle or HandleFunc, direct or delegated), a widened
+        # opt-in, or a weakened guard changes a hash and fails here.
+        pinned = grant["pinned_sources"]
+        assert pinned["normalization"].startswith("tests/support/source_code.py code_of")
+        expected_functions = [
+            ("backend/internal/httpapi/conversations.go", "func (s *server) registerConversationRoutes()"),
+            ("backend/internal/httpapi/conversations_grants_admin.go", "func (s *server) handleConversationsGrantAdmin("),
+            ("backend/internal/httpapi/handlers.go", "func isLoopbackRemote("),
+            ("backend/internal/httpapi/handlers.go", "func clientIP("),
+            ("backend/internal/httpapi/agent4_grants_admin.go", "func constantTimeSecretEqual("),
+        ]
+        assert [(f["path"], f["signature"]) for f in pinned["functions"]] == expected_functions
+        for f in pinned["functions"]:
+            source = code_of(ROOT / f["path"])
+            assert source.count(f["signature"]) == 1, f["signature"]
+            start = source.index(f["signature"])
+            body = source[start: source.index("\n}\n", start) + 2]
+            digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
+            assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        conv_src = code_of(conv_go)
+        assert pinned["flag_constant"] == 'conversationsGrantAdmin = "KALIV_CONVERSATIONS_GRANT_ADMIN"'
+        assert " ".join(conv_src.split()).count(pinned["flag_constant"]) == 1
+        # The admin handler is mounted only from the pinned registration.
+        httpapi = ROOT / "backend" / "internal" / "httpapi"
+        for go_file in sorted(httpapi.glob("*.go")):
+            if go_file.name.endswith("_test.go"):
+                continue
+            text = code_of(go_file)
+            for needle in ("handleConversationsGrantAdmin", "grants/conversations"):
+                if go_file.name in ("conversations.go", "conversations_grants_admin.go"):
+                    continue
+                assert needle not in text, f"{needle} outside the pinned registration: {go_file.name}"
+        assert conv_src.count("s.handleConversationsGrantAdmin") == 2
 
     # #1344: Anders' registered transition for the sealed Android Control Center
     # (presentation of the scheduler's raw last_error only). Exact, never relaxed.

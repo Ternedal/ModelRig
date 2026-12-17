@@ -5,10 +5,13 @@ package httpapi
 // Default off. Only KALIV_CONVERSATIONS_API=1 exactly mounts the routes, and
 // only then does the server open (and create) the store directory, so an
 // appliance without the switch is byte-for-byte unchanged on disk and on the
-// wire. Every route is behind authMW: a paired, unrevoked device of this
-// installation. Access scope is the installation (every paired device of this
-// rig); a narrower per-person or per-device policy is an open owner decision
-// and is reported as such in every response ("access_scope").
+// wire. Every conversation route is behind authMW: a paired, unrevoked device
+// of this installation, which by default must also hold the per-device
+// "conversations" grant (O1, #2541; installation scope only as the pilot on
+// KALIV_CONVERSATIONS_SCOPE=installation). The scope in force is reported in
+// every response ("access_scope"). The only routes without authMW are the two
+// grant-administration routes (exact opt-in, loopback, separate admin key),
+// recorded in docs/devcontrol/dc-l16/conversation-grant-admin-route-transition.json.
 //
 // Nothing here talks to the worker, Ollama or the cloud. Storing a
 // conversation does not change what a chat turn sends anywhere: the #2248

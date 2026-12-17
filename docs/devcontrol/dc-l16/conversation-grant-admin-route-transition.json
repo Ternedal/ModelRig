@@ -43,5 +43,36 @@
     "production_activation_authorized": false,
     "merge_authorized": false,
     "release_authorized": false
+  },
+  "pinned_sources": {
+    "normalization": "tests/support/source_code.py code_of (comments stripped), the function from its signature to its closing brace at column 0, whitespace runs collapsed to one space, sha256 of the UTF-8 text",
+    "functions": [
+      {
+        "path": "backend/internal/httpapi/conversations.go",
+        "signature": "func (s *server) registerConversationRoutes()",
+        "sha256": "c7eddd22f2de37d037f8750f9f214d203d57b553b810350f5fd369d0d6b7aeab"
+      },
+      {
+        "path": "backend/internal/httpapi/conversations_grants_admin.go",
+        "signature": "func (s *server) handleConversationsGrantAdmin(",
+        "sha256": "1ed13bee826a25a9b94c3ca9af1b6207a4dda66234f63e05b0312477b74b6a74"
+      },
+      {
+        "path": "backend/internal/httpapi/handlers.go",
+        "signature": "func isLoopbackRemote(",
+        "sha256": "c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0"
+      },
+      {
+        "path": "backend/internal/httpapi/handlers.go",
+        "signature": "func clientIP(",
+        "sha256": "266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567"
+      },
+      {
+        "path": "backend/internal/httpapi/agent4_grants_admin.go",
+        "signature": "func constantTimeSecretEqual(",
+        "sha256": "54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81"
+      }
+    ],
+    "flag_constant": "conversationsGrantAdmin = \"KALIV_CONVERSATIONS_GRANT_ADMIN\""
   }
 }

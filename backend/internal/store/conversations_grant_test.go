@@ -125,3 +125,54 @@ func TestOnlyAgent4ReadDoesNotGrantConversationsAndViceVersa(t *testing.T) {
 		t.Fatal("conversations implied agent4:read")
 	}
 }
+
+// #2623 review 6394204663 P2.3: a failed change restores the exact grant list,
+// in memory and on disk, unrelated grants included; a successful revoke keeps the
+// others exactly; revoking twice is a no-op.
+func TestConversationsGrantExactRollbackAndIdempotentRevoke(t *testing.T) {
+	store := openAgent4GrantTestStore(t)
+	if _, _, _, err := store.SetAgent4ReadGrant("device-1", true); err != nil {
+		t.Fatal(err)
+	}
+	good := store.path
+	for _, enable := range []bool{true, false} {
+		if !enable {
+			store.path = good
+			if _, _, _, err := store.SetConversationsGrant("device-1", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := append([]string(nil), deviceByID(t, store, "device-1").Grants...)
+		store.path = filepath.Join(t.TempDir(), "missing-parent", "state.json")
+		if _, _, _, err := store.SetConversationsGrant("device-1", enable); err == nil {
+			t.Fatalf("enable=%v: persistence failure not reported", enable)
+		}
+		if got := deviceByID(t, store, "device-1").Grants; !slices.Equal(got, before) {
+			t.Fatalf("enable=%v: in memory %v, want exactly %v", enable, got, before)
+		}
+		onDisk, err := Open(good)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := deviceByID(t, onDisk, "device-1").Grants; !slices.Equal(got, before) {
+			t.Fatalf("enable=%v: on disk %v, want exactly %v", enable, got, before)
+		}
+	}
+
+	store.path = good
+	device, _, changed, err := store.SetConversationsGrant("device-1", false)
+	if err != nil || !changed || !slices.Equal(device.Grants, []string{"other:read", agent4ReadGrant}) {
+		t.Fatalf("revoke: changed=%v err=%v grants=%v", changed, err, device.Grants)
+	}
+	device, found, changed, err := store.SetConversationsGrant("device-1", false)
+	if err != nil || !found || changed || !slices.Equal(device.Grants, []string{"other:read", agent4ReadGrant}) {
+		t.Fatalf("second revoke must be a no-op: found=%v changed=%v err=%v grants=%v", found, changed, err, device.Grants)
+	}
+	reopened, err := Open(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deviceByID(t, reopened, "device-1").Grants; !slices.Equal(got, []string{"other:read", agent4ReadGrant}) {
+		t.Fatalf("reopened: %v", got)
+	}
+}
