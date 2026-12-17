@@ -20,18 +20,35 @@ function Check([bool]$Ok, [string]$Label) {
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ("devlauncher-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
-$started = New-Object System.Collections.Generic.List[int]
+# Every process this test starts, by PID AND start time: cleanup stops only a PID that still
+# has that start time, so a PID reused by another process on the runner is left alone.
+$started = New-Object System.Collections.Generic.List[object]
+
+function Get-StartTicks([int]$ProcessId) {
+    $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if ($null -eq $p) { return [long]0 }
+    try { return $p.StartTime.ToUniversalTime().Ticks } catch { return [long]0 } finally { $p.Dispose() }
+}
+
+function Add-Started([int]$ProcessId) {
+    $started.Add([pscustomobject]@{ Id = $ProcessId; Ticks = (Get-StartTicks $ProcessId) })
+}
 
 function New-DummyLauncher([string]$Dir, [string]$Leaf) {
     if (-not (Test-Path -LiteralPath $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
     $cmdFile = Join-Path $Dir $Leaf
     Set-Content -LiteralPath $cmdFile -Value "@echo off`r`nping -n 600 127.0.0.1 >nul`r`n" -Encoding ASCII
     $proc = Start-Process -FilePath "cmd.exe" -ArgumentList "/k", "`"$cmdFile`"" -WindowStyle Hidden -PassThru
-    $started.Add($proc.Id)
+    # The start time from .NET's own Process (not the library's handle): an independent reading
+    # the library's creation ticks are checked against. Then the Process object is disposed, so
+    # no handle of this test keeps the PID -- only the library's (review 6392067166).
+    $launcher = [pscustomobject]@{ Id = $proc.Id; StartTicks = $proc.StartTime.ToUniversalTime().Ticks }
+    $proc.Dispose()
+    Add-Started $launcher.Id
     $deadline = (Get-Date).AddSeconds(10)
-    while ((Get-Date) -lt $deadline -and @(Get-ChildPids $proc.Id).Count -eq 0) { Start-Sleep -Milliseconds 200 }
-    foreach ($child in @(Get-ChildPids $proc.Id)) { $started.Add($child) }
-    return $proc
+    while ((Get-Date) -lt $deadline -and @(Get-ChildPids $launcher.Id).Count -eq 0) { Start-Sleep -Milliseconds 200 }
+    foreach ($child in @(Get-ChildPids $launcher.Id)) { Add-Started $child }
+    return $launcher
 }
 
 function Get-ChildPids([int]$ParentId) {
@@ -42,9 +59,14 @@ function Get-ChildPids([int]$ParentId) {
 function Test-Alive([int]$ProcessId) { $null -ne (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) }
 
 function Write-State([string]$Dir, [hashtable]$Fields) {
-    $state = [ordered]@{ head = "test" }
+    # The full shape start-dev-appliance.ps1 writes; -Fields overrides or adds.
+    $state = [ordered]@{ head = "test"; started_at = (Get-Date).ToString("o"); backend_pid = $null; worker_pid = $null; visionrig_pid = $null }
     foreach ($key in $Fields.Keys) { $state[$key] = $Fields[$key] }
     $state | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Dir "state.json") -Encoding UTF8
+}
+
+function Write-RawState([string]$Dir, [string]$Json) {
+    Set-Content -LiteralPath (Join-Path $Dir "state.json") -Value $Json -Encoding ASCII
 }
 
 try {
@@ -55,6 +77,14 @@ try {
     foreach ($code in 5, 6, 31, 1, 0) {
         Check ((Get-OpenFailureVerdict -ErrorCode $code) -eq "unresolved") "OpenProcess error $code is unresolved, not gone"
     }
+
+    $shapeOk = '{ "head": "x", "backend_pid": 1234, "worker_pid": 5678, "visionrig_pid": null }' | ConvertFrom-Json
+    Check (Test-LauncherStateShape -State $shapeOk) "Test-LauncherStateShape accepts the shape the script writes (visionrig null)"
+    $shapeVision = '{ "backend_pid": 1234, "worker_pid": 5678, "visionrig_pid": 91011 }' | ConvertFrom-Json
+    Check (Test-LauncherStateShape -State $shapeVision) "Test-LauncherStateShape accepts a VisionRig PID"
+    $shapeBad = '{ "backend_pid": 1234, "worker_pid": null, "visionrig_pid": null }' | ConvertFrom-Json
+    Check (-not (Test-LauncherStateShape -State $shapeBad)) "Test-LauncherStateShape refuses a null worker PID"
+    Check (-not (Test-LauncherStateShape -State $null)) "Test-LauncherStateShape refuses null"
 
     # --- registration -----------------------------------------------------------------------
     $dirA = Join-Path $root "a"
@@ -71,12 +101,27 @@ try {
     if ($null -ne $idA) {
         Check ($idA.command_line -ceq [string]$live.CommandLine) "the recorded command line is the live one"
         Check ($idA.created -match '^\d+$') "the creation time is recorded as UTC ticks"
-        $ticksFromProcess = $a.StartTime.ToUniversalTime().Ticks
-        Write-Output "  ticks: handle=$($idA.created) Process.StartTime=$ticksFromProcess"
+        Write-Output "  ticks: handle=$($idA.created) Process.StartTime=$($a.StartTicks)"
+        Check ([long]$idA.created -eq $a.StartTicks) "the handle's creation ticks equal .NET's Process.StartTime, an independent reading"
     }
     Check ($null -eq (Get-LauncherIdentity -ProcessId $a.Id -Target (Join-Path $dirA "worker.cmd"))) "no identity for another role's .cmd"
     $ping = @(Get-ChildPids $a.Id)[0]
     Check ($null -eq (Get-LauncherIdentity -ProcessId $ping -Target $targetA)) "no identity for a process that is not the launcher (ping)"
+
+    # --- the native handle is released -----------------------------------------------------
+    $probe = [ModelRig.DevLauncherHandle]::Open($a.Id)
+    Check ($probe.IsOpen) "a handle opens on the launcher"
+    $probe.Dispose()
+    Check (-not $probe.IsOpen) "Dispose closes it"
+    $me = [System.Diagnostics.Process]::GetCurrentProcess()
+    $me.Refresh(); $handlesBefore = $me.HandleCount
+    for ($i = 0; $i -lt 500; $i++) {
+        $h = [ModelRig.DevLauncherHandle]::Open($a.Id)
+        try { $null = $h.CreationTicksUtc(); $null = $h.ImagePath(); $null = $h.HasExited() } finally { $h.Dispose() }
+    }
+    $me.Refresh(); $handlesAfter = $me.HandleCount
+    Write-Output "  handle count of this process: before=$handlesBefore after 500 open/close=$handlesAfter"
+    Check (($handlesAfter - $handlesBefore) -lt 250) "500 open/dispose cycles leave no native handles behind (CloseHandle runs)"
 
     # --- resolve: unresolved, nothing stopped -------------------------------------------------
     $cases = [ordered]@{
@@ -123,6 +168,7 @@ try {
     $dirB = Join-Path $root "b"
     $b = New-DummyLauncher $dirB "worker.cmd"
     $idB = Get-LauncherIdentity -ProcessId $b.Id -Target (Join-Path $dirB "worker.cmd")
+    Check ([long]$idB.created -eq $b.StartTicks -and [long]$idB.created -ne [long]$idA.created) "a second launcher has its own creation ticks, equal to .NET's reading"
     $r = Resolve-DevLauncher -ProcessId $b.Id -RuntimeDir $dirB -Leaf "worker.cmd" -CommandLine $idB.command_line -Created $idB.created
     Check ($r.verdict -eq "verified") "verified: a second launcher"
     try {
@@ -134,14 +180,14 @@ try {
         } finally { $holder.Dispose() }
         $stopped = Stop-DevLauncher -Launcher $r.handle
         Write-Output "  Stop-DevLauncher on the exited launcher returned $stopped"
-        Check ($stopped -is [bool]) "Stop-DevLauncher on an exited launcher returns a verdict and kills nothing else"
+        Check ($stopped -is [bool] -and $stopped -eq $false) "Stop-DevLauncher on an exited launcher fails closed (taskkill finds no process: nonzero exit)"
     } finally { $r.handle.Dispose() }
 
     # --- Stop-RecordedLaunchers, end to end -----------------------------------------------------
     $dirC = Join-Path $root "c"
     $c = New-DummyLauncher $dirC "backend.cmd"
     $idC = Get-LauncherIdentity -ProcessId $c.Id -Target (Join-Path $dirC "backend.cmd")
-    Write-State $dirC @{ backend_pid = $c.Id; backend_command_line = $idC.command_line; backend_created = $idC.created }
+    Write-State $dirC @{ backend_pid = $c.Id; backend_command_line = $idC.command_line; backend_created = $idC.created; worker_pid = $deadId }
     Check (Stop-RecordedLaunchers -Directories @($dirC)) "a verified launcher: Stop-RecordedLaunchers returns true"
     Check (-not (Test-Path -LiteralPath (Join-Path $dirC "state.json"))) "its state file is removed"
     Start-Sleep -Milliseconds 300
@@ -150,13 +196,13 @@ try {
     $dirD = Join-Path $root "d"
     $d = New-DummyLauncher $dirD "backend.cmd"
     $idD = Get-LauncherIdentity -ProcessId $d.Id -Target (Join-Path $dirD "backend.cmd")
-    Write-State $dirD @{ backend_pid = $d.Id; backend_command_line = $idD.command_line; backend_created = [string]([long]$idD.created + 1) }
+    Write-State $dirD @{ backend_pid = $d.Id; backend_command_line = $idD.command_line; backend_created = [string]([long]$idD.created + 1); worker_pid = $deadId }
     Check (-not (Stop-RecordedLaunchers -Directories @($dirD))) "an unproven live cmd.exe: Stop-RecordedLaunchers returns false"
     Check (Test-Path -LiteralPath (Join-Path $dirD "state.json")) "its state file is kept"
     Check (Test-Alive $d.Id) "and it is not stopped"
 
-    Write-State $dirD @{ backend_pid = $d.Id }
-    Check (-not (Stop-RecordedLaunchers -Directories @($dirD))) "a state file without identity over a live cmd.exe: false, kept"
+    Write-State $dirD @{ backend_pid = $d.Id; worker_pid = $deadId }
+    Check (-not (Stop-RecordedLaunchers -Directories @($dirD))) "a legacy-shape state file (no identity) over a live cmd.exe: false, kept"
     Check ((Test-Path -LiteralPath (Join-Path $dirD "state.json")) -and (Test-Alive $d.Id)) "kept, and not stopped"
 
     $dirE = Join-Path $root "e"
@@ -167,15 +213,38 @@ try {
 
     $dirF = Join-Path $root "f"
     New-Item -ItemType Directory -Path $dirF | Out-Null
-    Write-State $dirF @{ worker_pid = $deadId; worker_command_line = "x"; worker_created = "1" }
-    Check (Stop-RecordedLaunchers -Directories @($dirF)) "a PID that has exited: true"
+    Write-State $dirF @{ backend_pid = $deadId; worker_pid = $deadId; worker_command_line = "x"; worker_created = "1" }
+    Check (Stop-RecordedLaunchers -Directories @($dirF)) "PIDs that have exited: true"
     Check (-not (Test-Path -LiteralPath (Join-Path $dirF "state.json"))) "that state file is removed"
+    Write-RawState $dirF ('{ "head": "old", "backend_pid": ' + $deadId + ', "worker_pid": ' + $deadId + ', "visionrig_pid": null, "started_at": "2026-12-01T10:00:00+01:00" }')
+    Check (Stop-RecordedLaunchers -Directories @($dirF)) "a legacy state file over exited PIDs can still be cleaned up: true"
+    Check (-not (Test-Path -LiteralPath (Join-Path $dirF "state.json"))) "that legacy state file is removed"
+
+    # --- a state file of another shape: nothing concluded (review 6392067166) -------------------
+    $shapes = [ordered]@{
+        "{}" = '{}'
+        "only head" = '{ "head": "test" }'
+        "backend and worker null" = '{ "backend_pid": null, "worker_pid": null, "visionrig_pid": null }'
+        "worker_pid missing" = ('{ "backend_pid": ' + $d.Id + ', "visionrig_pid": null }')
+        "visionrig_pid missing" = ('{ "backend_pid": ' + $d.Id + ', "worker_pid": ' + $d.Id + ' }')
+        "backend_pid as a string" = ('{ "backend_pid": "' + $d.Id + '", "worker_pid": ' + $d.Id + ', "visionrig_pid": null }')
+        "backend_pid negative" = ('{ "backend_pid": -1, "worker_pid": ' + $d.Id + ', "visionrig_pid": null }')
+        "backend_pid zero" = ('{ "backend_pid": 0, "worker_pid": ' + $d.Id + ', "visionrig_pid": null }')
+        "visionrig_pid as true" = ('{ "backend_pid": ' + $d.Id + ', "worker_pid": ' + $d.Id + ', "visionrig_pid": true }')
+        "an array" = '[]'
+        "null" = 'null'
+    }
+    foreach ($name in $shapes.Keys) {
+        Write-RawState $dirD $shapes[$name]
+        $result = Stop-RecordedLaunchers -Directories @($dirD)
+        Check ((-not $result) -and (Test-Path -LiteralPath (Join-Path $dirD "state.json")) -and (Test-Alive $d.Id)) "state of another shape ($name): false, kept, the live launcher untouched"
+    }
 
     Check (-not (Stop-RecordedLaunchers -Directories @($dirF, $dirD, (Join-Path $root "missing")))) "one kept file among several makes the whole stop false"
 } finally {
     $ErrorActionPreference = 'Continue'
-    foreach ($id in $started) {
-        if (Test-Alive $id) { & taskkill.exe /PID $id /T /F 2>$null | Out-Null }
+    foreach ($entry in $started) {
+        if ($entry.Ticks -ne 0 -and (Get-StartTicks $entry.Id) -eq $entry.Ticks) { & taskkill.exe /PID $entry.Id /T /F 2>$null | Out-Null }
     }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

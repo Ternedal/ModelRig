@@ -208,6 +208,25 @@ function Stop-DevLauncher {
     return $true
 }
 
+function Test-LauncherStateShape {
+    # The shape start-dev-appliance.ps1 has always written (the legacy in-checkout state
+    # included): backend_pid and worker_pid positive integers, visionrig_pid present and either
+    # null (-SkipVisionRig) or a positive integer. Anything else -- {}, a missing or null
+    # backend/worker PID, a PID as a string -- is not a state this script wrote, so nothing can
+    # be concluded from it (review 6392067166: {} was a false stop success).
+    param($State)
+    if ($null -eq $State -or $State -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    foreach ($role in "backend", "worker", "visionrig") {
+        $property = $State.PSObject.Properties["${role}_pid"]
+        if ($null -eq $property) { return $false }
+        $value = $property.Value
+        if ($null -eq $value -and $role -eq "visionrig") { continue }
+        if (-not ($value -is [int] -or $value -is [long])) { return $false }
+        if ($value -le 0 -or $value -gt [int]::MaxValue) { return $false }
+    }
+    return $true
+}
+
 function Stop-RecordedLaunchers {
     # Every launcher recorded in <dir>\state.json for each of -Directories. Returns $false if one
     # this appliance may have started is still there: one that could not be stopped, a live
@@ -221,9 +240,10 @@ function Stop-RecordedLaunchers {
         $keep = $false
         try {
             $state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json
+            if (-not (Test-LauncherStateShape -State $state)) { throw "state.json har ikke den form, start-dev-appliance.ps1 skriver" }
             foreach ($role in "backend", "worker", "visionrig") {
                 $pidProperty = $state.PSObject.Properties["${role}_pid"]
-                if ($null -eq $pidProperty -or -not $pidProperty.Value) { continue }
+                if ($null -eq $pidProperty.Value) { continue }
                 $processId = [int]$pidProperty.Value
                 $lineProperty = $state.PSObject.Properties["${role}_command_line"]
                 $createdProperty = $state.PSObject.Properties["${role}_created"]

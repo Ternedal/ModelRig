@@ -218,6 +218,21 @@ pinned(lib, "Stop-DevLauncher", [
     '}',
 ])
 
+pinned(lib, "Test-LauncherStateShape", [
+    'function Test-LauncherStateShape {',
+    'param($State)',
+    'if ($null -eq $State -or $State -isnot [System.Management.Automation.PSCustomObject]) { return $false }',
+    'foreach ($role in "backend", "worker", "visionrig") {',
+    '$property = $State.PSObject.Properties["${role}_pid"]',
+    'if ($null -eq $property) { return $false }',
+    '$value = $property.Value',
+    'if ($null -eq $value -and $role -eq "visionrig") { continue }',
+    'if (-not ($value -is [int] -or $value -is [long])) { return $false }',
+    'if ($value -le 0 -or $value -gt [int]::MaxValue) { return $false }',
+    '}',
+    'return $true',
+    '}',
+])
 pinned(lib, "Stop-RecordedLaunchers", [
     'function Stop-RecordedLaunchers {',
     'param([string[]]$Directories)',
@@ -228,9 +243,10 @@ pinned(lib, "Stop-RecordedLaunchers", [
     '$keep = $false',
     'try {',
     '$state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json',
+    'if (-not (Test-LauncherStateShape -State $state)) { throw "state.json har ikke den form, start-dev-appliance.ps1 skriver" }',
     'foreach ($role in "backend", "worker", "visionrig") {',
     '$pidProperty = $state.PSObject.Properties["${role}_pid"]',
-    'if ($null -eq $pidProperty -or -not $pidProperty.Value) { continue }',
+    'if ($null -eq $pidProperty.Value) { continue }',
     '$processId = [int]$pidProperty.Value',
     '$lineProperty = $state.PSObject.Properties["${role}_command_line"]',
     '$createdProperty = $state.PSObject.Properties["${role}_created"]',
@@ -332,6 +348,42 @@ check(statements(stop_mode)[:4] == ["if ($Stop) {", "if (-not (Stop-DevProcesses
       'Write-Host "Dev-appliancen er IKKE stoppet helt; state-filen er bevaret. Koer -Stop igen, eller luk vinduet." -ForegroundColor Red',
       "exit 1"], "-Stop exits 1 before KalivBootstrap when a launcher is still there")
 throw_at = code.find('if (-not (Stop-DevProcesses)) { throw ')
+
+
+def depth_at(source: str, index: int) -> int:
+    """Brace depth at index, outside comments, '...' and "..." (backtick escapes) and here-strings."""
+    depth, i, n = 0, 0, min(index, len(source))
+    while i < n:
+        ch = source[i]
+        if ch == "#" and (i == 0 or source[i - 1] in " \t\n;"):
+            i = source.find("\n", i)
+            i = n if i < 0 else i
+            continue
+        if source.startswith("@'", i) or source.startswith('@"', i):
+            end = source.find("\n" + source[i + 1] + "@", i)
+            i = n if end < 0 else end + 3
+            continue
+        if ch in "'\"":
+            j = i + 1
+            while j < len(source) and source[j] != ch:
+                j += 2 if (ch == '"' and source[j] == "`") else 1
+            i = j + 1
+            continue
+        depth += ch == "{"
+        depth -= ch == "}"
+        i += 1
+    return depth
+
+
+# Review 6392067166: wrapping the start guard in a multi-line `if ($false) { ... }` kept the
+# line and the call count. The guard must stand at the top level of the script, unconditioned.
+check(throw_at >= 0 and depth_at(code, throw_at) == 0 and code[throw_at - 1] == "\n",
+      "the start guard is a top-level statement, inside no block")
+stop_at = code.find("if ($Stop) {")
+check(stop_at >= 0 and depth_at(code, stop_at) == 0 and code[stop_at - 1] == "\n"
+      and depth_at(code, code.find("if (-not (Stop-DevProcesses)) {", stop_at)) == 1,
+      "-Stop's check stands directly inside the top-level if ($Stop) block")
+check(depth_at(code, len(code)) == 0, "the brace count of the script closes (the depth check reads it right)")
 check(0 <= throw_at < code.find("$worker = Start-Process"), "a start refuses before it launches anything")
 check("taskkill" not in stop and "taskkill" not in code.replace(lib, ""), "no taskkill in start-dev-appliance.ps1 itself")
 
@@ -384,6 +436,88 @@ if forms_line and names_line:
         check(not accepted(line), f"refused: {line[:80]}")
 
 
+CSHARP = [
+    'using System;',
+    'using System.ComponentModel;',
+    'using System.Runtime.InteropServices;',
+    'using System.Text;',
+    'namespace ModelRig {',
+    'public sealed class DevLauncherHandle : IDisposable {',
+    '[DllImport("kernel32.dll", SetLastError = true)]',
+    'static extern IntPtr OpenProcess(uint access, bool inherit, int processId);',
+    '[DllImport("kernel32.dll", SetLastError = true)]',
+    'static extern bool CloseHandle(IntPtr handle);',
+    '[DllImport("kernel32.dll", SetLastError = true)]',
+    'static extern bool GetProcessTimes(IntPtr handle, out long creation, out long exit, out long kernel, out long user);',
+    '[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+    'static extern bool QueryFullProcessImageNameW(IntPtr handle, int flags, StringBuilder name, ref int size);',
+    '[DllImport("kernel32.dll", SetLastError = true)]',
+    'static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);',
+    'const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;',
+    'const uint SYNCHRONIZE = 0x00100000;',
+    'const uint WAIT_OBJECT_0 = 0;',
+    'const uint WAIT_TIMEOUT = 0x102;',
+    'IntPtr handle;',
+    'int processId;',
+    'int openError;',
+    'DevLauncherHandle() { }',
+    'public static DevLauncherHandle Open(int processId) {',
+    'DevLauncherHandle result = new DevLauncherHandle();',
+    'result.processId = processId;',
+    'result.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, processId);',
+    'if (result.handle == IntPtr.Zero) { result.openError = Marshal.GetLastWin32Error(); }',
+    'return result;',
+    '}',
+    'public int ProcessId { get { return processId; } }',
+    'public int OpenError { get { return openError; } }',
+    'public bool IsOpen { get { return handle != IntPtr.Zero; } }',
+    'void RequireOpen() {',
+    'if (handle == IntPtr.Zero) { throw new InvalidOperationException("no process handle"); }',
+    '}',
+    'public long CreationTicksUtc() {',
+    'RequireOpen();',
+    'long creation, exit, kernel, user;',
+    'if (!GetProcessTimes(handle, out creation, out exit, out kernel, out user)) {',
+    'throw new Win32Exception(Marshal.GetLastWin32Error());',
+    '}',
+    'return DateTime.FromFileTimeUtc(creation).Ticks;',
+    '}',
+    'public string ImagePath() {',
+    'RequireOpen();',
+    'StringBuilder name = new StringBuilder(32768);',
+    'int size = name.Capacity;',
+    'if (!QueryFullProcessImageNameW(handle, 0, name, ref size)) {',
+    'throw new Win32Exception(Marshal.GetLastWin32Error());',
+    '}',
+    'return name.ToString(0, size);',
+    '}',
+    'public bool WaitForExit(int milliseconds) {',
+    'RequireOpen();',
+    'uint result = WaitForSingleObject(handle, (uint)milliseconds);',
+    'if (result == WAIT_OBJECT_0) { return true; }',
+    'if (result == WAIT_TIMEOUT) { return false; }',
+    'throw new Win32Exception(Marshal.GetLastWin32Error());',
+    '}',
+    'public bool HasExited() { return WaitForExit(0); }',
+    'public void Dispose() {',
+    'if (handle != IntPtr.Zero) {',
+    'CloseHandle(handle);',
+    'handle = IntPtr.Zero;',
+    '}',
+    '}',
+    '}',
+    '}',
+]
+
+# The native class is pinned whole: its body is what holds the PID, reads the creation time and
+# closes the handle (review 6392067166: `return 1L;` for the ticks, or a Dispose without
+# CloseHandle, passed a check that only looked for the calls). Its behaviour is asserted on
+# Windows against .NET's own reading and the process's handle count.
+cs_start = lib.find("Add-Type -TypeDefinition @'")
+cs_text = lib[cs_start:lib.find("'@", cs_start)] if cs_start >= 0 else ""
+check([l.strip() for l in cs_text.splitlines()[1:] if l.strip()] == CSHARP, f"the native DevLauncherHandle class is exactly the reviewed code")
+check(lib.count("Add-Type") == 1, "one Add-Type, the reviewed one")
+
 # The native handle: opened before any check and kept through the stop (review 6391710635).
 check("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, processId)" in lib
       and "GetProcessTimes(handle" in lib and "QueryFullProcessImageNameW(handle" in lib
@@ -395,7 +529,10 @@ check("GetProcessById" not in lib and "System.Diagnostics.Process]" not in lib a
 wt = WINDOWS_TEST.read_text(encoding="utf-8") if WINDOWS_TEST.is_file() else ""
 check(". (Join-Path $PSScriptRoot '..\\scripts\\DevApplianceLauncher.ps1')" in wt, "the Windows test dot-sources the library")
 for need in ("Resolve-DevLauncher", "Stop-DevLauncher", "Stop-RecordedLaunchers", "Get-LauncherIdentity", "Get-OpenFailureVerdict",
-             "exit between verify and stop", "if ($script:failed -gt 0) { exit 1 }"):
+             "exit between verify and stop", "if ($script:failed -gt 0) { exit 1 }",
+             "Test-LauncherStateShape", "state of another shape", "an independent reading",
+             "leave no native handles behind", "fails closed (taskkill finds no process: nonzero exit)",
+             "a legacy state file over exited PIDs can still be cleaned up", "$proc.Dispose()"):
     check(need in wt, f"the Windows test covers {need}")
 wf = WORKFLOW.read_text(encoding="utf-8") if WORKFLOW.is_file() else ""
 check("runs-on: windows-latest" in wf and "shell: powershell" in wf and "shell: pwsh" in wf
