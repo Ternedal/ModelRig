@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .supervisor import CognitionEvent
 from .temporal import ClockSample
@@ -55,7 +56,7 @@ class AutonomousTriggerPolicy(StrictModel):
     memory_recall_min_salience: UnitInterval
     prediction_error_min_salience: UnitInterval
     wake_followup_enabled: bool
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def bounded_cooldown(self) -> "AutonomousTriggerPolicy":
@@ -70,7 +71,7 @@ class AutomaticCognitionAccounting(StrictModel):
     window_started_monotonic_ms: NonNegativeInt
     automatic_steps_in_window: Annotated[int, Field(ge=0, le=64, strict=True)]
     last_automatic_step_monotonic_ms: NonNegativeInt | None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def monotonic_shape(self) -> "AutomaticCognitionAccounting":
@@ -100,10 +101,10 @@ class AutonomousTriggerDecision(StrictModel):
     policy_ref: Annotated[str, Field(min_length=1, max_length=256)]
     event_consumed: Literal[False]
     model_calls: Literal[0]
-    scheduling_authority: Literal[False]
-    execution_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    scheduling_authority: StrictFalse
+    execution_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class AutomaticCognitionRecordReceipt(StrictModel):
@@ -115,10 +116,10 @@ class AutomaticCognitionRecordReceipt(StrictModel):
     next_steps_in_window: Annotated[int, Field(ge=1, le=64, strict=True)]
     accounting: AutomaticCognitionAccounting
     model_calls_authorized_here: Literal[0]
-    scheduling_authority: Literal[False]
-    execution_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    scheduling_authority: StrictFalse
+    execution_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 DEFAULT_AUTONOMOUS_TRIGGER_POLICY = AutonomousTriggerPolicy(

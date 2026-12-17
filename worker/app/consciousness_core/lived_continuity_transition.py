@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .lived_continuity import LivedContinuityReceipt
 from .reducer import CognitiveTransitionReceipt
@@ -47,14 +48,14 @@ class LivedContinuityTransitionReceipt(StrictModel):
     episode_closure_evidence_ref: NonEmptyRef | None
     episode_review_ref: NonEmptyRef | None
     reference_only: Literal[True]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    model_authority: Literal[False]
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    model_authority: StrictFalse
     raw_chain_of_thought_persisted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

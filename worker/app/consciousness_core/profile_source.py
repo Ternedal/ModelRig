@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .. import paths as _paths
 from .contracts import CognitiveProfile
@@ -85,17 +86,17 @@ class CognitiveProfileLoadReceipt(StrictModel):
     config_bytes: Annotated[int, Field(ge=1, le=_MAX_PROFILE_FILE_BYTES, strict=True)]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class CognitiveProfileLoadResult(StrictModel):
     schema: Literal["kaliv-consciousness-core/cognitive-profile-load-result/v1"]
     profile: CognitiveProfile
     receipt: CognitiveProfileLoadReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

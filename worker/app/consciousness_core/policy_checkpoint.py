@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
+from ..strict_literals import StrictFalse
 
 from .checkpoint_pressure import (
     DEFAULT_CHECKPOINT_PRESSURE_POLICY,
@@ -47,10 +48,10 @@ class PolicyDrivenCheckpointResult(StrictModel):
     coordinator_invoked: bool
     self_state_store_write_applied: bool
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "PolicyDrivenCheckpointResult":

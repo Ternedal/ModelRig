@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_closure_evidence import (
     EpisodeClosureEvidence,
@@ -59,10 +60,10 @@ class EpisodeReviewPublicationReceipt(StrictModel):
     durable_store_write_applied: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewPublicationReceipt":

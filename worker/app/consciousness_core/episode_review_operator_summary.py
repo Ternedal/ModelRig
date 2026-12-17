@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_review_attention import (
     DEFAULT_EPISODE_REVIEW_ATTENTION_POLICY,
@@ -76,7 +77,7 @@ class EpisodeReviewOperatorSummary(StrictModel):
     durable_store_write_applied: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewOperatorSummary":

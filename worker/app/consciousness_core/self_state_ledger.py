@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .cycle import self_state_ref
 from .self_state import (
@@ -48,7 +49,7 @@ class RuntimeSelfStateTransition(StrictModel):
     state_ref: NonEmptyRef
     revision: Annotated[int, Field(ge=2, strict=True)]
     source_ref: NonEmptyRef
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class RuntimeSelfStateCheckpointPlan(StrictModel):
@@ -68,10 +69,10 @@ class RuntimeSelfStateCheckpointPlan(StrictModel):
     ]
     transition_count: Annotated[int, Field(ge=1, le=128, strict=True)]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "RuntimeSelfStateCheckpointPlan":

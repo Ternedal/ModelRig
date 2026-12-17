@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_experience_review import (
     TrustedEpisodeExperienceReview,
@@ -66,8 +67,8 @@ class EpisodeReviewClaim(StrictModel):
     request_consumed: Literal[False]
     durable: Literal[False]
     automatic_expiry: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class EpisodeReviewClaimSnapshot(StrictModel):
@@ -79,7 +80,7 @@ class EpisodeReviewClaimSnapshot(StrictModel):
     closed: bool
     durable: Literal[False]
     automatic_expiry: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewClaimSnapshot":
@@ -101,9 +102,9 @@ class EpisodeReviewClaimAbandonReceipt(StrictModel):
     durable_store_write_applied: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class EpisodeReviewClaimCommitReceipt(StrictModel):
@@ -119,9 +120,9 @@ class EpisodeReviewClaimCommitReceipt(StrictModel):
     durable_store_write_applied: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_binding(self) -> "EpisodeReviewClaimCommitReceipt":

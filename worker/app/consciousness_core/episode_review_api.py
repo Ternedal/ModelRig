@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
+from ..strict_literals import StrictFalse
 
 from ..netguard import is_loopback
 from .episode_experience_review import TrustedEpisodeExperienceReview
@@ -78,7 +79,7 @@ class EpisodeReviewClaimTransportReceipt(StrictModel):
     durable_store_write_applied: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def consciousness_episode_review_enabled() -> bool:

@@ -10,6 +10,7 @@ import json
 from typing import Annotated, Literal, Mapping, Any
 
 from pydantic import ConfigDict, BaseModel, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .contracts import CognitiveProfile, ThoughtProposal, ThoughtRequest
 
@@ -72,7 +73,7 @@ class PredictionRecord(StrictModel):
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
     created_from_thought_proposal_ref: NonEmptyRef
     status: Literal["open", "resolved", "expired"]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class OutcomeObservation(StrictModel):
@@ -85,7 +86,7 @@ class OutcomeObservation(StrictModel):
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
     confidence: UnitInterval
     observed_sequence: Annotated[int, Field(ge=0, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PredictionResolution(StrictModel):
@@ -97,7 +98,7 @@ class PredictionResolution(StrictModel):
     error_score: UnitInterval
     confidence_delta_candidate: SignedUnit
     evidence_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=64)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class MetacognitiveState(StrictModel):
@@ -120,7 +121,7 @@ class MetacognitiveState(StrictModel):
     decomposition_required: bool
     verification_required: bool
     confidence_ceiling: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_digest(payload: Mapping[str, Any]) -> str:

@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
+from ..strict_literals import StrictFalse
 
 from ..netguard import is_loopback
 from .session_lifecycle import (
@@ -170,7 +171,7 @@ class VisionRigPerceptionEventV3(StrictModel):
     scene_label: StrictStr | None = Field(default=None, max_length=256)
     scene_confidence: UnitInterval | None = None
     dropped_frames: Annotated[int, Field(ge=0, strict=True)] = 0
-    production_authority: Literal[False]
+    production_authority: StrictFalse
 
 
 class VisionRigPerceptionEventV4(VisionRigPerceptionEventV3):
@@ -189,7 +190,7 @@ class VisionRigAdmissionProjection(StrictModel):
     evidence: WorldEvidenceEvent
     attention_salience: UnitInterval
     confidence: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class VisionRigAdmissionReceipt(StrictModel):
@@ -206,10 +207,10 @@ class VisionRigAdmissionReceipt(StrictModel):
     observed_sequence: Annotated[int, Field(ge=0, strict=True)]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def consciousness_visionrig_enabled() -> bool:
