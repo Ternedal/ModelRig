@@ -628,8 +628,10 @@ class ConversationAuthorityClientTest {
             } }
         }
         Rig { _, _ -> 404 to "" }.use { off -> Rig { _, _ -> 200 to reply }.use { cloud ->
-            assertEquals(ChatResult.Source.CLOUD, turnOn(off, cloud, preferLocal = false))
+            var bound = 0
+            assertEquals(ChatResult.Source.CLOUD, turnOn(off, cloud, preferLocal = false, bind = { bound++; true }))
             assertEquals(1, off.hits.get(), "only the probe")
+            assertEquals(0, bound, "no local binding while the rig keeps no conversations")
         } }
     }
 
@@ -662,6 +664,27 @@ class ConversationAuthorityClientTest {
             assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
             assertEquals(0, cloud.hits.get())
         } }
+    }
+
+    // #2613 review 6389671763: the binding changes while the probe runs and the rig keeps no
+    // conversations (OFF, unavailable, unreachable): read again, nothing reaches the cloud.
+    @Test
+    fun aBindingChangedDuringAnUnavailableProbeKeepsTheCloudOut() {
+        for (probe in listOf(404, 503, 401)) {
+            var probed = false
+            Rig { _, _ -> probed = true; probe to "" }.use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+                val e = assertFailsWith<ConversationTurnRefusedException>("probe $probe") {
+                    dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+                        config(rig, cloud, "/api/v1/chat", false), conv, userId, "Hej", turn,
+                        binding = { if (probed) ConversationRecording.Binding.Bound("rig-b") else ConversationRecording.Binding.Unbound },
+                        bind = { true },
+                        cloudBaseUrl = cloud.base,
+                    ) { _, _ -> }
+                }
+                assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+                assertEquals(0, cloud.hits.get(), "probe $probe: the cloud got nothing")
+            } }
+        }
     }
 
     // Cloud first, the cloud fails: the deferred preflight is fail-closed there too.

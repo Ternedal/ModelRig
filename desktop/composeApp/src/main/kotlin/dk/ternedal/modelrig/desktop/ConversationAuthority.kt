@@ -51,7 +51,12 @@ object ConversationRecording {
     ) {
         checkBinding(binding(), rigKey)
         if (!localIsRig || conversationRef == null) return
-        if (client.availability() != ConversationClient.Availability.AVAILABLE) return
+        if (client.availability() != ConversationClient.Availability.AVAILABLE) {
+            // #2613 review 6389671763: the binding may have changed while the probe ran;
+            // read once more before the cloud even when the rig keeps no conversations now.
+            checkBinding(binding(), rigKey)
+            return
+        }
         client.existsForTurn(conversationRef)
         // #2613 review 6388845975: the local binding is established here, before the
         // cloud, as the eager preflight did -- only the rig-side create waits. A binding
