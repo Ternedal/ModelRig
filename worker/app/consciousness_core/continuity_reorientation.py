@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, Mapping, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .continuity import (
     ContinuityKnowledge,
@@ -51,7 +52,7 @@ class ContinuityReorientationPolicy(StrictModel):
     planned_unknown_salience: UnitInterval
     unplanned_bounded_salience: UnitInterval
     unplanned_unbounded_salience: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def ordered_salience(self) -> "ContinuityReorientationPolicy":
@@ -96,11 +97,11 @@ class ContinuityReorientationDecision(StrictModel):
     ]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    automatic_cognition_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    automatic_cognition_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def evaluate_continuity_reorientation(

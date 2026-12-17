@@ -12,6 +12,7 @@ from collections import defaultdict
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 
 UnitInterval = Annotated[
@@ -82,7 +83,7 @@ class ConsolidationEvidence(StrictModel):
     temporal_scope: TemporalScope
     observed_sequence: Annotated[int, Field(ge=0, strict=True)]
     stable_candidate: bool
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class ConsolidationCandidate(StrictModel):
@@ -98,10 +99,10 @@ class ConsolidationCandidate(StrictModel):
     contradictory_evidence_refs: Annotated[list[NonEmptyRef], Field(max_length=64)]
     independent_lineages: Annotated[int, Field(ge=1, le=64, strict=True)]
     review_required: Literal[True]
-    activation_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    production_activation: Literal[False]
+    activation_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class ConsolidationResult(StrictModel):
@@ -113,7 +114,7 @@ class ConsolidationResult(StrictModel):
     ignored_evidence_refs: Annotated[list[NonEmptyRef], Field(max_length=128)]
     unresolved_conflict_refs: Annotated[list[NonEmptyRef], Field(max_length=128)]
     candidates: Annotated[list[ConsolidationCandidate], Field(max_length=64)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 _SOURCE_PRIORITY: dict[str, int] = {

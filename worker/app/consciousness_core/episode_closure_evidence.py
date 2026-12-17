@@ -12,6 +12,7 @@ from collections import Counter
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .episodes import (
     EpisodeCloseReason,
@@ -108,13 +109,13 @@ class EpisodeClosureEvidence(StrictModel):
     raw_chain_of_thought_included: Literal[False]
     closed_episode_contents_retained: Literal[False]
     experience_candidate_created: Literal[False]
-    durable_memory_write_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
     self_state_store_write_applied: Literal[False]
     model_calls: Literal[0]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeClosureEvidence":

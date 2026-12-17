@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib, json
 from typing import Annotated, Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 UnitInterval=Annotated[float,Field(ge=0.0,le=1.0,strict=True,allow_inf_nan=False)]
 NonNegativeInt=Annotated[int,Field(ge=0,strict=True)]
@@ -27,7 +28,7 @@ class ClockSample(StrictModel):
     sampled_sequence: NonNegativeInt
     source_ref: NonEmptyRef
     confidence: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 class TemporalAnchor(StrictModel):
     schema: Literal["kaliv-consciousness-core/temporal-anchor/v1"]
@@ -39,7 +40,7 @@ class TemporalAnchor(StrictModel):
     sequence: NonNegativeInt
     source_refs: Annotated[list[NonEmptyRef],Field(min_length=1,max_length=32)]
     confidence: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 class TemporalRelation(StrictModel):
     schema: Literal["kaliv-consciousness-core/temporal-relation/v1"]
@@ -47,7 +48,7 @@ class TemporalRelation(StrictModel):
     elapsed_ms: NonNegativeInt|None
     clock_basis: ClockBasis
     confidence: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 class TemporalState(StrictModel):
     schema: Literal["kaliv-consciousness-core/temporal-state/v1"]
@@ -61,7 +62,7 @@ class TemporalState(StrictModel):
     clock_anomaly: ClockAnomaly
     local_day_phase: DayPhase
     uncertainty: UnitInterval
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 class DeadlineState(StrictModel):
     schema: Literal["kaliv-consciousness-core/deadline-state/v1"]
@@ -69,9 +70,9 @@ class DeadlineState(StrictModel):
     remaining_ms: NonNegativeInt|None
     overdue_ms: NonNegativeInt|None
     clock_basis: ClockBasis
-    scheduling_authority: Literal[False]
-    execution_authority: Literal[False]
-    production_activation: Literal[False]
+    scheduling_authority: StrictFalse
+    execution_authority: StrictFalse
+    production_activation: StrictFalse
 
 class TemporalExperienceState(StrictModel):
     schema: Literal["kaliv-consciousness-core/temporal-experience-state/v1"]
@@ -79,7 +80,7 @@ class TemporalExperienceState(StrictModel):
     event_count: NonNegativeInt
     attention_load: UnitInterval
     duration_salience: Literal["compressed","neutral","expanded"]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 def _digest(v:Mapping[str,Any])->str:
     return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(",",":")).encode()).hexdigest()

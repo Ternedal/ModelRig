@@ -12,6 +12,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_closure_evidence import (
     EpisodeClosureEvidence,
@@ -65,8 +66,8 @@ class EpisodeExperienceReviewPlan(StrictModel):
     synthetic_cycle_allowed: Literal[False]
     candidate_created: Literal[False]
     memory4_called: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_disposition(self) -> "EpisodeExperienceReviewPlan":
@@ -95,7 +96,7 @@ class TrustedEpisodeExperienceReview(StrictModel):
     reviewed_candidate_ref: NonEmptyRef | None
     raw_text_asserted_from_closure_evidence: Literal[False]
     completed_turn_authority_asserted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "TrustedEpisodeExperienceReview":
@@ -119,10 +120,10 @@ class EpisodeExperienceCandidateEvaluation(StrictModel):
     candidate_persisted: Literal[False]
     memory4_called: Literal[False]
     completed_turn_authority_granted: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeExperienceCandidateEvaluation":

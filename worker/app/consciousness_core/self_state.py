@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .. import paths as _paths
 
@@ -65,10 +66,10 @@ class SelfStateCheckpointReceipt(StrictModel):
     intermediate_history_persisted: Literal[False]
     self_state_store_write_applied: Literal[True]
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class SelfBootstrapAuthority(StrictModel):
@@ -79,7 +80,7 @@ class SelfBootstrapAuthority(StrictModel):
     authority: Literal["operator_review"]
     authority_ref: NonEmptyRef
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PersonRevisionRebindAuthority(StrictModel):
@@ -91,7 +92,7 @@ class PersonRevisionRebindAuthority(StrictModel):
     authority: Literal["person_revision_activation"]
     authority_ref: NonEmptyRef
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class PersistentSelfState(StrictModel):
@@ -108,7 +109,7 @@ class PersistentSelfState(StrictModel):
     affect: SelfAffect
     known_uncertainties: Annotated[list[SelfUncertainty], Field(max_length=64)]
     last_experience_ref: NonEmptyRef | None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

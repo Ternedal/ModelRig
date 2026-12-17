@@ -12,6 +12,7 @@ import os
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .supervisor import SupervisorPlan
 from .wake_cycle import WakeOrientationReceipt
@@ -42,14 +43,14 @@ class ContinuousLoopSupervisorPlan(StrictModel):
     automatic_repeat: Literal[False]
     internal_thread_created: Literal[False]
     internal_timer_created: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    identity_authority: Literal[False]
-    model_authority: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    identity_authority: StrictFalse
+    model_authority: StrictFalse
     agent3_execution_required: Literal[True]
     existing_gates_required: Literal[True]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "ContinuousLoopSupervisorPlan":
