@@ -349,14 +349,22 @@ def run_contract() -> None:
         # opt-in, or a weakened guard changes a hash and fails here.
         pinned = grant["pinned_sources"]
         assert pinned["normalization"].startswith("tests/support/source_code.py code_of")
+        # The hashes are those of the O1 authorization itself, fixed HERE and not read from
+        # the record: changing a guard and the record's hash together is still a failure;
+        # a new boundary needs a new, reviewed transition (review 6394605397).
         expected_functions = [
-            ("backend/internal/httpapi/conversations.go", "func (s *server) registerConversationRoutes()"),
-            ("backend/internal/httpapi/conversations_grants_admin.go", "func (s *server) handleConversationsGrantAdmin("),
-            ("backend/internal/httpapi/handlers.go", "func isLoopbackRemote("),
-            ("backend/internal/httpapi/handlers.go", "func clientIP("),
-            ("backend/internal/httpapi/agent4_grants_admin.go", "func constantTimeSecretEqual("),
+            ("backend/internal/httpapi/conversations.go", "func (s *server) registerConversationRoutes()",
+             "c7eddd22f2de37d037f8750f9f214d203d57b553b810350f5fd369d0d6b7aeab"),
+            ("backend/internal/httpapi/conversations_grants_admin.go", "func (s *server) handleConversationsGrantAdmin(",
+             "1ed13bee826a25a9b94c3ca9af1b6207a4dda66234f63e05b0312477b74b6a74"),
+            ("backend/internal/httpapi/handlers.go", "func isLoopbackRemote(",
+             "c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0"),
+            ("backend/internal/httpapi/handlers.go", "func clientIP(",
+             "266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567"),
+            ("backend/internal/httpapi/agent4_grants_admin.go", "func constantTimeSecretEqual(",
+             "54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81"),
         ]
-        assert [(f["path"], f["signature"]) for f in pinned["functions"]] == expected_functions
+        assert [(f["path"], f["signature"], f["sha256"]) for f in pinned["functions"]] == expected_functions
         for f in pinned["functions"]:
             source = code_of(ROOT / f["path"])
             assert source.count(f["signature"]) == 1, f["signature"]
@@ -364,20 +372,31 @@ def run_contract() -> None:
             body = source[start: source.index("\n}\n", start) + 2]
             digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
             assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        source = code_of(conv_go)
+        start = source.index("func (s *server) registerConversationRoutes()")
+        register_body = source[start: source.index("\n}\n", start) + 2]
         conv_src = code_of(conv_go)
         assert pinned["flag_constant"] == 'conversationsGrantAdmin = "KALIV_CONVERSATIONS_GRANT_ADMIN"'
         assert " ".join(conv_src.split()).count(pinned["flag_constant"]) == 1
-        # The admin handler is mounted only from the pinned registration.
+        # The admin handler and its route paths exist only where the authorization says:
+        # every non-test httpapi file is read, the two that hold the O1 code included.
+        # Exactly one definition and exactly the two pinned registrations, both inside
+        # registerConversationRoutes; the path appears nowhere else (no delegated or
+        # second registration, no handler reached through another name).
         httpapi = ROOT / "backend" / "internal" / "httpapi"
+        handler_refs = 0
+        path_refs = 0
         for go_file in sorted(httpapi.glob("*.go")):
             if go_file.name.endswith("_test.go"):
                 continue
             text = code_of(go_file)
-            for needle in ("handleConversationsGrantAdmin", "grants/conversations"):
-                if go_file.name in ("conversations.go", "conversations_grants_admin.go"):
-                    continue
-                assert needle not in text, f"{needle} outside the pinned registration: {go_file.name}"
-        assert conv_src.count("s.handleConversationsGrantAdmin") == 2
+            handler_refs += text.count("handleConversationsGrantAdmin")
+            path_refs += text.count("grants/conversations")
+        assert handler_refs == 3, f"handleConversationsGrantAdmin referenced {handler_refs} times (want 1 definition + 2 registrations)"
+        assert register_body.count("s.handleConversationsGrantAdmin") == 2
+        assert path_refs == 2 and register_body.count("grants/conversations") == 2, "grant admin path outside the pinned registration"
+        handler_src = code_of(grant_handler_go)
+        assert handler_src.count("func (s *server) handleConversationsGrantAdmin(") == 1
 
     # #1344: Anders' registered transition for the sealed Android Control Center
     # (presentation of the scheduler's raw last_error only). Exact, never relaxed.
