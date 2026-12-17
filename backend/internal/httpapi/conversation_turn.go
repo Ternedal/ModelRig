@@ -203,7 +203,32 @@ func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request)
 	s.recordedChatTurn(w, r, convID, clientID, problem)
 }
 
+// recordedTurnKind is what differs between the routes a turn can be recorded on
+// (U1-S2 chat, U1-S2b document chat): how the request body names the user's
+// text, how big it may be, which reply stream comes back, and the unchanged
+// handler that runs the turn. Everything else -- grant, store, claim, user
+// message first, reply only when complete -- is the same recordedTurn.
+type recordedTurnKind struct {
+	maxBody  int64
+	userText func(raw []byte) (string, error)
+	observer func(w http.ResponseWriter) *conversationReplyObserver
+	run      func(w http.ResponseWriter, r *http.Request)
+}
+
+func (s *server) chatTurnKind() recordedTurnKind {
+	return recordedTurnKind{
+		maxBody:  chatGuardMaxBody,
+		userText: conversationTurnUserText,
+		observer: newConversationReplyObserver,
+		run:      s.consciousnessChatTurn,
+	}
+}
+
 func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID, clientID, problem string) {
+	s.recordedTurn(w, r, convID, clientID, problem, s.chatTurnKind())
+}
+
+func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, clientID, problem string, kind recordedTurnKind) {
 	if problem != "" {
 		writeErr(w, http.StatusBadRequest, problem+"; nothing was sent")
 		return
@@ -224,16 +249,16 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		writeErr(w, http.StatusServiceUnavailable, "conversation store unavailable; nothing was sent")
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, chatGuardMaxBody+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, kind.maxBody+1))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "chat request body could not be read")
 		return
 	}
-	if len(raw) > chatGuardMaxBody {
+	if int64(len(raw)) > kind.maxBody {
 		writeErr(w, http.StatusRequestEntityTooLarge, "chat request body is too large")
 		return
 	}
-	userText, err := conversationTurnUserText(raw)
+	userText, err := kind.userText(raw)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "a recorded turn needs one unambiguous final user message; nothing was sent",
@@ -308,8 +333,8 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	w.Header().Set(conversationTurnUserSeqHeader, strconv.FormatInt(userSeq, 10))
-	obs := newConversationReplyObserver(w)
-	s.consciousnessChatTurn(obs, r)
+	obs := kind.observer(w)
+	kind.run(obs, r)
 
 	reply, ok := obs.completedReply()
 	if !ok {
@@ -348,6 +373,10 @@ func conversationErrKind(err error) string {
 // object for stream:false). A response it cannot read completely is not
 // recorded.
 type conversationReplyObserver struct {
+	// rag: the worker's document-chat stream (U1-S2b): its own {"phase"} and
+	// {"sources"} lines may come before the model's frames, and its "nothing
+	// relevant found" answer is one Ollama-shaped frame without a role.
+	rag       bool
 	dst       http.ResponseWriter
 	status    int
 	invalid   bool
@@ -431,6 +460,9 @@ func (o *conversationReplyObserver) frame(raw []byte) {
 		o.invalid = true // nothing may follow the final frame
 		return
 	}
+	if o.rag && ragStatusLine(line) {
+		return // the worker's own phase / sources line: not part of the reply
+	}
 	var f memory4OllamaChatFrame
 	if err := json.Unmarshal(line, &f); err != nil || f.Done == nil {
 		o.invalid = true
@@ -441,7 +473,7 @@ func (o *conversationReplyObserver) frame(raw []byte) {
 		return
 	}
 	if f.Message != nil {
-		if f.Message.Role != "assistant" {
+		if f.Message.Role != "assistant" && !(o.rag && f.Message.Role == "") {
 			o.invalid = true
 			return
 		}
@@ -475,4 +507,63 @@ func (o *conversationReplyObserver) completedReply() (string, bool) {
 		return "", false
 	}
 	return reply, true
+}
+
+// ---- U1-S2b: document chat (/api/v1/rag/chat) ----
+
+// ragStatusLine reports whether a line of the worker's document-chat stream is
+// one of its own status lines: an object whose only key is "phase" (a string)
+// or "sources" (an array). Anything else is a model frame or invalid.
+func ragStatusLine(line []byte) bool {
+	obj, err := strictJSONObject(line)
+	if err != nil || len(obj) != 1 {
+		return false
+	}
+	if v, ok := obj["phase"]; ok {
+		var phase string
+		return json.Unmarshal(v, &phase) == nil
+	}
+	if v, ok := obj["sources"]; ok {
+		var sources []json.RawMessage
+		return json.Unmarshal(v, &sources) == nil
+	}
+	return false
+}
+
+// ragTurnUserText returns the document-chat question exactly as the worker
+// reads it (QueryReq.query): one JSON object, no duplicate keys, no key that is
+// "query" only case-insensitively, no trailing data, "query" a non-blank string.
+// The other fields (top_k, source, ...) are the worker's to validate.
+func ragTurnUserText(raw []byte) (string, error) {
+	top, err := strictJSONObject(raw, "query")
+	if err != nil {
+		return "", err
+	}
+	v, ok := top["query"]
+	if !ok {
+		return "", errors.New("no query")
+	}
+	var q string
+	if json.Unmarshal(v, &q) != nil {
+		return "", errors.New("query is not a string")
+	}
+	if strings.TrimSpace(q) == "" {
+		return "", errors.New("query is empty")
+	}
+	return q, nil
+}
+
+const ragTurnMaxBody = 1 << 20
+
+func (s *server) ragTurnKind() recordedTurnKind {
+	return recordedTurnKind{
+		maxBody:  ragTurnMaxBody,
+		userText: ragTurnUserText,
+		observer: func(w http.ResponseWriter) *conversationReplyObserver {
+			o := newConversationReplyObserver(w)
+			o.rag = true
+			return o
+		},
+		run: func(w http.ResponseWriter, r *http.Request) { s.Worker.Forward(w, r, "/rag/chat") },
+	}
 }

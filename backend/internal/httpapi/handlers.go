@@ -307,8 +307,16 @@ func (s *server) handleRagIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRagChat proxies the worker's streaming RAG answer (retrieve + stream).
+// With the two U1 recording headers the turn is recorded on the rig (U1-S2b):
+// the question first, the answer only when it is complete. Without them it is
+// the existing forward, unchanged.
 func (s *server) handleRagChat(w http.ResponseWriter, r *http.Request) {
-	s.Worker.Forward(w, r, "/rag/chat")
+	convID, clientID, requested, problem := conversationTurnRequest(r)
+	if !requested {
+		s.Worker.Forward(w, r, "/rag/chat")
+		return
+	}
+	s.recordedTurn(w, r, convID, clientID, problem, s.ragTurnKind())
 }
 
 func (s *server) handleRagSources(w http.ResponseWriter, r *http.Request) {

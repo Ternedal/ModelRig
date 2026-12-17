@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,10 @@ type turnRig struct {
 	modelBody  []string
 	modelHdrs  []http.Header
 	workerHits atomic.Int64
+	// worker, when set, answers worker requests (U1-S2b); nil means the
+	// worker must not be reached and answers 418.
+	worker     func(w http.ResponseWriter, req *http.Request)
+	workerBody []string
 }
 
 func newTurnRig(t *testing.T) *turnRig {
@@ -100,9 +105,20 @@ func (r *turnRig) restart() {
 		reply(w)
 	}))
 	r.t.Cleanup(ollama.Close)
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.workerHits.Add(1)
-		w.WriteHeader(http.StatusTeapot)
+		r.mu.Lock()
+		answer := r.worker
+		if answer != nil {
+			b, _ := io.ReadAll(req.Body)
+			r.workerBody = append(r.workerBody, req.URL.Path+" "+string(b))
+		}
+		r.mu.Unlock()
+		if answer == nil {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		answer(w, req)
 	}))
 	r.t.Cleanup(worker.Close)
 	cfg := config.Config{ClaimMax: 5, RequestTimeout: 2 * time.Second, DataPath: filepath.Join(r.dir, "state.json")}
