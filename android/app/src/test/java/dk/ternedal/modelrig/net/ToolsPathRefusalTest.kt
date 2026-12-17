@@ -282,7 +282,7 @@ class ToolsPathRefusalTest {
         assertTrue(
             "a refused continuation and a media refusal after an approval are shown under the answer",
             decide.contains("notices = timerLines + dk.ternedal.modelrig.ui.chat.TurnNotices") &&
-                decide.contains(".afterConfirmation(next, carried.size),"),
+                decide.contains(".afterConfirmation(next),"),
         )
     }
 }

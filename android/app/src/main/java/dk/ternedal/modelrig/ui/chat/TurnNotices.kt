@@ -38,13 +38,14 @@ object TurnNotices {
      *
      * The media line is the same [MediaRefusalNotice] the ordinary send shows (handoff on #2419,
      * review 6381593377 on #2612: the confirm path used to drop it, so the phone said only
-     * "Billedet kunne ikke laves." without the rig's code). [carriedJobs] is the turn's job union
-     * across the card ([MediaTurnJobs.across]): a picture already queued, before or after the
-     * card, means its bubble is the answer and no refusal line is shown, as on the ordinary send.
-     * The device's own lines (a timer) come from the caller and go first.
+     * "Billedet kunne ikke laves." without the rig's code). It is suppressed only by a job queued
+     * in THIS answer (review 6386145670): the send and the retry empty the card's own media
+     * references once they are saved, and a picture made before the approval must not hide a
+     * later refusal (desktop does the same). The device's own lines (a timer) come from the
+     * caller and go first.
      */
-    fun afterConfirmation(next: ToolTurn?, carriedJobs: Int): List<String> = listOfNotNull(
-        next?.let { MediaRefusalNotice.text(it.mediaRefusals, carriedJobs) },
+    fun afterConfirmation(next: ToolTurn?): List<String> = listOfNotNull(
+        next?.let { MediaRefusalNotice.text(it.mediaRefusals, it.mediaJobs.size) },
         followUp(next),
     )
 }

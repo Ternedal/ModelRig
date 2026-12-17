@@ -133,7 +133,7 @@ class RefusedFollowUpPersistenceTest {
         ToolConfirmationPolicy.apply(
             cid = "c1", ownerConv = conv, next = next, error = null, carried = carried,
             // What the chat screen passes (no timer here).
-            notices = TurnNotices.afterConfirmation(next, carried.size),
+            notices = TurnNotices.afterConfirmation(next),
             host = object : ToolConfirmationPolicy.Host {
                 override fun currentConv() = onScreen
                 override fun currentCardId() = if (onScreen == conv) "c1" else null
@@ -172,24 +172,39 @@ class RefusedFollowUpPersistenceTest {
     }
 
     @Test
-    fun noRefusalOrAQueuedJobMeansNoMediaLine() = kotlinx.coroutines.runBlocking {
+    fun noRefusalOrAJobInTheSameAnswerMeansNoMediaLine() = kotlinx.coroutines.runBlocking {
         val plain = ToolTurn("executed", "Noten er gemt.", "note_append", null, null, 0)
-        assertTrue(TurnNotices.afterConfirmation(plain, 0).isEmpty())
-        // A picture already queued in the same turn (before or after the card): its bubble is the
-        // answer, as on the ordinary send -- the job union suppresses the refusal line.
-        assertTrue(TurnNotices.afterConfirmation(refusedOnly, carriedJobs = 1).isEmpty())
+        assertTrue(TurnNotices.afterConfirmation(plain).isEmpty())
+        // A job queued in this answer: its bubble is the answer, as on the ordinary send.
+        val withJob = refusedOnly.copy(mediaJobs = listOf(job))
+        assertTrue(TurnNotices.afterConfirmation(withJob).isEmpty())
         val conv = chatDb.newConversation("rig", "local", "note")
-        val shown = confirm(conv, onScreen = conv, next = refusedOnly, carried = listOf(job))
-        assertEquals(listOf(noteReceipt), shown)
+        assertEquals(listOf(noteReceipt), confirm(conv, onScreen = conv, next = withJob, carried = listOf(job)))
+    }
+
+    @Test
+    fun aPictureMadeBeforeTheApprovalDoesNotHideALaterRefusal() = kotlinx.coroutines.runBlocking {
+        // Review 6386145670: the card's own references are emptied once saved, and an earlier
+        // picture must not hide a refused clip after the approval.
+        val clipRefused = refusedOnly.copy(
+            answer = "Noten er gemt. Klippet kunne ikke laves.",
+            mediaRefusals = listOf(MediaRefusal(MediaJobRef.Kind.VIDEO, "backend_unavailable")),
+        )
+        val conv = chatDb.newConversation("rig", "local", "note")
+        // The picture queued before the card rides in `carried`; the answer has no job of its own.
+        val shown = confirm(conv, onScreen = conv, next = clipRefused, carried = listOf(job))
+        val notice = MediaRefusalNotice.text(clipRefused.mediaRefusals, 0)!!
+        assertTrue(notice, notice.contains("videoen") && notice.endsWith("(backend_unavailable)"))
+        assertEquals(listOf("Noten er gemt. Klippet kunne ikke laves.", notice), shown)
     }
 
     @Test
     fun theMediaLineComesBeforeARefusedFollowUp() {
         val both = refusedOnly.copy(refusal = RigRefusal.EGRESS_LOCK)
-        val lines = TurnNotices.afterConfirmation(both, 0)
+        val lines = TurnNotices.afterConfirmation(both)
         assertEquals(2, lines.size)
         assertTrue(lines[0], lines[0].endsWith("(backend_unavailable)"))
         assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, lines[1])
-        assertTrue(TurnNotices.afterConfirmation(null, 0).isEmpty())
+        assertTrue(TurnNotices.afterConfirmation(null).isEmpty())
     }
 }
