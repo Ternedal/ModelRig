@@ -38,18 +38,29 @@ func deadReplacementParent(t *testing.T) int {
 	return cmd.Process.Pid
 }
 
+// replacementLogWait bounds how long a test waits for the helper's log. The helper is a fresh
+// powershell.exe that writes nothing until it has waited for its parent and replaced the file,
+// and a cold Windows PowerShell start on a loaded CI runner (go test runs packages in parallel)
+// can take most of the old 15 s on its own: on 17/12 the helper had written nothing after 15 s
+// (run 50093565379, job 154445958962) and the rerun passed unchanged. The helper's own bounds
+// are 120 s for the parent and 45 s for a sharing violation, so 60 s still fails a hung helper
+// well inside them. A pass returns as soon as the marker appears.
+const replacementLogWait = 60 * time.Second
+
 func waitForReplacementLog(t *testing.T, path, marker string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	started := time.Now()
+	deadline := started.Add(replacementLogWait)
 	for time.Now().Before(deadline) {
 		b, _ := os.ReadFile(path)
 		if strings.Contains(string(b), marker) {
+			t.Logf("replacement helper logged %q after %s", marker, time.Since(started).Round(time.Millisecond))
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	b, _ := os.ReadFile(path)
-	t.Fatalf("replacement helper did not log %q; output: %s", marker, b)
+	t.Fatalf("replacement helper did not log %q within %s; output: %s", marker, time.Since(started).Round(time.Millisecond), b)
 }
 
 func assertReplacementResult(t *testing.T, live, pending, lock string) {
