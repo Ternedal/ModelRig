@@ -49,14 +49,15 @@ if ([string]::IsNullOrWhiteSpace($VisionRigDir)) {
 # The runtime directory (the built exe, the .cmd launchers, state.json) lives OUTSIDE the
 # checkout (#2578): the same checkout is the candidate for the freeze gate, and a directory
 # left inside it made Blok 0 stop with "Working tree er ikke ren" / NOT FROZEN. One directory
-# per checkout, named by the checkout's leaf name and a short hash of its full path, so two
-# checkouts never share or stop each other's state. The appliance's data file is not here; it
+# per checkout, named by the checkout's leaf name and a hash of its full path, so two checkouts
+# never share a state file. That is not process isolation: the stray-worker and port clean-up in
+# Stop-DevProcesses is rig-wide on purpose (see there). The appliance's data file is not here; it
 # stays in -ApplianceDir (MODELRIG_DATA).
 $runtimeBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
 $checkoutTag = (Split-Path -Leaf $repoRoot) + "-" + (
     [BitConverter]::ToString(
         [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($repoRoot.ToLowerInvariant()))
-    ).Replace("-", "").Substring(0, 8).ToLowerInvariant())
+    ).Replace("-", "").Substring(0, 16).ToLowerInvariant())
 $runtimeDir = Join-Path (Join-Path (Join-Path $runtimeBase "Kaliv") "dev-appliance") $checkoutTag
 $stateFile = Join-Path $runtimeDir "state.json"
 # Where it used to be. Read once by -Stop (a dev appliance started by an older copy of this
@@ -90,23 +91,59 @@ function Stop-StrayWorkers {
     # Workers that lost their port but not their life: uvicorn parent/child
     # pairs from earlier runs keep the scheduler lease through the DB and the
     # new worker then skips every tick ("lease MISTET til en anden ejer" --
-    # seen on the rig 3/9, four of them). Anything running the worker app
-    # from this checkout that is not the one we are about to start goes.
+    # seen on the rig 3/9, four of them). RIG-WIDE ON PURPOSE (review 6390409546 on #2621):
+    # the dev appliance is the rig's single dev/release switch, and a worker app from ANY
+    # checkout holds that lease. Its command line does not name its checkout (cmd /d cd's
+    # there first), so this cannot be narrowed to one checkout; it says what it stops instead.
     Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match 'app\.entrypoint:app' -or $_.CommandLine -match 'app\.main:app' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        ForEach-Object {
+            Write-Host "  Stopper worker-proces $($_.ProcessId) (rig-wide oprydning): $($_.CommandLine)" -ForegroundColor DarkGray
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+}
+
+function Test-DevLauncher {
+    # A PID from a state file is acted on only if it is still the launcher that file names: a
+    # cmd.exe whose command line runs one of the .cmd files in the same directory, started no
+    # earlier than the state says (review 6390409546 on #2621: a PID alone can have been
+    # reused, and the state file sits in a user-writable directory).
+    param([int]$ProcessId, [string]$RuntimeDir, [string]$StartedAt)
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
+    if ($null -eq $proc -or $proc.Name -ne 'cmd.exe' -or -not $proc.CommandLine) { return $false }
+    $line = $proc.CommandLine.ToLowerInvariant()
+    $owned = $false
+    foreach ($leaf in "backend.cmd", "worker.cmd", "visionrig.cmd") {
+        if ($line.Contains((Join-Path $RuntimeDir $leaf).ToLowerInvariant())) { $owned = $true }
+    }
+    if (-not $owned) { return $false }
+    if ($StartedAt) {
+        try {
+            $since = [DateTime]::Parse($StartedAt, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+            if ($proc.CreationDate -lt $since.AddMinutes(-2)) { return $false }
+        } catch { return $false }
+    }
+    return $true
 }
 
 function Stop-DevProcesses {
     Stop-StrayWorkers
-    foreach ($candidate in @($stateFile, (Join-Path $legacyRuntimeDir "state.json"))) {
+    foreach ($dir in @($runtimeDir, $legacyRuntimeDir)) {
+        $candidate = Join-Path $dir "state.json"
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
             $state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json
+            $startedProperty = $state.PSObject.Properties["started_at"]
+            $startedAt = if ($null -ne $startedProperty) { [string]$startedProperty.Value } else { "" }
             foreach ($name in "backend_pid", "worker_pid", "visionrig_pid") {
                 $property = $state.PSObject.Properties[$name]
-                if ($null -ne $property -and $property.Value) {
-                    Stop-Process -Id ([int]$property.Value) -Force -ErrorAction SilentlyContinue
+                if ($null -eq $property -or -not $property.Value) { continue }
+                $processId = [int]$property.Value
+                if (Test-DevLauncher -ProcessId $processId -RuntimeDir $dir -StartedAt $startedAt) {
+                    # The launcher and what it started (/T): the backend or worker under it.
+                    & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
+                } else {
+                    Write-Host "  Springer pid $processId over ($name i $candidate): ikke denne dev-appliances launcher." -ForegroundColor DarkGray
                 }
             }
         } catch { }
@@ -116,11 +153,15 @@ function Stop-DevProcesses {
         Write-Host "  NB: $legacyRuntimeDir er en rest fra en aeldre dev-appliance og goer checkoutet urent" -ForegroundColor Yellow
         Write-Host "      for fryse-tjekket. Den bruges ikke laengere; flyt eller slet den." -ForegroundColor Yellow
     }
+    # The chosen ports, RIG-WIDE ON PURPOSE: the dev appliance takes them over from whatever dev
+    # process holds them, as before. Only a python or modelrig-server-dev process is stopped, and
+    # it is named; anything else on the port makes the start fail closed further down.
     foreach ($port in $BackendPort, $WorkerPort, $VisionRigPort) {
         $owner = Get-ListenerPid -Port $port
         if ($owner) {
             $proc = Get-Process -Id $owner -ErrorAction SilentlyContinue
             if ($proc -and ($proc.ProcessName -match '^(python|modelrig-server-dev)$')) {
+                Write-Host "  Stopper $($proc.ProcessName) $owner paa port $port (rig-wide overtagelse)." -ForegroundColor DarkGray
                 Stop-Process -Id $owner -Force -ErrorAction SilentlyContinue
             }
         }
@@ -271,7 +312,10 @@ $backendCmd = Join-Path $runtimeDir "backend.cmd"
 title Kaliv DEV backend ($($head.Substring(0,10)))
 cd /d "$escapedRepo"
 $setLines
-"$(Escape-CmdValue $backendExe)"
+REM The exe sits next to this file. %~dp0 instead of its absolute path (review 6390409546 on
+REM #2621): the runtime directory is under %LOCALAPPDATA% now, which can hold letters this
+REM ASCII file cannot carry (a profile named Joergen with an o-slash), and cmd would not find the exe.
+"%~dp0modelrig-server-dev.exe"
 "@ | Set-Content -LiteralPath $backendCmd -Encoding ASCII
 
 $workerCmd = Join-Path $runtimeDir "worker.cmd"
