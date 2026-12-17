@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+from ..strict_literals import StrictFalse
 
 
 class StrictModel(BaseModel):
@@ -38,12 +39,12 @@ class LivedContinuityOperatorStatus(StrictModel):
     episode_contents_included: Literal[False]
     model_outputs_included: Literal[False]
     raw_chain_of_thought_included: Literal[False]
-    direct_memory4_write_authority: Literal[False]
-    identity_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    model_authority: Literal[False]
-    production_activation: Literal[False]
+    direct_memory4_write_authority: StrictFalse
+    identity_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    model_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def build_lived_continuity_operator_status() -> LivedContinuityOperatorStatus:

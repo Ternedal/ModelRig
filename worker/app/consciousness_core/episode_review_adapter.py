@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_review_mailbox import (
     EpisodeExperienceReviewMailbox,
@@ -66,7 +67,7 @@ class EpisodeReviewAdapterItem(StrictModel):
     raw_chain_of_thought_included: Literal[False]
     durable: Literal[False]
     memory4_called: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_counts(self) -> "EpisodeReviewAdapterItem":
@@ -91,7 +92,7 @@ class EpisodeReviewAdapterSnapshot(StrictModel):
     durable: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewAdapterSnapshot":
@@ -119,10 +120,10 @@ class EpisodeReviewAdapterConsumeReceipt(StrictModel):
     memory4_called: Literal[False]
     durable_store_write_applied: Literal[False]
     model_calls: Literal[0]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_receipt(self) -> "EpisodeReviewAdapterConsumeReceipt":

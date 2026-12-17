@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .episodes import (
     EpisodeCloseReason,
@@ -75,9 +76,9 @@ class EpisodeBoundarySignal(StrictModel):
         list[NonEmptyRef],
         Field(max_length=64),
     ]
-    thought_engine_authority: Literal[False]
-    raw_chain_of_thought_authority: Literal[False]
-    production_activation: Literal[False]
+    thought_engine_authority: StrictFalse
+    raw_chain_of_thought_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_authority(self) -> "EpisodeBoundarySignal":
@@ -130,12 +131,12 @@ class EpisodeBoundaryPolicyDecision(StrictModel):
     next_open_reason: EpisodeOpenReason | None
     model_calls: Literal[0]
     episode_mutation_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
     self_state_store_write_applied: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeBoundaryPolicyDecision":

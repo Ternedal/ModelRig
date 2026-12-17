@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .embodiment import EmbodimentState, InferredEmbodimentState
 from .supervisor import CognitionEvent
@@ -48,7 +49,7 @@ class EmbodimentAttentionPlan(StrictModel):
     inference_ref: NonEmptyRef
     cognition_event: CognitionEvent | None
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EmbodimentAttentionPlan":
@@ -70,11 +71,11 @@ class EmbodimentAttentionAdmissionResult(StrictModel):
     supervisor_revision_after: Annotated[int, Field(ge=1, strict=True)]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    body_mutation_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    body_mutation_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def admission_shape(self) -> "EmbodimentAttentionAdmissionResult":

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+from ..strict_literals import StrictFalse
 
 from .continuity import (
     ContinuityKnowledge,
@@ -49,12 +50,12 @@ class ContinuityStatusSnapshot(StrictModel):
     direct_model_context_active: bool
     reorientation_complete: bool
     model_calls: Literal[0]
-    persistence_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    persistence_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def build_continuity_status_snapshot(

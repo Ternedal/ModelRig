@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .self_state import PersistentSelfState, self_state_ref
 from .temporal import TemporalAnchor
@@ -56,10 +57,10 @@ class RuntimeLivenessWitness(StrictModel):
     source_ref: NonEmptyRef
     runtime_alive_at_anchor: Literal[True]
     cognition_after_anchor_claimed: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 class RuntimeLivenessWriteReceipt(StrictModel):
@@ -81,10 +82,10 @@ class RuntimeLivenessWriteReceipt(StrictModel):
     runtime_alive_at_anchor: Literal[True]
     cognition_after_anchor_claimed: Literal[False]
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

@@ -15,6 +15,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .contracts import CognitiveProfile
 from .lived_continuity import LivedContinuityReceipt
@@ -53,13 +54,13 @@ class ModelSwapContinuityReceipt(StrictModel):
     durable_memory_binding_preserved: Literal[True]
     continuity_preserved: Literal[True]
     raw_chain_of_thought_persisted: Literal[False]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    model_authority: Literal[False]
-    production_activation: Literal[False]
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    model_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def _json(value: Any) -> bytes:
