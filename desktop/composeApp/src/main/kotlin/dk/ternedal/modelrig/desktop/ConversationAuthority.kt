@@ -228,16 +228,21 @@ internal object DesktopChatTurn {
         val token = config.deviceToken.ifBlank { null }
         val localIsRig = config.localPath == RIG_CHAT_PATH
         val rigKey = rigKeyFor(config.localPath, token)
-        val recorded = ConversationRecording.prepareTurn(
-            ConversationClient(config.localUrl, token), localIsRig, conversationRef, userMessageId, userText,
-            // Cloud first: a conversation this turn creates is recorded as the cloud's, with
-            // the cloud model -- the route meant to answer it. (The rig's preflight still
-            // runs first, fail-closed; a local fallback answer keeps that creation metadata.)
-            model = if (config.preferLocal) config.localModel else config.cloudModel,
-            source = if (config.preferLocal) "rig" else "cloud",
-            rigKey = rigKey, binding = binding,
-            bind = { rigKey != null && bind(rigKey) },
-        )
+        // Nothing of a conversation bound elsewhere goes anywhere -- not the cloud either.
+        ConversationRecording.checkBinding(binding(), rigKey)
+        // The rig's preflight runs when the rig is about to answer (#2613 review 6388292107):
+        // a conversation it creates is then the rig's, with the local model -- the route
+        // that runs the turn. Cloud first, the cloud answers: the rig is not touched before,
+        // and O5 creates the conversation as the cloud's afterwards. Fail-closed as before:
+        // the preflight's refusal ends the turn.
+        val preflight: () -> dk.ternedal.modelrig.desktop.net.RecordedTurn? = {
+            ConversationRecording.prepareTurn(
+                ConversationClient(config.localUrl, token), localIsRig, conversationRef, userMessageId, userText,
+                model = config.localModel, source = "rig",
+                rigKey = rigKey, binding = binding,
+                bind = { rigKey != null && bind(rigKey) },
+            )
+        }
         val local = dk.ternedal.modelrig.desktop.net.OllamaClient(
             baseUrl = config.localUrl, chatPath = config.localPath, bearer = token,
         )
@@ -253,7 +258,7 @@ internal object DesktopChatTurn {
             autoFallback = config.autoCloudFallback,
             localSystem = config.localSystem,
             cloudSystem = config.cloudSystem,
-            localRecord = recorded,
+            localRecordFor = preflight,
         ).chatStream(history, onDelta)
     }
 }

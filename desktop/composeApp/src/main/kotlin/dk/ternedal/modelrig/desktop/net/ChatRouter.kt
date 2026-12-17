@@ -107,6 +107,11 @@ class ChatRouter(
     // U1-S4: when the local source is the rig and the rig keeps conversations, the
     // turn it runs is recorded there (U1-S2 headers). Never sent to the cloud source.
     private val localRecord: RecordedTurn? = null,
+    // U1-S4 (#2613): the rig's preflight, run only when the local source is about to be
+    // tried -- so a conversation is created on the rig by the route that actually runs it
+    // (cloud first: only if the cloud failed). Anything it throws ends the turn as the
+    // rig's refusal, never a reason for another source. Wins over [localRecord].
+    private val localRecordFor: (() -> RecordedTurn?)? = null,
 ) {
     private enum class Target { LOCAL, CLOUD }
 
@@ -130,6 +135,19 @@ class ChatRouter(
      * the refusal is not wrapped as "all chat sources failed": it is rethrown as
      * it is. Only for the local source; the cloud client talks to no rig.
      */
+    private fun localRecordNow(): RecordedTurn? {
+        val provide = localRecordFor ?: return localRecord
+        return try {
+            provide()
+        } catch (e: ConversationTurnRefusedException) {
+            throw e
+        } catch (e: ConversationGoneException) {
+            throw e
+        } catch (_: Exception) {
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+        }
+    }
+
     private fun isLocalRefusal(target: Target, e: Exception): Boolean =
         target == Target.LOCAL && (e is RigRefusedException || e is ConversationTurnRefusedException || e is ConversationGoneException)
 
@@ -180,7 +198,8 @@ class ChatRouter(
             if (client == null) continue
             var emitted = 0
             try {
-                client.chatStream(model, messagesFor(t, messages), record = if (t == Target.LOCAL) localRecord else null) { d ->
+                val record = if (t == Target.LOCAL) localRecordNow() else null
+                client.chatStream(model, messagesFor(t, messages), record = record) { d ->
                     emitted++; onDelta(src, d)
                 }
                 return src

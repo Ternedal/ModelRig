@@ -455,9 +455,9 @@ class ConversationAuthorityClientTest {
 
     // --- P2.2: the shared turn, route-aware ---
 
-    private fun config(local: Rig, cloud: Rig, path: String, preferLocal: Boolean) = dk.ternedal.modelrig.desktop.KalivChatTurnConfig(
+    private fun config(local: Rig, cloud: Rig, path: String, preferLocal: Boolean, cloudKey: String = "k") = dk.ternedal.modelrig.desktop.KalivChatTurnConfig(
         localUrl = local.base, localPath = path, localModel = "qwen", deviceToken = "t",
-        cloudKey = "k", cloudModel = "c", localSystem = "", cloudSystem = "",
+        cloudKey = cloudKey, cloudModel = "c", localSystem = "", cloudSystem = "",
         preferLocal = preferLocal, autoCloudFallback = true, toolsMode = false, ragMode = false, ragSourceFilter = null,
     )
 
@@ -523,30 +523,77 @@ class ConversationAuthorityClientTest {
 
     // --- Codex P2 on #2613 ---
 
-    // A conversation a cloud-first turn creates is recorded as the cloud's, with the cloud
-    // model; a local-first one as the rig's.
-    @Test
-    fun aCloudFirstTurnCreatesACloudConversation() {
-        for (preferLocal in listOf(false, true)) {
-            Rig { m, _ ->
-                when (m) {
-                    "GET" -> 200 to """{"conversations":[]}"""
-                    "PUT" -> 201 to ""
-                    else -> 200 to reply
-                }
-            }.use { rig ->
-                Rig { _, _ -> 200 to reply }.use { cloud ->
-                    dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
-                        config(rig, cloud, "/api/v1/chat", preferLocal), conv, userId, "Hej", turn,
-                        binding = { ConversationRecording.Binding.Unbound }, bind = { true },
-                        cloudBaseUrl = cloud.base,
-                    ) { _, _ -> }
-                    val put = rig.seen.single { it.method == "PUT" }.body
-                    val (source, model) = if (preferLocal) "rig" to "qwen" else "cloud" to "c"
-                    assertTrue(put.contains("\"source\":\"$source\"") && put.contains("\"model\":\"$model\""), "preferLocal=$preferLocal: $put")
-                }
-            }
+    private fun provenanceRig() = Rig { m, p ->
+        when {
+            m == "GET" -> 200 to """{"conversations":[]}"""
+            m == "PUT" -> 201 to ""
+            p == "/api/v1/chat" -> 200 to reply
+            p.endsWith("/messages") -> 201 to ""
+            else -> 404 to ""
         }
+    }
+
+    private fun turnOn(rig: Rig, cloud: Rig, preferLocal: Boolean, cloudKey: String = "k", bind: () -> Boolean = { true }) =
+        dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+            config(rig, cloud, "/api/v1/chat", preferLocal, cloudKey), conv, userId, "Hej", turn,
+            binding = { ConversationRecording.Binding.Unbound }, bind = { bind() },
+            cloudBaseUrl = cloud.base,
+        ) { _, _ -> }
+
+    private fun createdAs(rig: Rig): Pair<String, String>? = rig.seen.singleOrNull { it.method == "PUT" }?.body?.let { b ->
+        val o = kotlinx.serialization.json.Json.parseToJsonElement(b) as kotlinx.serialization.json.JsonObject
+        (o["source"] as kotlinx.serialization.json.JsonPrimitive).content to (o["model"] as kotlinx.serialization.json.JsonPrimitive).content
+    }
+
+    // #2613 review 6388292107: a conversation is created on the rig as the route that
+    // actually answers -- read off the wire together with who answered.
+    @Test
+    fun aConversationIsCreatedAsTheRouteThatAnswers() {
+        // Local first, the rig answers: created as the rig's.
+        provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            assertEquals(ChatResult.Source.LOCAL, turnOn(rig, cloud, preferLocal = true))
+            assertEquals("rig" to "qwen", createdAs(rig))
+            assertEquals(0, cloud.hits.get())
+        } }
+        // Cloud first, the cloud answers: the rig is not touched (O5 creates it afterwards).
+        provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            assertEquals(ChatResult.Source.CLOUD, turnOn(rig, cloud, preferLocal = false))
+            assertEquals(0, rig.hits.get())
+        } }
+        // Cloud first, the cloud fails, the rig answers: created as the rig's, recorded.
+        provenanceRig().use { rig -> Rig { _, _ -> 502 to "" }.use { cloud ->
+            assertEquals(ChatResult.Source.LOCAL, turnOn(rig, cloud, preferLocal = false))
+            assertEquals("rig" to "qwen", createdAs(rig))
+            assertEquals(1, cloud.hits.get())
+            assertEquals(userId, rig.seen.single { it.path == "/api/v1/chat" }.headers["x-kaliv-client-message-id"])
+        } }
+        // Cloud first without a cloud key: the rig answers, created as the rig's.
+        provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            assertEquals(ChatResult.Source.LOCAL, turnOn(rig, cloud, preferLocal = false, cloudKey = ""))
+            assertEquals("rig" to "qwen", createdAs(rig))
+            assertEquals(0, cloud.hits.get())
+        } }
+    }
+
+    // The preflight is fail-closed wherever it runs: anything it throws is the rig's
+    // refusal, and the next source is not tried.
+    @Test
+    fun aFailingPreflightEndsTheTurn() = provenanceRig().use { rig ->
+        Rig { _, _ -> 200 to reply }.use { cloud ->
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                turnOn(rig, cloud, preferLocal = true, bind = { throw java.sql.SQLException("disk") })
+            }
+            assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
+            assertEquals(0, cloud.hits.get())
+            assertTrue(rig.seen.none { it.path == "/api/v1/chat" })
+        }
+    }
+
+    // O5: a cloud turn writes the conversation as the cloud's.
+    @Test
+    fun aCloudTurnCreatesACloudConversation() = provenanceRig().use { rig ->
+        assertTrue(ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c"))
+        assertEquals("cloud" to "c", createdAs(rig))
     }
 
     // The conversation list is walked to its end: more pages than the per-conversation
@@ -579,6 +626,19 @@ class ConversationAuthorityClientTest {
         }.use { rig ->
             assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), FakeLocal(), keyA))
             assertTrue(rig.hits.get() <= 3, "a repeated cursor ends the walk: ${rig.hits.get()}")
+        }
+    }
+
+    // The list guard itself: a rig that keeps handing out new cursors is stopped by it.
+    @Test
+    fun theListGuardStopsAnEndlessRig() {
+        val n = java.util.concurrent.atomic.AtomicInteger()
+        Rig { _, p ->
+            if (p.startsWith("/api/v1/conversations?")) 200 to """{"conversations":[],"has_more":true,"next_cursor":"c${n.incrementAndGet()}"}"""
+            else 200 to """{"messages":[],"has_more":false}"""
+        }.use { rig ->
+            assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), FakeLocal(), keyA, maxListPages = 7))
+            assertEquals(1 + 7, rig.hits.get(), "probe + exactly the guard's pages")
         }
     }
 }
