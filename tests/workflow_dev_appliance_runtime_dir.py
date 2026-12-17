@@ -13,13 +13,17 @@ NOT FROZEN after every dev-channel run. This checks the script's structure:
   names the old directory, without writing there;
 - the backend launcher finds the exe next to itself (%~dp0), not by an absolute path written
   into an ASCII file (review 6390409546 P2.1: a non-ASCII profile path);
-- a PID from a state file is stopped only through Resolve-DevLauncher: a handle is opened on
-  it first (Windows does not reuse a PID while a handle is open), its command line is exactly
-  one of the two launcher forms for `<dir>\\<role>.cmd` and the recorded one, it runs
-  %ComSpec%, and its start time is the recorded one to the tick. A live cmd.exe that is not
-  proven to be it, an unreadable state file, or a launcher taskkill did not end keeps the
-  state file and fails -Stop (exit 1) and a start (P2.2, reviews 6390409546, 6390662329,
-  6391484491). The bodies of the functions that decide this are pinned whole.
+- a PID from a state file is stopped only through scripts/DevApplianceLauncher.ps1: one native
+  OpenProcess handle is held from before the first check through the stop and its wait; the
+  command line is exactly one of the two launcher forms and the recorded one, the image is
+  %ComSpec%, the creation time is the recorded one to the tick. Only "no such PID" (error 87)
+  or an exited / non-cmd process is "gone"; anything else is "unresolved", which keeps the
+  state file and fails -Stop (exit 1) and a start (reviews 6390409546, 6390662329,
+  6391484491, 6391710635). The deciding functions and the start's record block are pinned
+  whole, each function is defined once, and the shared lists are set once.
+- What they do on Windows: tests/dev_appliance_launcher_windows.ps1
+  runs those functions against dummy launchers, under PowerShell 5.1 and 7, in
+  .github/workflows/dev-appliance-launcher-windows.yml. This file checks that it exists.
   The rig-wide clean-ups are named as such.
 
 PowerShell does not run here; CI's PowerShell syntax gate parses the script. The
@@ -35,6 +39,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from support.source_code import code_of  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "start-dev-appliance.ps1"
+LIB = SCRIPT.with_name("DevApplianceLauncher.ps1")
+WINDOWS_TEST = Path(__file__).resolve().parent / "dev_appliance_launcher_windows.ps1"
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "dev-appliance-launcher-windows.yml"
 
 passed = failed = 0
 
@@ -50,6 +57,7 @@ def check(cond: bool, label: str) -> None:
 
 
 code = code_of(SCRIPT)
+lib = code_of(LIB)
 assignments = re.findall(r"^\$runtimeDir\s*=\s*(.+)$", code, re.M)
 check(len(assignments) == 1, f"$runtimeDir is assigned once ({len(assignments)})")
 rhs = assignments[0] if assignments else ""
@@ -70,7 +78,7 @@ legacy = re.search(r"^\$legacyRuntimeDir\s*=\s*Join-Path \$repoRoot \"validation
 check(legacy is not None, "the old location is named $legacyRuntimeDir")
 stop = code[code.find("function Stop-DevProcesses"):]
 stop = stop[: stop.find("\n}\n") + 3]
-check("foreach ($dir in @($runtimeDir, $legacyRuntimeDir))" in stop and 'Join-Path $dir "state.json"' in stop,
+check("Stop-RecordedLaunchers -Directories @($runtimeDir, $legacyRuntimeDir)" in stop,
       "-Stop reads the old location's state.json too")
 check("New-Item" not in stop and "Set-Content" not in stop, "-Stop writes nothing")
 writes = re.findall(r"(?:New-Item|Set-Content|Out-File)[^\n]*", code)
@@ -82,31 +90,25 @@ check('"%~dp0modelrig-server-dev.exe"' in backend, "the backend launcher runs %~
 check("$backendExe" not in backend, "the backend launcher does not carry the exe's absolute path")
 check("Substring(0, 16)" in code, "the checkout tag uses 16 hex characters of the hash")
 
-def body_of(name: str) -> str:
-    start = code.find(f"function {name}")
+def body_of(source: str, name: str) -> str:
+    start = source.find(f"function {name}")
     if start < 0:
         return ""
-    rest = code[start:]
+    rest = source[start:]
     return rest[: rest.find("\n}\n") + 3]
 
 
 def statements(text: str) -> list[str]:
     """The code lines without comments and blank lines, stripped."""
-    out = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        out.append(stripped)
-    return out
+    return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
 
 
-def pinned(name: str, expected: list[str]) -> None:
+def pinned(source: str, name: str, expected: list[str]) -> None:
     """Review 6391484491: checking that the right lines are present let a mutation ADD a line
-    that undoes one (zero the drift, overwrite the pattern or the exit code) and stay green.
-    These functions decide whether a process tree is killed, so their whole body is pinned:
-    any line added, removed or changed fails here and has to be reviewed with this test."""
-    got = statements(body_of(name))
+    that undoes one and stay green. These functions decide whether a process tree is killed, so
+    their whole body is pinned: a change here has to come with this test and its review. What
+    they DO on Windows is tested by tests/dev_appliance_launcher_windows.ps1 (below)."""
+    got = statements(body_of(source, name))
     check(got == expected, f"{name} is exactly the reviewed code ({len(got)} lines)")
     if got != expected:
         for i, (g, e) in enumerate(zip(got + [""] * 99, expected + [""] * 99)):
@@ -115,116 +117,237 @@ def pinned(name: str, expected: list[str]) -> None:
                 break
 
 
-pinned("Test-LauncherCommandLine", [
-    "function Test-LauncherCommandLine {",
-    "param([string]$CommandLine, [string]$Target)",
-    "foreach ($form in $launcherCommandForms) {",
-    "foreach ($exe in $launcherExeNames) {",
-    "if ($CommandLine.Trim() -ieq [string]::Format($form, $exe, $Target)) { return $true }",
-    "}",
-    "}",
-    "return $false",
-    "}",
+# Each function is defined once across both files: a second definition later would replace a
+# pinned one at run time (review 6391710635: "force the stop function to return success").
+both = code + "\n" + lib
+for fn in sorted(set(re.findall(r"(?im)^\s*function\s+([\w-]+)", both))):
+    n = len(re.findall(r"(?im)^\s*function\s+" + re.escape(fn) + r"\b", both))
+    check(n == 1, f"function {fn} is defined once ({n})")
+check(not re.search(r"(?i)\b(Set-Item|New-Item)\s+(-Path\s+)?function:", both)
+      and "Set-Alias" not in both and "New-Alias" not in both, "no function or alias replaced indirectly")
+check(statements(lib).count('. (Join-Path $PSScriptRoot "DevApplianceLauncher.ps1")') == 0
+      and statements(code).count('. (Join-Path $PSScriptRoot "DevApplianceLauncher.ps1")') == 1,
+      "start-dev-appliance.ps1 dot-sources DevApplianceLauncher.ps1 once")
+check(not re.search(r"(?m)^\.\s", lib), "DevApplianceLauncher.ps1 dot-sources nothing")
+
+pinned(lib, "Test-LauncherCommandLine", [
+    'function Test-LauncherCommandLine {',
+    'param([string]$CommandLine, [string]$Target)',
+    'foreach ($form in $launcherCommandForms) {',
+    'foreach ($exe in $launcherExeNames) {',
+    'if ($CommandLine.Trim() -ieq [string]::Format($form, $exe, $Target)) { return $true }',
+    '}',
+    '}',
+    'return $false',
+    '}',
 ])
-pinned("Resolve-DevLauncher", [
-    "function Resolve-DevLauncher {",
-    "param([int]$ProcessId, [string]$RuntimeDir, [string]$Leaf, [string]$CommandLine, [string]$Created)",
-    'if ($ProcessId -le 0) { return @{ verdict = "gone"; process = $null } }',
-    'try { $handle = [System.Diagnostics.Process]::GetProcessById($ProcessId) } catch { return @{ verdict = "gone"; process = $null } }',
+
+pinned(lib, "Get-OpenFailureVerdict", [
+    'function Get-OpenFailureVerdict {',
+    'param([int]$ErrorCode)',
+    'if ($ErrorCode -eq 87) { return "gone" }',
+    'return "unresolved"',
+    '}',
+])
+
+pinned(lib, "Get-LauncherIdentity", [
+    'function Get-LauncherIdentity {',
+    'param([int]$ProcessId, [string]$Target)',
+    '$handle = [ModelRig.DevLauncherHandle]::Open($ProcessId)',
+    'try {',
+    'if (-not $handle.IsOpen) { return $null }',
+    '$ticks = [string]$handle.CreationTicksUtc()',
     '$proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue',
-    "if ($null -ne $proc -and $proc.Name -ne 'cmd.exe') { $handle.Dispose(); return @{ verdict = \"gone\"; process = $null } }",
-    '$unresolved = @{ verdict = "unresolved"; process = $null }',
-    "if ($null -eq $proc -or -not $CommandLine -or -not $Created) { $handle.Dispose(); return $unresolved }",
-    "if (-not (Test-LauncherCommandLine -CommandLine $CommandLine -Target (Join-Path $RuntimeDir $Leaf))) { $handle.Dispose(); return $unresolved }",
-    "if ([string]$proc.CommandLine -cne $CommandLine) { $handle.Dispose(); return $unresolved }",
-    "if ([string]$proc.ExecutablePath -ine $cmdExe) { $handle.Dispose(); return $unresolved }",
-    "$recordedTicks = [long]0",
-    "if (-not [long]::TryParse($Created, [ref]$recordedTicks)) { $handle.Dispose(); return $unresolved }",
-    "try { $startTicks = $handle.StartTime.ToUniversalTime().Ticks } catch { $handle.Dispose(); return $unresolved }",
-    "if ($startTicks -ne $recordedTicks) { $handle.Dispose(); return $unresolved }",
-    'return @{ verdict = "verified"; process = $handle }',
-    "}",
+    'if ($null -eq $proc -or -not $proc.CommandLine) { return $null }',
+    '$line = [string]$proc.CommandLine',
+    'if (-not (Test-LauncherCommandLine -CommandLine $line -Target $Target)) { return $null }',
+    'if ($handle.ImagePath() -ine $cmdExe) { return $null }',
+    'if ($handle.HasExited()) { return $null }',
+    'return @{ command_line = $line; created = $ticks }',
+    '} catch {',
+    'return $null',
+    '} finally {',
+    '$handle.Dispose()',
+    '}',
+    '}',
 ])
-pinned("Stop-DevLauncher", [
-    "function Stop-DevLauncher {",
-    "param([System.Diagnostics.Process]$Process)",
-    "$processId = $Process.Id",
-    "& taskkill.exe /PID $processId /T /F 2>$null | Out-Null",
-    "$code = $LASTEXITCODE",
-    "$exited = $Process.WaitForExit(5000)",
-    "$Process.Dispose()",
-    "if ($code -ne 0 -or -not $exited) {",
+
+pinned(lib, "Resolve-DevLauncher", [
+    'function Resolve-DevLauncher {',
+    'param([int]$ProcessId, [string]$RuntimeDir, [string]$Leaf, [string]$CommandLine, [string]$Created)',
+    'if ($ProcessId -le 0) { return @{ verdict = "gone"; handle = $null } }',
+    '$handle = [ModelRig.DevLauncherHandle]::Open($ProcessId)',
+    '$handOver = $false',
+    'try {',
+    'if (-not $handle.IsOpen) { return @{ verdict = (Get-OpenFailureVerdict -ErrorCode $handle.OpenError); handle = $null } }',
+    'if ($handle.HasExited()) { return @{ verdict = "gone"; handle = $null } }',
+    '$image = $handle.ImagePath()',
+    'if ((Split-Path -Leaf $image) -ine "cmd.exe") { return @{ verdict = "gone"; handle = $null } }',
+    '$unresolved = @{ verdict = "unresolved"; handle = $null }',
+    'if ($image -ine $cmdExe) { return $unresolved }',
+    'if (-not $CommandLine -or -not $Created) { return $unresolved }',
+    'if (-not (Test-LauncherCommandLine -CommandLine $CommandLine -Target (Join-Path $RuntimeDir $Leaf))) { return $unresolved }',
+    '$proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue',
+    'if ($null -eq $proc -or [string]$proc.CommandLine -cne $CommandLine) { return $unresolved }',
+    '$recordedTicks = [long]0',
+    'if (-not [long]::TryParse($Created, [ref]$recordedTicks)) { return $unresolved }',
+    'if ($handle.CreationTicksUtc() -ne $recordedTicks) { return $unresolved }',
+    '$handOver = $true',
+    'return @{ verdict = "verified"; handle = $handle }',
+    '} catch {',
+    'return @{ verdict = "unresolved"; handle = $null }',
+    '} finally {',
+    'if (-not $handOver) { $handle.Dispose() }',
+    '}',
+    '}',
+])
+
+pinned(lib, "Stop-DevLauncher", [
+    'function Stop-DevLauncher {',
+    'param([ModelRig.DevLauncherHandle]$Launcher)',
+    '$processId = $Launcher.ProcessId',
+    '& taskkill.exe /PID $processId /T /F 2>$null | Out-Null',
+    '$code = $LASTEXITCODE',
+    '$exited = $Launcher.WaitForExit(5000)',
+    'if ($code -ne 0 -or -not $exited) {',
     'Write-Host "  Kunne IKKE stoppe launcher pid $processId (taskkill exit $code, afsluttet: $exited)." -ForegroundColor Red',
-    "return $false",
-    "}",
-    "return $true",
-    "}",
+    'return $false',
+    '}',
+    'return $true',
+    '}',
 ])
-pinned("Get-LauncherIdentity", [
-    "function Get-LauncherIdentity {",
-    "param([int]$ProcessId)",
-    "try {",
-    "$handle = [System.Diagnostics.Process]::GetProcessById($ProcessId)",
-    "$ticks = [string]$handle.StartTime.ToUniversalTime().Ticks",
-    "} catch { return $null }",
-    '$proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue',
-    "if ($null -eq $proc -or -not $proc.CommandLine) { return $null }",
-    "return @{ command_line = [string]$proc.CommandLine; created = $ticks }",
-    "}",
-])
-loop = stop[stop.find("    foreach ($dir in @($runtimeDir, $legacyRuntimeDir)) {"):stop.find("    if (Test-Path -LiteralPath $legacyRuntimeDir) {")]
-check(statements(loop) == [
-    "foreach ($dir in @($runtimeDir, $legacyRuntimeDir)) {",
+
+pinned(lib, "Stop-RecordedLaunchers", [
+    'function Stop-RecordedLaunchers {',
+    'param([string[]]$Directories)',
+    '$allStopped = $true',
+    'foreach ($dir in $Directories) {',
     '$candidate = Join-Path $dir "state.json"',
-    "if (-not (Test-Path -LiteralPath $candidate)) { continue }",
-    "$keep = $false",
-    "try {",
-    "$state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json",
+    'if (-not (Test-Path -LiteralPath $candidate)) { continue }',
+    '$keep = $false',
+    'try {',
+    '$state = Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json',
     'foreach ($role in "backend", "worker", "visionrig") {',
     '$pidProperty = $state.PSObject.Properties["${role}_pid"]',
-    "if ($null -eq $pidProperty -or -not $pidProperty.Value) { continue }",
-    "$processId = [int]$pidProperty.Value",
+    'if ($null -eq $pidProperty -or -not $pidProperty.Value) { continue }',
+    '$processId = [int]$pidProperty.Value',
     '$lineProperty = $state.PSObject.Properties["${role}_command_line"]',
     '$createdProperty = $state.PSObject.Properties["${role}_created"]',
     '$line = if ($null -ne $lineProperty) { [string]$lineProperty.Value } else { "" }',
     '$created = if ($null -ne $createdProperty) { [string]$createdProperty.Value } else { "" }',
     '$found = Resolve-DevLauncher -ProcessId $processId -RuntimeDir $dir -Leaf "$role.cmd" -CommandLine $line -Created $created',
+    'try {',
     'if ($found.verdict -eq "verified") {',
-    "if (-not (Stop-DevLauncher -Process $found.process)) { $keep = $true }",
-    '} elseif ($found.verdict -eq "unresolved") {',
-    "$keep = $true",
-    'Write-Host "  pid $processId (${role} i $candidate) er en koerende cmd.exe, der ikke kan bevises at vaere launcheren; den stoppes ikke." -ForegroundColor Red',
-    "} else {",
+    'if (-not (Stop-DevLauncher -Launcher $found.handle)) { $keep = $true }',
+    '} elseif ($found.verdict -eq "gone") {',
     'Write-Host "  pid $processId (${role}) koerer ikke laengere som launcher." -ForegroundColor DarkGray',
-    "}",
-    "}",
-    "} catch {",
-    "$keep = $true",
-    'Write-Host "  Kunne ikke laese $candidate ($($_.Exception.Message)); intet derfra stoppes." -ForegroundColor Red',
-    "}",
-    "if ($keep) {",
-    "$allStopped = $false",
+    '} else {',
+    '$keep = $true',
+    'Write-Host "  pid $processId (${role} i $candidate) kan ikke bevises at vaere launcheren; den stoppes ikke." -ForegroundColor Red',
+    '}',
+    '} finally {',
+    'if ($null -ne $found.handle) { $found.handle.Dispose() }',
+    '}',
+    '}',
+    '} catch {',
+    '$keep = $true',
+    'Write-Host "  Kunne ikke laese eller behandle $candidate ($($_.Exception.Message)); intet mere derfra stoppes." -ForegroundColor Red',
+    '}',
+    'if ($keep) {',
+    '$allStopped = $false',
     'Write-Host "  $candidate bevares. Luk launcher-vinduet selv, og slet filen, naar intet fra den koerer." -ForegroundColor Yellow',
-    "} else {",
-    "Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue",
-    "}",
-    "}",
-], "-Stop's state loop is exactly the reviewed code: unresolved or unstopped keeps the file and fails")
-stop_lines = statements(stop)
-check(stop_lines[:3] == ["function Stop-DevProcesses {", "$allStopped = $true", "Stop-StrayWorkers"]
-      and stop_lines[-2:] == ["return $allStopped", "}"]
-      and sum(1 for l in stop_lines if "$allStopped" in l) == 3,
-      "Stop-DevProcesses starts true, is set false only by a kept state file, and returns it")
-check(stop.count("taskkill") == 0 and not re.search(r"Stop-Process -Id \$processId", stop),
-      "-Stop kills a state PID only through Stop-DevLauncher")
+    '} else {',
+    'Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue',
+    '}',
+    '}',
+    'return $allStopped',
+    '}',
+])
+
+pinned(code, "Stop-DevProcesses", [
+    'function Stop-DevProcesses {',
+    'Stop-StrayWorkers',
+    '$allStopped = Stop-RecordedLaunchers -Directories @($runtimeDir, $legacyRuntimeDir)',
+    'if (Test-Path -LiteralPath $legacyRuntimeDir) {',
+    'Write-Host "  NB: $legacyRuntimeDir er en rest fra en aeldre dev-appliance og goer checkoutet urent" -ForegroundColor Yellow',
+    'Write-Host "      for fryse-tjekket. Den bruges ikke laengere; flyt eller slet den." -ForegroundColor Yellow',
+    '}',
+    'foreach ($port in $BackendPort, $WorkerPort, $VisionRigPort) {',
+    '$owner = Get-ListenerPid -Port $port',
+    'if ($owner) {',
+    '$proc = Get-Process -Id $owner -ErrorAction SilentlyContinue',
+    "if ($proc -and ($proc.ProcessName -match '^(python|modelrig-server-dev)$')) {",
+    'Write-Host "  Stopper $($proc.ProcessName) $owner paa port $port (rig-wide overtagelse)." -ForegroundColor DarkGray',
+    'Stop-Process -Id $owner -Force -ErrorAction SilentlyContinue',
+    '}',
+    '}',
+    '}',
+    'return $allStopped',
+    '}',
+])
+
+START_BLOCK = [
+    '$worker = Start-Process -FilePath "cmd.exe" -ArgumentList "/k", "`"$workerCmd`"" -PassThru',
+    '$backend = Start-Process -FilePath "cmd.exe" -ArgumentList "/k", "`"$backendCmd`"" -PassThru',
+    '$visionRig = $null',
+    'if ($visionRigCmd) {',
+    '$visionRig = Start-Process -FilePath "cmd.exe" -ArgumentList "/k", "`"$visionRigCmd`"" -PassThru',
+    '}',
+    '$launchState = [ordered]@{ head = $head; started_at = (Get-Date).ToString("o") }',
+    'foreach ($launched in @(@("backend", $backend), @("worker", $worker), @("visionrig", $visionRig))) {',
+    '$role = $launched[0]; $proc = $launched[1]',
+    '$launchState["${role}_pid"] = $null',
+    'if ($null -eq $proc) { continue }',
+    '$launchState["${role}_pid"] = $proc.Id',
+    '$identity = Get-LauncherIdentity -ProcessId $proc.Id -Target (Join-Path $runtimeDir "$role.cmd")',
+    'if ($null -ne $identity) {',
+    '$launchState["${role}_command_line"] = $identity.command_line',
+    '$launchState["${role}_created"] = $identity.created',
+    '} else {',
+    'Write-Host "  Kunne ikke registrere launcher-identitet for $role (pid $($proc.Id)); -Stop vil afvise den og fejle, til vinduet er lukket." -ForegroundColor Yellow',
+    '}',
+    '}',
+    '$launchState | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8',
+]
+
+check("$allStopped = $true" not in stop, "Stop-DevProcesses takes the verdict of Stop-RecordedLaunchers, unchanged")
+
+# The start, from Start-Process to the state file, is pinned whole: a line that resets the
+# recorded identity after registration fails here (review 6391710635).
+start_block = code[code.find("$worker = Start-Process"):]
+start_block = start_block[: start_block.find("\n", start_block.find("Set-Content -LiteralPath $stateFile"))]
+check(statements(start_block) == START_BLOCK, "the start's launch-and-record block is exactly the reviewed code")
+check(code.count("$launchState") == sum(l.count("$launchState") for l in START_BLOCK),
+      "$launchState is used only inside that block")
+check(code.count("$stateFile") == 2, "state.json is written once, by that block ($stateFile: defined + written)")
+
+# The callers of Stop-DevProcesses: -Stop exits 1 on false before KalivBootstrap, a start throws.
+calls = [l for l in statements(code) if "Stop-DevProcesses" in l and not l.startswith("function ")]
+check(calls == ["if (-not (Stop-DevProcesses)) {",
+                'if (-not (Stop-DevProcesses)) { throw "En tidligere dev-appliance-launcher kunne ikke stoppes; se ovenfor." }'],
+      f"Stop-DevProcesses is called exactly twice, each time on its verdict ({len(calls)})")
+stop_mode = code[code.find("if ($Stop) {"):code.find("# --- preflight")]
+check(statements(stop_mode)[:4] == ["if ($Stop) {", "if (-not (Stop-DevProcesses)) {",
+      'Write-Host "Dev-appliancen er IKKE stoppet helt; state-filen er bevaret. Koer -Stop igen, eller luk vinduet." -ForegroundColor Red',
+      "exit 1"], "-Stop exits 1 before KalivBootstrap when a launcher is still there")
+throw_at = code.find('if (-not (Stop-DevProcesses)) { throw ')
+check(0 <= throw_at < code.find("$worker = Start-Process"), "a start refuses before it launches anything")
+check("taskkill" not in stop and "taskkill" not in code.replace(lib, ""), "no taskkill in start-dev-appliance.ps1 itself")
+
+# The shared lists and the cmd.exe path are set once and only read after.
+for var, uses in (("launcherCommandForms", 2), ("launcherExeNames", 2), ("cmdExe", 4)):
+    found = re.findall(r"\$(?:script:|global:)?" + var + r"\b", both, re.I)
+    check(len(found) == uses, f"${var} appears exactly {uses} times: set once, then only read ({len(found)})")
+    check(len(re.findall(r"^\$" + var + r" = ", lib, re.M)) == 1, f"${var} is assigned once, at top level of the library")
+check("Set-Variable" not in both and "New-Variable" not in both, "no variable set indirectly")
 
 # The launcher forms, run against real and hostile command lines: the same strings and
 # comparison as Test-LauncherCommandLine (Format with {0}/{1}, trim, case-insensitive equality).
-forms_line = re.search(r"^\$launcherCommandForms = @\((.+)\)$", code, re.M)
-names_line = re.search(r"^\$launcherExeNames = @\((.+)\)$", code, re.M)
+forms_line = re.search(r"^\$launcherCommandForms = @\((.+)\)$", lib, re.M)
+names_line = re.search(r"^\$launcherExeNames = @\((.+)\)$", lib, re.M)
 check(forms_line is not None and names_line is not None, "the launcher forms and exe names are one literal list each")
 check(re.search(r'^\$cmdExe = if \(\$env:ComSpec\) \{ \$env:ComSpec \} else \{ Join-Path \$env:SystemRoot "System32\\cmd\.exe" \}$',
-                code, re.M) is not None, "cmd.exe is %ComSpec% (System32 as fallback)")
+                lib, re.M) is not None, "cmd.exe is %ComSpec% (System32 as fallback)")
 if forms_line and names_line:
     forms = re.findall(r"'([^']*)'", forms_line.group(1))
     check(forms == ['"{0}" /k "{1}"', '{0} /k "{1}"'], f"exactly two launcher forms ({forms})")
@@ -259,25 +382,24 @@ if forms_line and names_line:
     for line in bad:
         check(not accepted(line), f"refused: {line[:80]}")
 
-# The lists and the cmd.exe path are set once and only read after: a later assignment (or a
-# $script: one inside a function) would widen what is accepted without touching the pinned bodies.
-for var, uses in (("launcherCommandForms", 2), ("launcherExeNames", 2), ("cmdExe", 3)):
-    found = re.findall(r"\$(?:script:|global:)?" + var + r"\b", code, re.I)
-    check(len(found) == uses, f"${var} appears exactly {uses} times: set once, then only read ({len(found)})")
-    check(len(re.findall(r"^\$" + var + r" = ", code, re.M)) == 1, f"${var} is assigned once, at top level")
-check("Set-Variable" not in code and "New-Variable" not in code, "no variable set indirectly")
-start_block = code[code.find("$launchState = [ordered]@{"):]
-start_block = start_block[: start_block.find("Set-Content -LiteralPath $stateFile") + 60]
-check('$launchState["${role}_command_line"] = $identity.command_line' in start_block
-      and '$launchState["${role}_created"] = $identity.created' in start_block
-      and "Get-LauncherIdentity -ProcessId $proc.Id" in start_block,
-      "state.json carries the identity of every launcher it names")
-check("StartedAt" not in code and "Test-DevLauncher" not in code, "the old started_at lower bound is gone")
-stop_mode = code[code.find("if ($Stop) {"):code.find("# --- preflight")]
-check(statements(stop_mode)[:4] == ["if ($Stop) {", "if (-not (Stop-DevProcesses)) {",
-      'Write-Host "Dev-appliancen er IKKE stoppet helt; state-filen er bevaret. Koer -Stop igen, eller luk vinduet." -ForegroundColor Red',
-      "exit 1"], "-Stop exits 1 before KalivBootstrap when a launcher is still there")
-check('if (-not (Stop-DevProcesses)) { throw ' in code, "a start refuses when a previous launcher is still there")
+
+# The native handle: opened before any check and kept through the stop (review 6391710635).
+check("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, processId)" in lib
+      and "GetProcessTimes(handle" in lib and "QueryFullProcessImageNameW(handle" in lib
+      and "WaitForSingleObject(handle" in lib, "creation time, image and exit all come through the one native handle")
+check("GetProcessById" not in lib and "System.Diagnostics.Process]" not in lib and "Get-Process" not in lib,
+      "no .NET Process object stands in for the handle")
+
+# The Windows functional test exists, runs these functions, and CI runs it under 5.1 and 7.
+wt = WINDOWS_TEST.read_text(encoding="utf-8") if WINDOWS_TEST.is_file() else ""
+check(". (Join-Path $PSScriptRoot '..\\scripts\\DevApplianceLauncher.ps1')" in wt, "the Windows test dot-sources the library")
+for need in ("Resolve-DevLauncher", "Stop-DevLauncher", "Stop-RecordedLaunchers", "Get-LauncherIdentity", "Get-OpenFailureVerdict",
+             "exit between verify and stop", "if ($script:failed -gt 0) { exit 1 }"):
+    check(need in wt, f"the Windows test covers {need}")
+wf = WORKFLOW.read_text(encoding="utf-8") if WORKFLOW.is_file() else ""
+check("runs-on: windows-latest" in wf and "shell: powershell" in wf and "shell: pwsh" in wf
+      and wf.count("tests/dev_appliance_launcher_windows.ps1") == 3 and "scripts/DevApplianceLauncher.ps1" in wf,
+      "the Windows workflow runs that test under Windows PowerShell 5.1 and PowerShell 7 on a path change")
 check("rig-wide overtagelse" in stop and "rig-wide oprydning" in code,
       "the rig-wide clean-ups say what they stop")
 
