@@ -280,8 +280,9 @@ class ToolsPathRefusalTest {
         assertTrue("decide lambda not found", start >= 0)
         val decide = source.substring(start, source.indexOf("// Symmetric on purpose.", start))
         assertTrue(
-            "a refused continuation after an approval is shown under the answer",
-            decide.contains("notices = timerLines + listOfNotNull(dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(next))"),
+            "a refused continuation and a media refusal after an approval are shown under the answer",
+            decide.contains("notices = timerLines + dk.ternedal.modelrig.ui.chat.TurnNotices") &&
+                decide.contains(".afterConfirmation(next),"),
         )
     }
 }
