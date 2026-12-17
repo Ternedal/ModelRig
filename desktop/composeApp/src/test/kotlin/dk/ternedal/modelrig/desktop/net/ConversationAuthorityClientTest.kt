@@ -520,4 +520,65 @@ class ConversationAuthorityClientTest {
             assertEquals(0, cloud.hits.get())
         }
     }
+
+    // --- Codex P2 on #2613 ---
+
+    // A conversation a cloud-first turn creates is recorded as the cloud's, with the cloud
+    // model; a local-first one as the rig's.
+    @Test
+    fun aCloudFirstTurnCreatesACloudConversation() {
+        for (preferLocal in listOf(false, true)) {
+            Rig { m, _ ->
+                when (m) {
+                    "GET" -> 200 to """{"conversations":[]}"""
+                    "PUT" -> 201 to ""
+                    else -> 200 to reply
+                }
+            }.use { rig ->
+                Rig { _, _ -> 200 to reply }.use { cloud ->
+                    dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+                        config(rig, cloud, "/api/v1/chat", preferLocal), conv, userId, "Hej", turn,
+                        binding = { ConversationRecording.Binding.Unbound }, bind = { true },
+                        cloudBaseUrl = cloud.base,
+                    ) { _, _ -> }
+                    val put = rig.seen.single { it.method == "PUT" }.body
+                    val (source, model) = if (preferLocal) "rig" to "qwen" else "cloud" to "c"
+                    assertTrue(put.contains("\"source\":\"$source\"") && put.contains("\"model\":\"$model\""), "preferLocal=$preferLocal: $put")
+                }
+            }
+        }
+    }
+
+    // The conversation list is walked to its end: more pages than the per-conversation
+    // message budget, and a rig that repeats its cursor does not loop.
+    @Test
+    fun theWholeConversationListIsWalked() {
+        val n = 60
+        fun cid(i: Int) = "aaaaaaaa-0000-4000-8000-%012d".format(i)
+        Rig { _, p ->
+            when {
+                p.startsWith("/api/v1/conversations?") -> {
+                    val i = Regex("cursor=p(\\d+)").find(p)?.groupValues?.get(1)?.toInt() ?: 0
+                    val more = i + 1 < n
+                    200 to """{"conversations":[{"id":"${cid(i)}","title":"T$i","source":"rig","model":"q","last_seq":1}],""" +
+                        """"has_more":$more${if (more) ",\"next_cursor\":\"p${i + 1}\"" else ""}}"""
+                }
+                else -> {
+                    val id = p.substringAfter("/conversations/").substringBefore("/")
+                    200 to """{"messages":[{"seq":1,"role":"user","content":"x","device_id":"p","client_message_id":"${id.replaceRange(0, 8, "cccccccc")}"}],"has_more":false}"""
+                }
+            }
+        }.use { rig ->
+            val local = FakeLocal()
+            assertEquals(ConversationSync.Result(n, n), ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA, maxPages = 50))
+            assertEquals(n, local.rows.size)
+        }
+        Rig { _, p ->
+            if (p.startsWith("/api/v1/conversations?")) 200 to """{"conversations":[],"has_more":true,"next_cursor":"same"}"""
+            else 200 to """{"messages":[],"has_more":false}"""
+        }.use { rig ->
+            assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(ConversationClient(rig.base, "t"), FakeLocal(), keyA))
+            assertTrue(rig.hits.get() <= 3, "a repeated cursor ends the walk: ${rig.hits.get()}")
+        }
+    }
 }

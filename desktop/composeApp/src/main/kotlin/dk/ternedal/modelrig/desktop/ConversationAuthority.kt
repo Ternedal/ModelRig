@@ -50,10 +50,14 @@ object ConversationRecording {
         rigKey: String?,
         binding: () -> Binding,
         bind: () -> Boolean,
+        // The route the turn is meant for: what a conversation created by this turn is
+        // recorded as (Codex P2 on #2613: a cloud-first turn is not a "rig" conversation).
+        source: String = "rig",
     ): RecordedTurn? {
         checkBinding(binding(), rigKey)
         val recorded = forRigTurn(
             client, localIsRig, conversationRef, userMessageId, userText, title = userText, model = model,
+            source = source,
             boundToThisRig = { rigKey != null && bind() },
         )
         checkBinding(binding(), rigKey)
@@ -75,12 +79,13 @@ object ConversationRecording {
         title: String,
         model: String,
         boundToThisRig: () -> Boolean = { true },
+        source: String = "rig",
     ): RecordedTurn? {
         if (!localIsRig || conversationRef == null || userText.isBlank()) return null
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return null
         if (!boundToThisRig()) throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
         try {
-            client.ensure(conversationRef, title, "rig", model)
+            client.ensure(conversationRef, title, source, model)
         } catch (e: ConversationGoneException) {
             throw e
         } catch (_: Exception) {
@@ -146,13 +151,21 @@ object ConversationSync {
         return d.copyOf(12).joinToString("") { "%02x".format(it) }
     }
 
-    fun pull(client: ConversationClient, local: Local, rigKey: String, maxPages: Int = 50): Result = synchronized(single) {
+    /**
+     * [maxPages] bounds the message pages taken per conversation in one pull (the rest
+     * comes next time, from the stored cursor). The conversation list is walked to its end
+     * every time (Codex P2 on #2613: a capped list never reached conversations past it, the
+     * list cursor not being kept); [maxListPages] only guards against a rig that never ends
+     * it, and a cursor seen twice ends it too.
+     */
+    fun pull(client: ConversationClient, local: Local, rigKey: String, maxPages: Int = 50, maxListPages: Int = 10_000): Result = synchronized(single) {
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return Result(0, 0)
         var created = 0
         var added = 0
         var replaced = 0
         var cursor: String? = null
         var pages = 0
+        val seenCursors = HashSet<String>()
         do {
             val page = client.list(cursor)
             for (rc in page.items) {
@@ -178,9 +191,11 @@ object ConversationSync {
                     if (!msgs.hasMore) break
                 }
             }
-            cursor = page.next
+            val next = page.next
+            if (next != null && !seenCursors.add(next)) break
+            cursor = next
             pages++
-        } while (page.hasMore && cursor != null && pages < maxPages)
+        } while (page.hasMore && cursor != null && pages < maxListPages)
         return Result(created, added, replaced)
     }
 }
@@ -215,7 +230,12 @@ internal object DesktopChatTurn {
         val rigKey = rigKeyFor(config.localPath, token)
         val recorded = ConversationRecording.prepareTurn(
             ConversationClient(config.localUrl, token), localIsRig, conversationRef, userMessageId, userText,
-            model = config.localModel, rigKey = rigKey, binding = binding,
+            // Cloud first: a conversation this turn creates is recorded as the cloud's, with
+            // the cloud model -- the route meant to answer it. (The rig's preflight still
+            // runs first, fail-closed; a local fallback answer keeps that creation metadata.)
+            model = if (config.preferLocal) config.localModel else config.cloudModel,
+            source = if (config.preferLocal) "rig" else "cloud",
+            rigKey = rigKey, binding = binding,
             bind = { rigKey != null && bind(rigKey) },
         )
         val local = dk.ternedal.modelrig.desktop.net.OllamaClient(
