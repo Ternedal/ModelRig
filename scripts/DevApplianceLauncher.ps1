@@ -193,6 +193,10 @@ function Stop-DevLauncher {
     # PID, so taskkill's PID is that process. Checked after: taskkill's exit code, and the
     # process under the same handle having exited.
     param([ModelRig.DevLauncherHandle]$Launcher)
+    # Local to this function: under Windows PowerShell 5.1 with the caller's "Stop", taskkill's
+    # stderr (e.g. "process not found") throws NativeCommandError even redirected, and the
+    # exit code below would never be read (found by the Windows test on 5.1).
+    $ErrorActionPreference = "Continue"
     $processId = $Launcher.ProcessId
     & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
     $code = $LASTEXITCODE

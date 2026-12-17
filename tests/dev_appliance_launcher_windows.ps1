@@ -126,7 +126,7 @@ try {
     $r = Resolve-DevLauncher -ProcessId $b.Id -RuntimeDir $dirB -Leaf "worker.cmd" -CommandLine $idB.command_line -Created $idB.created
     Check ($r.verdict -eq "verified") "verified: a second launcher"
     try {
-        & taskkill.exe /PID $b.Id /F 2>$null | Out-Null
+        & taskkill.exe /PID $b.Id /F | Out-Null
         Check ($r.handle.WaitForExit(5000)) "the launcher exits after verification (simulated)"
         $holder = [ModelRig.DevLauncherHandle]::Open($b.Id)
         try {
@@ -173,6 +173,7 @@ try {
 
     Check (-not (Stop-RecordedLaunchers -Directories @($dirF, $dirD, (Join-Path $root "missing")))) "one kept file among several makes the whole stop false"
 } finally {
+    $ErrorActionPreference = 'Continue'
     foreach ($id in $started) {
         if (Test-Alive $id) { & taskkill.exe /PID $id /T /F 2>$null | Out-Null }
     }

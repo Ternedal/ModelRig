@@ -205,6 +205,7 @@ pinned(lib, "Resolve-DevLauncher", [
 pinned(lib, "Stop-DevLauncher", [
     'function Stop-DevLauncher {',
     'param([ModelRig.DevLauncherHandle]$Launcher)',
+    '$ErrorActionPreference = "Continue"',
     '$processId = $Launcher.ProcessId',
     '& taskkill.exe /PID $processId /T /F 2>$null | Out-Null',
     '$code = $LASTEXITCODE',
