@@ -4,8 +4,9 @@
 
 Pydantic validates Literal[False] by equality, so 0 and 0.0 passed a field pinned to false.
 The 11 pins in consciousness_core/contracts.py were fixed first (#2604). This covers every
-field under worker/app named ``*authority`` or ``production_activation`` that is pinned to a
-boolean:
+field under worker/app pinned to a boolean whose name carries ``authority`` anywhere, or is
+``production_activation``, ``confirm`` or ``confirm_*`` (the operator's explicit confirmation
+of a permission approve/revoke or a grant revoke: review 6390409282):
 
 - structure: none of them is annotated with a bare Literal[False]/Literal[True] (AST of the
   source via code_of), so a new one cannot come back unnoticed;
@@ -32,7 +33,9 @@ from pydantic import BaseModel, TypeAdapter, ValidationError  # noqa: E402
 
 from support.source_code import code_of  # noqa: E402
 
-FIELD = re.compile(r"^(\w*authority|production_activation)$")
+# Review 6390409282: the security fields by meaning, not only by suffix -- a grant or an
+# authority claim anywhere in the name, and the operator's explicit confirmations.
+FIELD = re.compile(r"^(\w*authority\w*|production_activation|confirm|confirm_\w+)$")
 APP = ROOT / "worker" / "app"
 
 passed = failed = 0
@@ -68,7 +71,7 @@ for path in sorted(APP.rglob("*.py")):
                 modules_with_pins.add(".".join(rel.parts))
                 check(True, "")
 print(f"  {len(modules_with_pins)} modules carry security pins")
-check(len(modules_with_pins) >= 70, f"the pins are where #2595 found them (>= 70 modules, {len(modules_with_pins)})")
+check(len(modules_with_pins) >= 74, f"the pins are where #2595 found them (>= 74 modules, {len(modules_with_pins)})")
 
 print("== behaviour: every pinned security field refuses numbers ==")
 WRONG = [0, 0.0, 1, 1.0, "false", "true", None]
@@ -99,7 +102,7 @@ for name in sorted(modules_with_pins):
                 except ValidationError:
                     check(True, "")
 print(f"  {fields_checked} fields checked")
-check(fields_checked >= 400, f"all the pinned fields were reached (>= 400, {fields_checked})")
+check(fields_checked >= 416, f"all the pinned fields were reached (>= 416, {fields_checked})")
 
 print(f"\n===== STRICT LITERAL SECURITY FIELDS: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
