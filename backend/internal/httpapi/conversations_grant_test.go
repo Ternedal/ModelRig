@@ -2,14 +2,19 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"modelrig/internal/auth"
+	"modelrig/internal/config"
 	"modelrig/internal/store"
 )
 
@@ -206,5 +211,183 @@ func TestConversationsGrantAdministration(t *testing.T) {
 	t.Setenv("MODELRIG_ADMIN_KEY", "")
 	if rec := convGrantAdmin(r.h, "PUT", convPlainID, "x", "127.0.0.1:1", ""); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured key: %d", rec.Code)
+	}
+}
+
+// countingBody records whether a handler read the request body at all.
+type countingBody struct {
+	r     io.Reader
+	reads int
+}
+
+func (c *countingBody) Read(p []byte) (int, error) { c.reads++; return c.r.Read(p) }
+
+// exactGrantRefusal: the 403 is exactly the two fixed fields, nothing about any
+// conversation.
+func exactGrantRefusal(t *testing.T, rec *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	expectGrantRequired(t, rec, what)
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if len(got) != 2 || got["reason"] != "conversations_grant_required" ||
+		got["error"] != "this device has no conversations grant; nothing was sent" {
+		t.Fatalf("%s: the refusal carries more than its two fields: %v", what, got)
+	}
+}
+
+// #2623 review P2.2: a device holding only agent4:read has no conversation
+// access; the refusal comes before the body is read and says nothing more;
+// nothing changes (title, revision, history) and no model or worker is reached.
+func TestConversationsGrantIsolationAndRefusalShape(t *testing.T) {
+	r := newConvRig(t, "1")
+	conv := convBase + "/" + convTestID
+	r.expect(r.do("PUT", conv, convWinToken, `{"title":"Hemmelig plan"}`), http.StatusCreated)
+	r.expect(r.do("POST", conv+"/messages", convWinToken, convMsgBody(1, "user", "Hemmeligt")), http.StatusCreated)
+	before := r.expect(r.do("GET", conv, convWinToken, ""), http.StatusOK)["conversation"].(map[string]any)
+
+	addUngranted(t, r.devices)
+	if _, _, _, err := r.devices.SetAgent4ReadGrant(convPlainID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range []struct{ method, path string }{
+		{"GET", convBase}, {"PUT", conv}, {"GET", conv}, {"PATCH", conv}, {"DELETE", conv},
+		{"GET", conv + "/messages?after_seq=0"}, {"POST", conv + "/messages"},
+	} {
+		body := &countingBody{r: strings.NewReader("{not json")}
+		req := httptest.NewRequest(rt.method, rt.path, body)
+		req.Header.Set("Authorization", "Bearer "+convPlainToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.h.ServeHTTP(rec, req)
+		exactGrantRefusal(t, rec, rt.method+" "+rt.path+" with only agent4:read")
+		if body.reads != 0 {
+			t.Fatalf("%s %s read the body before refusing", rt.method, rt.path)
+		}
+	}
+	after := r.expect(r.do("GET", conv, convWinToken, ""), http.StatusOK)["conversation"].(map[string]any)
+	for _, k := range []string{"title", "revision", "last_seq", "message_count"} {
+		if before[k] != after[k] {
+			t.Fatalf("%s changed: %v -> %v", k, before[k], after[k])
+		}
+	}
+	if got := convMessages(t, r.expect(r.do("GET", conv+"/messages?after_seq=0", convWinToken, ""), http.StatusOK)); len(got) != 1 {
+		t.Fatalf("history changed: %v", got)
+	}
+	if r.workerHits.Load() != 0 {
+		t.Fatalf("worker reached %d times", r.workerHits.Load())
+	}
+}
+
+// A recorded turn: only agent4:read -> refused before the body is read and
+// before any model call; in the installation pilot the same device may record.
+func TestARecordedTurnGrantIsolationAndPilot(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	addUngranted(t, r.devices)
+	if _, _, _, err := r.devices.SetAgent4ReadGrant(convPlainID, true); err != nil {
+		t.Fatal(err)
+	}
+	body := &countingBody{r: strings.NewReader("{not json")}
+	req := httptest.NewRequest("POST", "/api/v1/chat", body)
+	req.Header.Set("Authorization", "Bearer "+convPlainToken)
+	req.Header.Set(conversationTurnIDHeader, convTestID)
+	req.Header.Set(conversationTurnMessageHeader, "11111111-2222-4333-8444-555555555555")
+	rec := httptest.NewRecorder()
+	r.h.ServeHTTP(rec, req)
+	exactGrantRefusal(t, rec, "recorded turn with only agent4:read")
+	if body.reads != 0 || r.modelCalls.Load() != 0 || len(r.history()) != 0 {
+		t.Fatalf("reads=%d model=%d history=%v", body.reads, r.modelCalls.Load(), r.history())
+	}
+
+	t.Setenv(conversationsScopeEnv, "installation")
+	ok := `{"model":"qwen","messages":[{"role":"user","content":"Hej"}]}`
+	if rec := r.turn(convPlainToken, convTestID, "11111111-2222-4333-8444-555555555555", ok); rec.Code != http.StatusOK {
+		t.Fatalf("installation pilot: recorded turn = %d %s", rec.Code, rec.Body.String())
+	}
+	if r.modelCalls.Load() != 1 || len(r.history()) != 2 {
+		t.Fatalf("pilot turn not recorded: model=%d history=%v", r.modelCalls.Load(), r.history())
+	}
+}
+
+// #2623 review P2.4: the admin route exists only on exactly "1", for both
+// methods; both methods are refused the same way; a change that cannot be
+// persisted is 503, audited, and leaves access as it was.
+func TestConversationsGrantAdminBoundaryForBothMethods(t *testing.T) {
+	t.Setenv("MODELRIG_ADMIN_KEY", grantAdminTestKey)
+	for _, v := range []string{"", "0", "true", "yes", " 1", "1 ", "01"} {
+		t.Setenv(conversationsGrantAdmin, v)
+		r := newConvRig(t, "1")
+		t.Setenv(conversationsGrantAdmin, v)
+		r.restart()
+		addUngranted(t, r.devices)
+		for _, m := range []string{"PUT", "DELETE"} {
+			if rec := convGrantAdmin(r.h, m, convPlainID, grantAdminTestKey, "127.0.0.1:1", ""); rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("flag %q %s: route must not exist, got %d", v, m, rec.Code)
+			}
+		}
+	}
+
+	r := newConvRig(t, "1")
+	t.Setenv(conversationsGrantAdmin, "1")
+	r.restart()
+	addUngranted(t, r.devices)
+	for _, m := range []string{"PUT", "DELETE"} {
+		for _, c := range []struct {
+			key, remote, bearer string
+			want                int
+		}{
+			{"", "127.0.0.1:1", convPlainToken, http.StatusUnauthorized},
+			{grantAdminTestKey, "192.0.2.10:1", "", http.StatusForbidden},
+			{"wrong", "127.0.0.1:1", "", http.StatusUnauthorized},
+		} {
+			if rec := convGrantAdmin(r.h, m, convPlainID, c.key, c.remote, c.bearer); rec.Code != c.want {
+				t.Fatalf("%s %+v: got %d", m, c, rec.Code)
+			}
+		}
+	}
+	for _, d := range r.devices.Devices() {
+		if d.ID == convPlainID && d.HasGrant(store.ConversationsGrant) {
+			t.Fatal("a refused request changed the grant")
+		}
+	}
+}
+
+func TestConversationsGrantAdminPersistenceFailure(t *testing.T) {
+	t.Setenv("MODELRIG_ADMIN_KEY", grantAdminTestKey)
+	t.Setenv(conversationsGrantAdmin, "1")
+	t.Setenv(conversationsAPIFlag, "0")
+	sub := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(sub, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addUngranted(t, st)
+	if _, _, _, err := st.SetConversationsGrant(convPlainID, true); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Deps{Cfg: config.Config{ClaimMax: 5, RequestTimeout: 2 * time.Second}, Store: st})
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+	rec := convGrantAdmin(h, "DELETE", convPlainID, grantAdminTestKey, "127.0.0.1:1", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("persistence failure: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), `action="revoke" result="persistence_failed"`) {
+		t.Fatalf("not audited:\n%s", logs.String())
+	}
+	for _, d := range st.Devices() {
+		if d.ID == convPlainID && !d.HasGrant(store.ConversationsGrant) {
+			t.Fatal("a revoke that could not be persisted removed the grant")
+		}
 	}
 }

@@ -57,3 +57,71 @@ func TestSetConversationsGrantUnknownDeviceAndPersistenceFailure(t *testing.T) {
 		t.Fatal("in-memory grant was not rolled back")
 	}
 }
+
+// #2623 review P2.3: revocation is durable, both directions of a persistence
+// failure roll back, and the two fixed grants are independent both ways.
+func TestConversationsGrantRevokeIsDurableAndRollsBack(t *testing.T) {
+	store := openAgent4GrantTestStore(t)
+	if _, _, _, err := store.SetConversationsGrant("device-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := store.SetAgent4ReadGrant("device-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, changed, err := store.SetConversationsGrant("device-1", false); err != nil || !changed {
+		t.Fatalf("revoke: changed=%v err=%v", changed, err)
+	}
+	reopened, err := Open(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := deviceByID(t, reopened, "device-1")
+	if got.HasGrant(ConversationsGrant) || !got.HasGrant(agent4ReadGrant) {
+		t.Fatalf("revocation not durable, or agent4 lost: %v", got.Grants)
+	}
+
+	// Revoking agent4:read leaves conversations; granting one never grants the other.
+	if _, _, _, err := reopened.SetConversationsGrant("device-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := reopened.SetAgent4ReadGrant("device-1", false); err != nil {
+		t.Fatal(err)
+	}
+	got = deviceByID(t, reopened, "device-1")
+	if !got.HasGrant(ConversationsGrant) || got.HasGrant(agent4ReadGrant) {
+		t.Fatalf("revoking agent4 touched conversations: %v", got.Grants)
+	}
+
+	// A revoke that cannot be persisted keeps the grant, in memory and on disk.
+	good := reopened.path
+	reopened.path = filepath.Join(t.TempDir(), "missing-parent", "state.json")
+	_, found, changed, err := reopened.SetConversationsGrant("device-1", false)
+	if err == nil || !found || changed {
+		t.Fatalf("revoke persistence failure must fail closed: found=%v changed=%v err=%v", found, changed, err)
+	}
+	if !deviceByID(t, reopened, "device-1").HasGrant(ConversationsGrant) {
+		t.Fatal("a failed revoke dropped the grant in memory")
+	}
+	onDisk, err := Open(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deviceByID(t, onDisk, "device-1").HasGrant(ConversationsGrant) {
+		t.Fatal("a failed revoke dropped the grant on disk")
+	}
+}
+
+func TestOnlyAgent4ReadDoesNotGrantConversationsAndViceVersa(t *testing.T) {
+	store := openAgent4GrantTestStore(t)
+	device, _, _, _ := store.SetAgent4ReadGrant("device-1", true)
+	if device.HasGrant(ConversationsGrant) {
+		t.Fatal("agent4:read implied conversations")
+	}
+	if _, _, _, err := store.SetAgent4ReadGrant("device-1", false); err != nil {
+		t.Fatal(err)
+	}
+	device, _, _, _ = store.SetConversationsGrant("device-1", true)
+	if device.HasGrant(agent4ReadGrant) {
+		t.Fatal("conversations implied agent4:read")
+	}
+}

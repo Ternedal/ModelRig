@@ -286,6 +286,76 @@ def run_contract() -> None:
         }
         transitions.setdefault(conv["tracked_source_transition"]["path"], []).append(conv["tracked_source_transition"])
 
+    # #2623: Unified U1 O1 grant administration (Anders 17/12, #2541 comment
+    # 7800363179). Two NON-Bearer operator routes registered from
+    # registerConversationRoutes; the sealed server.go is unchanged (its blob stays
+    # the #2600 chain tail, checked below by the chain). Exact, never relaxed.
+    grant_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "conversation-grant-admin-route-transition.json"
+    if grant_path.is_file():
+        grant = _load(grant_path)
+        assert grant["schema"] == "kaliv-conversation-grant-admin-route-transition/v1"
+        assert grant["repository"] == "Ternedal/ModelRig"
+        assert grant["scope"] == "conversation-grant-admin-route-only"
+        assert grant["authorization"] == {
+            "issue": 2541,
+            "comment_id": 7800363179,
+            "authorized_by": "Ternedal",
+            "decision": "O1 grant administered like agent4:read; grant required by default once KALIV_CONVERSATIONS_API is on",
+        }
+        assert grant["registered_from"] == {
+            "path": "backend/internal/httpapi/conversations.go",
+            "function": "registerConversationRoutes",
+            "handler_path": "backend/internal/httpapi/conversations_grants_admin.go",
+        }
+        assert grant["routes"] == [
+            "PUT /api/v1/admin/devices/{id}/grants/conversations",
+            "DELETE /api/v1/admin/devices/{id}/grants/conversations",
+        ]
+        assert grant["implementation_choice"] == {
+            "feature_flag": "KALIV_CONVERSATIONS_GRANT_ADMIN",
+            "exact_opt_in_value": "1",
+            "default_off": True,
+            "bearer_authenticated": False,
+            "loopback_only": True,
+            "admin_key_env": "MODELRIG_ADMIN_KEY",
+            "admin_key_header": "X-Admin-Key",
+            "constant_time_key_compare": True,
+            "audited": True,
+            "fixed_grant": "conversations",
+            "independent_of_conversations_api": True,
+            "worker_reached": False,
+            "production_activation": False,
+        }
+        assert grant["sealed_server_go"] == {
+            "path": "backend/internal/httpapi/server.go",
+            "changed": False,
+            "git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+        }
+        assert _git_blob_sha(ROOT / "backend/internal/httpapi/server.go") == grant["sealed_server_go"]["git_blob_sha"]
+        assert grant["authority_state"] == {
+            "production_activation_authorized": False,
+            "merge_authorized": False,
+            "release_authorized": False,
+        }
+        conv_src = code_of(ROOT / grant["registered_from"]["path"])
+        register = conv_src[conv_src.index("func (s *server) registerConversationRoutes()"):]
+        register = register[: register.index("\n}\n")]
+        # Exactly these two non-Bearer routes, behind the exact opt-in, before the API switch.
+        assert 'os.Getenv(conversationsGrantAdmin) == "1"' in register
+        assert register.count("s.mux.HandleFunc(") == 2
+        for route in grant["routes"]:
+            assert f'"{route}", s.handleConversationsGrantAdmin' in register, route
+        assert register.index("conversationsGrantAdmin") < register.index("ConversationsAPIEnabled()")
+        after_switch = register[register.index("ConversationsAPIEnabled()"):]
+        assert "s.mux.HandleFunc(" not in after_switch
+        assert after_switch.count("s.mux.Handle(") == after_switch.count("s.authMW(")
+        handler = code_of(ROOT / grant["registered_from"]["handler_path"])
+        for marker in ("isLoopbackRemote(r)", 'os.Getenv("MODELRIG_ADMIN_KEY")',
+                       'constantTimeSecretEqual(r.Header.Get("X-Admin-Key")', "s.Store.SetConversationsGrant(",
+                       "audit=conversations_grant"):
+            assert marker in handler, marker
+        assert "authMW" not in handler and "deviceKey" not in handler
+
     # #1344: Anders' registered transition for the sealed Android Control Center
     # (presentation of the scheduler's raw last_error only). Exact, never relaxed.
     cc_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "control-center-runtime-error-transition.json"
