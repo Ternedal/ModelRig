@@ -3175,7 +3175,10 @@ private fun ChatScreen(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
                                                 // #2585: a later model call of the approved turn was refused.
-                                                notices = timerLines + listOfNotNull(dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(next)),
+                                                // #2419: a media refusal after the approval, with the rig's code,
+                                                // as on the ordinary send; suppressed only by a job in this answer.
+                                                notices = timerLines + dk.ternedal.modelrig.ui.chat.TurnNotices
+                                                    .afterConfirmation(next),
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
