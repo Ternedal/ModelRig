@@ -31,4 +31,20 @@ object TurnNotices {
         val line = followUp(turn) ?: return turn.answer
         return if (turn.answer.isBlank()) line else turn.answer + "\n\n" + line
     }
+
+    /**
+     * The rig's lines under the answer to an approved card: the media refusal of the turn after
+     * the approval, then a refused later model call (#2585).
+     *
+     * The media line is the same [MediaRefusalNotice] the ordinary send shows (handoff on #2419,
+     * review 6381593377 on #2612: the confirm path used to drop it, so the phone said only
+     * "Billedet kunne ikke laves." without the rig's code). [carriedJobs] is the turn's job union
+     * across the card ([MediaTurnJobs.across]): a picture already queued, before or after the
+     * card, means its bubble is the answer and no refusal line is shown, as on the ordinary send.
+     * The device's own lines (a timer) come from the caller and go first.
+     */
+    fun afterConfirmation(next: ToolTurn?, carriedJobs: Int): List<String> = listOfNotNull(
+        next?.let { MediaRefusalNotice.text(it.mediaRefusals, carriedJobs) },
+        followUp(next),
+    )
 }
