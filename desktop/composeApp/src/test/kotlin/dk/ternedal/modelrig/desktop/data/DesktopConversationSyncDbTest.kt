@@ -175,12 +175,13 @@ class DesktopConversationSyncDbTest {
 
     private fun trigger(db: DesktopChatDb, sql: String) = withSql(db) { it.createStatement().use { st -> st.execute(sql) } }
 
-    // #2613 P2.1: while a sync transaction is open on the shared connection, every other
-    // operation waits; when the sync rolls back, theirs run on their own and survive.
-    @Test
-    fun otherOperationsWaitForTheSyncAndSurviveItsRollback() = withDatabase { db ->
-        val id = bound(db)
-        val other = db.newConversation("rig", "qwen", "Anden")
+    /**
+     * #2613 P2.1: one operation against the shared connection while a sync transaction is
+     * held open (test seam) and then rolled back. The operation runs alone in its own
+     * thread: it must wait (BLOCKED, not yet returned) while the sync is open, and run on its
+     * own afterwards. Returns what [op] returned.
+     */
+    private fun <T> duringARolledBackSync(db: DesktopChatDb, syncConvId: Long, op: () -> T): T {
         trigger(db, "CREATE TRIGGER boom BEFORE INSERT ON message WHEN NEW.content='boom' BEGIN SELECT RAISE(ABORT, 'boom'); END")
         val inTx = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
@@ -194,32 +195,70 @@ class DesktopConversationSyncDbTest {
         sync.start()
         assertTrue(inTx.await(5, java.util.concurrent.TimeUnit.SECONDS), "the sync holds an open transaction")
         db.syncWriteHook = null
-        var created = -1L
-        var seenDuring: List<Any>? = null
-        val writer = Thread {
-            created = db.newConversation("cloud", "c", "Ny")
-            db.renameConversation(other, "Omdøbt")
-            db.updateConversationRoute(other, "cloud", "cloud-model")
-            db.putSetting("u1Probe", "ja")
-            seenDuring = db.loadMessages(id)
-        }
-        writer.start()
+        val returned = java.util.concurrent.atomic.AtomicBoolean(false)
+        val result = java.util.concurrent.atomic.AtomicReference<Result<T>>()
+        val worker = Thread { result.set(runCatching(op)); returned.set(true) }
+        worker.start()
         val deadline = System.currentTimeMillis() + 5000
-        while (writer.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) Thread.sleep(5)
-        assertEquals(Thread.State.BLOCKED, writer.state, "a writer waits for the open sync")
-        assertEquals(-1L, created, "no success inside the sync's transaction")
+        while (worker.state != Thread.State.BLOCKED && worker.isAlive && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        val stateDuring = worker.state
+        val returnedDuring = returned.get()
         release.countDown()
-        sync.join(5000); writer.join(5000)
+        sync.join(5000); worker.join(5000)
+        trigger(db, "DROP TRIGGER boom")
+        assertEquals(Thread.State.BLOCKED, stateDuring, "the operation waits for the open sync")
+        assertFalse(returnedDuring, "no return inside the sync's transaction")
         assertTrue(syncResult.get().isFailure, "the sync rolled back")
-        assertEquals(emptyList<Any>(), seenDuring, "no rolled-back row was read")
-        assertTrue(created > 0)
-        val metas = db.listConversations().associateBy { it.id }
-        assertTrue(created in metas, "the new conversation survived the rollback")
-        assertEquals("Omdøbt", metas[other]!!.title)
-        assertEquals("cloud" to "cloud-model", metas[other]!!.source to metas[other]!!.model)
-        assertEquals("ja", db.getSetting("u1Probe"))
-        assertTrue(rows(db, id).isEmpty())
+        assertTrue(rows(db, syncConvId).isEmpty(), "nothing of the sync is left")
         assertEquals(0L, db.syncLocal().rigSeq(ref, rigA))
+        return result.get().getOrThrow()
+    }
+
+    @Test
+    fun aNewConversationWaitsForTheSyncAndSurvivesItsRollback() = withDatabase { db ->
+        val id = bound(db)
+        val created = duringARolledBackSync(db, id) { db.newConversation("cloud", "c", "Ny") }
+        assertTrue(db.listConversations().any { it.id == created && it.title == "Ny" })
+    }
+
+    @Test
+    fun aRenameWaitsForTheSyncAndSurvivesItsRollback() = withDatabase { db ->
+        val id = bound(db)
+        val other = db.newConversation("rig", "qwen", "Anden")
+        duringARolledBackSync(db, id) { db.renameConversation(other, "Omdøbt") }
+        assertEquals("Omdøbt", db.listConversations().single { it.id == other }.title)
+    }
+
+    @Test
+    fun aRouteChangeWaitsForTheSyncAndSurvivesItsRollback() = withDatabase { db ->
+        val id = bound(db)
+        val other = db.newConversation("rig", "qwen", "Anden")
+        duringARolledBackSync(db, id) { db.updateConversationRoute(other, "cloud", "cloud-model") }
+        val meta = db.listConversations().single { it.id == other }
+        assertEquals("cloud" to "cloud-model", meta.source to meta.model)
+    }
+
+    @Test
+    fun aDeleteWaitsForTheSyncAndSurvivesItsRollback() = withDatabase { db ->
+        val id = bound(db)
+        val other = db.newConversation("rig", "qwen", "Anden")
+        duringARolledBackSync(db, id) { db.deleteConversation(other) }
+        assertTrue(db.listConversations().none { it.id == other })
+    }
+
+    @Test
+    fun aSettingWaitsForTheSyncAndSurvivesItsRollback() = withDatabase { db ->
+        val id = bound(db)
+        duringARolledBackSync(db, id) { db.putSetting("u1Probe", "ja") }
+        assertEquals("ja", db.getSetting("u1Probe"))
+    }
+
+    @Test
+    fun aReadWaitsForTheSyncAndNeverSeesItsRolledBackRows() = withDatabase { db ->
+        val id = bound(db)
+        assertEquals(emptyList(), duringARolledBackSync(db, id) { db.loadMessages(id) })
+        assertEquals(emptyList(), duringARolledBackSync(db, id) { db.listConversations().filter { it.id != id } })
+        assertEquals(Binding.Bound(rigA), duringARolledBackSync(db, id) { db.bindingOf(id) })
     }
 
     // check(...) on every write: an insert or an update SQLite silently ignores aborts the
