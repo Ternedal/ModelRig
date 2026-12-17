@@ -53,6 +53,11 @@ object ConversationSync {
         rigKey: String,
         normalize: (String) -> String = { it },
         maxPages: Int = 50,
+        // The conversation list is walked to its end every pull (its cursor is not kept,
+        // so a capped walk never reached conversations past the cap; same fix as the
+        // desktop, #2613). This only guards against a rig that never ends the list; a
+        // cursor seen twice ends it too. [maxPages] bounds message pages per conversation.
+        maxListPages: Int = 10_000,
     ): Result = synchronized(single) {
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return@synchronized Result(0, 0)
         var created = 0
@@ -60,6 +65,7 @@ object ConversationSync {
         var replaced = 0
         var cursor: String? = null
         var pages = 0
+        val seenCursors = HashSet<String>()
         do {
             val page = client.list(cursor)
             for (rc in page.items) {
@@ -89,9 +95,11 @@ object ConversationSync {
                     if (!msgs.hasMore) break
                 }
             }
-            cursor = page.next
+            val next = page.next
+            if (next != null && !seenCursors.add(next)) break
+            cursor = next
             pages++
-        } while (page.hasMore && cursor != null && pages < maxPages)
+        } while (page.hasMore && cursor != null && pages < maxListPages)
         Result(created, added, replaced)
     }
 

@@ -272,4 +272,70 @@ class ConversationSyncTest {
         val h2 = TurnHistory.forRetry(screen, 3) { it.error }
         assertEquals(listOf(M("user", "A"), M("user", "B")), h2)
     }
+
+    private fun listRig(handler: (String) -> MockResponse): MockWebServer = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = handler(request.path.orEmpty())
+        }
+        start()
+    }
+
+    // Codex P2 on #2613, same on Android: the conversation list is walked to its end --
+    // more list pages than the message-page budget -- and a repeated cursor ends it.
+    @Test
+    fun theWholeConversationListIsWalked() {
+        val n = 60
+        fun cid(i: Int) = "aaaaaaaa-0000-4000-8000-%012d".format(i)
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                val i = Regex("cursor=p(\\d+)").find(path)?.groupValues?.get(1)?.toInt() ?: 0
+                val o = JSONObject().put("conversations", JSONArray().put(
+                    JSONObject().put("id", cid(i)).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 1),
+                )).put("has_more", i + 1 < n)
+                if (i + 1 < n) o.put("next_cursor", "p${i + 1}")
+                MockResponse().setBody(o.toString())
+            } else {
+                val id = path.substringAfter("/conversations/").substringBefore("/")
+                val m = JSONObject().put("seq", 1).put("role", "user").put("content", "x").put("device_id", "p")
+                    .put("client_message_id", "cccccccc" + id.substring(8))
+                MockResponse().setBody(JSONObject().put("messages", JSONArray().put(m)).put("has_more", false).toString())
+            }
+        }
+        try {
+            val local = FakeLocal()
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA, maxPages = 50)
+            assertEquals(ConversationSync.Result(n, n, 0), r)
+            assertEquals(n, local.convs.size)
+        } finally {
+            server.shutdown()
+        }
+        val same = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"same"}""")
+            else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(ConversationClient(same.url("/").toString(), "t"), FakeLocal(), rigA))
+            assertTrue("a repeated cursor ends the walk: ${same.requestCount}", same.requestCount <= 3)
+        } finally {
+            same.shutdown()
+        }
+    }
+
+    // The guard itself: a rig handing out new cursors forever is stopped by it.
+    @Test
+    fun theListGuardStopsAnEndlessRig() {
+        var n = 0
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                synchronized(this) { n++ }
+                MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"c$n"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), FakeLocal(), rigA, maxListPages = 7))
+            assertEquals("probe + exactly the guard's pages", 1 + 7, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
