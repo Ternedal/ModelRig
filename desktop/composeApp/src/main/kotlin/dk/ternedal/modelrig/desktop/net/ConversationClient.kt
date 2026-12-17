@@ -85,6 +85,27 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         }
     }
 
+    /**
+     * Whether the rig would take a turn in this conversation, without creating it
+     * (#2613 review 6388492104): true when it exists, false when it is new to the rig.
+     * A conversation deleted on the rig is [ConversationGoneException]; any other answer,
+     * or none, is the store unavailable. Read-only.
+     */
+    fun existsForTurn(id: String): Boolean {
+        require(isUuid(id)) { "conversation id must be a lowercase UUID" }
+        val status = try {
+            send(request("$PATH/$id").GET().build()).statusCode()
+        } catch (_: Exception) {
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
+        }
+        return when (status) {
+            200 -> true
+            404 -> false
+            410 -> throw ConversationGoneException()
+            else -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
+        }
+    }
+
     /** Appends one message (O5). Idempotent by [clientMessageId]. */
     fun append(id: String, clientMessageId: String, role: String, content: String) {
         require(isUuid(id) && isUuid(clientMessageId)) { "ids must be lowercase UUIDs" }

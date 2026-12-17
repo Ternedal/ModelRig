@@ -36,6 +36,19 @@ object ConversationRecording {
     }
 
     /**
+     * The authority's check of a turn, separate from creating its conversation (#2613
+     * review 6388492104): the binding, and -- when the local source is the rig and it
+     * keeps conversations -- that the rig has not deleted the conversation and can be
+     * asked. Read-only: nothing is created or bound. Fails closed like the preflight.
+     */
+    fun validateTurn(client: ConversationClient, localIsRig: Boolean, conversationRef: String?, rigKey: String?, binding: () -> Binding) {
+        checkBinding(binding(), rigKey)
+        if (!localIsRig || conversationRef == null) return
+        if (client.availability() != ConversationClient.Availability.AVAILABLE) return
+        client.existsForTurn(conversationRef)
+    }
+
+    /**
      * The whole preflight of a normal chat turn: the binding, whether the rig records the
      * turn (O6), and the binding again right before the chat (a sync may have bound the
      * conversation elsewhere meanwhile). Returns the record, or null for an unrecorded turn.
@@ -230,6 +243,12 @@ internal object DesktopChatTurn {
         val rigKey = rigKeyFor(config.localPath, token)
         // Nothing of a conversation bound elsewhere goes anywhere -- not the cloud either.
         ConversationRecording.checkBinding(binding(), rigKey)
+        // Cloud first: the authority's refusal (a conversation the rig deleted, a store it
+        // cannot answer for) still stops the turn before the cloud, as it did when the
+        // preflight ran first -- only the creation waits for the route that answers.
+        if (!config.preferLocal) {
+            ConversationRecording.validateTurn(ConversationClient(config.localUrl, token), localIsRig, conversationRef, rigKey, binding)
+        }
         // The rig's preflight runs when the rig is about to answer (#2613 review 6388292107):
         // a conversation it creates is then the rig's, with the local model -- the route
         // that runs the turn. Cloud first, the cloud answers: the rig is not touched before,

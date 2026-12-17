@@ -555,10 +555,12 @@ class ConversationAuthorityClientTest {
             assertEquals("rig" to "qwen", createdAs(rig))
             assertEquals(0, cloud.hits.get())
         } }
-        // Cloud first, the cloud answers: the rig is not touched (O5 creates it afterwards).
+        // Cloud first, the cloud answers: the rig is only asked (read-only), nothing is
+        // created or sent there during the turn (O5 creates it afterwards, as the cloud's).
         provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
             assertEquals(ChatResult.Source.CLOUD, turnOn(rig, cloud, preferLocal = false))
-            assertEquals(0, rig.hits.get())
+            assertTrue(rig.seen.all { it.method == "GET" }, "${rig.seen.map { it.method + " " + it.path }}")
+            assertNull(createdAs(rig))
         } }
         // Cloud first, the cloud fails, the rig answers: created as the rig's, recorded.
         provenanceRig().use { rig -> Rig { _, _ -> 502 to "" }.use { cloud ->
@@ -585,6 +587,57 @@ class ConversationAuthorityClientTest {
             }
             assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
             assertEquals(0, cloud.hits.get())
+            assertTrue(rig.seen.none { it.path == "/api/v1/chat" })
+        }
+    }
+
+    // #2613 review 6388492104: cloud first, the authority's refusal still comes before the
+    // cloud -- a conversation the rig deleted, a store it cannot answer for -- and nothing is
+    // created by the check. A new conversation, or a rig that keeps none, lets the cloud answer.
+    @Test
+    fun cloudFirstStillHonoursTheAuthority() {
+        fun rigWith(get: Int) = Rig { m, p ->
+            when {
+                m == "GET" && p.startsWith("/api/v1/conversations?") -> 200 to """{"conversations":[]}"""
+                m == "GET" -> get to ""
+                m == "PUT" -> 201 to ""
+                p == "/api/v1/chat" -> 200 to reply
+                else -> 201 to ""
+            }
+        }
+        rigWith(410).use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            assertFailsWith<ConversationGoneException> { turnOn(rig, cloud, preferLocal = false) }
+            assertEquals(0, cloud.hits.get())
+            assertTrue(rig.seen.none { it.method == "PUT" || it.path == "/api/v1/chat" })
+        } }
+        for (status in listOf(503, 500, 401)) {
+            rigWith(status).use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+                val e = assertFailsWith<ConversationTurnRefusedException>("GET $status") { turnOn(rig, cloud, preferLocal = false) }
+                assertEquals(ConversationTurnRefusedException.STORE_UNAVAILABLE, e.reason)
+                assertEquals(0, cloud.hits.get())
+            } }
+        }
+        for (status in listOf(404, 200)) {
+            rigWith(status).use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+                assertEquals(ChatResult.Source.CLOUD, turnOn(rig, cloud, preferLocal = false), "GET $status")
+                assertTrue(rig.seen.none { it.method == "PUT" }, "the check creates nothing")
+            } }
+        }
+        Rig { _, _ -> 404 to "" }.use { off -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            assertEquals(ChatResult.Source.CLOUD, turnOn(off, cloud, preferLocal = false))
+            assertEquals(1, off.hits.get(), "only the probe")
+        } }
+    }
+
+    // Cloud first, the cloud fails: the deferred preflight is fail-closed there too.
+    @Test
+    fun aFailingDeferredPreflightEndsTheTurn() = provenanceRig().use { rig ->
+        Rig { _, _ -> 502 to "" }.use { cloud ->
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                turnOn(rig, cloud, preferLocal = false, bind = { throw java.sql.SQLException("disk") })
+            }
+            assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
+            assertEquals(1, cloud.hits.get())
             assertTrue(rig.seen.none { it.path == "/api/v1/chat" })
         }
     }
