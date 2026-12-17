@@ -560,6 +560,7 @@ class ConversationAuthorityClientTest {
         provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
             assertEquals(ChatResult.Source.CLOUD, turnOn(rig, cloud, preferLocal = false))
             assertTrue(rig.seen.all { it.method == "GET" }, "${rig.seen.map { it.method + " " + it.path }}")
+            assertTrue(rig.seen.any { it.path == "/api/v1/conversations/$conv" }, "the authority was asked")
             assertNull(createdAs(rig))
         } }
         // Cloud first, the cloud fails, the rig answers: created as the rig's, recorded.
@@ -619,8 +620,11 @@ class ConversationAuthorityClientTest {
         }
         for (status in listOf(404, 200)) {
             rigWith(status).use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
-                assertEquals(ChatResult.Source.CLOUD, turnOn(rig, cloud, preferLocal = false), "GET $status")
+                var bound = 0
+                assertEquals(ChatResult.Source.CLOUD, turnOn(rig, cloud, preferLocal = false, bind = { bound++; true }), "GET $status")
+                assertTrue(rig.seen.any { it.method == "GET" && it.path == "/api/v1/conversations/$conv" }, "GET $status: the authority was asked")
                 assertTrue(rig.seen.none { it.method == "PUT" }, "the check creates nothing")
+                assertEquals(1, bound, "bound locally before the cloud")
             } }
         }
         Rig { _, _ -> 404 to "" }.use { off -> Rig { _, _ -> 200 to reply }.use { cloud ->
@@ -629,14 +633,48 @@ class ConversationAuthorityClientTest {
         } }
     }
 
-    // Cloud first, the cloud fails: the deferred preflight is fail-closed there too.
+    // #2613 review 6388845975: cloud first, the local binding is made before the cloud. A
+    // binding that cannot be made, or that changes after the rig was asked, ends the turn.
     @Test
-    fun aFailingDeferredPreflightEndsTheTurn() = provenanceRig().use { rig ->
-        Rig { _, _ -> 502 to "" }.use { cloud ->
+    fun cloudFirstBindsBeforeTheCloud() {
+        provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
             val e = assertFailsWith<ConversationTurnRefusedException> {
                 turnOn(rig, cloud, preferLocal = false, bind = { throw java.sql.SQLException("disk") })
             }
             assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
+            assertEquals(0, cloud.hits.get())
+        } }
+        provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            val e = assertFailsWith<ConversationTurnRefusedException> { turnOn(rig, cloud, preferLocal = false, bind = { false }) }
+            assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+            assertEquals(0, cloud.hits.get())
+        } }
+        provenanceRig().use { rig -> Rig { _, _ -> 200 to reply }.use { cloud ->
+            var asked = false
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
+                    config(rig, cloud, "/api/v1/chat", false), conv, userId, "Hej", turn,
+                    binding = { if (asked) ConversationRecording.Binding.Bound("rig-b") else ConversationRecording.Binding.Unbound },
+                    bind = { asked = true; true },
+                    cloudBaseUrl = cloud.base,
+                ) { _, _ -> }
+            }
+            assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+            assertEquals(0, cloud.hits.get())
+        } }
+    }
+
+    // Cloud first, the cloud fails: the deferred preflight is fail-closed there too.
+    @Test
+    fun aFailingDeferredPreflightEndsTheTurn() = provenanceRig().use { rig ->
+        Rig { _, _ -> 502 to "" }.use { cloud ->
+            // The binding before the cloud succeeds; the one in the deferred preflight fails.
+            var calls = 0
+            val e = assertFailsWith<ConversationTurnRefusedException> {
+                turnOn(rig, cloud, preferLocal = false, bind = { if (calls++ == 0) true else throw java.sql.SQLException("disk") })
+            }
+            assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
+            assertEquals(2, calls)
             assertEquals(1, cloud.hits.get())
             assertTrue(rig.seen.none { it.path == "/api/v1/chat" })
         }

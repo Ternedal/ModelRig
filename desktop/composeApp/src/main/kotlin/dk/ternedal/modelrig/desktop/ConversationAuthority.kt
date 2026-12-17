@@ -41,11 +41,29 @@ object ConversationRecording {
      * keeps conversations -- that the rig has not deleted the conversation and can be
      * asked. Read-only: nothing is created or bound. Fails closed like the preflight.
      */
-    fun validateTurn(client: ConversationClient, localIsRig: Boolean, conversationRef: String?, rigKey: String?, binding: () -> Binding) {
+    fun validateTurn(
+        client: ConversationClient,
+        localIsRig: Boolean,
+        conversationRef: String?,
+        rigKey: String?,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+    ) {
         checkBinding(binding(), rigKey)
         if (!localIsRig || conversationRef == null) return
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return
         client.existsForTurn(conversationRef)
+        // #2613 review 6388845975: the local binding is established here, before the
+        // cloud, as the eager preflight did -- only the rig-side create waits. A binding
+        // that cannot be made (another rig won it, the row is gone, the database fails)
+        // ends the turn; then the binding is read once more.
+        val bound = try {
+            rigKey != null && bind()
+        } catch (_: Exception) {
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+        }
+        if (!bound) throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
+        checkBinding(binding(), rigKey)
     }
 
     /**
@@ -247,7 +265,10 @@ internal object DesktopChatTurn {
         // cannot answer for) still stops the turn before the cloud, as it did when the
         // preflight ran first -- only the creation waits for the route that answers.
         if (!config.preferLocal) {
-            ConversationRecording.validateTurn(ConversationClient(config.localUrl, token), localIsRig, conversationRef, rigKey, binding)
+            ConversationRecording.validateTurn(
+                ConversationClient(config.localUrl, token), localIsRig, conversationRef, rigKey, binding,
+                bind = { rigKey != null && bind(rigKey) },
+            )
         }
         // The rig's preflight runs when the rig is about to answer (#2613 review 6388292107):
         // a conversation it creates is then the rig's, with the local model -- the route
