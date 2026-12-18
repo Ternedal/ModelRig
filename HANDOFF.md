@@ -848,7 +848,70 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 14/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 18/12)
+
+### 15–18/12: v2.0.22 er udgivet; udvikling, ikke freeze; tre Claude-agenter
+
+**[18/12 — main = `f93a6c48` (#2627). VERSION 2.0.22. Blokkene nedenfor
+står uændret.]**
+
+- **v2.0.22 er udgivet** 15/12. Tagget peger på
+  `5382e8ebd80a9868dd3243e527b0fdba155e1700`, og Anders pushede det selv fra
+  riggen. Release-run 49608824987 producerede 9 assets. `physical-proof/2.0.22`
+  ligger på samme SHA (#2390, kommentarerne 7747989251 og 7750378582).
+- **Gate 2** (`consciousness_live_lifecycle`) er QUALIFIED på `5382e8eb`. Anders
+  kørte den 15/12 kl. 18:55 (#2390, kommentar 7744605561). De øvrige fysiske
+  V1-gates på 2.0.22 (9, 4, 3, 8 og gate 10 for søsterrepoerne) venter på næste
+  rigsession. Gate 1 kræver ikke riggen: den tages til sidst, når de fire pins
+  er valgt (#2390, kommentar 7836505622).
+- **Anders 15/12 (i Foundation-sessionen, gengivet):** der udvikles stadig;
+  det er ikke freeze. Arbejde på riggen venter til freeze, og der landes
+  løbende efter landingsplanen. Hver PR kræver ChatGPT-ACCEPT og Anders' go
+  bundet til den præcise SHA. Grøn Stage B kræves for produkt- og
+  testændringer. En PR, der kun rører dokumentationsklassen (ADR-SYS-002
+  D1/D2), kræver den ikke; CI melder Stage B som ikke påkrævet. De beskyttede
+  dokumenter (D2) er undtaget fra dokumentationsklassen. Konkurrerende PR'er
+  samles i tog.
+- **Landet 15–18/12 (tog):**
+  - #2606 `26b0b5de`: egress-kontrakt-retry og strikte literals i
+    consciousness_core.
+  - #2609 `f981521a`: afgrænset fejltekst på Android, trevejs-verdict i
+    egress-proben og #2605 (en afvist besked siger, at den ikke fik svar).
+  - #2611 `71676be2`: dependabot samt "udført uden svar" (#2587).
+  - #2619 `54c664f4`: Android-paritet for #2419.
+  - #2625 `88c633fa`: #2621 lægger dev-appliancens runtime-mappe uden for
+    checkoutet og stopper via et native handle; #2622 gør
+    sikkerhedsfelterne strikte.
+  - #2620 `9c809179`: codeql-action 4.39.7, sqlite-jdbc 3.55.0.0 og Gradle
+    9.9.4.
+  - #2627 `f93a6c48`: to testopfølgninger.
+  - Fra Unified-sporet er landet: #2600 (U1-S1, samtaleautoritet på riggen,
+    default off), #2603 (U1-S2), #2610 (U1-S3, Android), #2613 (U1-S4) og
+    #2623 (U1 O1 device grant).
+- **Organisering (Anders 15/12 og 18/12, #2275/#2541):**
+  - Claude 1 = Foundation Lead: V1, sikkerhed, drift og releasekvalificering.
+  - Claude 2 = Unified Lead: U1–U5.
+  - Claude 3 = Experience Lead: Autonomous, Presence, Embodied og Evolution.
+  - ChatGPT står for arkitektur, prioritering og review.
+  - Anders ejer produkt, fysisk validering, merge, release, signering og
+    aktivering.
+- **Åbent på Foundation-sporet:**
+  - De resterende fysiske V1-gates på 2.0.22, herunder gate 3 (VisionRig
+    #178), skal køres på riggen. Samlet rigliste: #2390, kommentar
+    7836505622.
+  - #2281 (APK-pin) står på HOLD, indtil et betroet certifikat-digest er
+    hentet fra riggen.
+  - #2540 (desktop-timere) er opdateret til main og venter på review.
+  - #2555 (`Pull` under egress-låsen) er implementeret via #2562, men ikke kørt
+    på riggen.
+  - #2584 venter på Anders.
+  - Dev-appliancens nye stop (#2621) er testet på en Windows-CI-runner under
+    PS 5.1 og 7, men ikke på riggen. Første `-Stop` dér skal bekræfte
+    launcher-formen.
+- **Uændret:** `KALIV_OLLAMA_EGRESS_LOCK` er slået fra (de otte betingelser
+  under "Before activation" gælder), og `KALIV_TOOL_ACTOR_MODE=legacy`. Tag
+  push fra en session giver 403 og omgås ikke, og det samme gælder sletning af
+  branches.
 
 ### 14/12: V1 flyttet til 2.0.22; landingstoget og bumpet
 
