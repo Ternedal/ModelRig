@@ -240,6 +240,48 @@ class DesktopTimersTest {
     }
 
     @Test
+    fun unarmedTimersStayInTheCancellableListAfterTheDialogIsClosed() {
+        // Review 6408252786: the one-time dialog was the only place to cancel an unarmed timer.
+        // The list rows come from the timers alone, so closing the dialog cannot hide them.
+        val f = tmp()
+        val t0 = timers(f)
+        repeat(DesktopTimers.MAX_ACTIVE) { assertTrue(t0.set(DesktopTimerAction("%032x".format(it), 600, "")) is DesktopTimers.Outcome.Set) }
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        scheduleFails = false
+        var rows = timerListRows(refused.active.value, refused.unarmed.value)
+        assertEquals(DesktopTimers.MAX_ACTIVE, rows.size, "all 20 unarmed timers are listed")
+        assertTrue(rows.all { it.unarmed })
+        assertEquals(DesktopTimers.Outcome.Failed("too_many_timers"), refused.set(DesktopTimerAction(id, 60, "")))
+        // Cancel one from the list, without a restart: it leaves the list and frees a place.
+        assertTrue(refused.cancel(rows.first().timer.id))
+        rows = timerListRows(refused.active.value, refused.unarmed.value)
+        assertEquals(DesktopTimers.MAX_ACTIVE - 1, rows.size)
+        assertTrue(refused.set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set)
+        rows = timerListRows(refused.active.value, refused.unarmed.value)
+        assertEquals(id, rows.first().timer.id, "running timers first")
+        assertFalse(rows.first().unarmed)
+        assertEquals(DesktopTimers.MAX_ACTIVE, rows.size)
+    }
+
+    @Test
+    fun theTimerListDoesNotDependOnTheUnarmedDialog() {
+        // The overlay shows the list whenever timerListRows is non-empty; the dialog's
+        // "seen" flag must not gate it (static read of the composable, no UI test harness here).
+        val src = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/KalivTimerOverlay.kt").readText()
+        val listStart = src.indexOf("val rows = timerListRows(active, unarmed)")
+        val listEnd = src.indexOf("var unarmedSeen")
+        assertTrue(listStart in 0 until listEnd, "the list is built before, and apart from, the dialog state")
+        val list = src.substring(listStart, listEnd)
+        assertTrue("if (rows.isNotEmpty())" in list)
+        assertFalse("unarmedSeen" in list, "the list is not gated by the dialog")
+        assertTrue("verticalScroll" in list, "20 rows scroll")
+        assertTrue(Regex("""TextButton\(onClick = \{\s*cancelError = if \(timers\.cancel\(t\.id\)\)""").containsMatchIn(list),
+            "every row cancels through DesktopTimers.cancel")
+    }
+
+    @Test
     fun fiveHundredPersistedIdsFromAnEarlierProcessAllStayDuplicates() {
         val f = tmp()
         f.parentFile.mkdirs()
