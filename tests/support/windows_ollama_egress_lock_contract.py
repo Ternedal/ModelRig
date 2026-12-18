@@ -783,7 +783,10 @@ try:
     # (a task's output is not): Windows PowerShell, exactly the registered arguments.
     _, task_args = ps(f"(Get-ScheduledTask -TaskName '{task}').Actions[0].Arguments")
     winps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    direct = subprocess.run(f'"{winps}" {task_args.strip()}', capture_output=True, text=True, timeout=240)
+    # Without pwsh's PSModulePath: inherited, it keeps Windows PowerShell from loading its own
+    # modules (Get-Acl "could not be loaded", seen on 255fa676), which the SYSTEM task never sees.
+    clean_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    direct = subprocess.run(f'"{winps}" {task_args.strip()}', capture_output=True, text=True, timeout=240, env=clean_env)
     direct_out = (direct.stdout.strip().splitlines() or [""])[-1]
     print(f"  INFO: one Watch pass with the task's own command line: exit {direct.returncode}: {direct_out[:2000]}")
     check("watchdog-chain-unprotected" not in direct_out,
