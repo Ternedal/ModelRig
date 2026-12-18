@@ -189,7 +189,7 @@ func TestNoCardFileMeansLegacyCardsAreForwardedAtOnce(t *testing.T) {
 	}
 }
 
-func TestAnUnreadableCardFileRefusesUnknownCardsForAWhile(t *testing.T) {
+func TestAnUnreadableCardFileFencesUnknownCardsAcrossRestarts(t *testing.T) {
 	r := newTurnRig(t)
 	r.create()
 	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
@@ -197,34 +197,138 @@ func TestAnUnreadableCardFileRefusesUnknownCardsForAWhile(t *testing.T) {
 	if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	toolConfirmations = newToolConfirmRegistry(time.Now())
+	toolConfirmations = newToolConfirmRegistry(time.Time{})
 	rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), toolConfirmUnverifiable) || r.workerHits.Load() != 0 {
 		t.Fatalf("unreadable file = %d %s", rec.Code, rec.Body.String())
 	}
+	// The fence was written over the bad file: a second restart keeps it.
+	toolConfirmations = newToolConfirmRegistry(time.Time{})
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusServiceUnavailable || r.workerHits.Load() != 0 {
+		t.Fatalf("after a second restart = %d", rec.Code)
+	}
+	// After the fence a legacy card is forwarded.
 	toolConfirmations.mu.Lock()
-	toolConfirmations.openedAt = time.Now().Add(-toolConfirmTTL - time.Second)
+	toolConfirmations.fenceUntil = time.Now().Add(-time.Second)
 	toolConfirmations.mu.Unlock()
 	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusOK {
-		t.Fatalf("after the window = %d", rec.Code)
+		t.Fatalf("after the fence = %d", rec.Code)
 	}
 }
 
-func TestAFullRegistryRefusesUnknownCardsForAWhile(t *testing.T) {
+// A full registry cannot hold a new card, so the card is never exposed; with
+// nothing exposed there is nothing a restart could forget.
+func TestAFullRegistryNeverExposesACard(t *testing.T) {
 	r := newTurnRig(t)
 	r.create()
-	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
 	reg := toolConfirmations
 	now := time.Now()
 	reg.load(toolCardsFile(filepath.Join(r.dir, "conversations")), r.conv, now)
 	for i := 0; i < toolConfirmMax; i++ {
 		reg.held[fmt.Sprintf("00000000-0000-4000-8000-%012d", i)] = &toolCard{retired: true, expires: now.Add(time.Minute)}
 	}
-	if err := reg.retire(cardID2, now); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{toolsPath, toolsStreamPath} {
+		r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/chat/stream": parked(cardID)}))
+		rec := r.call("POST", path, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+		if strings.Contains(rec.Body.String(), cardID) {
+			t.Fatalf("%s: the card reached the client: %s", path, rec.Body.String())
+		}
 	}
-	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusServiceUnavailable || r.workerHits.Load() != 0 {
-		t.Fatalf("while full = %d", rec.Code)
+	// A legacy card is not fenced by a full registry.
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	hits := r.workerHits.Load()
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID2, "approve"), nil); rec.Code != http.StatusOK || r.workerHits.Load() != hits+1 {
+		t.Fatalf("legacy while full = %d", rec.Code)
+	}
+}
+
+// P2.2 rev. 2: once a card of a turn was chosen, the turn is not run again
+// while its chain is under way, also after a restart; the chain goes on.
+func TestARetryCannotStartASecondBranchAfterACardWasChosen(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	cardA2 := "0b6c4d1e-7f3a-4c2b-9d8e-1a2b3c4d5e71"
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/confirm/chat": parked(cardA2)}))
+	r.call("POST", toolsPath, convWinToken, toolBody("to noter"), turnHeaders(convTestID, turnUserID))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("A = %d", rec.Code)
+	}
+	for _, restart := range []bool{false, true} {
+		if restart {
+			r.restart()
+			toolConfirmations = newToolConfirmRegistry(time.Time{})
+		}
+		r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID2), "/tools/chat/stream": parked(cardID2)}))
+		hits := r.workerHits.Load()
+		for _, path := range []string{toolsPath, toolsStreamPath} {
+			rec := r.call("POST", path, convWinToken, toolBody("to noter"), turnHeaders(convTestID, turnUserID))
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), toolConfirmChainActive) {
+				t.Fatalf("restart=%v %s retry = %d %s", restart, path, rec.Code, rec.Body.String())
+			}
+		}
+		if r.workerHits.Load() != hits {
+			t.Fatalf("restart=%v: the retry reached the worker", restart)
+		}
+	}
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": `{"status":"executed","answer":"Begge noter er skrevet."}`}))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardA2, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("A2 = %d %s", rec.Code, rec.Body.String())
+	}
+	if h := r.history(); len(h) != 2 || h[1]["content"] != "Begge noter er skrevet." {
+		t.Fatalf("history = %v", h)
+	}
+}
+
+// P2.4 rev. 2: malformed UTF-8 in a recorded request is refused before
+// anything is written or sent; a voice chunk must have the worker's shape.
+func TestMalformedUTF8AndBadChunksAreNotRecorded(t *testing.T) {
+	bad := "\xff" // one byte that is not UTF-8
+	for _, c := range []struct{ path, body string }{
+		{"/api/v1/chat", `{"model":"m","messages":[{"role":"user","content":"a` + bad + `"}]}`},
+		{ragPath, `{"query":"a` + bad + `"}`},
+		{toolsPath, `{"message":"a` + bad + `"}`},
+		{voicePath, `{"audio_base64":"UklG` + bad + `"}`},
+	} {
+		r := newTurnRig(t)
+		r.create()
+		r.setWorker(toolWorker(map[string]string{}))
+		body := c.body
+		rec := r.call("POST", c.path, convWinToken, body, turnHeaders(convTestID, turnUserID))
+		if rec.Code != http.StatusBadRequest || r.workerHits.Load() != 0 || r.modelCalls.Load() != 0 {
+			t.Fatalf("%s = %d hits=%d", c.path, rec.Code, r.workerHits.Load())
+		}
+		if h := r.history(); len(h) != 0 {
+			t.Fatalf("%s history = %v", c.path, h)
+		}
+	}
+	tr := `{"type": "transcript", "text": "q"}`
+	done := `{"type": "done", "reply": "svar"}`
+	for name, chunk := range map[string]string{
+		"no fields":       `{"type": "chunk"}`,
+		"null text":       `{"type": "chunk", "index": 0, "text": null, "audio_base64": ""}`,
+		"string index":    `{"type": "chunk", "index": "0", "text": "a", "audio_base64": ""}`,
+		"fraction index":  `{"type": "chunk", "index": 0.5, "text": "a", "audio_base64": ""}`,
+		"no audio":        `{"type": "chunk", "index": 0, "text": "a"}`,
+		"Text variant":    `{"type": "chunk", "index": 0, "text": "a", "Text": "b", "audio_base64": ""}`,
+		"bad utf8 inside": "{\"type\": \"chunk\", \"index\": 0, \"text\": \"a" + string([]byte{0xff}) + "\", \"audio_base64\": \"\"}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTurnRig(t)
+			r.create()
+			r.setWorker(rawWorker(tr, chunk, done))
+			r.call("POST", voiceStreamPath, convWinToken, voiceBody(), turnHeaders(convTestID, turnUserID))
+			if h := r.history(); len(h) != 0 {
+				t.Fatalf("recorded: %v", h)
+			}
+		})
+	}
+	// The real worker's chunk, as voiceLines sends it, is still recorded.
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(voiceWorker(200, "", voiceLines("q", "svar")))
+	r.call("POST", voiceStreamPath, convWinToken, voiceBody(), turnHeaders(convTestID, turnUserID))
+	if h := r.history(); len(h) != 2 {
+		t.Fatalf("a real chunk: history = %v", h)
 	}
 }
 

@@ -148,7 +148,7 @@ func (o *voiceTurnObserver) line(raw []byte) {
 	}
 	// Exact keys (P2.4 on #2628): no duplicate, no case variant of the keys
 	// read, each read field of its own type (null is none).
-	ev, err := strictJSONObject(line, "type", "text", "reply", "status")
+	ev, err := strictJSONObject(line, "type", "text", "reply", "status", "index", "audio_base64")
 	if err != nil {
 		o.invalid = true
 		return
@@ -167,7 +167,12 @@ func (o *voiceTurnObserver) line(raw []byte) {
 		}
 		o.transcript = &t
 	case "chunk":
-		if o.transcript == nil {
+		// The worker's sentence (P2.4 on #2628): an integer index, its text and
+		// its audio as strings (the audio may be empty when synthesis failed).
+		_, okIndex := jsonIntValue(ev["index"])
+		_, okText := jsonStringValue(ev["text"])
+		_, okAudio := jsonStringValue(ev["audio_base64"])
+		if o.transcript == nil || !okIndex || !okText || !okAudio {
 			o.invalid = true
 		}
 	case "done":

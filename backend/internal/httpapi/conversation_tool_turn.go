@@ -38,6 +38,7 @@ const (
 	toolConfirmMax = 4096
 
 	toolConfirmNotBound     = "confirmation_not_bound"
+	toolConfirmChainActive  = "confirmation_in_progress"
 	toolConfirmBoundToTurn  = "confirmation_bound_to_turn"
 	toolConfirmUnverifiable = "confirmation_unverifiable"
 )
@@ -66,6 +67,12 @@ func (s *server) toolTurnKind(workerPath string, stream bool) recordedTurnKind {
 	return recordedTurnKind{
 		maxBody:  toolTurnMaxBody,
 		userText: toolTurnUserText,
+		// P2.2 on #2628 (rev. 2): once a card of this turn was chosen, the turn
+		// is not run again until its chain is over: a retry of the original
+		// request would otherwise start a second branch.
+		blocked: func(st *conversations.Store, convID, clientID string) bool {
+			return s.toolCards().chainActive(toolTurnKey{store: st, convID: convID, clientID: clientID}, time.Now())
+		},
 		observer: func(w http.ResponseWriter) turnObserver { return newToolTurnObserver(w, stream) },
 		run: func(w http.ResponseWriter, r *http.Request) {
 			s.toolCards() // the earlier run's cards are held before this turn's can be
@@ -343,12 +350,17 @@ type toolCard struct {
 }
 
 type toolConfirmRegistry struct {
-	mu       sync.Mutex
-	held     map[string]*toolCard
-	openedAt time.Time // while the rig cannot know earlier cards, unknown ones are refused until openedAt+TTL
-	fullTill time.Time // after the registry was full, unknown cards are refused until then
-	path     string    // where the held cards survive a restart ("" = memory only)
-	loaded   bool
+	mu   sync.Mutex
+	held map[string]*toolCard
+	// chains: turns one of whose cards was chosen; until the chain is over
+	// (or expires), the turn is not run again (P2.2 on #2628, rev. 2).
+	chains map[toolTurnKey]time.Time
+	// fenceUntil: while the rig cannot be sure it holds every exposed card
+	// (an unreadable card file), every unknown card is refused until then. It
+	// is written to the file with the cards, so a restart keeps it.
+	fenceUntil time.Time
+	path       string // where the held cards survive a restart ("" = memory only)
+	loaded     bool
 }
 
 // toolCards is the registry after the held cards of an earlier run were loaded
@@ -368,12 +380,12 @@ func (s *server) toolCards() *toolConfirmRegistry {
 // toolConfirmations holds every card that passed through a recorded tool turn.
 // The worker holds its cards for 60 s; the rig holds them for toolConfirmTTL,
 // on disk next to the conversation store, written before a card reaches the
-// client, so a restart does not forget them (loadToolCards). A confirmation
-// without the U1 headers is forwarded only for a card the rig does not hold,
-// and only while the rig is sure it would hold it if it were a recorded turn's:
-// not before the held cards were loaded, not for toolConfirmTTL after they
-// could not be read, and not for toolConfirmTTL after the registry was full.
-var toolConfirmations = newToolConfirmRegistry(time.Now())
+// client, so a restart does not forget them (toolCards loads them). A card
+// that cannot be held (a full registry, a failed write) is never exposed. A
+// confirmation without the U1 headers is forwarded only for a card the rig
+// does not hold, and not while a fence stands (the card file could not be
+// read; the fence is written to the file, so it survives a restart).
+var toolConfirmations = newToolConfirmRegistry(time.Time{})
 
 // toolCardsFile is where the held cards are kept: beside the conversation
 // store's directory (never inside it: the store owns every file there).
@@ -390,11 +402,24 @@ type toolCardRecord struct {
 	Retired  bool      `json:"retired"`
 }
 
-// load reads the held cards of an earlier run and binds them to this run's
-// store. No file: there were none, and unknown cards are ordinary from now
-// on. A file that cannot be read or parsed: the rig cannot know, so unknown
-// cards are refused for toolConfirmTTL (fail closed), and the file is
-// replaced by the next write.
+type toolChainRecord struct {
+	ConvID   string    `json:"conversation_id"`
+	ClientID string    `json:"client_message_id"`
+	Expires  time.Time `json:"expires"`
+}
+
+type toolCardFile struct {
+	V          int               `json:"v"`
+	FenceUntil time.Time         `json:"fence_until"`
+	Cards      []toolCardRecord  `json:"cards"`
+	Chains     []toolChainRecord `json:"chains"`
+}
+
+// load reads the held cards, chains and fence of an earlier run and binds them
+// to this run's store. No file: there were none. A file that cannot be read
+// or parsed: the rig cannot know which cards were exposed, so a fence refuses
+// every unknown card for toolConfirmTTL; the fence is written to the file with
+// the next write, so a second restart keeps it (P1.1 on #2628, rev. 2).
 func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -405,19 +430,32 @@ func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now tim
 	c.path = path
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		c.openedAt = time.Time{}
 		return
 	}
-	var recs []toolCardRecord
+	var f toolCardFile
 	if err == nil {
-		err = json.Unmarshal(raw, &recs)
+		if _, serr := strictJSONObject(raw, "v", "fence_until", "cards", "chains"); serr != nil {
+			err = serr
+		} else if uerr := json.Unmarshal(raw, &f); uerr != nil {
+			err = uerr
+		} else if f.V != 1 {
+			err = errors.New("unknown card file version")
+		}
 	}
 	if err != nil {
 		log.Printf("tool cards: earlier cards unreadable; unknown cards refused for a while")
-		c.openedAt = now
+		if until := now.Add(toolConfirmTTL); until.After(c.fenceUntil) {
+			c.fenceUntil = until
+		}
+		if perr := c.persistLocked(); perr != nil {
+			log.Printf("tool cards: the fence could not be written; it holds in this run")
+		}
 		return
 	}
-	for _, r := range recs {
+	if f.FenceUntil.After(c.fenceUntil) {
+		c.fenceUntil = f.FenceUntil
+	}
+	for _, r := range f.Cards {
 		if !conversations.ValidID(r.ID) || !now.Before(r.Expires) {
 			continue
 		}
@@ -426,7 +464,11 @@ func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now tim
 			deviceID: r.DeviceID, expires: r.Expires, retired: r.Retired,
 		}
 	}
-	c.openedAt = time.Time{}
+	for _, r := range f.Chains {
+		if now.Before(r.Expires) {
+			c.chains[toolTurnKey{store: st, convID: r.ConvID, clientID: r.ClientID}] = r.Expires
+		}
+	}
 }
 
 // persistLocked writes the held cards: a temporary file, synced, renamed over
@@ -435,12 +477,15 @@ func (c *toolConfirmRegistry) persistLocked() error {
 	if c.path == "" {
 		return nil
 	}
-	recs := make([]toolCardRecord, 0, len(c.held))
+	f := toolCardFile{V: 1, FenceUntil: c.fenceUntil, Cards: make([]toolCardRecord, 0, len(c.held)), Chains: []toolChainRecord{}}
 	for id, v := range c.held {
-		recs = append(recs, toolCardRecord{ID: id, ConvID: v.turn.convID, ClientID: v.turn.clientID,
+		f.Cards = append(f.Cards, toolCardRecord{ID: id, ConvID: v.turn.convID, ClientID: v.turn.clientID,
 			DeviceID: v.deviceID, Expires: v.expires, Retired: v.retired})
 	}
-	raw, err := json.Marshal(recs)
+	for k, until := range c.chains {
+		f.Chains = append(f.Chains, toolChainRecord{ConvID: k.convID, ClientID: k.clientID, Expires: until})
+	}
+	raw, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
@@ -465,15 +510,16 @@ func (c *toolConfirmRegistry) persistLocked() error {
 	if err := os.Rename(tmp.Name(), c.path); err != nil {
 		return err
 	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	// As durable as the conversation store's own files: a failed directory
+	// sync is an error, not ignored (on Windows the store relies on the
+	// file's own sync, and so does this).
+	return conversations.SyncDirectory(dir)
 }
 
-func newToolConfirmRegistry(now time.Time) *toolConfirmRegistry {
-	return &toolConfirmRegistry{held: map[string]*toolCard{}, openedAt: now}
+// newToolConfirmRegistry is an unloaded registry; loading (toolCards) decides
+// what it knows. fenceUntil is used by tests that start from a given fence.
+func newToolConfirmRegistry(fenceUntil time.Time) *toolConfirmRegistry {
+	return &toolConfirmRegistry{held: map[string]*toolCard{}, chains: map[toolTurnKey]time.Time{}, fenceUntil: fenceUntil}
 }
 
 func (c *toolConfirmRegistry) pruneLocked(now time.Time) {
@@ -482,14 +528,30 @@ func (c *toolConfirmRegistry) pruneLocked(now time.Time) {
 			delete(c.held, k)
 		}
 	}
+	for k, until := range c.chains {
+		if !now.Before(until) {
+			delete(c.chains, k)
+		}
+	}
 }
 
-func (c *toolConfirmRegistry) roomLocked(id string, now time.Time) bool {
-	if _, ok := c.held[id]; ok || len(c.held) < toolConfirmMax {
-		return true
-	}
-	c.fullTill = now.Add(toolConfirmTTL)
-	return false
+// roomLocked: a full registry holds no new card, and a card it cannot hold is
+// never exposed (retire refuses, and the response stops), so a full registry
+// needs no fence (P1.1 on #2628, rev. 2).
+func (c *toolConfirmRegistry) roomLocked(id string) bool {
+	_, ok := c.held[id]
+	return ok || len(c.held) < toolConfirmMax
+}
+
+var errToolCardsFull = errors.New("tool card registry full")
+
+// chainActive reports whether a card of this turn was chosen and its chain is
+// not over.
+func (c *toolConfirmRegistry) chainActive(turn toolTurnKey, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until, ok := c.chains[turn]
+	return ok && now.Before(until)
 }
 
 // retire holds a card as refused everywhere (seen, not bound), durably: an
@@ -502,11 +564,11 @@ func (c *toolConfirmRegistry) retire(id string, now time.Time) error {
 		v.retired = true
 		return c.persistLocked()
 	}
-	if c.roomLocked(id, now) {
-		c.held[id] = &toolCard{retired: true, expires: now.Add(toolConfirmTTL)}
-		return c.persistLocked()
+	if !c.roomLocked(id) {
+		return errToolCardsFull // not held, so not exposed
 	}
-	return nil // full: every unknown card is refused until fullTill
+	c.held[id] = &toolCard{retired: true, expires: now.Add(toolConfirmTTL)}
+	return c.persistLocked()
 }
 
 // bind binds a card to the turn that parked on it.
@@ -514,11 +576,15 @@ func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruneLocked(now)
-	if !c.roomLocked(id, now) {
+	if !c.roomLocked(id) {
 		return false
 	}
 	prev := c.held[id]
+	prevChain, hadChain := c.chains[turn]
 	c.held[id] = &toolCard{turn: turn, deviceID: deviceID, expires: now.Add(toolConfirmTTL)}
+	if hadChain {
+		c.chains[turn] = now.Add(toolConfirmTTL) // the chosen chain goes on: keep the turn fenced
+	}
 	if err := c.persistLocked(); err != nil {
 		// Not durably bound: it stays held as it was (retired when the turn's
 		// observer saw it), so it is refused rather than forgotten.
@@ -526,6 +592,9 @@ func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string,
 			c.held[id] = prev
 		} else {
 			c.held[id] = &toolCard{retired: true, expires: now.Add(toolConfirmTTL)}
+		}
+		if hadChain {
+			c.chains[turn] = prevChain
 		}
 		return false
 	}
@@ -557,6 +626,7 @@ func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string,
 			other.retired = true
 		}
 	}
+	c.chains[turn] = now.Add(toolConfirmTTL)
 	if err := c.persistLocked(); err != nil {
 		// Retired in memory, so refused here; on disk they may still be bound,
 		// which after a restart refuses no less.
@@ -567,8 +637,8 @@ func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string,
 }
 
 // unrecordedAllowed decides a confirmation without the U1 headers: refused
-// for a card this rig holds, and for any card while the rig cannot know
-// whether it would hold it (after its start or while it was full).
+// for a card this rig holds, and for any card while a fence stands (the rig
+// could not read which cards it had exposed).
 func (c *toolConfirmRegistry) unrecordedAllowed(id string, now time.Time) (bool, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -576,7 +646,7 @@ func (c *toolConfirmRegistry) unrecordedAllowed(id string, now time.Time) (bool,
 	if _, ok := c.held[id]; ok {
 		return false, toolConfirmBoundToTurn
 	}
-	if (!c.openedAt.IsZero() && now.Before(c.openedAt.Add(toolConfirmTTL))) || now.Before(c.fullTill) {
+	if now.Before(c.fenceUntil) {
 		return false, toolConfirmUnverifiable
 	}
 	return true, ""

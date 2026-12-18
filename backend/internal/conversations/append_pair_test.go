@@ -159,3 +159,31 @@ func bytesOf(b byte, n int) []byte {
 	}
 	return out
 }
+
+// The guarantee Anders accepted 18/12 (#2628 P2.1): a crash inside the one
+// write can leave the transcript without its reply (a torn second line is cut
+// at the next start, the valid first line stays), which is the text turn's
+// unanswered state, and the same pair written again completes it.
+func TestAPairTornByACrashLeavesTheTranscriptAndARetryCompletesIt(t *testing.T) {
+	dir := storeDir(t)
+	s := open(t, dir)
+	mustCreate(t, s, convA, winDev)
+	u, a := pair(1, "talt", "svar")
+	if _, _, err := s.AppendPair(convA, u, a, winDev); err != nil {
+		t.Fatal(err)
+	}
+	path := s.path(convA)
+	s.Close()
+	// The crash: the reply's line was only partly on disk.
+	if err := os.Truncate(path, fileSize(t, path)-10); err != nil {
+		t.Fatal(err)
+	}
+	s2 := open(t, dir)
+	msgs, _, _, err := s2.Messages(convA, 0, 10)
+	if err != nil || len(msgs) != 1 || msgs[0].Content != "talt" {
+		t.Fatalf("after the crash = %+v %v", msgs, err)
+	}
+	if _, m2, err := s2.AppendPair(convA, u, a, winDev); err != nil || m2.Content != "svar" {
+		t.Fatalf("retry = %+v %v", m2, err)
+	}
+}

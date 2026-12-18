@@ -156,6 +156,11 @@ func conversationTurnUserText(raw []byte) (string, error) {
 // strictJSONObject decodes one JSON object, refusing duplicate keys, a key that
 // matches one of canonical only case-insensitively, and trailing data.
 func strictJSONObject(raw []byte, canonical ...string) (map[string]json.RawMessage, error) {
+	// encoding/json would read malformed UTF-8 as U+FFFD: the text recorded
+	// would then differ from the bytes forwarded (P2.4 on #2628).
+	if !utf8.Valid(raw) {
+		return nil, errors.New("not valid UTF-8")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, errors.New("not a JSON object")
@@ -207,6 +212,19 @@ func jsonStringValue(raw json.RawMessage) (string, bool) {
 	return v, true
 }
 
+// jsonIntValue reads a JSON integer exactly (no null, string, or fraction).
+func jsonIntValue(raw json.RawMessage) (int64, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || (t[0] != '-' && (t[0] < '0' || t[0] > '9')) {
+		return 0, false
+	}
+	var v int64
+	if json.Unmarshal(t, &v) != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 // jsonBoolValue reads exactly true or false.
 func jsonBoolValue(raw json.RawMessage) (bool, bool) {
 	switch string(bytes.TrimSpace(raw)) {
@@ -247,6 +265,9 @@ func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request)
 type recordedTurnKind struct {
 	maxBody  int64
 	userText func(raw []byte) (string, error)
+	// blocked, when set, refuses the turn before the worker even though it is
+	// not answered yet (U1-S2b-2: a confirmation chain of it is under way).
+	blocked  func(st *conversations.Store, convID, clientID string) bool
 	observer func(w http.ResponseWriter) turnObserver
 	run      func(w http.ResponseWriter, r *http.Request)
 }
@@ -381,6 +402,13 @@ func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, cl
 		userSeq = m.Seq
 	}
 
+	if kind.blocked != nil && kind.blocked(st, convID, clientID) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "a confirmation of this turn is under way; finish it or wait for it to expire; nothing was sent",
+			"reason": toolConfirmChainActive,
+		})
+		return
+	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	w.Header().Set(conversationTurnUserSeqHeader, strconv.FormatInt(userSeq, 10))
