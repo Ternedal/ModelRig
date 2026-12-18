@@ -77,7 +77,7 @@ class ConversationRecordingTest {
     @Test
     fun aConversationThatCannotBeKeptStopsTheTurn() {
         enqueue(200, """{"conversations":[]}""")
-        enqueue(410)
+        enqueue(410, """{"error":"conversation deleted"}""")
         try {
             forRig(); fail("deleted conversation")
         } catch (_: ConversationGoneException) {
@@ -293,5 +293,24 @@ class ConversationRecordingTest {
         assertEquals(1, rig.requestCount)
         assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt",
             boundToThisRig = { false }))
+    }
+
+    // U1-S3c (P2.3 on #2629): the rig's own 410 while a cloud turn is written there marks the
+    // conversation (the caller's onGone); any other failure, or another system's 410, does not.
+    @Test
+    fun theRigsOwn410OnACloudTurnIsReported() {
+        var gone = 0
+        enqueue(200, """{"conversations":[],"has_more":false}""")
+        enqueue(410, """{"error":"conversation deleted"}""")
+        assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt", onGone = { gone++ }))
+        assertEquals(1, gone)
+        enqueue(200, """{"conversations":[],"has_more":false}""")
+        enqueue(201)
+        enqueue(410, """{"error":"something else"}""")
+        assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt", onGone = { gone++ }))
+        enqueue(200, """{"conversations":[],"has_more":false}""")
+        enqueue(507)
+        assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt", onGone = { gone++ }))
+        assertEquals(1, gone)
     }
 }

@@ -357,6 +357,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      */
     fun addMissingMediaJobs(convId: Long, recent: List<dk.ternedal.modelrig.net.RecentMediaJob>): List<MediaJobRef> =
         synchronized(persistLock) {
+            if (isRigDeleted(convId)) return emptyList() // U1-S3c: read-only
             val ref = conversationRef(convId) ?: return emptyList()
             val missing = dk.ternedal.modelrig.logic.MediaJobReconcile.missing(recent, ref, mediaJobIds(convId))
             if (missing.isNotEmpty()) addMessageLocked(convId, "assistant", "", missing)
@@ -443,7 +444,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // If the conversation was deleted mid-send, skip rather than insert an
         // orphan / touch a gone row. (SQLiteDatabase.insert wouldn't throw here,
         // but the desktop path with JDBC does -- keep both consistent.)
-        db.rawQuery("SELECT 1 FROM conversation WHERE id=?", arrayOf(convId.toString())).use {
+        // U1-S3c (P2.2 on #2629): a conversation deleted on the rig is read-only: nothing is
+        // written to it, also by a turn already under way when it was marked. The mark and
+        // this check both run under persistLock, so neither can slip between the other.
+        db.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString())).use {
             if (!it.moveToFirst()) return
         }
         val id = clientId?.takeIf { isConversationRef(it) }
@@ -497,12 +501,13 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * A failed second insert rolls back the first; a removed conversation gets
      * no orphan records. Empty turns do not update conversation recency.
      */
-    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String) {
+    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String): Unit = synchronized(persistLock) {
         if (transcript.isBlank() && reply.isBlank()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.rawQuery("SELECT 1 FROM conversation WHERE id=?", arrayOf(convId.toString())).use {
+            // U1-S3c (P2.2 on #2629): nothing is written to a conversation deleted on the rig.
+            db.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString())).use {
                 if (!it.moveToFirst()) {
                     db.setTransactionSuccessful()
                     return

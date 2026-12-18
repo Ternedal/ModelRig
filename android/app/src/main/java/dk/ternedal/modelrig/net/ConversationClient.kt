@@ -73,7 +73,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         call.execute().use { resp ->
             when (resp.code) {
                 200, 201 -> Unit
-                410 -> throw ConversationGoneException()
+                410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                    else throw ModelRigException("conversation create failed (410)")
                 else -> throw ModelRigException("conversation create failed (${resp.code})")
             }
         }
@@ -90,7 +91,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         http.newCall(request("$base$PATH/$id/messages").post(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
             when (resp.code) {
                 200, 201 -> Unit
-                410 -> throw ConversationGoneException()
+                410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                    else throw ModelRigException("conversation append failed (410)")
                 else -> throw ModelRigException("conversation append failed (${resp.code})")
             }
         }
@@ -109,23 +111,41 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val mediaJobs: List<MediaJobRef> = emptyList(),
     )
 
-    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean)
+    /** [listedIds]: every id the rig listed on this page, unavailable ones included (U1-S3c). */
+    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean, val listedIds: List<String> = emptyList())
 
     /** One page of the rig's conversations, newest first. */
     fun list(cursor: String? = null, limit: Int = 100): Page<RemoteConversation> {
         val q = "?limit=$limit" + (cursor?.let { "&cursor=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "")
         http.newCall(request("$base$PATH$q").get().build()).execute().use { resp ->
             if (resp.code != 200) throw ModelRigException("conversation list failed (${resp.code})")
-            val root = JSONObject(resp.body?.string().orEmpty())
-            val arr = root.optJSONArray("conversations")
-            val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
-                val o = arr!!.optJSONObject(i) ?: return@mapNotNull null
-                val id = o.optString("id")
-                if (!isUuid(id) || o.optBoolean("unavailable")) return@mapNotNull null
-                RemoteConversation(id, o.optString("title"), o.optString("source"), o.optString("model"), o.optLong("last_seq"))
+            // U1-S3c (P2.5 on #2629): a page is read strictly, because a list walked to its
+            // end decides which conversations are asked for: an object with a "conversations"
+            // array of objects with a lowercase-UUID "id", a boolean "has_more", and a non-empty
+            // string "next_cursor" when there is more. Anything else is not a page.
+            val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                ?: throw ModelRigException("conversation list is not a JSON object")
+            val arr = root.opt("conversations") as? org.json.JSONArray
+                ?: throw ModelRigException("conversation list has no conversations array")
+            val hasMore = root.opt("has_more") as? Boolean
+                ?: throw ModelRigException("conversation list has no has_more")
+            val next = when (val c = root.opt("next_cursor")) {
+                is String -> c.takeIf { it.isNotEmpty() }
+                null, JSONObject.NULL -> null
+                else -> throw ModelRigException("conversation list next_cursor is not a string")
             }
-            val next = root.optString("next_cursor").takeIf { it.isNotEmpty() }
-            return Page(items, next, root.optBoolean("has_more"))
+            if (hasMore && next == null) throw ModelRigException("conversation list says has_more without a cursor")
+            val listed = ArrayList<String>(arr.length())
+            val items = ArrayList<RemoteConversation>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.opt(i) as? JSONObject ?: throw ModelRigException("conversation list item is not an object")
+                val id = o.opt("id") as? String
+                if (id == null || !isUuid(id)) throw ModelRigException("conversation list item has no valid id")
+                listed.add(id)
+                if (o.optBoolean("unavailable")) continue
+                items.add(RemoteConversation(id, o.optString("title"), o.optString("source"), o.optString("model"), o.optLong("last_seq")))
+            }
+            return Page(items, next, hasMore, listed)
         }
     }
 
@@ -138,7 +158,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         http.newCall(request("$base$PATH/$id/messages?after_seq=$afterSeq&limit=$limit").get().build()).execute().use { resp ->
             when (resp.code) {
                 200 -> Unit
-                410 -> throw ConversationGoneException()
+                410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                    else throw ModelRigException("conversation messages failed (410)")
                 else -> throw ModelRigException("conversation messages failed (${resp.code})")
             }
             val root = JSONObject(resp.body?.string().orEmpty())
@@ -178,6 +199,27 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         private val LABEL_RE = Regex("^[A-Za-z0-9._:/+@-]{0,100}$")
 
         fun isUuid(s: String): Boolean = UUID_RE.matches(s)
+
+        /** The exact body the rig's conversation authority answers a deleted conversation with. */
+        const val AUTHORITY_GONE_ERROR = "conversation deleted"
+
+        /**
+         * U1-S3c (P2.1 on #2629): whether a 410 is the rig's conversation authority saying the
+         * conversation is deleted, and not some other system's 410: the 410 was the first answer
+         * (no redirect was followed to get it), and its
+         * body is exactly `{"error":"conversation deleted"}`. Only then may the phone mark it.
+         */
+        fun isAuthorityGone(resp: okhttp3.Response, body: String? = null): Boolean {
+            if (resp.code != 410 || resp.priorResponse != null) return false
+            val text = body ?: runCatching {
+                val peeked = resp.peekBody(257).bytes()
+                if (peeked.size > 256) null else String(peeked, Charsets.UTF_8)
+            }.getOrNull() ?: return false
+            val o = runCatching { org.json.JSONObject(text.trim()) }.getOrNull() ?: return false
+            if (o.length() != 1 || !o.has("error")) return false
+            val e = o.opt("error")
+            return e is String && e == AUTHORITY_GONE_ERROR
+        }
 
         /**
          * A title the rig accepts (`validateTitle`): no control characters (a newline
@@ -229,7 +271,12 @@ data class RecordedTurn(val conversationId: String, val clientMessageId: String)
 }
 
 /** The conversation is deleted on the rig: its id may not be used again (410). */
-class ConversationGoneException : RuntimeException(TEXT) {
+/**
+ * The conversation is deleted on the rig. [fromRig]: the rig's conversation authority said
+ * so itself ([ConversationClient.isAuthorityGone]); only then may the phone mark it (U1-S3c).
+ * false: the phone refused locally because it is already marked (nothing was sent).
+ */
+class ConversationGoneException(val fromRig: Boolean = true) : RuntimeException(TEXT) {
     companion object {
         const val TEXT = "Samtalen er slettet på rig'en og kan ikke bruges igen."
     }

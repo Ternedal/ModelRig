@@ -89,6 +89,7 @@ object ConversationSync {
         var walkedToEnd = false
         do {
             val page = client.list(cursor)
+            listed.addAll(page.listedIds)
             for (rc in page.items) {
                 listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue

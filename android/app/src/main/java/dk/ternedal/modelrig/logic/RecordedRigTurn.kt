@@ -68,7 +68,7 @@ object RecordedRigTurn {
     fun checkBinding(binding: Binding, rigKey: String?) {
         when (binding) {
             Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
-            Binding.DeletedOnRig -> throw dk.ternedal.modelrig.net.ConversationGoneException()
+            Binding.DeletedOnRig -> throw dk.ternedal.modelrig.net.ConversationGoneException(fromRig = false)
             Binding.Unbound -> Unit
             is Binding.Bound -> if (binding.rigKey != rigKey) {
                 throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)

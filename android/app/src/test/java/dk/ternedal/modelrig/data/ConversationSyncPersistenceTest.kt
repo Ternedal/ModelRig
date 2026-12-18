@@ -312,4 +312,19 @@ class ConversationSyncPersistenceTest {
         assertTrue(chatDb.isRigDeleted(id))
         assertFalse(chatDb.isRigDeleted(null))
     }
+
+    // U1-S3c (P2.2 on #2629): after the mark nothing more is written to the conversation:
+    // a turn already under way, a voice turn, a media restore.
+    @Test
+    fun aMarkedConversationTakesNoMoreLocalWrites() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        assertTrue(local.markRigDeleted(ref, rigA))
+        chatDb.addMessage(id, "assistant", "sent before the mark", clientId = a)
+        chatDb.addMessage(id, "user", "ny")
+        chatDb.addCompletedVoiceTurn(id, "talt", "svar")
+        assertEquals(listOf(Triple(u, "Hej", 0)), rows(id))
+        assertEquals(1, chatDb.loadMessages(id).size)
+    }
 }

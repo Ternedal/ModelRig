@@ -104,7 +104,7 @@ class ConversationSyncTest {
                     val m = Regex("/api/v1/conversations/([0-9a-f-]+)/messages\\?after_seq=(\\d+)&limit=(\\d+)").find(path)
                         ?: return MockResponse().setResponseCode(404)
                     val id = m.groupValues[1]
-                    if (id in gone) return MockResponse().setResponseCode(410)
+                    if (id in gone) return MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
                     val after = m.groupValues[2].toLong()
                     val all = synchronized(rig) { rig[id].orEmpty().filter { it.getLong("seq") > after } }
                     val page = all.take(2)
@@ -404,6 +404,32 @@ class ConversationSyncTest {
             assertTrue(local.deleted.isEmpty())
             val capped = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA, maxListPages = 1)
             assertEquals(0, capped.markedDeleted)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629): a page that is not a page ends the pull; nothing is asked for.
+    @Test
+    fun aListThatIsNotAPageAsksForNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000010"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("{}")
+            else if (path.startsWith("/api/v1/conversations/")) {
+                asked.add(path)
+                MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            try {
+                ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+                org.junit.Assert.fail("{} was taken as a page")
+            } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
+            }
+            assertTrue(asked.isEmpty())
+            assertTrue(local.deleted.isEmpty())
         } finally {
             server.shutdown()
         }

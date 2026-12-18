@@ -90,7 +90,7 @@ class ConversationClientTest {
 
     @Test
     fun aDeletedConversationIsGoneAndOtherFailuresAreFailures() {
-        enqueue(410)
+        enqueue(410, GONE)
         try {
             client().ensure(conv, "x", "rig", "m"); fail("410 must be gone")
         } catch (_: ConversationGoneException) {
@@ -182,5 +182,81 @@ class ConversationClientTest {
             RecordedTurn("not-a-uuid", userId); fail("invalid id accepted")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    // U1-S3c (P2.1 on #2629): only the conversation authority's own 410 is a deletion.
+    @Test
+    fun onlyTheAuthoritysOwn410IsADeletion() {
+        val notAuthority = listOf(
+            "", "gone", """{"error":"Gone"}""", """{"error":"conversation deleted","detail":"x"}""",
+            """{"error":null}""", """{"reason":"conversation deleted"}""", """["conversation deleted"]""",
+        )
+        for (body in notAuthority) {
+            enqueue(410, body)
+            try {
+                client().messages(conv, 0); fail("$body must not be a deletion")
+            } catch (e: ConversationGoneException) {
+                fail("$body was read as a deletion")
+            } catch (_: ModelRigException) {
+            }
+        }
+        // A 410 reached through a redirect is not the authority's either.
+        val other = MockWebServer().apply { start() }
+        try {
+            other.enqueue(MockResponse().setResponseCode(410).setBody(GONE))
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/api/v1/conversations/$conv/messages")))
+            try {
+                client().messages(conv, 0); fail("a redirected 410 must not be a deletion")
+            } catch (e: ConversationGoneException) {
+                fail("a redirected 410 was read as a deletion")
+            } catch (_: ModelRigException) {
+            }
+        } finally {
+            other.shutdown()
+        }
+        // A recorded chat turn: an unverified 410 is typed, not a deletion.
+        enqueue(410, """{"error":"model gone"}""")
+        try {
+            rig().chatStream("m", history, record = RecordedTurn(conv, userId)) {}
+            fail("410 must fail")
+        } catch (e: ConversationGoneException) {
+            fail("an unverified 410 was read as a deletion")
+        } catch (_: ConversationTurnRefusedException) {
+        }
+        enqueue(410, GONE)
+        try {
+            rig().chatStream("m", history, record = RecordedTurn(conv, userId)) {}
+            fail("410 must fail")
+        } catch (e: ConversationGoneException) {
+            assertTrue(e.fromRig)
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629): a page is read strictly; anything else is not a page.
+    @Test
+    fun aConversationListPageIsReadStrictly() {
+        val bad = listOf(
+            "{}", """{"conversations":[]}""", """{"has_more":false}""", """{"conversations":{},"has_more":false}""",
+            """{"conversations":[],"has_more":"false"}""", """{"conversations":[],"has_more":true}""",
+            """{"conversations":[],"has_more":true,"next_cursor":""}""", """{"conversations":[],"has_more":false,"next_cursor":3}""",
+            """{"conversations":[1],"has_more":false}""", """{"conversations":[{"id":"x"}],"has_more":false}""",
+            """{"conversations":[{}],"has_more":false}""", "not json", "",
+        )
+        for (body in bad) {
+            enqueue(200, body)
+            try {
+                client().list(); fail("$body must not be a page")
+            } catch (_: ModelRigException) {
+            }
+        }
+        enqueue(200, """{"conversations":[{"id":"$conv","title":"T","unavailable":true}],"has_more":true,"next_cursor":"c1"}""")
+        val page = client().list()
+        assertTrue(page.items.isEmpty())
+        assertEquals(listOf(conv), page.listedIds)
+        assertEquals("c1", page.next)
+    }
+
+    private companion object {
+        const val GONE = """{"error":"conversation deleted"}"""
     }
 }

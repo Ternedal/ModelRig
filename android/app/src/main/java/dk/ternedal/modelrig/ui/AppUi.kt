@@ -977,6 +977,10 @@ private fun ChatScreen(
      * Returnerer true hvis optagelsen faktisk koerer.
      */
     fun startVoiceCaptureGuarded(): Boolean {
+        if (rigDeleted) {
+            voiceError = dk.ternedal.modelrig.logic.RigDeletedText.PLACEHOLDER
+            return false
+        }
         val verdict = VoiceCapability.check(workerCaps)
         if (verdict is VoiceCapability.Verdict.Blocked) {
             voiceError = verdict.reason
@@ -1279,6 +1283,9 @@ private fun ChatScreen(
 
             try {
                 withContext(Dispatchers.IO) {
+                    // U1-S3c (P1.1 on #2629): no audio or history leaves the phone for a
+                    // conversation deleted on the rig, whatever the screen shows.
+                    dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, conversationAtVoiceStart)
                     val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
                     val key = if (voiceUsesCloud) store.cloudKey else null
                     // Snapshot before ASR appends the current turn; do not echo it twice.
@@ -1655,10 +1662,15 @@ private fun ChatScreen(
         // chat, never the RAG branch.
         val imageB64 = if (useRag) null else pendingImageB64
         pendingImageB64 = null
+        // U1-S3c (P2.4 on #2629): the turn's conversation, rig and navigation are fixed
+        // here, before anything suspends: a switch meanwhile cannot give the turn another owner.
+        val convAtSend = convId
+        val navAtSend = voiceNavigationRevision
+        val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
         scope.launch {
             // persist: create conversation lazily, then the user message
             val cid = withContext(Dispatchers.IO) {
-                val id = convId ?: db.newConversation(
+                val id = convAtSend ?: db.newConversation(
                     source = if (useCloud) "cloud" else if (useRag) "rag" else "rig",
                     model = if (useCloud) cModel else rigModel,
                     title = t,
@@ -1669,7 +1681,7 @@ private fun ChatScreen(
             // #2475: the conversation's rig-facing id. A media job the turn queues records it,
             // so the job can be put back here if the app dies before its own save.
             val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
-            if (convId == null) { convId = cid; onConvChanged(cid) }
+            if (convId == null && convAtSend == null && voiceNavigationRevision == navAtSend) { convId = cid; onConvChanged(cid) }
 
             val onDelta: (String) -> Unit = { delta ->
                 scope.launch {
@@ -1718,7 +1730,6 @@ private fun ChatScreen(
             val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
-            val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
             val rigBase = rigTarget.base
             val rigToken = rigTarget.token
             val rigKey = rigTarget.key
@@ -1739,6 +1750,9 @@ private fun ChatScreen(
             var proposal: dk.ternedal.modelrig.net.ToolTurn? = null
             val err = withContext(Dispatchers.IO) {
                 runCatching {
+                    // U1-S3c (P1.1 on #2629): read-only is checked against the database before anything
+                    // is sent, to the rig or the cloud, whatever the screen shows.
+                    dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, cid)
                     when {
                         // Tools: not a stream. One turn in, either an answer or a
                         // proposal that has executed nothing. Checked before RAG and
@@ -1856,7 +1870,7 @@ private fun ChatScreen(
             activeCall = null
             if (activeStop === turnStop) activeStop = null
             // U1-S3c: the rig answered 410 for this conversation: it is deleted there.
-            if (err is dk.ternedal.modelrig.net.ConversationGoneException && rigKey != null) {
+            if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null) {
                 if (withContext(Dispatchers.IO) { db.markRigDeleted(cid, rigKey) } && convId == cid) rigDeleted = true
             }
             // A parked write proposal: surface the card. Nothing has executed. The card carries no
@@ -1909,6 +1923,11 @@ private fun ChatScreen(
                         dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                         convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
                         boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                        onGone = {
+                            if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
+                                scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
+                            }
+                        },
                     )
                 }
             }
@@ -1953,6 +1972,8 @@ private fun ChatScreen(
         val cModel = cloudModel
         val srcFilter = ragSourceFilter
         val cidNow = convId
+        // U1-S3c (P2.4 on #2629): the rig is fixed with the conversation, before anything suspends.
+        val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
         messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan))
         busy = true
         val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
@@ -1991,12 +2012,14 @@ private fun ChatScreen(
             val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
-            val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
             val rigBase = rigTarget.base
             val rigToken = rigTarget.token
             val rigKey = rigTarget.key
             val err = withContext(Dispatchers.IO) {
                 runCatching {
+                    // U1-S3c (P1.1 on #2629): read-only is checked against the database before anything
+                    // is sent, to the rig or the cloud, whatever the screen shows.
+                    dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, cidNow)
                     when {
                         useTools -> {
                             val viaCloud = mode == "cloud"
@@ -2079,7 +2102,7 @@ private fun ChatScreen(
             }
             activeCall = null
             if (activeStop === turnStop) activeStop = null
-            if (err is dk.ternedal.modelrig.net.ConversationGoneException && rigKey != null && cidNow != null) {
+            if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null && cidNow != null) {
                 if (withContext(Dispatchers.IO) { db.markRigDeleted(cidNow, rigKey) } && convId == cidNow) rigDeleted = true
             }
             // Same as the main path: a parked write proposal surfaces the card, without references.
@@ -2113,6 +2136,11 @@ private fun ChatScreen(
                         dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                         convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
                         boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
+                        onGone = {
+                            if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
+                                scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
+                            }
+                        },
                     )
                 }
             }
@@ -3158,6 +3186,8 @@ private fun ChatScreen(
                                         try {
                                             val r = withContext(Dispatchers.IO) {
                                                 runCatching {
+                                                    // U1-S3c (P1.1 on #2629): no decision for a conversation deleted on the rig.
+                                                    dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, ownerConv)
                                                     ModelRigClient(store.baseUrl ?: "", store.token)
                                                         .toolsConfirm(cid, approve)
                                                 }

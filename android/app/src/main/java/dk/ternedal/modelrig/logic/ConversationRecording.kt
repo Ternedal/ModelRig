@@ -90,6 +90,7 @@ object ConversationRecording {
         source: String,
         model: String,
         boundToThisRig: () -> Boolean = { true },
+        onGone: () -> Unit = {},
     ): Boolean {
         if (conversationRef == null || userText.isBlank() || reply.isBlank()) return false
         return try {
@@ -99,6 +100,11 @@ object ConversationRecording {
             client.append(conversationRef, userMessageId, "user", userText)
             client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)
             true
+        } catch (e: dk.ternedal.modelrig.net.ConversationGoneException) {
+            // U1-S3c (P2.3 on #2629): the rig's own 410 for this conversation: the caller marks
+            // it deleted on the rig, so no further turn (cloud included) is sent in it.
+            if (e.fromRig) runCatching { onGone() }
+            false
         } catch (_: Exception) {
             false
         }
