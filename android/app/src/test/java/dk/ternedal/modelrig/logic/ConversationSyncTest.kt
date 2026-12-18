@@ -434,4 +434,60 @@ class ConversationSyncTest {
             server.shutdown()
         }
     }
+
+    // U1-S3c (P2.5 on #2629, rev. 2): a cursor repeated onto a "last" page is not the end;
+    // nothing missing is asked for.
+    @Test
+    fun aRepeatedCursorOntoALastPageAsksForNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000011"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var listCalls = 0
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                listCalls++
+                if (listCalls == 1) MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"x"}""")
+                else MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"x"}""")
+            } else if (path.startsWith("/api/v1/conversations/")) {
+                asked.add(path)
+                MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(0, r.markedDeleted)
+            assertTrue("nothing asked for: $asked", asked.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (P2.1 on #2629, rev. 2): a listed conversation whose message read answers the
+    // exact 410 is marked only when the authority's own read confirms it.
+    @Test
+    fun aReadsOwn410MarksOnlyWhenTheAuthorityConfirms() {
+        val conv = "aaaaaaaa-0000-4000-8000-000000000012"
+        for (authority in listOf(410, 200)) {
+            val server = listRig { path ->
+                when {
+                    path.startsWith("/api/v1/conversations?") -> MockResponse().setBody(JSONObject().put("conversations", JSONArray()
+                        .put(JSONObject().put("id", conv).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 3)),
+                    ).put("has_more", false).toString())
+                    path.startsWith("/api/v1/conversations/$conv/messages") ->
+                        MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    path.startsWith("/api/v1/conversations/$conv") ->
+                        if (authority == 410) MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                        else MockResponse().setBody("""{"id":"$conv"}""")
+                    else -> MockResponse().setBody("""{"messages":[],"has_more":false}""")
+                }
+            }
+            try {
+                val local = FakeLocal().apply { convs[conv] = rigA }
+                val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+                assertEquals("authority $authority", if (authority == 410) 1 else 0, r.markedDeleted)
+            } finally {
+                server.shutdown()
+            }
+        }
+    }
 }

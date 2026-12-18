@@ -241,6 +241,7 @@ class ConversationClientTest {
             """{"conversations":[],"has_more":true,"next_cursor":""}""", """{"conversations":[],"has_more":false,"next_cursor":3}""",
             """{"conversations":[1],"has_more":false}""", """{"conversations":[{"id":"x"}],"has_more":false}""",
             """{"conversations":[{}],"has_more":false}""", "not json", "",
+            """{"conversations":[],"has_more":false,"next_cursor":"x"}""",
         )
         for (body in bad) {
             enqueue(200, body)
@@ -254,6 +255,31 @@ class ConversationClientTest {
         assertTrue(page.items.isEmpty())
         assertEquals(listOf(conv), page.listedIds)
         assertEquals("c1", page.next)
+    }
+
+    // U1-S3c (P2.1 on #2629, rev. 2): the authority's own read decides; a redirect is never
+    // followed; only its exact 410 is a deletion.
+    @Test
+    fun confirmGoneAsksTheAuthorityItself() {
+        enqueue(410, GONE)
+        assertTrue(client().confirmGone(conv))
+        assertTrue(server.takeRequest().path!!.endsWith("/api/v1/conversations/$conv"))
+        enqueue(200, """{"id":"$conv"}""")
+        assertFalse(client().confirmGone(conv))
+        enqueue(410, """{"error":"gone"}""")
+        assertFalse(client().confirmGone(conv))
+        enqueue(404)
+        assertFalse(client().confirmGone(conv))
+        val other = MockWebServer().apply { start() }
+        try {
+            other.enqueue(MockResponse().setResponseCode(410).setBody(GONE))
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/api/v1/conversations/$conv")))
+            assertFalse(client().confirmGone(conv))
+            assertEquals("a redirect is not followed", 0, other.requestCount)
+        } finally {
+            other.shutdown()
+        }
+        assertFalse(client().confirmGone("not-a-uuid"))
     }
 
     private companion object {

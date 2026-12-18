@@ -1221,6 +1221,16 @@ private fun ChatScreen(
         val conversationAtVoiceStart = convId
         val navigationRevisionAtVoiceStart = voiceNavigationRevision
         val modelAtVoiceStart = currentModel
+        // U1-S3c (P1.1 on #2629, rev. 2): what the turn sends is fixed here, on the UI thread,
+        // with its owner: the history shown now (not whatever the list holds later on IO),
+        // the rig and the cloud choice.
+        val voiceHistoryAtStart = messages.filter { it.role == "user" || it.role == "assistant" }
+            .filter { !it.streaming && !it.error && it.text.isNotBlank() }
+            .takeLast(12).map { it.role to it.text.take(4000) }
+        val voiceBaseAtStart = store.baseUrl ?: ""
+        val voiceTokenAtStart = store.token
+        val voiceKeyAtStart = if (voiceUsesCloud) store.cloudKey else null
+        val voiceCloudModelAtStart = store.voiceCloudModel
         // Per turn: a Stop of this turn can never be undone by the next turn
         // resetting a shared flag, and every callback below checks it.
         val cancellation = dk.ternedal.modelrig.voice.VoiceTurnCancellation()
@@ -1287,16 +1297,14 @@ private fun ChatScreen(
                     // conversation deleted on the rig, whatever the screen shows.
                     dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, conversationAtVoiceStart)
                     val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
-                    val key = if (voiceUsesCloud) store.cloudKey else null
-                    // Snapshot before ASR appends the current turn; do not echo it twice.
-                    // Error bubbles are shown, never sent as history (Msg.error), as on the text path.
-                    val voiceHistory = messages.filter { it.role == "user" || it.role == "assistant" }
-                        .filter { !it.streaming && !it.error && it.text.isNotBlank() }
-                        .takeLast(12).map { it.role to it.text.take(4000) }
-                    ModelRigClient(store.baseUrl ?: "", store.token).voiceConverseStream(
+                    val key = voiceKeyAtStart
+                    // Snapshot taken at the turn's start, before ASR appends the current turn; error
+                    // bubbles are shown, never sent as history (Msg.error), as on the text path.
+                    val voiceHistory = voiceHistoryAtStart
+                    ModelRigClient(voiceBaseAtStart, voiceTokenAtStart).voiceConverseStream(
                         b64,
                         language = "da",
-                        model = if (key != null) store.voiceCloudModel else currentModel,
+                        model = if (key != null) voiceCloudModelAtStart else modelAtVoiceStart,
                         cloudBaseUrl = if (key != null) "https://ollama.com" else null,
                         cloudKey = key,
                         history = voiceHistory,
@@ -1682,37 +1690,43 @@ private fun ChatScreen(
             // so the job can be put back here if the app dies before its own save.
             val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
             if (convId == null && convAtSend == null && voiceNavigationRevision == navAtSend) { convId = cid; onConvChanged(cid) }
+            // U1-S3c (P2.4 on #2629, rev. 2): the reply is the turn's, the screen is touched only
+            // while it still shows this turn (see TurnOwner).
+            val owner = dk.ternedal.modelrig.logic.TurnOwner(navAtSend, cid)
+            fun shown() = owner.owns(voiceNavigationRevision, convId)
 
             val onDelta: (String) -> Unit = { delta ->
+                owner.append(delta)
                 scope.launch {
                     // Nested launch: an exception here is NOT caught by the
                     // runCatching around the stream -- it is an app crash. Guard
                     // the index; a replaced list means the user moved on.
-                    val cur = messages.getOrNull(idx) ?: return@launch
+                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
                     messages[idx] = cur.copy(text = cur.text + delta)
                 }
             }
             val onContext: (List<dk.ternedal.modelrig.net.UsedChunk>) -> Unit = { cs ->
                 scope.launch {
-                    val i = messages.lastIndex
-                    if (i >= 0) messages[i] = messages[i].copy(context = cs)
+                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
+                    messages[idx] = cur.copy(context = cs)
                 }
             }
             val onSources: (List<String>) -> Unit = { srcs ->
                 scope.launch {
-                    val cur = messages.getOrNull(idx) ?: return@launch
+                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
                     messages[idx] = cur.copy(sources = srcs)
                 }
             }
             val onPerson: (String) -> Unit = { label ->
                 scope.launch {
-                    val cur = messages.getOrNull(idx) ?: return@launch
+                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
                     messages[idx] = cur.copy(personLabel = label)
                 }
             }
             val onMediaJobs: (List<dk.ternedal.modelrig.net.MediaJobRef>) -> Unit = { ids ->
+                owner.mediaJobs = ids
                 scope.launch {
-                    val cur = messages.getOrNull(idx) ?: return@launch
+                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
                     messages[idx] = cur.copy(mediaJobs = ids)
                 }
             }
@@ -1722,7 +1736,7 @@ private fun ChatScreen(
             val onPhase: (String) -> Unit = { name ->
                 TurnStatus.forPhase(name)?.let { label ->
                     scope.launch {
-                        val cur = messages.getOrNull(idx) ?: return@launch
+                        val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
                         if (cur.streaming) messages[idx] = cur.copy(status = label)
                     }
                 }
@@ -1807,7 +1821,7 @@ private fun ChatScreen(
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobs(turn.mediaJobs)
                             dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
-                                scope.launch { val cur = messages.getOrNull(idx) ?: return@launch; messages[idx] = cur.copy(mediaNotice = notice) }
+                                scope.launch { val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(mediaNotice = notice) }
                             }
                             turn.personName?.let { name ->
                                 onPerson(if (turn.personRevision != null) "$name \u00b7 ${turn.personRevision}" else name)
@@ -1870,34 +1884,39 @@ private fun ChatScreen(
             activeCall = null
             if (activeStop === turnStop) activeStop = null
             // U1-S3c: the rig answered 410 for this conversation: it is deleted there.
-            if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null) {
-                if (withContext(Dispatchers.IO) { db.markRigDeleted(cid, rigKey) } && convId == cid) rigDeleted = true
+            // Marked only when the authority's own read confirms the 410 (P2.1 on #2629, rev. 2).
+            if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null && convRef != null) {
+                val marked = withContext(Dispatchers.IO) {
+                    dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken).confirmGone(convRef) && db.markRigDeleted(cid, rigKey)
+                }
+                if (marked && convId == cid) rigDeleted = true
             }
             // A parked write proposal: surface the card. Nothing has executed. The card carries no
             // media references: what the turn queued before it is saved with this turn, below.
-            proposal?.let { pendingTool = it.copy(mediaJobs = emptyList()) }
-            // The list can have been replaced mid-stream (a real conversation
-            // switch). Then there is nothing on screen to finish; bail rather
-            // than index past the end. The reply is not persisted in that
-            // case -- a loss, but a bounded one, where before it was a crash.
-            val cur = messages.getOrNull(idx) ?: run { busy = false; return@launch }
-            val cancelled = err != null && cur.text.isNotEmpty()
-            messages[idx] = when {
-                err == null -> cur.copy(streaming = false, text = stripEmojis(cur.text), fellBackToCloud = didFallback)
-                cur.text.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                else -> cur.copy(streaming = false, text = stripEmojis(cur.text) + "\n\n_[afbrudt]_")
+            // The card is shown only where the turn still is; after a switch it is not put on
+            // another conversation's screen (nothing has executed; the card expires).
+            proposal?.let { if (shown()) pendingTool = it.copy(mediaJobs = emptyList()) }
+            // The reply saved is the turn's own (TurnOwner), never read back from the list on
+            // screen, which a switch replaces.
+            val raw = owner.text()
+            val cancelled = err != null && raw.isNotEmpty()
+            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            if (shown()) {
+                messages.getOrNull(idx)?.let { cur ->
+                    messages[idx] = when {
+                        err == null -> cur.copy(streaming = false, text = finalText, fellBackToCloud = didFallback)
+                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        else -> cur.copy(streaming = false, text = finalText)
+                    }
+                }
             }
-            // persist the assistant reply (full or partial-cancelled), never errors
-            val finalText = messages[idx].text
             // A pending tool proposal produces no answer yet: the card is on
             // screen and nothing has run. Persisting an empty assistant turn
             // would leave a blank bubble in the history forever.
             // ...but a turn that queued a picture or a clip is kept even without words: its
             // bubble is on screen, and the row is what makes the job this conversation's.
-            // A parked turn's references come from the proposal itself: they must not depend on
-            // the bubble update having run, because a card that expires or an app that is closed
-            // would otherwise take a rendering job out of the conversation.
-            val jobs = proposal?.mediaJobs ?: messages[idx].mediaJobs
+            // A parked turn's references come from the proposal itself.
+            val jobs = proposal?.mediaJobs ?: owner.mediaJobs
             val saved = (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)
             if (saved) {
@@ -1909,10 +1928,12 @@ private fun ChatScreen(
                         provisional = err != null)
                 }
             }
-            if (proposal != null) {
+            if (proposal != null && shown()) {
                 // Nothing to show yet -- unless the turn queued media: then its bubble stays.
-                if (saved && jobs.isNotEmpty()) messages[idx] = messages[idx].copy(mediaJobs = jobs)
-                else messages.removeAt(idx)
+                messages.getOrNull(idx)?.let {
+                    if (saved && jobs.isNotEmpty()) messages[idx] = it.copy(mediaJobs = jobs)
+                    else messages.removeAt(idx)
+                }
             }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
             // rig only. In the background: the answer is already on screen and saved here.
@@ -1923,6 +1944,7 @@ private fun ChatScreen(
                         dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                         convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
                         boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                        stillWritable = { !db.isRigDeleted(cid) },
                         onGone = {
                             if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
                                 scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
@@ -1972,6 +1994,7 @@ private fun ChatScreen(
         val cModel = cloudModel
         val srcFilter = ragSourceFilter
         val cidNow = convId
+        val navAtRetry = voiceNavigationRevision // U1-S3c (P2.4 on #2629, rev. 2)
         // U1-S3c (P2.4 on #2629): the rig is fixed with the conversation, before anything suspends.
         val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
         messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan))
@@ -1983,28 +2006,32 @@ private fun ChatScreen(
         scope.launch {
             // #2475: same rig-facing conversation id as the original send.
             val convRef = cidNow?.let { id -> withContext(Dispatchers.IO) { db.conversationRef(id) } }
+            val owner = dk.ternedal.modelrig.logic.TurnOwner(navAtRetry, cidNow)
+            fun shown() = owner.owns(voiceNavigationRevision, convId)
             val onDelta: (String) -> Unit = { delta ->
-                scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(text = cur.text + delta) }
+                owner.append(delta)
+                scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(text = cur.text + delta) }
             }
             val onContext: (List<dk.ternedal.modelrig.net.UsedChunk>) -> Unit = { cs ->
                 scope.launch {
-                    val i = messages.lastIndex
-                    if (i >= 0) messages[i] = messages[i].copy(context = cs)
+                    val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch
+                    messages[i] = cur.copy(context = cs)
                 }
             }
             val onSources: (List<String>) -> Unit = { srcs ->
-                scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(sources = srcs) }
+                scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(sources = srcs) }
             }
             val onPersonRetry: (String) -> Unit = { label ->
-                scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(personLabel = label) }
+                scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(personLabel = label) }
             }
             val onMediaJobsRetry: (List<dk.ternedal.modelrig.net.MediaJobRef>) -> Unit = { ids ->
-                scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(mediaJobs = ids) }
+                owner.mediaJobs = ids
+                scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(mediaJobs = ids) }
             }
             val onPhase: (String) -> Unit = { name ->
                 TurnStatus.forPhase(name)?.let { label ->
                     scope.launch {
-                        val cur = messages[i]
+                        val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch
                         if (cur.streaming) messages[i] = cur.copy(status = label)
                     }
                 }
@@ -2049,7 +2076,7 @@ private fun ChatScreen(
                             if (turn.context.isNotEmpty()) onContext(turn.context)
                             if (turn.mediaJobs.isNotEmpty()) onMediaJobsRetry(turn.mediaJobs)
                             dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
-                                scope.launch { val cur = messages.getOrNull(i) ?: return@launch; messages[i] = cur.copy(mediaNotice = notice) }
+                                scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(mediaNotice = notice) }
                             }
                             turn.personName?.let { name ->
                                 onPersonRetry(if (turn.personRevision != null) "$name \u00b7 ${turn.personRevision}" else name)
@@ -2102,25 +2129,33 @@ private fun ChatScreen(
             }
             activeCall = null
             if (activeStop === turnStop) activeStop = null
-            if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null && cidNow != null) {
-                if (withContext(Dispatchers.IO) { db.markRigDeleted(cidNow, rigKey) } && convId == cidNow) rigDeleted = true
+            if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null && cidNow != null && convRef != null) {
+                val marked = withContext(Dispatchers.IO) {
+                    dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken).confirmGone(convRef) && db.markRigDeleted(cidNow, rigKey)
+                }
+                if (marked && convId == cidNow) rigDeleted = true
             }
             // Same as the main path: a parked write proposal surfaces the card, without references.
-            proposal?.let { pendingTool = it.copy(mediaJobs = emptyList()) }
-            val cur = messages.getOrNull(i) ?: run { busy = false; return@launch }
-            val cancelled = err != null && cur.text.isNotEmpty()
-            messages[i] = when {
-                err == null -> cur.copy(streaming = false, text = stripEmojis(cur.text))
-                cur.text.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                else -> cur.copy(streaming = false, text = stripEmojis(cur.text) + "\n\n_[afbrudt]_")
+            proposal?.let { if (shown()) pendingTool = it.copy(mediaJobs = emptyList()) }
+            // The reply saved is the turn's own (TurnOwner), not read back from the list.
+            val raw = owner.text()
+            val cancelled = err != null && raw.isNotEmpty()
+            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            if (shown()) {
+                messages.getOrNull(i)?.let { cur ->
+                    messages[i] = when {
+                        err == null -> cur.copy(streaming = false, text = finalText)
+                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        else -> cur.copy(streaming = false, text = finalText)
+                    }
+                }
             }
-            val finalText = messages[i].text
             // Mirror the main path: a parked proposal has no answer yet --
             // never persist a blank assistant turn.
-            val jobs = proposal?.mediaJobs ?: messages[i].mediaJobs
+            val jobs = proposal?.mediaJobs ?: owner.mediaJobs
             if (cidNow != null && (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)) {
-                if (proposal != null) messages[i] = messages[i].copy(mediaJobs = jobs)
+                if (proposal != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
                 withContext(Dispatchers.IO) {
                     db.addMessage(cidNow, "assistant", finalText, jobs,
                         clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId),
@@ -2136,6 +2171,7 @@ private fun ChatScreen(
                         dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
                         convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
                         boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
+                        stillWritable = { !db.isRigDeleted(cidNow) },
                         onGone = {
                             if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
                                 scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
@@ -2692,9 +2728,13 @@ private fun ChatScreen(
                 onSend = { item ->
                     // Ét tryk = én besked. Vi tømmer ALDRIG køen i ét hug,
                     // og vi sender kun den du valgte.
-                    queued = queueStore.remove(item)
-                    input = item.text
-                    onSend()
+                    // U1-S3c (P1.1 on #2629, rev. 2): a conversation deleted on the rig takes
+                    // nothing, so the queued message stays in the queue instead of being lost.
+                    if (!rigDeleted && !busy) {
+                        queued = queueStore.remove(item)
+                        input = item.text
+                        onSend()
+                    }
                 },
                 onEdit = { item ->
                     queued = queueStore.remove(item)

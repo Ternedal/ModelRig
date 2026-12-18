@@ -144,7 +144,13 @@ object RecordedRigTurn {
             optedIn = optedIn,
             register = stop::register,
             rig = { register, onEmit -> chat(target.client(), recorded, register, onEmit) },
-            cloud = { register -> cloud!!.invoke(register) },
+            // U1-S3c (P1.1 on #2629, rev. 2): the binding once more just before the fallback
+            // -- a sync may have marked the conversation deleted while the rig was asked.
+            cloud = { register ->
+                stop.check()
+                checkBinding(binding(), target.key)
+                cloud!!.invoke(register)
+            },
         )
     }
 }

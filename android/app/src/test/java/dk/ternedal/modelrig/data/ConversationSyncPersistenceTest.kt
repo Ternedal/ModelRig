@@ -327,4 +327,15 @@ class ConversationSyncPersistenceTest {
         assertEquals(listOf(Triple(u, "Hej", 0)), rows(id))
         assertEquals(1, chatDb.loadMessages(id).size)
     }
+
+    // U1-S3c (P2.3 on #2629, rev. 2): a marked conversation is bound to nothing more.
+    @Test
+    fun aMarkedConversationIsNotBoundToItsRig() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        assertTrue(chatDb.bindRig(id, rigA))
+        assertTrue(local.markRigDeleted(ref, rigA))
+        assertFalse(chatDb.bindRig(id, rigA))
+    }
 }

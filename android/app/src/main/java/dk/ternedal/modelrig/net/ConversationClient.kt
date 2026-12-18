@@ -27,9 +27,13 @@ class ConversationClient(baseUrl: String, private val token: String?) {
 
 
     private val base = baseUrl.trimEnd('/')
+    // U1-S3c (P2.1 on #2629, rev. 2): the conversation authority is asked directly; a
+    // redirect is an answer from somewhere else, never followed.
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
     private val jsonType = "application/json".toMediaType()
 
@@ -98,6 +102,21 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         }
     }
 
+    /**
+     * U1-S3c (P2.1 on #2629, rev. 2): asks the conversation authority itself whether [id] is
+     * deleted, by its own read of the conversation (`GET /api/v1/conversations/{id}`, served
+     * by the rig's backend and never forwarded to the worker or the model), with no redirect
+     * followed. True only for its 410 with its exact body. Any other answer, or no answer, is
+     * false: a 410 seen elsewhere (a turn, a writeback) marks a conversation only when this
+     * confirms it. Never throws.
+     */
+    fun confirmGone(id: String): Boolean {
+        if (!isUuid(id)) return false
+        return runCatching {
+            http.newCall(request("$base$PATH/$id").get().build()).execute().use { resp -> isAuthorityGone(resp) }
+        }.getOrDefault(false)
+    }
+
     /** A conversation as the rig lists it (U1-S3b). */
     data class RemoteConversation(val id: String, val title: String, val source: String, val model: String, val lastSeq: Long)
 
@@ -135,6 +154,11 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 else -> throw ModelRigException("conversation list next_cursor is not a string")
             }
             if (hasMore && next == null) throw ModelRigException("conversation list says has_more without a cursor")
+            // U1-S3c (P2.5 on #2629, rev. 2): a last page has no cursor; one with a cursor
+            // contradicts itself and is not a page.
+            if (!hasMore && root.has("next_cursor") && root.opt("next_cursor") != JSONObject.NULL) {
+                throw ModelRigException("conversation list says it ended but gives a cursor")
+            }
             val listed = ArrayList<String>(arr.length())
             val items = ArrayList<RemoteConversation>(arr.length())
             for (i in 0 until arr.length()) {

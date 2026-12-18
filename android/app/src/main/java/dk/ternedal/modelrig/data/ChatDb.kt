@@ -141,8 +141,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     fun bindRig(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
         val db = writableDatabase
         db.execSQL("UPDATE conversation SET rig_key=? WHERE id=? AND rig_key IS NULL", arrayOf<Any>(rigKey, convId))
-        db.rawQuery("SELECT rig_key FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
-            c.moveToFirst() && c.getString(0) == rigKey
+        // U1-S3c (P2.3 on #2629, rev. 2): a conversation deleted on the rig is bound to nothing
+        // more: no turn or writeback for it may pass as "bound to this rig".
+        db.rawQuery("SELECT rig_key, rig_deleted_at FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+            c.moveToFirst() && c.getString(0) == rigKey && c.isNull(1)
         }
     }
 

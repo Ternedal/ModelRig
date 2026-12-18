@@ -100,7 +100,9 @@ object ConversationSync {
                     val msgs = try {
                         client.messages(rc.id, after)
                     } catch (_: ConversationGoneException) {
-                        if (local.markRigDeleted(rc.id, rigKey)) marked++ // deleted between list and read
+                        // Deleted between list and read: marked only when the authority's own
+                        // read of it says so (U1-S3c P2.1 rev. 2).
+                        if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
                         break
                     }
                     if (msgs.items.isEmpty()) break
@@ -120,8 +122,8 @@ object ConversationSync {
                 }
             }
             val next = page.next
-            if (!page.hasMore) walkedToEnd = true
-            if (next != null && !seenCursors.add(next)) break
+            if (next != null && !seenCursors.add(next)) break // a repeated cursor: not walked to the end
+            if (!page.hasMore && next == null) walkedToEnd = true
             cursor = next
             pages++
         } while (page.hasMore && cursor != null && pages < maxListPages)
@@ -130,13 +132,9 @@ object ConversationSync {
         if (walkedToEnd) {
             for (ref in local.boundRefs(rigKey)) {
                 if (ref in listed) continue
-                try {
-                    client.messages(ref, 0, limit = 1)
-                } catch (_: ConversationGoneException) {
-                    if (local.markRigDeleted(ref, rigKey)) marked++
-                } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
-                    // 404 or another refusal: not a deletion; leave it as it is
-                }
+                // The authority's own read of it: only its 410 marks (P2.1 rev. 2); 404, an
+                // error or no answer leaves it as it is.
+                if (client.confirmGone(ref) && local.markRigDeleted(ref, rigKey)) marked++
             }
         }
         Result(created, added, replaced, marked)

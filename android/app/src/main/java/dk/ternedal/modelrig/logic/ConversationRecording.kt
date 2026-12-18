@@ -91,19 +91,25 @@ object ConversationRecording {
         model: String,
         boundToThisRig: () -> Boolean = { true },
         onGone: () -> Unit = {},
+        stillWritable: () -> Boolean = { true },
     ): Boolean {
         if (conversationRef == null || userText.isBlank() || reply.isBlank()) return false
         return try {
+            // U1-S3c (P2.3 on #2629, rev. 2): a conversation deleted on the rig sends nothing,
+            // checked before each request, so a mark that lands meanwhile stops the rest.
+            if (!stillWritable()) return false
             if (client.availability() != ConversationClient.Availability.AVAILABLE) return false
-            if (!boundToThisRig()) return false
+            if (!stillWritable() || !boundToThisRig()) return false
             client.ensure(conversationRef, title, source, model)
+            if (!stillWritable()) return false
             client.append(conversationRef, userMessageId, "user", userText)
+            if (!stillWritable()) return false
             client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)
             true
         } catch (e: dk.ternedal.modelrig.net.ConversationGoneException) {
-            // U1-S3c (P2.3 on #2629): the rig's own 410 for this conversation: the caller marks
-            // it deleted on the rig, so no further turn (cloud included) is sent in it.
-            if (e.fromRig) runCatching { onGone() }
+            // U1-S3c (P2.3 on #2629): the rig answered 410; the caller marks the conversation
+            // only when the authority's own read confirms it (P2.1 rev. 2).
+            if (e.fromRig && client.confirmGone(conversationRef)) runCatching { onGone() }
             false
         } catch (_: Exception) {
             false
