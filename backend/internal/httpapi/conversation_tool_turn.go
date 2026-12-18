@@ -40,8 +40,6 @@ const (
 	// toolConfirmCallCap bounds how long a chosen confirmation is held as under
 	// way when the worker client has no timeout of its own.
 	toolConfirmCallCap = 30 * time.Minute
-	// toolCardFileMaxBytes bounds the card file read at start.
-	toolCardFileMaxBytes = 8 << 20
 
 	toolConfirmNotBound     = "confirmation_not_bound"
 	toolConfirmCapacity     = "confirmation_capacity"
@@ -503,6 +501,10 @@ func (c *toolConfirmRegistry) load(path string, st *conversations.Store, inFligh
 	}
 }
 
+// toolCardFileMaxBytes bounds the card file, read and written (a variable so
+// tests can reach the limit).
+var toolCardFileMaxBytes = 8 << 20
+
 // readBounded reads at most max+1 bytes of path: a longer file is an error,
 // without reading it all.
 func readBounded(path string, max int) ([]byte, error) {
@@ -706,6 +708,17 @@ func (c *toolConfirmRegistry) roomLocked(id string) bool {
 
 var errToolCardsFull = errors.New("tool card registry full")
 
+// putChainLocked sets a turn's chain deadline. It never makes the map larger
+// than the file can hold (P2.3 on #2628, rev. 5): a turn not already in it is
+// added only while there is room. Every insertion goes through here.
+func (c *toolConfirmRegistry) putChainLocked(turn toolTurnKey, until time.Time) bool {
+	if _, ok := c.chains[turn]; !ok && len(c.chains) >= toolConfirmMax {
+		return false
+	}
+	c.chains[turn] = until
+	return true
+}
+
 // turnBlocked: a turn one of whose cards was chosen is not run again while its
 // chain stands (P2.2 on #2628). While a fence stands (the card file could not
 // be trusted, so chains may be lost), an already recorded, unanswered turn is
@@ -733,8 +746,13 @@ func (c *toolConfirmRegistry) settleChain(turn toolTurnKey, answered bool, now t
 	} else if until := now.Add(toolConfirmTTL); until.After(c.chains[turn]) {
 		// The response ending is not the worker's call ending (a cut body, a
 		// client gone): the in-flight deadline from take stays; only a later
-		// one replaces it (P2.2 on #2628, rev. 4).
-		c.chains[turn] = until
+		// one replaces it (P2.2 on #2628, rev. 4). A chain already pruned
+		// (its in-flight bound passed) comes back only if there is room; other
+		// turns' chains are never displaced (P2.3 on #2628, rev. 5).
+		if !c.putChainLocked(turn, until) {
+			log.Printf("tool cards: no room to hold a late chain's end; its bound has passed")
+			return
+		}
 	}
 	if err := c.persistLocked(); err != nil {
 		log.Printf("tool cards: a chain's end could not be written")
@@ -768,16 +786,13 @@ func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string,
 	}
 	prev := c.held[id]
 	prevChain, hadChain := c.chains[turn]
-	if continuation && !hadChain && len(c.chains) >= toolConfirmMax {
+	if (hadChain || continuation) && !c.putChainLocked(turn, now.Add(toolConfirmTTL)) {
 		return false // its lineage cannot be held: the card stays retired, refused
 	}
+	// The chosen chain goes on with this card (its lineage comes from the
+	// confirmation that returned it, not from whether the old entry is still
+	// there): the turn stays blocked while the card can be used.
 	c.held[id] = &toolCard{turn: turn, deviceID: deviceID, expires: now.Add(toolConfirmTTL)}
-	if hadChain || continuation {
-		// The chosen chain goes on with this card (its lineage comes from the
-		// confirmation that returned it, not from whether the old entry is
-		// still there): the turn stays blocked while the card can be used.
-		c.chains[turn] = now.Add(toolConfirmTTL)
-	}
 	if err := c.persistLocked(); err != nil {
 		// Not durably bound: it stays held as it was (retired when the turn's
 		// observer saw it), so it is refused rather than forgotten.
@@ -788,6 +803,8 @@ func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string,
 		}
 		if hadChain {
 			c.chains[turn] = prevChain
+		} else {
+			delete(c.chains, turn) // a chain this bind added goes too (rev. 5)
 		}
 		return false
 	}
@@ -828,7 +845,7 @@ func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string,
 	// Under way for as long as the confirmation call can take (the worker
 	// client's timeout) and the card's life after it: a slow continuation
 	// cannot outlive the turn's block (P2.2 on #2628, rev. 3).
-	c.chains[turn] = now.Add(inFlight + toolConfirmTTL)
+	c.putChainLocked(turn, now.Add(inFlight+toolConfirmTTL)) // room checked above
 	if err := c.persistLocked(); err != nil {
 		// Retired in memory, so refused here; on disk they may still be bound,
 		// which after a restart refuses no less.

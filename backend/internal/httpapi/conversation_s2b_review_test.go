@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"modelrig/internal/conversations"
 )
 
 // Regression tests for ChatGPT review 6405557594 on #2628 (P1.1, P2.2, P2.3,
@@ -800,5 +802,178 @@ func TestMalformedUTF8OnStreamAndConfirm(t *testing.T) {
 	}
 	if r.workerHits.Load() != 0 {
 		t.Fatal("the worker was reached")
+	}
+}
+
+// Rev. 5 (review 6409280756 on #2628): every way into the chain map keeps it
+// within what the file can hold, and a failed write takes back what it added.
+
+func chainKey(conv *conversations.Store, i int) toolTurnKey {
+	return toolTurnKey{store: conv, convID: fmt.Sprintf("10000000-0000-4000-8000-%012d", i), clientID: turnUserID}
+}
+
+// A late settlement of a chain that was pruned does not push the map past its
+// limit, and does not displace another turn's active chain.
+func TestALateSettlementNeverOverfillsTheChains(t *testing.T) {
+	dir := t.TempDir()
+	conv := &conversations.Store{}
+	reg := newToolConfirmRegistry(time.Time{})
+	reg.path = toolCardsFile(dir)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	turn := toolTurnKey{store: conv, convID: convTestID, clientID: turnUserID}
+	if !reg.bind(cardID, turn, "dev", false, now) {
+		t.Fatal("bind")
+	}
+	if ok, why := reg.take(cardID, turn, "dev", time.Minute, now); !ok {
+		t.Fatalf("take: %s", why)
+	}
+	// Its reservation expires and is pruned; other turns fill every slot.
+	later := now.Add(time.Minute + toolConfirmTTL + time.Second)
+	reg.mu.Lock()
+	reg.pruneLocked(later)
+	others := map[toolTurnKey]time.Time{}
+	for i := 0; i < toolConfirmMax; i++ {
+		others[chainKey(conv, i)] = later.Add(5 * time.Minute)
+		reg.chains[chainKey(conv, i)] = later.Add(5 * time.Minute)
+	}
+	if err := reg.persistLocked(); err != nil {
+		reg.mu.Unlock()
+		t.Fatal(err)
+	}
+	reg.mu.Unlock()
+	reg.settleChain(turn, false, later)
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if len(reg.chains) != toolConfirmMax {
+		t.Fatalf("chains = %d", len(reg.chains))
+	}
+	for k, until := range others {
+		if got, ok := reg.chains[k]; !ok || !got.Equal(until) {
+			t.Fatalf("another turn's chain changed: %v %v", got, ok)
+		}
+	}
+	// What is in memory can still be written and loads again.
+	if err := reg.persistLocked(); err != nil {
+		t.Fatalf("persist after the late settlement: %v", err)
+	}
+	// With room, a late uncertain end still blocks its turn for a card's life.
+	delete(reg.chains, chainKey(conv, 0))
+	reg.mu.Unlock()
+	reg.settleChain(turn, false, later)
+	reg.mu.Lock()
+	if until, ok := reg.chains[turn]; !ok || !until.Equal(later.Add(toolConfirmTTL)) {
+		t.Fatalf("late chain with room = %v %v", until, ok)
+	}
+}
+
+// A continuation bind whose write fails leaves no chain behind (the card stays
+// refused); one that had a chain gets it back unchanged.
+func TestAFailedBindTakesBackItsChain(t *testing.T) {
+	dir := t.TempDir()
+	conv := &conversations.Store{}
+	reg := newToolConfirmRegistry(time.Time{})
+	reg.path = toolCardsFile(dir)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	turn := toolTurnKey{store: conv, convID: convTestID, clientID: turnUserID}
+	held := toolTurnKey{store: conv, convID: convTestID, clientID: "cccccccc-0000-4000-8000-000000000009"}
+	reg.chains[held] = now.Add(4 * time.Minute)
+	if err := os.MkdirAll(filepath.Join(reg.path, "blocks-the-rename"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if reg.bind(cardID, turn, "dev", true, now) {
+		t.Fatal("a bind that could not be written succeeded")
+	}
+	if _, ok := reg.chains[turn]; ok {
+		t.Fatal("the failed bind left its chain")
+	}
+	if v := reg.held[cardID]; v == nil || !v.retired {
+		t.Fatalf("card after a failed bind = %+v", v)
+	}
+	if reg.bind(cardID2, held, "dev", true, now.Add(time.Minute)) {
+		t.Fatal("second bind succeeded")
+	}
+	if until := reg.chains[held]; !until.Equal(now.Add(4 * time.Minute)) {
+		t.Fatalf("an existing chain changed: %v", until)
+	}
+}
+
+// At its limits -- every card and chain slot used, and a retry fence -- the
+// file the registry writes loads whole; one byte over the size limit is not
+// written, and such a file is not read.
+func TestTheCardFileAtItsLimits(t *testing.T) {
+	dir := t.TempDir()
+	conv := &conversations.Store{}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	toolCardNow = func() time.Time { return now }
+	defer func() { toolCardNow = time.Now }()
+	reg := newToolConfirmRegistry(time.Time{})
+	reg.path = toolCardsFile(dir)
+	reg.retryFenceUntil = now.Add(12 * time.Minute)
+	for i := 0; i < toolConfirmMax; i++ {
+		id := fmt.Sprintf("0b6c4d1e-7f3a-4c2b-9d8e-%012x", i)
+		reg.held[id] = &toolCard{turn: toolTurnKey{store: conv, convID: convTestID, clientID: turnUserID}, deviceID: "dev", expires: now.Add(time.Minute)}
+		reg.chains[chainKey(conv, i)] = now.Add(5 * time.Minute)
+	}
+	reg.mu.Lock()
+	err := reg.persistLocked()
+	reg.mu.Unlock()
+	if err != nil {
+		t.Fatalf("a full file must be writable: %v", err)
+	}
+	back := newToolConfirmRegistry(time.Time{})
+	back.load(reg.path, conv, 10*time.Minute, now)
+	if now.Before(back.fenceUntil) || len(back.held) != toolConfirmMax || len(back.chains) != toolConfirmMax || !back.retryFenceUntil.Equal(reg.retryFenceUntil) {
+		t.Fatalf("reload: fence %v, cards %d, chains %d, retry %v", back.fenceUntil, len(back.held), len(back.chains), back.retryFenceUntil)
+	}
+	raw, err := os.ReadFile(reg.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Writer: a limit one byte under what it would write refuses, and leaves
+	// the file as it was.
+	saved := toolCardFileMaxBytes
+	defer func() { toolCardFileMaxBytes = saved }()
+	toolCardFileMaxBytes = len(raw) - 1
+	reg.mu.Lock()
+	err = reg.persistLocked()
+	reg.mu.Unlock()
+	if err == nil {
+		t.Fatal("a file over the size limit was written")
+	}
+	if after, _ := os.ReadFile(reg.path); string(after) != string(raw) {
+		t.Fatal("the refused write changed the file")
+	}
+	// Reader: the same file over the limit is not read; the registry fences.
+	if _, err := readBounded(reg.path, len(raw)-1); err == nil {
+		t.Fatal("readBounded read past its limit")
+	}
+	if got, err := readBounded(reg.path, len(raw)); err != nil || len(got) != len(raw) {
+		t.Fatalf("readBounded at the limit: %d %v", len(got), err)
+	}
+	over := newToolConfirmRegistry(time.Time{})
+	over.load(reg.path, conv, 10*time.Minute, now)
+	if !now.Before(over.fenceUntil) || len(over.held) != 0 || len(over.chains) != 0 {
+		t.Fatalf("an oversized file was read: fence %v, cards %d", over.fenceUntil, len(over.held))
+	}
+}
+
+// The card file is read only up to its limit: an endless file is refused
+// without being read to its end.
+func TestTheCardFileReadIsBounded(t *testing.T) {
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("no endless file on this platform")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := readBounded("/dev/zero", 1<<20)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an endless file was read as a card file")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read did not stop at its limit")
 	}
 }
