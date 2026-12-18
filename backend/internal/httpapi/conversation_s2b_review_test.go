@@ -223,7 +223,7 @@ func TestAFullRegistryNeverExposesACard(t *testing.T) {
 	r.create()
 	reg := toolConfirmations
 	now := time.Now()
-	reg.load(toolCardsFile(filepath.Join(r.dir, "conversations")), r.conv, now)
+	reg.load(toolCardsFile(filepath.Join(r.dir, "conversations")), r.conv, 10*time.Minute, now)
 	for i := 0; i < toolConfirmMax; i++ {
 		reg.held[fmt.Sprintf("00000000-0000-4000-8000-%012d", i)] = &toolCard{retired: true, expires: now.Add(time.Minute)}
 	}
@@ -519,24 +519,28 @@ func fakeCardClock(t *testing.T, start time.Time) *time.Time {
 func TestASemanticallyMalformedCardFileFences(t *testing.T) {
 	future := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
 	rec := func(fields string) string {
-		return `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[` + fields + `],"chains":[]}`
+		return `{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[` + fields + `],"chains":[]}`
 	}
 	good := `{"id":"` + cardID + `","conversation_id":"` + convTestID + `","client_message_id":"` + turnUserID +
 		`","device_id":"` + convWinID + `","expires":"` + future + `","retired":false}`
 	bad := map[string]string{
-		"v only":               `{"v":1}`,
-		"cards null":           `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":null,"chains":[]}`,
-		"chains missing":       `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[]}`,
-		"extra field":          `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[],"x":1}`,
-		"v as string":          `{"v":"1","fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`,
-		"fence null":           `{"v":1,"fence_until":null,"cards":[],"chains":[]}`,
-		"retired missing":      rec(strings.Replace(good, `,"retired":false`, ``, 1)),
-		"expires null":         rec(strings.Replace(good, `"expires":"`+future+`"`, `"expires":null`, 1)),
-		"ID case variant":      rec(strings.Replace(good, `"id":`, `"ID":`, 1)),
-		"duplicate id":         rec(good + "," + good),
-		"bound without turn":   rec(strings.Replace(good, `"conversation_id":"`+convTestID+`"`, `"conversation_id":""`, 1)),
-		"expiry far future":    rec(strings.Replace(good, future, "2999-01-01T00:00:00Z", 1)),
-		"chain without fields": `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[{}]}`,
+		"v only":             `{"v":1}`,
+		"cards null":         `{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":null,"chains":[]}`,
+		"chains missing":     `{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[]}`,
+		"extra field":        `{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[],"x":1}`,
+		"v as string":        `{"v":"1","fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`,
+		"fence null":         `{"v":1,"fence_until":null,"retry_fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`,
+		"retired missing":    rec(strings.Replace(good, `,"retired":false`, ``, 1)),
+		"expires null":       rec(strings.Replace(good, `"expires":"`+future+`"`, `"expires":null`, 1)),
+		"ID case variant":    rec(strings.Replace(good, `"id":`, `"ID":`, 1)),
+		"duplicate id":       rec(good + "," + good),
+		"bound without turn": rec(strings.Replace(good, `"conversation_id":"`+convTestID+`"`, `"conversation_id":""`, 1)),
+		"expiry far future":  rec(strings.Replace(good, future, "2999-01-01T00:00:00Z", 1)),
+		"card expiry zero":   rec(strings.Replace(good, future, "0001-01-01T00:00:00Z", 1)),
+		"chain expiry zero": `{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[{"conversation_id":"` +
+			convTestID + `","client_message_id":"` + turnUserID + `","expires":"0001-01-01T00:00:00Z"}]}`,
+		"retry fence missing":  `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`,
+		"chain without fields": `{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[{}]}`,
 	}
 	for name, content := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -563,7 +567,7 @@ func TestASemanticallyMalformedCardFileFences(t *testing.T) {
 		r.create()
 		r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
 		file := toolCardsFile(filepath.Join(r.dir, "conversations"))
-		if err := os.WriteFile(file, []byte(`{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(`{"v":1,"fence_until":"0001-01-01T00:00:00Z","retry_fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		toolConfirmations = newToolConfirmRegistry(time.Time{})
@@ -647,14 +651,26 @@ func slowContinuation(t *testing.T, took time.Duration) {
 	}
 }
 
-func TestAnAbandonedOrUncertainChainIsRetryableAfterOneCardLife(t *testing.T) {
-	for _, how := range []string{"unused next card", "cut confirmation"} {
-		t.Run(how, func(t *testing.T) {
+func TestAnAbandonedOrUncertainChainIsRetryableAfterItsBound(t *testing.T) {
+	// An unused next card: the call ended and the worker is done; one card's
+	// life. A cut confirmation: the worker may still run the approved write;
+	// the in-flight deadline (the slow client's 10 minutes and a card's life)
+	// stays (P2.2 on #2628, rev. 4).
+	for _, c := range []struct {
+		how            string
+		stillBlockedAt time.Duration
+		freeAt         time.Duration
+	}{
+		{"unused next card", 0, toolConfirmTTL + time.Second},
+		{"cut confirmation", toolConfirmTTL + time.Minute, 10*time.Minute + toolConfirmTTL + time.Second},
+	} {
+		t.Run(c.how, func(t *testing.T) {
 			r := newTurnRig(t)
 			r.create()
 			clock := fakeCardClock(t, time.Now())
+			start := *clock
 			confirmWorker := toolWorker(map[string]string{"/tools/confirm/chat": parked("0b6c4d1e-7f3a-4c2b-9d8e-1a2b3c4d5e71")})
-			if how == "cut confirmation" {
+			if c.how == "cut confirmation" {
 				confirmWorker = cutWorker("application/json", answered("ok"))
 			}
 			r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID)}))
@@ -662,14 +678,81 @@ func TestAnAbandonedOrUncertainChainIsRetryableAfterOneCardLife(t *testing.T) {
 			r.setWorker(confirmWorker)
 			r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID))
 			r.setWorker(toolWorker(map[string]string{"/tools/chat": answered("svar")}))
+			*clock = start.Add(c.stillBlockedAt)
 			if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusConflict {
-				t.Fatalf("right after = %d", rec.Code)
+				t.Fatalf("at %v = %d", c.stillBlockedAt, rec.Code)
 			}
-			*clock = clock.Add(toolConfirmTTL + time.Second)
+			*clock = start.Add(c.freeAt)
 			if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
-				t.Fatalf("after one card life = %d %s", rec.Code, rec.Body.String())
+				t.Fatalf("at %v = %d %s", c.freeAt, rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// An unreadable card file loses the chains: an unanswered tool turn is not run
+// again for as long as a confirmation of it could still be running; a new turn
+// is; after the bound, the old one is too.
+func TestLostChainsFenceRetriesForAWholeConfirmation(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	clock := fakeCardClock(t, time.Now())
+	start := *clock
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID)}))
+	r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+	if err := os.WriteFile(file, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	toolConfirmations = newToolConfirmRegistry(time.Time{})
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": answered("svar")}))
+	for _, at := range []time.Duration{0, toolConfirmTTL + time.Minute, 9 * time.Minute} {
+		*clock = start.Add(at)
+		if at == 9*time.Minute {
+			// A restart within the bound keeps it: the fence is in the file.
+			toolConfirmations = newToolConfirmRegistry(time.Time{})
+		}
+		if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusConflict {
+			t.Fatalf("at %v = %d", at, rec.Code)
+		}
+	}
+	if rec := r.call("POST", toolsPath, convWinToken, toolBody("ny"), turnHeaders(convTestID, turnUserID2)); rec.Code != http.StatusOK {
+		t.Fatalf("a new turn = %d", rec.Code)
+	}
+	*clock = start.Add(10*time.Minute + toolConfirmTTL + time.Second)
+	if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("after the bound = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// What the registry writes loads again, at its limits: a chain it cannot hold
+// is not started (refused before the worker), and a full file reloads.
+func TestTheRegistryOnlyWritesWhatItCanLoad(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/confirm/chat": answered("ok")}))
+	r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	reg := toolConfirmations
+	now := toolCardNow()
+	reg.mu.Lock()
+	for i := 0; i < toolConfirmMax; i++ {
+		reg.chains[toolTurnKey{store: r.conv, convID: fmt.Sprintf("10000000-0000-4000-8000-%012d", i), clientID: turnUserID}] = now.Add(5 * time.Minute)
+	}
+	if err := reg.persistLocked(); err != nil {
+		reg.mu.Unlock()
+		t.Fatalf("a full chain map must be writable: %v", err)
+	}
+	reg.mu.Unlock()
+	hits := r.workerHits.Load()
+	rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), toolConfirmCapacity) || r.workerHits.Load() != hits {
+		t.Fatalf("chain over capacity = %d %s", rec.Code, rec.Body.String())
+	}
+	// The file the registry wrote at its limit loads without a fence.
+	toolConfirmations = newToolConfirmRegistry(time.Time{})
+	toolConfirmations.load(toolCardsFile(filepath.Join(r.dir, "conversations")), r.conv, 10*time.Minute, toolCardNow())
+	if toolCardNow().Before(toolConfirmations.fenceUntil) || len(toolConfirmations.chains) != toolConfirmMax {
+		t.Fatalf("reload: fence %v, chains %d", toolConfirmations.fenceUntil, len(toolConfirmations.chains))
 	}
 }
 
