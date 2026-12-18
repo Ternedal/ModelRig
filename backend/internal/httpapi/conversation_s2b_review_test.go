@@ -1,0 +1,326 @@
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Regression tests for ChatGPT review 6405557594 on #2628 (P1.1, P2.2, P2.3,
+// P2.4). P2.1 (voice both-or-none in one write) is in
+// internal/conversations/append_pair_test.go.
+
+// cutWorker answers on a real connection and then drops it without ending
+// the chunked body: the proxy's read of the body fails after the given lines.
+func cutWorker(contentType string, lines ...string) func(w http.ResponseWriter, req *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			panic("no hijacker")
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			panic(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\n\r\n", contentType)
+		for _, l := range lines {
+			l += "\n"
+			fmt.Fprintf(buf, "%x\r\n%s\r\n", len(l), l)
+		}
+		_ = buf.Flush() // and no terminating chunk: the body is cut
+	}
+}
+
+// ---- P1.1: a recorded turn's card cannot be confirmed without the headers ----
+
+func TestARecordedTurnsCardIsRefusedWithoutTheHeaders(t *testing.T) {
+	for _, path := range []string{toolsPath, toolsStreamPath} {
+		t.Run(path, func(t *testing.T) {
+			r := newTurnRig(t)
+			r.create()
+			r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/chat/stream": parked(cardID),
+				"/tools/confirm/chat": answered("ok")}))
+			r.call("POST", path, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+			hits := r.workerHits.Load()
+			for _, token := range []string{convWinToken, convPhoneToken} {
+				rec := r.call("POST", toolsConfirm, token, confirmBody(cardID, "approve"), nil)
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), toolConfirmBoundToTurn) || r.workerHits.Load() != hits {
+					t.Fatalf("unheadered confirm = %d %s (worker hits %d)", rec.Code, rec.Body.String(), r.workerHits.Load()-hits)
+				}
+			}
+			// The turn's own confirmation still works.
+			if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+				t.Fatalf("headered = %d %s", rec.Code, rec.Body.String())
+			}
+			// Used: refused both ways now.
+			hits = r.workerHits.Load()
+			if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusConflict || r.workerHits.Load() != hits {
+				t.Fatalf("used card unheadered = %d", rec.Code)
+			}
+		})
+	}
+}
+
+// The original device with its grant revoked cannot confirm without headers either.
+func TestARevokedGrantCannotConfirmARecordedCardWithoutHeaders(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/confirm/chat": answered("ok")}))
+	r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	if _, _, _, err := r.devices.SetConversationsGrant(convWinID, false); err != nil {
+		t.Fatal(err)
+	}
+	hits := r.workerHits.Load()
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusConflict || r.workerHits.Load() != hits {
+		t.Fatalf("revoked unheadered = %d", rec.Code)
+	}
+}
+
+// A card from a turn that never became complete (cut after the card) is held
+// as retired: refused with and without headers.
+func TestACardFromAnIncompleteTurnIsRefusedEverywhere(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(cutWorker("application/x-ndjson", `{"phase": "generating"}`, `{"result": `+parked(cardID)+`}`))
+	r.call("POST", toolsStreamPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	hits := r.workerHits.Load()
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusConflict {
+		t.Fatalf("unheadered = %d", rec.Code)
+	}
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusConflict {
+		t.Fatalf("headered = %d", rec.Code)
+	}
+	if r.workerHits.Load() != hits {
+		t.Fatal("the worker was reached")
+	}
+	if h := r.history(); len(h) != 1 {
+		t.Fatalf("history = %v", h)
+	}
+}
+
+// The card is held before its bytes reach the client: a confirmation sent
+// while the worker is still streaming the turn is refused.
+func TestACardIsHeldBeforeTheTurnEnds(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	release := make(chan struct{})
+	sent := make(chan struct{})
+	r.setWorker(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/tools/chat/stream" {
+			_, _ = w.Write([]byte(answered("ok")))
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(`{"result": ` + parked(cardID) + "}\n"))
+		w.(http.Flusher).Flush()
+		close(sent)
+		<-release
+	})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.call("POST", toolsStreamPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	}()
+	<-sent
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		toolConfirmations.mu.Lock()
+		_, held := toolConfirmations.held[cardID]
+		toolConfirmations.mu.Unlock()
+		if held || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	hits := r.workerHits.Load()
+	rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil)
+	close(release)
+	wg.Wait()
+	if rec.Code != http.StatusConflict || r.workerHits.Load() != hits {
+		t.Fatalf("confirm during the turn = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// After the rig starts, and after the registry was full, an unknown card is
+// refused for toolConfirmTTL (it may be a recorded turn's the rig forgot);
+// after that, a legacy card is the existing forward.
+func TestUnknownCardsAreRefusedWhileTheRigCannotKnowThem(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	toolConfirmations = newToolConfirmRegistry(time.Now())
+	rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), toolConfirmUnverifiable) || r.workerHits.Load() != 0 {
+		t.Fatalf("after start = %d %s", rec.Code, rec.Body.String())
+	}
+	toolConfirmations = newToolConfirmRegistry(time.Now().Add(-time.Hour))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusOK || r.workerHits.Load() != 1 {
+		t.Fatalf("legacy card = %d", rec.Code)
+	}
+	// Full: the next card cannot be held, so unknown cards are refused for a while.
+	now := time.Now()
+	for i := 0; i < toolConfirmMax; i++ {
+		toolConfirmations.retire(fmt.Sprintf("00000000-0000-4000-8000-%012d", i), now)
+	}
+	toolConfirmations.retire(cardID2, now)
+	hits := r.workerHits.Load()
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID2, "approve"), nil); rec.Code != http.StatusServiceUnavailable || r.workerHits.Load() != hits {
+		t.Fatalf("while full = %d", rec.Code)
+	}
+}
+
+func TestAnUnheadedConfirmationWithAnAmbiguousBodyIsRefused(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	for _, body := range []string{
+		`{"confirmation_id":"` + cardID + `","confirmation_id":"` + cardID2 + `"}`,
+		`{"Confirmation_Id":"` + cardID + `"}`,
+		`{"confirmation_id":"` + cardID + `"} {}`,
+	} {
+		if rec := r.call("POST", toolsConfirm, convWinToken, body, nil); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d", body, rec.Code)
+		}
+	}
+	if r.workerHits.Load() != 0 {
+		t.Fatal("the worker was reached")
+	}
+}
+
+// ---- P2.2: one chain of cards per turn ----
+
+func TestOnlyOneChainOfCardsPerTurnReachesTheWorker(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	// The turn parks on card A; its retry parks on card B.
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID)}))
+	r.call("POST", toolsPath, convWinToken, toolBody("to noter"), turnHeaders(convTestID, turnUserID))
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID2)}))
+	r.call("POST", toolsPath, convWinToken, toolBody("to noter"), turnHeaders(convTestID, turnUserID))
+	// A is approved and chains to A2.
+	cardA2 := "0b6c4d1e-7f3a-4c2b-9d8e-1a2b3c4d5e71"
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": parked(cardA2)}))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("A = %d", rec.Code)
+	}
+	// B is refused before the worker, both ways.
+	hits := r.workerHits.Load()
+	for _, hdr := range []map[string]string{turnHeaders(convTestID, turnUserID), nil} {
+		if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID2, "approve"), hdr); rec.Code != http.StatusConflict {
+			t.Fatalf("B = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if r.workerHits.Load() != hits {
+		t.Fatal("B reached the worker")
+	}
+	// The chosen chain goes on.
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": `{"status":"executed","answer":"Begge noter er skrevet."}`}))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardA2, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("A2 = %d %s", rec.Code, rec.Body.String())
+	}
+	if h := r.history(); len(h) != 2 || h[1]["content"] != "Begge noter er skrevet." {
+		t.Fatalf("history = %v", h)
+	}
+}
+
+// ---- P2.3: a body cut on a real connection is never complete ----
+
+func TestABodyCutAfterItsEndMarkerIsNotRecorded(t *testing.T) {
+	cases := map[string]struct {
+		path   string
+		body   string
+		worker func(w http.ResponseWriter, req *http.Request)
+	}{
+		"rag after done": {ragPath, ragBody("q"), cutWorker("application/x-ndjson",
+			`{"phase": "generating"}`, `{"message":{"role":"assistant","content":"svar"},"done":true}`)},
+		"rag before done": {ragPath, ragBody("q"), cutWorker("application/x-ndjson",
+			`{"message":{"role":"assistant","content":"sv"},"done":false}`)},
+		"tools stream after result": {toolsStreamPath, toolBody("q"), cutWorker("application/x-ndjson",
+			`{"result": `+answered("svar")+`}`)},
+		"tools json": {toolsPath, toolBody("q"), cutWorker("application/json", answered("svar"))},
+		"voice stream after done": {voiceStreamPath, voiceBody(), cutWorker("application/x-ndjson",
+			`{"type": "transcript", "text": "q"}`, `{"type": "done", "reply": "svar"}`)},
+		"voice buffered": {voicePath, voiceBody(), cutWorker("application/json", voiceBuffered("q", "svar"))},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newTurnRig(t)
+			r.create()
+			r.setWorker(c.worker)
+			r.call("POST", c.path, convWinToken, c.body, turnHeaders(convTestID, turnUserID))
+			h := r.history()
+			for _, m := range h {
+				if m["role"] == "assistant" {
+					t.Fatalf("a cut body was recorded: %v", h)
+				}
+			}
+		})
+	}
+}
+
+// ---- P2.4: exact keys and types ----
+
+func TestCaseVariantsNullsAndLooseShapesAreNotRecorded(t *testing.T) {
+	cases := map[string]struct {
+		path  string
+		body  string
+		lines []string
+	}{
+		"voice error with Type done": {voiceStreamPath, voiceBody(), []string{`{"type": "transcript", "text": "q"}`,
+			`{"type": "error", "Type": "done", "status": 502, "reply": "Svar"}`}},
+		"voice Reply variant": {voiceStreamPath, voiceBody(), []string{`{"type": "transcript", "text": "q"}`,
+			`{"type": "done", "reply": "a", "Reply": "b"}`}},
+		"voice null reply":       {voiceStreamPath, voiceBody(), []string{`{"type": "transcript", "text": "q"}`, `{"type": "done", "reply": null}`}},
+		"tools Status variant":   {toolsStreamPath, toolBody("q"), []string{`{"result": {"status":"denied","Status":"answered","answer":"svar"}}`}},
+		"tools Result variant":   {toolsStreamPath, toolBody("q"), []string{`{"Result": ` + answered("svar") + `}`}},
+		"tools null answer":      {toolsStreamPath, toolBody("q"), []string{`{"result": {"status":"answered","answer":null,"media_jobs":[{"job_id":"` + jobA + `","kind":"image"}]}}`}},
+		"tools null phase":       {toolsStreamPath, toolBody("q"), []string{`{"phase": null}`, `{"result": ` + answered("svar") + `}`}},
+		"rag Done variant":       {ragPath, ragBody("q"), []string{`{"message":{"role":"assistant","content":"svar"},"done":false,"Done":true}`}},
+		"rag Error variant":      {ragPath, ragBody("q"), []string{`{"message":{"role":"assistant","content":"svar"},"done":true,"Error":"x"}`}},
+		"rag null done":          {ragPath, ragBody("q"), []string{`{"message":{"role":"assistant","content":"svar"},"done":null}`}},
+		"rag null phase":         {ragPath, ragBody("q"), []string{`{"phase": null}`, `{"message":{"role":"assistant","content":"svar"},"done":true}`}},
+		"rag null sources":       {ragPath, ragBody("q"), []string{`{"sources": null}`, `{"message":{"role":"assistant","content":"svar"},"done":true}`}},
+		"rag null role":          {ragPath, ragBody("q"), []string{`{"message":{"role":null,"content":"svar"},"done":true}`}},
+		"rag roleless extra key": {ragPath, ragBody("q"), []string{`{"message":{"content":"svar"},"done":true,"model":"q"}`}},
+		"rag roleless not done":  {ragPath, ragBody("q"), []string{`{"message":{"content":"sv"},"done":false}`, `{"message":{"content":"ar"},"done":true}`}},
+		"rag roleless after a frame": {ragPath, ragBody("q"), []string{`{"message":{"role":"assistant","content":"sv"},"done":false}`,
+			`{"message":{"content":"ar"},"done":true}`}},
+		"rag roleless message extra key": {ragPath, ragBody("q"), []string{`{"message":{"content":"svar","images":[]},"done":true}`}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newTurnRig(t)
+			r.create()
+			r.setWorker(rawWorker(c.lines...))
+			r.call("POST", c.path, convWinToken, c.body, turnHeaders(convTestID, turnUserID))
+			for _, m := range r.history() {
+				if m["role"] == "assistant" {
+					t.Fatalf("recorded: %v", r.history())
+				}
+			}
+		})
+	}
+}
+
+// The strict chat frame applies to /api/v1/chat too: a case variant of
+// "done" cannot end a turn there either.
+func TestChatFramesAreReadByExactKeys(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.mu.Lock()
+	r.reply = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"svar"},"done":false,"Done":true}` + "\n"))
+	}
+	r.mu.Unlock()
+	r.turn(convWinToken, convTestID, turnUserID, chatBody("q"))
+	if h := r.history(); len(h) != 1 {
+		t.Fatalf("history = %v", h)
+	}
+}

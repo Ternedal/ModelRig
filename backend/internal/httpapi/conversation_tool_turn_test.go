@@ -21,6 +21,10 @@ const (
 	jobA            = "0123456789abcdef0123456789abcdef"
 )
 
+// The rig's start window (toolConfirmTTL) is over in these tests unless a test
+// opens a new registry itself; each test starts with no cards held.
+func init() { toolConfirmations = newToolConfirmRegistry(time.Now().Add(-time.Hour)) }
+
 func toolBody(msg string) string {
 	return `{"message":` + strconv.Quote(msg) + `,"history":[{"role":"user","content":"før"},{"role":"assistant","content":"svar før"}]}`
 }
@@ -233,9 +237,7 @@ func TestAnExpiredBindingIsRefused(t *testing.T) {
 	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/confirm/chat": answered("ok")}))
 	r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
 	toolConfirmations.mu.Lock()
-	b := toolConfirmations.held[cardID]
-	b.expires = time.Now().Add(-time.Second)
-	toolConfirmations.held[cardID] = b
+	toolConfirmations.held[cardID].expires = time.Now().Add(-time.Second)
 	toolConfirmations.mu.Unlock()
 	hits := r.workerHits.Load()
 	rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID))

@@ -460,7 +460,8 @@ func (s *server) handleToolsConfirm(w http.ResponseWriter, r *http.Request) {
 		s.recordedToolConfirm(w, r, convID, clientID, problem)
 		return
 	}
-	s.forwardToolActor(w, r, "/tools/confirm/chat")
+	// Without the headers: a card from a recorded turn is refused (P1.1 on #2628).
+	s.unrecordedToolConfirm(w, r)
 }
 
 // handleToolsAudit proxies the append-only audit log.

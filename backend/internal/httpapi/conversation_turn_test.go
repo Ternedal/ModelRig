@@ -52,6 +52,7 @@ type turnRig struct {
 
 func newTurnRig(t *testing.T) *turnRig {
 	t.Helper()
+	toolConfirmations = newToolConfirmRegistry(time.Now().Add(-time.Hour)) // no cards from another test
 	t.Setenv(conversationsAPIFlag, "1")
 	t.Setenv(conversationsDirEnv, "")
 	t.Setenv(conversationsScopeEnv, "")

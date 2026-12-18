@@ -193,6 +193,41 @@ func strictJSONObject(raw []byte, canonical ...string) (map[string]json.RawMessa
 	return out, nil
 }
 
+// jsonStringValue reads a JSON string exactly: null, a number or anything
+// else is not one (encoding/json would turn null into "" silently).
+func jsonStringValue(raw json.RawMessage) (string, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] != '"' {
+		return "", false
+	}
+	var v string
+	if json.Unmarshal(t, &v) != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// jsonBoolValue reads exactly true or false.
+func jsonBoolValue(raw json.RawMessage) (bool, bool) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}
+
+func jsonIsArray(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '[' && json.Valid(t)
+}
+
+func jsonIsObject(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '{' && json.Valid(t)
+}
+
 // handleConsciousnessChat is the /api/v1/chat entry: a turn without the
 // recording headers takes the existing path unchanged.
 func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request) {
@@ -361,12 +396,11 @@ func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, cl
 func (s *server) recordTurnOutcome(obs turnObserver, st *conversations.Store, convID, clientID, deviceID string) {
 	out, ok := obs.completed()
 	if !ok {
-		return
+		return // any card it showed stays held as retired (toolTurnObserver)
 	}
 	if out.confirmationID != "" {
-		if !toolConfirmations.bind(out.confirmationID, toolConfirmBinding{
-			store: st, convID: convID, clientID: clientID, deviceID: deviceID,
-		}, time.Now()) {
+		if !toolConfirmations.bind(out.confirmationID, toolTurnKey{store: st, convID: convID, clientID: clientID},
+			deviceID, time.Now()) {
 			log.Printf("conversation turn: confirmation not bound (full)")
 		}
 		return
@@ -408,7 +442,12 @@ type conversationReplyObserver struct {
 	// rag: the worker's document-chat stream (U1-S2b): its own {"phase"} and
 	// {"sources"} lines may come before the model's frames, and its "nothing
 	// relevant found" answer is one Ollama-shaped frame without a role.
-	rag       bool
+	rag bool
+	// The rag route reaches the worker through the proxy, which says how the
+	// body ended (proxy.TransportObserver); only a clean end is complete.
+	ended     bool
+	endErr    error
+	sawFrame  bool
 	dst       http.ResponseWriter
 	status    int
 	invalid   bool
@@ -495,35 +534,98 @@ func (o *conversationReplyObserver) frame(raw []byte) {
 	if o.rag && ragStatusLine(line) {
 		return // the worker's own phase / sources line: not part of the reply
 	}
-	var f memory4OllamaChatFrame
-	if err := json.Unmarshal(line, &f); err != nil || f.Done == nil {
+	f, ok := strictChatFrame(line)
+	if !ok {
 		o.invalid = true
 		return
 	}
-	if len(f.Error) != 0 && !bytes.Equal(bytes.TrimSpace(f.Error), []byte("null")) {
-		o.invalid = true
-		return
-	}
-	if f.Message != nil {
-		if f.Message.Role != "assistant" && !(o.rag && f.Message.Role == "") {
+	first := !o.sawFrame
+	o.sawFrame = true
+	if f.hasMessage {
+		// Only the worker's exact no-match frame may come without a role, and
+		// only as the document route's first and only frame.
+		roleless := o.rag && first && f.noMatchShape
+		if f.role != "assistant" && !roleless {
 			o.invalid = true
 			return
 		}
-		if o.reply.Len()+len(f.Message.Content) > conversations.MaxContentBytes {
+		if o.reply.Len()+len(f.content) > conversations.MaxContentBytes {
 			o.invalid = true
 			return
 		}
-		o.reply.WriteString(f.Message.Content)
-	} else if !*f.Done {
+		o.reply.WriteString(f.content)
+	} else if !f.done {
 		o.invalid = true
 		return
 	}
-	if *f.Done {
+	if f.done {
 		o.terminal = true
 	}
 }
 
+type chatFrame struct {
+	done         bool
+	hasMessage   bool
+	role         string
+	content      string
+	noMatchShape bool // exactly {"message": {"content": string}, "done": true}
+}
+
+// strictChatFrame reads one Ollama chat frame by its exact keys: one object,
+// no duplicate key, no key that differs from "message", "done", "error",
+// "role" or "content" only in case; "done" exactly true or false; "error"
+// absent or null; "message", when present, an object whose "role" and
+// "content" are strings when present. encoding/json would match keys case-
+// insensitively and read null as a zero value (P2.4 on #2628).
+func strictChatFrame(line []byte) (chatFrame, bool) {
+	top, err := strictJSONObject(line, "message", "done", "error")
+	if err != nil {
+		return chatFrame{}, false
+	}
+	var f chatFrame
+	var ok bool
+	if f.done, ok = jsonBoolValue(top["done"]); !ok {
+		return chatFrame{}, false
+	}
+	if e, present := top["error"]; present && string(bytes.TrimSpace(e)) != "null" {
+		return chatFrame{}, false
+	}
+	m, present := top["message"]
+	if !present {
+		return f, true
+	}
+	msg, err := strictJSONObject(m, "role", "content")
+	if err != nil {
+		return chatFrame{}, false
+	}
+	f.hasMessage = true
+	if v, present := msg["role"]; present {
+		if f.role, ok = jsonStringValue(v); !ok {
+			return chatFrame{}, false
+		}
+	}
+	if v, present := msg["content"]; present {
+		if f.content, ok = jsonStringValue(v); !ok {
+			return chatFrame{}, false
+		}
+	}
+	_, hasRole := msg["role"]
+	_, hasContent := msg["content"]
+	f.noMatchShape = len(top) == 2 && f.done && len(msg) == 1 && hasContent && !hasRole
+	return f, true
+}
+
+// TransportEnded implements proxy.TransportObserver.
+func (o *conversationReplyObserver) TransportEnded(err error) {
+	if !o.ended {
+		o.ended, o.endErr = true, err
+	}
+}
+
 func (o *conversationReplyObserver) completed() (turnOutcome, bool) {
+	if o.rag && !(o.ended && errors.Is(o.endErr, io.EOF)) {
+		return turnOutcome{}, false // the body did not end cleanly
+	}
 	reply, ok := o.completedReply()
 	return turnOutcome{content: reply}, ok
 }
@@ -557,12 +659,11 @@ func ragStatusLine(line []byte) bool {
 		return false
 	}
 	if v, ok := obj["phase"]; ok {
-		var phase string
-		return json.Unmarshal(v, &phase) == nil
+		_, isString := jsonStringValue(v)
+		return isString
 	}
 	if v, ok := obj["sources"]; ok {
-		var sources []json.RawMessage
-		return json.Unmarshal(v, &sources) == nil
+		return jsonIsArray(v)
 	}
 	return false
 }

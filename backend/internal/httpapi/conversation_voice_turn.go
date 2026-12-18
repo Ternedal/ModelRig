@@ -60,6 +60,16 @@ type voiceTurnObserver struct {
 	transcript *string
 	reply      *string
 	done       bool
+	ended      bool
+	endErr     error
+}
+
+// TransportEnded implements proxy.TransportObserver: only a body that ended
+// cleanly can be a complete turn (P2.3 on #2628).
+func (o *voiceTurnObserver) TransportEnded(err error) {
+	if !o.ended {
+		o.ended, o.endErr = true, err
+	}
 }
 
 func newVoiceTurnObserver(dst http.ResponseWriter, stream bool) *voiceTurnObserver {
@@ -127,13 +137,6 @@ func (o *voiceTurnObserver) observe(data []byte) {
 	}
 }
 
-type voiceEvent struct {
-	Type   *string `json:"type"`
-	Text   *string `json:"text"`
-	Reply  *string `json:"reply"`
-	Status *int    `json:"status"`
-}
-
 func (o *voiceTurnObserver) line(raw []byte) {
 	line := bytes.TrimSpace(raw)
 	if len(line) == 0 {
@@ -143,33 +146,36 @@ func (o *voiceTurnObserver) line(raw []byte) {
 		o.invalid = true
 		return
 	}
-	if _, err := strictJSONObject(line); err != nil {
+	// Exact keys (P2.4 on #2628): no duplicate, no case variant of the keys
+	// read, each read field of its own type (null is none).
+	ev, err := strictJSONObject(line, "type", "text", "reply", "status")
+	if err != nil {
 		o.invalid = true
 		return
 	}
-	var ev voiceEvent
-	if json.Unmarshal(line, &ev) != nil || ev.Type == nil {
+	typ, ok := jsonStringValue(ev["type"])
+	if !ok {
 		o.invalid = true
 		return
 	}
-	switch *ev.Type {
+	switch typ {
 	case "transcript":
-		if o.transcript != nil || ev.Text == nil {
+		t, ok := jsonStringValue(ev["text"])
+		if o.transcript != nil || !ok {
 			o.invalid = true
 			return
 		}
-		t := *ev.Text
 		o.transcript = &t
 	case "chunk":
 		if o.transcript == nil {
 			o.invalid = true
 		}
 	case "done":
-		if o.transcript == nil || ev.Reply == nil {
+		r, ok := jsonStringValue(ev["reply"])
+		if o.transcript == nil || !ok {
 			o.invalid = true
 			return
 		}
-		r := *ev.Reply
 		o.reply, o.done = &r, true
 	default: // "error" and anything unknown
 		o.invalid = true
@@ -179,7 +185,7 @@ func (o *voiceTurnObserver) line(raw []byte) {
 // completedVoice returns the transcript and the reply of a turn that ended
 // complete; ok is false otherwise.
 func (o *voiceTurnObserver) completedVoice() (transcript, reply string, ok bool) {
-	if o.invalid || o.status < 200 || o.status >= 300 {
+	if o.invalid || o.status < 200 || o.status >= 300 || !o.ended || !errors.Is(o.endErr, io.EOF) {
 		return "", "", false
 	}
 	if o.stream {
@@ -193,17 +199,16 @@ func (o *voiceTurnObserver) completedVoice() (transcript, reply string, ok bool)
 		if !utf8.Valid(o.pending) {
 			return "", "", false
 		}
-		if _, err := strictJSONObject(o.pending); err != nil {
+		res, err := strictJSONObject(o.pending, "transcript", "reply")
+		if err != nil {
 			return "", "", false
 		}
-		var res struct {
-			Transcript *string `json:"transcript"`
-			Reply      *string `json:"reply"`
-		}
-		if json.Unmarshal(o.pending, &res) != nil || res.Transcript == nil || res.Reply == nil {
+		t, ok1 := jsonStringValue(res["transcript"])
+		r, ok2 := jsonStringValue(res["reply"])
+		if !ok1 || !ok2 {
 			return "", "", false
 		}
-		o.transcript, o.reply = res.Transcript, res.Reply
+		o.transcript, o.reply = &t, &r
 	}
 	if strings.TrimSpace(*o.transcript) == "" || strings.TrimSpace(*o.reply) == "" {
 		return "", "", false
@@ -306,23 +311,20 @@ func (s *server) recordedVoiceTurn(w http.ResponseWriter, r *http.Request, convI
 		return // refused, failed or cut off: nothing is recorded
 	}
 	conversationTurnStep("voice-before-record")
-	if seen {
+	if seen && prior.Content != transcript {
 		// A retry: the earlier attempt recorded what was heard then. A
 		// different transcript is a different turn; its reply is not added.
-		if prior.Content != transcript {
-			log.Printf("conversation turn: voice reply not recorded (%s)", conversationTurnVoiceMismatch)
-			return
-		}
-	} else if _, _, _, err := st.Append(convID, conversations.AppendInput{
-		ClientMessageID: clientID, Role: "user", Content: transcript,
-	}, dv.ID); err != nil {
-		log.Printf("conversation turn: voice turn not recorded (%s)", conversationErrKind(err))
+		log.Printf("conversation turn: voice reply not recorded (%s)", conversationTurnVoiceMismatch)
 		return
 	}
-	if _, _, _, err := st.Append(convID, conversations.AppendInput{
-		ClientMessageID: replyID, Role: "assistant", Content: reply,
-	}, dv.ID); err != nil {
-		log.Printf("conversation turn: reply not recorded (%s)", conversationErrKind(err))
+	// Both in one write, or neither (a retry whose transcript an earlier
+	// attempt recorded adds the reply alone).
+	if _, _, err := st.AppendPair(convID,
+		conversations.AppendInput{ClientMessageID: clientID, Role: "user", Content: transcript},
+		conversations.AppendInput{ClientMessageID: replyID, Role: "assistant", Content: reply},
+		dv.ID); err != nil {
+		log.Printf("conversation turn: voice turn not recorded (%s)", conversationErrKind(err))
+		return
 	}
 	conversationTurnStep("after-reply-append")
 }
