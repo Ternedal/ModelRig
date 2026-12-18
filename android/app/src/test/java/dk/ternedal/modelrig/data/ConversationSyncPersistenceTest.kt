@@ -277,4 +277,65 @@ class ConversationSyncPersistenceTest {
         chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "assistant", "Rig", "windows", a, listOf(job2))), 1)
         assertEquals(listOf(listOf(a, "Rig", "0", ChatDb.encodeMediaJobs(listOf(job, job2)))), media(id))
     }
+
+    // U1-S3c (#2541, 17/12): a conversation the rig reports deleted is marked, kept with its
+    // messages, read-only (binding DeletedOnRig), takes nothing more from the rig, and is
+    // marked only for the rig it is bound to. The user's own delete still removes it.
+    @Test
+    fun aConversationDeletedOnTheRigIsKeptReadOnly() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        assertEquals(listOf(ref), local.boundRefs(rigA))
+        assertFalse("another rig cannot mark it", local.markRigDeleted(ref, "rig-b"))
+        assertFalse(chatDb.isRigDeleted(id))
+        assertTrue(local.markRigDeleted(ref, rigA))
+        assertFalse("marked once", local.markRigDeleted(ref, rigA))
+        assertTrue(chatDb.isRigDeleted(id))
+        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.DeletedOnRig, chatDb.bindingOf(id))
+        assertNull(local.rigSeq(ref, rigA))
+        assertTrue(local.boundRefs(rigA).isEmpty())
+        assertFalse(local.applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Mere", "windows", a, emptyList())), 2).accepted)
+        assertEquals(listOf(Triple(u, "Hej", 0)), rows(id))
+        val meta = chatDb.listConversations().single()
+        assertTrue(meta.rigDeletedAt != null && chatDb.conversationMeta(id)!!.rigDeletedAt != null)
+        chatDb.deleteConversation(id)
+        assertNull(idOf(ref))
+    }
+
+    @Test
+    fun aTurnsOwn410MarksOnlyThisRigsConversation() {
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        assertFalse(chatDb.markRigDeleted(id, "rig-b"))
+        assertTrue(chatDb.markRigDeleted(id, rigA))
+        assertTrue(chatDb.isRigDeleted(id))
+        assertFalse(chatDb.isRigDeleted(null))
+    }
+
+    // U1-S3c (P2.2 on #2629): after the mark nothing more is written to the conversation:
+    // a turn already under way, a voice turn, a media restore.
+    @Test
+    fun aMarkedConversationTakesNoMoreLocalWrites() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        assertTrue(local.markRigDeleted(ref, rigA))
+        chatDb.addMessage(id, "assistant", "sent before the mark", clientId = a)
+        chatDb.addMessage(id, "user", "ny")
+        chatDb.addCompletedVoiceTurn(id, "talt", "svar")
+        assertEquals(listOf(Triple(u, "Hej", 0)), rows(id))
+        assertEquals(1, chatDb.loadMessages(id).size)
+    }
+
+    // U1-S3c (P2.3 on #2629, rev. 2): a marked conversation is bound to nothing more.
+    @Test
+    fun aMarkedConversationIsNotBoundToItsRig() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        assertTrue(chatDb.bindRig(id, rigA))
+        assertTrue(local.markRigDeleted(ref, rigA))
+        assertFalse(chatDb.bindRig(id, rigA))
+    }
 }

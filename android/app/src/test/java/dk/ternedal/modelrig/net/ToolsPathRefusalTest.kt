@@ -264,10 +264,15 @@ class ToolsPathRefusalTest {
             2, Regex(Regex.escape("onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))")).findAll(source).count(),
         )
         assertFalse("no tools turn puts the bare answer in the bubble", source.contains("onDelta(turn.answer)"))
+        // U1-S3c (P2.4 on #2629, rev. 2): both turns save the turn's own reply (TurnOwner),
+        // which holds exactly what went to onDelta -- the bubble shows the same words while the
+        // screen is the turn's -- and never read back from the list a switch can replace.
         assertEquals(
-            "the bubble's text is what both turns save",
-            2, Regex(Regex.escape("val finalText = messages[")).findAll(source).count(),
+            "both turns save the turn's own reply, the words onDelta got",
+            2, Regex(Regex.escape("val raw = owner.text()")).findAll(source).count(),
         )
+        assertEquals("no turn saves the list's text", 0, Regex(Regex.escape("val finalText = messages[")).findAll(source).count())
+        assertEquals("onDelta collects into the turn's reply", 2, Regex(Regex.escape("owner.append(delta)")).findAll(source).count())
         // Both turns save the bubble's text and its media references (U1-S3 adds the reply's
         // client id and whether it is provisional, after them).
         assertTrue(source.contains("db.addMessage(cid, \"assistant\", finalText, jobs,"))
