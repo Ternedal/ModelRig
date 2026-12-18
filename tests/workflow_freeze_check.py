@@ -48,6 +48,12 @@ def _make_repo(clean=True, version="1.58.0", with_origin=True):
     _git(d, "init", "-q")
     _git(d, "config", "user.email", "t@t.t")
     _git(d, "config", "user.name", "t")
+    # No background maintenance in a fixture: git fetch can start a detached
+    # `gc --auto` / `maintenance run --auto` that packs and deletes loose
+    # objects while _strip_git removes .git, which once failed this test with
+    # FileNotFoundError on .git/objects (run 50307193455, job 155175898595).
+    _git(d, "config", "gc.auto", "0")
+    _git(d, "config", "maintenance.auto", "false")
     (d / "VERSION").write_text(version + "\n")
     scripts = d / "scripts"
     scripts.mkdir()
@@ -354,7 +360,18 @@ import urllib.error as _ue
 
 
 def _strip_git(repo):
-    _sh.rmtree(repo / ".git")
+    # A file that disappears under rmtree (a git process still finishing) is
+    # already gone, which is what this wants: try again on what is left. Any
+    # other error still raises. (No onexc: CI also runs Python 3.11.)
+    for _ in range(5):
+        try:
+            _sh.rmtree(repo / ".git")
+            break
+        except FileNotFoundError:
+            if not (repo / ".git").exists():
+                break
+    if (repo / ".git").exists():
+        raise AssertionError(f".git still present after _strip_git: {repo}")
     return repo
 
 
