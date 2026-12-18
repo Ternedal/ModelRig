@@ -452,10 +452,22 @@ $MaxLeaseMinutes = 250   # WindowMinutes (max 240) + margin; a longer lease is n
 $MarkerKey = 'HKLM:\SOFTWARE\Kaliv\OllamaEgressLock'
 $RegistryWriteRights = [Security.AccessControl.RegistryRights]'SetValue, CreateSubKey, CreateLink, Delete, ChangePermissions, TakeOwnership'
 
+# An HKLM key in the 64-bit view, opened read-only through .NET. Get-Acl -LiteralPath on a
+# registry path fails in Windows PowerShell 5.1 ("Cannot find path"), which is what the
+# watchdog task runs (#2584, seen on the Windows runner): this works in 5.1 and 7 alike.
+function Open-HklmKey([string]$path) {
+    $sub = $path -replace '^HKLM:\\', ''
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $key = $base.OpenSubKey($sub, $false)
+    if (-not $key) { throw "registry key not found: $path" }
+    $key
+}
+
 function Get-RegistryProtectionProblem([string]$path) {
-    try { $acl = Get-Acl -LiteralPath $path } catch { return "ACL unreadable: $_" }
-    try { $owner = ([Security.Principal.NTAccount]$acl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value } catch { return "owner unresolvable: $($acl.Owner)" }
-    if ($TrustedSids -notcontains $owner) { return "owned by $($acl.Owner)" }
+    try { $key = Open-HklmKey $path; try { $acl = $key.GetAccessControl() } finally { $key.Dispose() } } catch { return "ACL unreadable: $_" }
+    # The owner as a SID straight from the descriptor (no ETS Owner property on a .NET-read ACL).
+    try { $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { return "owner unresolvable: $_" }
+    if ($TrustedSids -notcontains $owner) { return "owned by $owner" }
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -ne 'Allow' -or ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
         $sid = $rule.IdentityReference.Value
@@ -621,7 +633,7 @@ function Get-WatchTaskProblems([string]$envPath, [string]$ollamaPath, [switch]$R
     $mp = Get-RegistryProtectionProblem $MarkerKey
     if ($mp) { $problems += "marker ${MarkerKey}: $mp" }
     else {
-        try { $recorded = (Get-ItemProperty -LiteralPath $MarkerKey -Name 'TaskArguments' -ErrorAction Stop).TaskArguments } catch { }
+        try { $key = Open-HklmKey $MarkerKey; try { $recorded = [string]$key.GetValue('TaskArguments') } finally { $key.Dispose() } } catch { }
         if (-not $recorded) { $problems += 'the HKLM marker does not record the task arguments (run InstallWatch)' }
     }
     $expected = Get-WatchArguments $envPath $ollamaPath
