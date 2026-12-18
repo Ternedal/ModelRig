@@ -1,0 +1,140 @@
+package dk.ternedal.modelrig.desktop.data
+
+import dk.ternedal.modelrig.desktop.ConversationRecording.Binding
+import dk.ternedal.modelrig.desktop.DesktopTurnAdmission
+import dk.ternedal.modelrig.desktop.net.ConversationClient.RemoteConversation
+import dk.ternedal.modelrig.desktop.net.ConversationClient.RemoteMessage
+import dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef
+import dk.ternedal.modelrig.desktop.net.DesktopMediaKind
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+import kotlin.io.path.deleteIfExists
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * U1-S3c-2: a conversation deleted on the rig in the desktop's database (real SQLite): kept
+ * with every message, and read-only -- no write reaches it, by a turn, a sync or a restore.
+ */
+class DesktopRigDeletionDbTest {
+    private val ref = "aaaaaaaa-0000-4000-8000-000000000001"
+    private val rigA = "rig-a"
+    private val u = "cccccccc-0000-4000-8000-000000000001"
+    private var path: Path? = null
+
+    private fun sql(block: (java.sql.Connection) -> Unit) = DriverManager.getConnection("jdbc:sqlite:$path").use(block)
+
+    private fun bound(db: DesktopChatDb): Long {
+        val id = db.newConversation("rig", "qwen", "Ferie")
+        sql { c -> c.prepareStatement("UPDATE conversation SET ref=? WHERE id=?").use { ps -> ps.setString(1, ref); ps.setLong(2, id); ps.executeUpdate() } }
+        assertTrue(db.bindRig(id, rigA))
+        assertTrue(db.addMessage(id, "user", "Hvor?", clientId = u))
+        return id
+    }
+
+    @Test
+    fun aMarkedConversationIsKeptAndReadOnly() = withDatabase { db ->
+        val id = bound(db)
+        val local = db.syncLocal()
+        assertEquals(listOf(ref), local.boundRefs(rigA))
+        assertFalse(local.markRigDeleted(ref, "rig-b"), "another rig's word does not mark it")
+        assertTrue(local.markRigDeleted(ref, rigA))
+        assertFalse(local.markRigDeleted(ref, rigA), "marked once")
+        // Kept, with its messages, and shown as deleted on the rig.
+        assertEquals(listOf("Hvor?"), db.loadMessages(id).map { it.content })
+        assertNotNull(db.listConversations().single { it.id == id }.rigDeletedAt)
+        assertNotNull(db.conversationMeta(id)?.rigDeletedAt)
+        assertTrue(db.isRigDeleted(id))
+        assertEquals(Binding.DeletedOnRig, db.bindingOf(id))
+        // Read-only: nothing writes to it.
+        assertFalse(db.addMessage(id, "user", "mere"))
+        assertFalse(db.addMessage(id, "user", "Hvor?", clientId = u), "not even a message it already has")
+        assertFalse(db.bindRig(id, rigA))
+        db.updateConversationRoute(id, "cloud", "other")
+        assertEquals("rig", db.conversationMeta(id)?.source)
+        assertTrue(db.addMissingMediaJobs(id, listOf(
+            dk.ternedal.modelrig.desktop.net.DesktopRecentMediaJob(DesktopMediaJobRef("0123456789abcdef0123456789abcdef", DesktopMediaKind.IMAGE), ref),
+        )).isEmpty())
+        assertEquals(listOf("Hvor?"), db.loadMessages(id).map { it.content })
+        // The sync takes nothing more for it, and does not ask for it again.
+        assertNull(local.rigSeq(ref, rigA))
+        val applied = local.applyFromRig(RemoteConversation(ref, "Ferie", "rig", "qwen", 2), rigA,
+            listOf(RemoteMessage(2, "assistant", "Bornholm", "phone", "cccccccc-0000-4000-8000-000000000002")), 2)
+        assertFalse(applied.accepted)
+        assertTrue(local.boundRefs(rigA).isEmpty())
+        // Admission refuses it before writing.
+        assertEquals(DesktopTurnAdmission.Result.DeletedOnRig,
+            DesktopTurnAdmission.admit(id, { db.isRigDeleted(it) }, { error("x") }) { c -> db.addMessage(c, "user", "hej") })
+    }
+
+    @Test
+    fun aTurnMarkMatchesItsRigOnly() = withDatabase { db ->
+        val id = bound(db)
+        assertFalse(db.markRigDeleted(id, "rig-b"))
+        assertFalse(db.isRigDeleted(id))
+        assertTrue(db.markRigDeleted(id, rigA))
+        assertFalse(db.markRigDeleted(id, rigA))
+        val unbound = db.newConversation("rig", "q", "lokal")
+        assertFalse(db.markRigDeleted(unbound, rigA), "an unbound conversation is no rig's")
+        assertTrue(db.addMessage(unbound, "user", "stadig skrivbar"))
+    }
+
+    @Test
+    fun aFailedInsertIsNotAdmittedAndAStoredRowStaysTaken() = withDatabase { db ->
+        val id = db.newConversation("rig", "q", "T")
+        sql { it.createStatement().use { st -> st.execute("CREATE TRIGGER refuse_insert BEFORE INSERT ON message BEGIN SELECT RAISE(IGNORE); END") } }
+        assertFalse(db.addMessage(id, "user", "hej"), "an insert that stored nothing is not taken")
+        assertEquals(DesktopTurnAdmission.Result.NotStored,
+            DesktopTurnAdmission.admit(id, { db.isRigDeleted(it) }, { error("x") }) { c -> db.addMessage(c, "user", "hej") })
+        sql { it.createStatement().use { st ->
+            st.execute("DROP TRIGGER refuse_insert")
+            st.execute("CREATE TRIGGER refuse_abort BEFORE INSERT ON message BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        } }
+        assertEquals(DesktopTurnAdmission.Result.NotStored,
+            DesktopTurnAdmission.admit(id, { db.isRigDeleted(it) }, { error("x") }) { c -> db.addMessage(c, "user", "hej") })
+        sql { it.createStatement().use { st ->
+            st.execute("DROP TRIGGER refuse_abort")
+            st.execute("CREATE TRIGGER refuse_touch BEFORE UPDATE ON conversation BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        } }
+        assertTrue(db.addMessage(id, "user", "hej"), "the row is stored; moving the conversation up is secondary")
+        assertEquals(1, db.loadMessages(id).size)
+    }
+
+    @Test
+    fun anOlderDatabaseGetsTheColumn() {
+        val p = Files.createTempFile("modelrig-old-", ".db")
+        path = p
+        try {
+            DriverManager.getConnection("jdbc:sqlite:$p").use { c -> c.createStatement().use { st ->
+                st.execute("CREATE TABLE conversation(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, source TEXT NOT NULL, model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")
+                st.execute("INSERT INTO conversation(title, source, model, created_at, updated_at) VALUES ('Gammel','rig','q',1,1)")
+            } }
+            DesktopChatDb(p.toString()).use { db ->
+                val old = db.listConversations().single()
+                assertNull(old.rigDeletedAt)
+                assertFalse(db.isRigDeleted(old.id))
+                assertTrue(db.addMessage(old.id, "user", "hej"))
+            }
+        } finally {
+            p.deleteIfExists()
+        }
+    }
+
+    private fun withDatabase(block: (DesktopChatDb) -> Unit) {
+        val p = Files.createTempFile("modelrig-rigdel-", ".db")
+        path = p
+        try {
+            DesktopChatDb(p.toString()).use(block)
+        } finally {
+            p.deleteIfExists()
+            Path.of("$p-journal").deleteIfExists()
+            Path.of("$p-wal").deleteIfExists()
+            Path.of("$p-shm").deleteIfExists()
+        }
+    }
+}

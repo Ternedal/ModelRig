@@ -2,6 +2,7 @@ package dk.ternedal.modelrig.desktop.net
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -36,10 +37,16 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         // The picture/clip jobs the rig holds for this message (#2419), job ids only.
         val mediaJobs: List<DesktopMediaJobRef> = emptyList(),
     )
-    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean)
+    /**
+     * [listedIds]: every conversation the page names, an unavailable one included (U1-S3c-2):
+     * a conversation the rig still lists is not deleted there.
+     */
+    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean, val listedIds: List<String> = emptyList())
 
     private val base = baseUrl.trimEnd('/')
-    private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
+    // U1-S3c-2: no redirect is followed, so a 410 is the first answer of this rig (as Android).
+    private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+        .followRedirects(HttpClient.Redirect.NEVER).build()
     private val timeout = Duration.ofSeconds(10)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -80,7 +87,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             .PUT(HttpRequest.BodyPublishers.ofString(body)).build())
         when (resp.statusCode()) {
             200, 201 -> Unit
-            410 -> throw ConversationGoneException()
+            410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                else throw OllamaException("conversation create failed (410)")
             else -> throw OllamaException("conversation create failed (${resp.statusCode()})")
         }
     }
@@ -93,16 +101,31 @@ class ConversationClient(baseUrl: String, private val token: String?) {
      */
     fun existsForTurn(id: String): Boolean {
         require(isUuid(id)) { "conversation id must be a lowercase UUID" }
-        val status = try {
-            send(request("$PATH/$id").GET().build()).statusCode()
+        val resp = try {
+            send(request("$PATH/$id").GET().build())
         } catch (_: Exception) {
             throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
         }
-        return when (status) {
+        return when (resp.statusCode()) {
             200 -> true
             404 -> false
-            410 -> throw ConversationGoneException()
+            410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                else throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
             else -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.STORE_UNAVAILABLE)
+        }
+    }
+
+    /**
+     * U1-S3c-2: whether the rig's conversation authority itself says this conversation is
+     * deleted -- its own read of it answered with [isAuthorityGone]. Anything else (404, an
+     * error, no answer, another 410) is false. Never throws. Only then may the desktop mark it.
+     */
+    fun confirmGone(id: String): Boolean {
+        if (!isUuid(id)) return false
+        return try {
+            isAuthorityGone(send(request("$PATH/$id").GET().build()))
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -117,24 +140,60 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             .POST(HttpRequest.BodyPublishers.ofString(body)).build())
         when (resp.statusCode()) {
             200, 201 -> Unit
-            410 -> throw ConversationGoneException()
+            410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                else throw OllamaException("conversation append failed (410)")
             else -> throw OllamaException("conversation append failed (${resp.statusCode()})")
         }
     }
 
-    /** One page of the rig's conversations, newest first. */
+    /**
+     * One page of the rig's conversations, newest first. U1-S3c-2: read strictly, because a
+     * list walked to its end decides which conversations are asked for (as Android after
+     * #2629): an object with a "conversations" array of objects, each with a lowercase-UUID
+     * "id" named once on the page, a boolean "has_more", and a string "next_cursor" that is
+     * non-empty exactly when there is more (the rig sends "" on the last page). An available
+     * item has an integer "last_seq" >= 0; "unavailable" is a boolean if present; the text
+     * fields are strings if present. Anything else is not a page.
+     */
     fun list(cursor: String? = null, limit: Int = 100): Page<RemoteConversation> {
         val q = "?limit=$limit" + (cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") } ?: "")
         val resp = send(request(PATH + q).GET().build())
         if (resp.statusCode() != 200) throw OllamaException("conversation list failed (${resp.statusCode()})")
-        val root = parse(resp.body())
-        val items = (root["conversations"] as? JsonArray).orEmpty().mapNotNull { el ->
-            val o = el as? JsonObject ?: return@mapNotNull null
-            val id = o.str("id")
-            if (!isUuid(id) || (o["unavailable"] as? JsonPrimitive)?.booleanOrNull == true) return@mapNotNull null
-            RemoteConversation(id, o.str("title"), o.str("source"), o.str("model"), o.long("last_seq"))
+        fun bad(why: String): Nothing = throw OllamaException("conversation list $why")
+        val root = runCatching { json.parseToJsonElement(resp.body()) }.getOrNull() as? JsonObject ?: bad("is not a JSON object")
+        val arr = root["conversations"] as? JsonArray ?: bad("has no conversations array")
+        val hasMore = (root["has_more"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: bad("has no has_more")
+        val next = when (val c = root["next_cursor"]) {
+            null, JsonNull -> null
+            is JsonPrimitive -> if (c.isString) c.content.takeIf { it.isNotEmpty() } else bad("next_cursor is not a string")
+            else -> bad("next_cursor is not a string")
         }
-        return Page(items, o(root, "next_cursor").takeIf { it.isNotEmpty() }, root.bool("has_more"))
+        if (hasMore && next == null) bad("says has_more without a cursor")
+        if (!hasMore && next != null) bad("says it ended but gives a cursor")
+        val listed = ArrayList<String>(arr.size)
+        val items = ArrayList<RemoteConversation>(arr.size)
+        for (el in arr) {
+            val o = el as? JsonObject ?: bad("item is not an object")
+            val id = (o["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (id == null || !isUuid(id)) bad("item has no valid id")
+            if (id in listed) bad("page names a conversation twice")
+            listed.add(id)
+            val unavailable = when (val u = o["unavailable"]) {
+                null, JsonNull -> false
+                is JsonPrimitive -> if (u.isString) bad("item unavailable is not a boolean") else u.booleanOrNull ?: bad("item unavailable is not a boolean")
+                else -> bad("item unavailable is not a boolean")
+            }
+            if (unavailable) continue
+            fun text(key: String): String = when (val v = o[key]) {
+                null, JsonNull -> ""
+                is JsonPrimitive -> if (v.isString) v.content else bad("item field is not a string")
+                else -> bad("item field is not a string")
+            }
+            val lastSeq = (o["last_seq"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: bad("item has no integer last_seq")
+            if (lastSeq < 0) bad("item has a negative last_seq")
+            items.add(RemoteConversation(id, text("title"), text("source"), text("model"), lastSeq))
+        }
+        return Page(items, next, hasMore, listed)
     }
 
     /** One page of a conversation's messages after [afterSeq], in order. */
@@ -143,7 +202,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val resp = send(request("$PATH/$id/messages?after_seq=$afterSeq&limit=$limit").GET().build())
         when (resp.statusCode()) {
             200 -> Unit
-            410 -> throw ConversationGoneException()
+            410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
+                else throw OllamaException("conversation messages failed (410)")
             else -> throw OllamaException("conversation messages failed (${resp.statusCode()})")
         }
         val root = parse(resp.body())
@@ -178,6 +238,25 @@ class ConversationClient(baseUrl: String, private val token: String?) {
 
     companion object {
         const val PATH = "/api/v1/conversations"
+        /** The error body of the rig's conversation authority for a deleted conversation. */
+        const val AUTHORITY_GONE_ERROR = "conversation deleted"
+
+        /**
+         * U1-S3c-2: whether a 410 is the rig's conversation authority saying the conversation
+         * is deleted, and not some other system's 410: it was the first answer (no redirect
+         * was followed to get it) and its body is exactly `{"error":"conversation deleted"}`.
+         */
+        fun isAuthorityGone(status: Int, body: String?, redirected: Boolean): Boolean {
+            if (status != 410 || redirected || body == null || body.length > 256) return false
+            val o = runCatching { Json.parseToJsonElement(body.trim()) }.getOrNull() as? JsonObject ?: return false
+            if (o.size != 1) return false
+            val e = o["error"] as? JsonPrimitive ?: return false
+            return e.isString && e.content == AUTHORITY_GONE_ERROR
+        }
+
+        fun isAuthorityGone(resp: HttpResponse<String>): Boolean =
+            isAuthorityGone(resp.statusCode(), resp.body(), resp.previousResponse().isPresent)
+
         const val CONVERSATION_HEADER = "X-Kaliv-Conversation-ID"
         const val MESSAGE_HEADER = "X-Kaliv-Client-Message-ID"
         private const val MAX_TITLE = 200
@@ -226,8 +305,13 @@ data class RecordedTurn(val conversationId: String, val clientMessageId: String)
     }
 }
 
-/** The conversation is deleted on the rig: its id may not be used again (410). */
-class ConversationGoneException : RuntimeException(TEXT) {
+/**
+ * The conversation is deleted on the rig: its id may not be used again (410). [fromRig]: the
+ * rig's conversation authority said so itself ([ConversationClient.isAuthorityGone]); only then
+ * may the desktop mark it (U1-S3c-2). false: refused here, because it is already marked
+ * (nothing was sent).
+ */
+class ConversationGoneException(val fromRig: Boolean = true) : RuntimeException(TEXT) {
     companion object {
         const val TEXT = "Samtalen er slettet på rig'en og kan ikke bruges igen."
     }

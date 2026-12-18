@@ -18,6 +18,11 @@ object ConversationRecording {
     sealed interface Binding {
         data object Gone : Binding
         data object Unbound : Binding
+        /**
+         * U1-S3c-2: the rig this conversation is bound to reported it deleted. It is kept here,
+         * read-only (Anders 17/12, #2541 comment 7812736026, the same rule as Android).
+         */
+        data object DeletedOnRig : Binding
         data class Bound(val rigKey: String) : Binding
     }
 
@@ -28,6 +33,8 @@ object ConversationRecording {
     fun checkBinding(binding: Binding, rigKey: String?) {
         when (binding) {
             Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+            // Refused here, before anything is sent -- the rig, the model or the cloud.
+            Binding.DeletedOnRig -> throw ConversationGoneException(fromRig = false)
             Binding.Unbound -> Unit
             is Binding.Bound -> if (binding.rigKey != rigKey) {
                 throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
@@ -130,7 +137,12 @@ object ConversationRecording {
         return RecordedTurn(conversationRef, userMessageId)
     }
 
-    /** O5: writes a turn the cloud answered to the rig, if the conversation is this rig's. Never throws. */
+    /**
+     * O5: writes a turn the cloud answered to the rig, if the conversation is this rig's. Never
+     * throws. U1-S3c-2: [stillWritable] (not marked deleted on the rig) is read again before
+     * each step that writes to the rig; [onGone] runs only when the rig's own 410 is confirmed
+     * by its read of the conversation ([ConversationClient.confirmGone]).
+     */
     fun recordCloudTurn(
         client: ConversationClient,
         localIsRig: Boolean,
@@ -141,15 +153,23 @@ object ConversationRecording {
         title: String,
         model: String,
         boundToThisRig: () -> Boolean = { true },
+        stillWritable: () -> Boolean = { true },
+        onGone: () -> Unit = {},
     ): Boolean {
         if (!localIsRig || conversationRef == null || userText.isBlank() || reply.isBlank()) return false
         return try {
+            if (!stillWritable()) return false
             if (client.availability() != ConversationClient.Availability.AVAILABLE) return false
-            if (!boundToThisRig()) return false
+            if (!stillWritable() || !boundToThisRig() || !stillWritable()) return false
             client.ensure(conversationRef, title, "cloud", model)
+            if (!stillWritable()) return false
             client.append(conversationRef, userMessageId, "user", userText)
+            if (!stillWritable()) return false
             client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)
             true
+        } catch (e: ConversationGoneException) {
+            if (e.fromRig && client.confirmGone(conversationRef)) runCatching { onGone() }
+            false
         } catch (_: Exception) {
             false
         }
@@ -166,8 +186,18 @@ object ConversationSync {
     data class Applied(val accepted: Boolean, val created: Boolean, val added: Int, val replaced: Int)
 
     interface Local {
-        /** The rig seq taken so far (0 if unknown), or null when the conversation is another rig's. */
+        /**
+         * The rig seq taken so far (0 if unknown), or null when the conversation is another
+         * rig's or marked deleted on the rig.
+         */
         fun rigSeq(ref: String, rigKey: String): Long?
+
+        /** U1-S3c-2: the rig ids of the conversations bound to [rigKey] and not marked deleted. */
+        fun boundRefs(rigKey: String): List<String>
+
+        /** U1-S3c-2: marks the conversation deleted on [rigKey]; kept, read-only. True if it marked it now. */
+        fun markRigDeleted(ref: String, rigKey: String): Boolean
+
         fun applyFromRig(
             conv: ConversationClient.RemoteConversation,
             rigKey: String,
@@ -176,7 +206,7 @@ object ConversationSync {
         ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0)
+    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0, val markedDeleted: Int = 0)
 
     private val single = Any()
 
@@ -199,12 +229,22 @@ object ConversationSync {
         var created = 0
         var added = 0
         var replaced = 0
+        var marked = 0
         var cursor: String? = null
         var pages = 0
         val seenCursors = HashSet<String>()
+        // U1-S3c-2 (as Android after #2629): what the rig still lists, and whether the walk
+        // saw the whole list once -- only that may say a conversation is no longer there.
+        val listed = HashSet<String>()
+        var walkedToEnd = false
+        var inconsistent = false
         do {
             val page = client.list(cursor)
+            // A conversation named again on a later page: the list moved under the walk. The
+            // pages are applied, but the walk does not count as complete.
+            for (id in page.listedIds) if (!listed.add(id)) inconsistent = true
             for (rc in page.items) {
+                listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
                 var after = have
@@ -213,6 +253,9 @@ object ConversationSync {
                     val msgs = try {
                         client.messages(rc.id, after)
                     } catch (_: ConversationGoneException) {
+                        // Deleted between list and read: marked only when the authority's own
+                        // read of it says so.
+                        if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
                         break
                     }
                     if (msgs.items.isEmpty()) break
@@ -228,11 +271,20 @@ object ConversationSync {
                 }
             }
             val next = page.next
-            if (next != null && !seenCursors.add(next)) break
+            if (next != null && !seenCursors.add(next)) break // a repeated cursor: not walked to the end
+            if (!page.hasMore && next == null) walkedToEnd = true
             cursor = next
             pages++
         } while (page.hasMore && cursor != null && pages < maxListPages)
-        return Result(created, added, replaced)
+        // Only a list walked to its end says what the rig no longer lists; even then only the
+        // rig's own 410 for that conversation marks it (404, an error or no answer leave it).
+        if (walkedToEnd && !inconsistent) {
+            for (ref in local.boundRefs(rigKey)) {
+                if (ref in listed) continue
+                if (client.confirmGone(ref) && local.markRigDeleted(ref, rigKey)) marked++
+            }
+        }
+        return Result(created, added, replaced, marked)
     }
 }
 
@@ -314,5 +366,50 @@ internal object ChatErrorText {
         is ConversationTurnRefusedException -> ConversationTurnRefusedException.textFor(err.reason)
         is ConversationGoneException -> ConversationGoneException.TEXT
         else -> safe(err.message)
+    }
+}
+
+/**
+ * U1-S3c-2: when a desktop turn is taken (as Android's TurnAdmission after #2629). A turn is
+ * admitted only when its user message is stored in its conversation; a conversation deleted
+ * on the rig takes none, whatever the screen shows; a storage error is a refusal, not a crash.
+ */
+internal object DesktopTurnAdmission {
+    sealed interface Result {
+        data class Admitted(val conversation: Long) : Result
+        data object DeletedOnRig : Result
+        data object NotStored : Result
+    }
+
+    fun admit(
+        conversation: Long?,
+        isRigDeleted: (Long) -> Boolean,
+        newConversation: () -> Long,
+        store: (Long) -> Boolean,
+    ): Result = try {
+        if (conversation != null && isRigDeleted(conversation)) {
+            Result.DeletedOnRig
+        } else {
+            val id = conversation ?: newConversation()
+            if (store(id)) Result.Admitted(id)
+            else if (isRigDeleted(id)) Result.DeletedOnRig
+            else Result.NotStored
+        }
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Result.NotStored
+    }
+
+    /** The sentence the chat shows for a refused turn. */
+    fun refusalText(result: Result): String =
+        if (result is Result.DeletedOnRig) ConversationGoneException.TEXT
+        else "Beskeden kunne ikke gemmes på denne pc, så den blev ikke sendt."
+
+    /** The composer after a refused send: the sent text comes back, ahead of anything typed since. */
+    fun restore(current: String, sent: String): String = when {
+        sent.isEmpty() -> current
+        current.isBlank() -> sent
+        else -> sent + "\n" + current
     }
 }

@@ -240,6 +240,13 @@ fun App() {
         var agent3Cockpit by remember { mutableStateOf(db.getSetting("agent3Cockpit") == "true") }
         val scope = rememberCoroutineScope()
         var convId by remember { mutableStateOf<Long?>(null) }
+        // U1-S3c-2: the conversation on screen was reported deleted on the rig: kept, read-only.
+        var rigDeleted by remember { mutableStateOf(false) }
+        LaunchedEffect(convId) {
+            val shown = convId
+            val marked = withContext(Dispatchers.IO) { runCatching { db.isRigDeleted(shown) }.getOrDefault(false) }
+            if (convId == shown) rigDeleted = marked
+        }
         val conversationPublicationEpoch = remember { KalivConversationPublicationEpoch() }
         val startupConversationEpoch = remember { conversationPublicationEpoch.capture() }
 
@@ -308,7 +315,25 @@ fun App() {
 
         fun send() {
             val text = input.trim()
-            if (text.isEmpty() || busy || pendingCard != null) return
+            if (text.isEmpty() || busy || pendingCard != null || rigDeleted) return
+            // U1-S3c-2: the turn's conversation, fixed before anything suspends.
+            val convAtSend = convId
+            // A refused turn (TurnAdmission): nothing was sent. The two bubbles this send put up
+            // go again, the text comes back to the composer, and one line says why.
+            fun refuse(result: DesktopTurnAdmission.Result, assistantIdx: Int) {
+                if (convId == convAtSend) {
+                    if (messages.getOrNull(assistantIdx)?.streaming == true &&
+                        messages.getOrNull(assistantIdx - 1)?.let { it.role == "user" && it.text == text } == true
+                    ) {
+                        messages.removeAt(assistantIdx)
+                        messages.removeAt(assistantIdx - 1)
+                    }
+                    messages.add(UiMessage("assistant", DesktopTurnAdmission.refusalText(result)))
+                    if (result is DesktopTurnAdmission.Result.DeletedOnRig) rigDeleted = true
+                    input = DesktopTurnAdmission.restore(input, text)
+                }
+                busy = false
+            }
             // Capture every execution-authority input before the turn can
             // suspend. Settings remain editable, but changes belong to the next turn.
             val turnConfig = KalivChatTurnConfig(
@@ -348,11 +373,19 @@ fun App() {
                 val assistantIdxT = messages.size
                 messages.add(UiMessage("assistant", "", null, streaming = true, status = KalivStatus.TOOLS))
                 scope.launch {
-                    val cid = withContext(Dispatchers.IO) {
-                        val id = convId ?: db.newConversation(source = "tools", model = turnConfig.localModel, title = text)
-                        db.addMessage(id, "user", text)
-                        id
+                    val admission = withContext(Dispatchers.IO) {
+                        DesktopTurnAdmission.admit(
+                            conversation = convAtSend,
+                            isRigDeleted = { db.isRigDeleted(it) },
+                            newConversation = { db.newConversation(source = "tools", model = turnConfig.localModel, title = text) },
+                            store = { id -> db.addMessage(id, "user", text) },
+                        )
                     }
+                    if (admission !is DesktopTurnAdmission.Result.Admitted) {
+                        refuse(admission, assistantIdxT)
+                        return@launch
+                    }
+                    val cid = admission.conversation
                     if (convId == null) convId = cid
                     // #2475: the conversation's rig-facing id; a media job the turn queues records it.
                     val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
@@ -450,15 +483,25 @@ fun App() {
                 // captured local model regardless of normal-chat route preference.
                 // U1-S4: the user message's client id in the rig's conversation authority.
                 val userMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
-                val cid = withContext(Dispatchers.IO) {
-                    val id = convId ?: db.newConversation(
-                        source = if (useRag) "rag" else PendingChatConversationProvenance.source,
-                        model = if (useRag) turnConfig.ragConversationModel() else PendingChatConversationProvenance.model,
-                        title = text,
+                val admission = withContext(Dispatchers.IO) {
+                    DesktopTurnAdmission.admit(
+                        conversation = convAtSend,
+                        isRigDeleted = { db.isRigDeleted(it) },
+                        newConversation = {
+                            db.newConversation(
+                                source = if (useRag) "rag" else PendingChatConversationProvenance.source,
+                                model = if (useRag) turnConfig.ragConversationModel() else PendingChatConversationProvenance.model,
+                                title = text,
+                            )
+                        },
+                        store = { id -> db.addMessage(id, "user", text, clientId = userMessageId) },
                     )
-                    db.addMessage(id, "user", text, clientId = userMessageId)
-                    id
                 }
+                if (admission !is DesktopTurnAdmission.Result.Admitted) {
+                    refuse(admission, assistantIdx)
+                    return@launch
+                }
+                val cid = admission.conversation
                 if (convId == null) convId = cid
                 // O6: only when the local source is the rig's backend, and only while the rig
                 // keeps conversations (probed per turn in ConversationRecording).
@@ -522,6 +565,15 @@ fun App() {
                         }
                     }.exceptionOrNull()
                 }
+                // U1-S3c-2: the rig answered 410 for this conversation. Marked deleted (kept,
+                // read-only) only when the authority's own read of it confirms the 410.
+                if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
+                    val ref = convRef
+                    val marked = if (err.fromRig && rigKey != null && ref != null) {
+                        withContext(Dispatchers.IO) { rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey) }
+                    } else !err.fromRig
+                    if (marked && convId == cid) rigDeleted = true
+                }
                 val cur = messages[assistantIdx]
                 val cancelled = err != null && cur.text.isNotEmpty()
                 val msg = if (err == null) cur.text
@@ -555,6 +607,12 @@ fun App() {
                                 rigConversations, localIsRig, ref, userMessageId, text, reply,
                                 title = text, model = turnConfig.cloudModel,
                                 boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                                stillWritable = { !db.isRigDeleted(cid) },
+                                onGone = {
+                                    if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
+                                        scope.launch { if (convId == cid) rigDeleted = true }
+                                    }
+                                },
                             )
                         }
                     }
@@ -806,6 +864,13 @@ fun App() {
                             syncRigKey = DesktopChatTurn.rigKeyFor(localPath, deviceToken),
                             activeConvId = convId,
                             presentation = conversationBrowserPresentation,
+                            onMarked = {
+                                val shown = convId
+                                scope.launch {
+                                    val marked = withContext(Dispatchers.IO) { runCatching { db.isRigDeleted(shown) }.getOrDefault(false) }
+                                    if (convId == shown) rigDeleted = marked
+                                }
+                            },
                             onDeleted = { deletedId ->
                                 if (presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) {
                                     // Any successful delete may target a conversation whose
@@ -936,13 +1001,19 @@ fun App() {
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.weight(1f).heightIn(min = 88.dp),
-                        placeholder = { Text("Skriv til Kaliv …", color = KalivTheme.colors.TextMuted) },
-                        enabled = chatConfirmationPresentation.newTurnEnabled,
+                        placeholder = {
+                            Text(
+                                if (rigDeleted) "Samtalen er slettet på rig'en. Den kan læses her, men ikke skrives i."
+                                else "Skriv til Kaliv …",
+                                color = KalivTheme.colors.TextMuted,
+                            )
+                        },
+                        enabled = chatConfirmationPresentation.newTurnEnabled && !rigDeleted,
                         maxLines = 5,
                         shape = RoundedCornerShape(20.dp),
                     )
                     Spacer(Modifier.width(10.dp))
-                    val canSend = chatConfirmationPresentation.newTurnEnabled && input.isNotBlank()
+                    val canSend = chatConfirmationPresentation.newTurnEnabled && input.isNotBlank() && !rigDeleted
                     Box(
                         Modifier.size(44.dp)
                             .clip(RoundedCornerShape(16.dp))
@@ -995,6 +1066,13 @@ fun App() {
                 val confirmationConfig = pendingCardTurnConfig
                 if (confirmationConfig == null) {
                     pendingCardError = "Bekræftelsen mangler sin oprindelige forbindelseskontekst. Start opgaven igen."
+                    return
+                }
+                // U1-S3c-2: a card of a conversation deleted on the rig is not decided: the
+                // conversation is read-only, so nothing is sent for it. A failed read refuses too.
+                if (runCatching { db.isRigDeleted(convId) }.getOrDefault(true)) {
+                    pendingCardError = dk.ternedal.modelrig.desktop.net.ConversationGoneException.TEXT
+                    rigDeleted = true
                     return
                 }
                 pendingCardError = null
@@ -1162,6 +1240,7 @@ private fun ConversationsPanel(
     syncRigKey: String?,
     activeConvId: Long?,
     presentation: KalivConversationBrowserPresentation,
+    onMarked: () -> Unit = {},
     onOpen: (Long) -> Unit,
     onNew: () -> Unit,
     onDeleted: (Long) -> Unit,
@@ -1176,9 +1255,11 @@ private fun ConversationsPanel(
         val client = syncClient ?: return@LaunchedEffect
         val key = syncRigKey ?: return@LaunchedEffect
         val pulled = withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal(), key) }.getOrNull() }
-        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0)) {
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
             listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
         }
+        // U1-S3c-2: one the rig reported deleted may be the one on screen.
+        if (pulled != null && pulled.markedDeleted > 0) onMarked()
     }
     val convos = listState.conversations
     var panelError by remember {
@@ -1262,7 +1343,8 @@ private fun ConversationsPanel(
                             ) {
                                 Text(c.title.ifBlank { "(uden titel)" }, color = KalivTheme.colors.TextHigh, fontSize = 13.sp, maxLines = 1)
                                 Text(
-                                    "${presentConversationSource(c.source)} · ${fmt.format(Date(c.updatedAt))}",
+                                    "${presentConversationSource(c.source)} · ${fmt.format(Date(c.updatedAt))}" +
+                                        (if (c.rigDeletedAt != null) " · slettet på rig'en (kun læsning)" else ""),
                                     color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
                                 )
                             }

@@ -236,8 +236,10 @@ class ConversationAuthorityClientTest {
         val convs = mutableMapOf<String, String?>()
         val rows = mutableMapOf<String, LinkedHashMap<String, String>>()
         val seqs = mutableMapOf<String, Long>()
+        val deleted = mutableSetOf<String>()
         @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
             ref !in convs -> 0L
+            ref in deleted -> null
             convs[ref] != null && convs[ref] != rigKey -> null
             else -> seqs[ref] ?: 0L
         }
@@ -255,6 +257,10 @@ class ConversationAuthorityClientTest {
             if (conv.id in convs) seqs[conv.id] = maxOf(seqs[conv.id] ?: 0L, lastSeq)
             return ConversationSync.Applied(true, created, added, 0)
         }
+        @Synchronized override fun boundRefs(rigKey: String): List<String> =
+            convs.filter { it.value == rigKey && it.key !in deleted }.keys.toList()
+        @Synchronized override fun markRigDeleted(ref: String, rigKey: String): Boolean =
+            convs[ref] == rigKey && deleted.add(ref)
     }
 
     private fun twoMessageRig(media: Boolean = false): Rig {
@@ -264,7 +270,7 @@ class ConversationAuthorityClientTest {
         return Rig { _, p ->
             when {
                 p.startsWith("/api/v1/conversations?") ->
-                    200 to """{"conversations":[{"id":"$conv","title":"Ferie","source":"rig","model":"qwen","last_seq":2}],"has_more":false}"""
+                    200 to """{"conversations":[{"id":"$conv","title":"Ferie","source":"rig","model":"qwen","last_seq":2}],"has_more":false,"next_cursor":""}"""
                 p.contains("after_seq=0") -> 200 to """{"messages":[
                     {"seq":1,"role":"user","content":"Hvor?","device_id":"phone","client_message_id":"$m1"},
                     {"seq":2,"role":"assistant","content":"${if (media) "" else "Bornholm"}","device_id":"phone","client_message_id":"$m2"$mediaJobs}],"has_more":false}"""
@@ -327,9 +333,18 @@ class ConversationAuthorityClientTest {
                 assertEquals(reason, e.reason, "HTTP $status <$body>")
             }
         }
-        Rig { _, _ -> 410 to "" }.use { rig ->
+        Rig { _, _ -> 410 to """{"error":"conversation deleted"}""" }.use { rig ->
             assertFailsWith<ConversationGoneException> {
                 OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("qwen", turn, record = RecordedTurn(conv, userId)) {}
+            }
+        }
+        // U1-S3c-2: any other 410 is not the authority's word that the conversation is deleted.
+        for (body in listOf("", """{"error":"gone"}""", """{"error":"conversation deleted","x":1}""", "conversation deleted")) {
+            Rig { _, _ -> 410 to body }.use { rig ->
+                val e = assertFailsWith<ConversationTurnRefusedException>("<$body>") {
+                    OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("qwen", turn, record = RecordedTurn(conv, userId)) {}
+                }
+                assertEquals(ConversationTurnRefusedException.REFUSED, e.reason)
             }
         }
         Rig { _, _ -> 403 to """{"error":"refused","reason":"egress_lock_unverified"}""" }.use { rig ->
@@ -413,6 +428,8 @@ class ConversationAuthorityClientTest {
         val base = FakeLocal()
         val local = object : ConversationSync.Local {
             override fun rigSeq(ref: String, rigKey: String) = base.rigSeq(ref, rigKey)
+            override fun boundRefs(rigKey: String) = base.boundRefs(rigKey)
+            override fun markRigDeleted(ref: String, rigKey: String) = base.markRigDeleted(ref, rigKey)
             override fun applyFromRig(conv: ConversationClient.RemoteConversation, rigKey: String,
                                       messages: List<ConversationClient.RemoteMessage>, lastSeq: Long): ConversationSync.Applied {
                 most.accumulateAndGet(inside.incrementAndGet(), ::maxOf)
@@ -600,7 +617,7 @@ class ConversationAuthorityClientTest {
         fun rigWith(get: Int) = Rig { m, p ->
             when {
                 m == "GET" && p.startsWith("/api/v1/conversations?") -> 200 to """{"conversations":[]}"""
-                m == "GET" -> get to ""
+                m == "GET" -> get to (if (get == 410) """{"error":"conversation deleted"}""" else "")
                 m == "PUT" -> 201 to ""
                 p == "/api/v1/chat" -> 200 to reply
                 else -> 201 to ""
