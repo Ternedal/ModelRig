@@ -206,6 +206,92 @@ class DesktopTimersTest {
     }
 
     @Test
+    fun anUnarmedTimerCanBeCancelledAndIsThenNotRetried() {
+        val f = tmp()
+        timers(f).set(DesktopTimerAction(id, 600, ""))
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        refused.failSavesForTest = true
+        assertFalse(refused.cancel(id), "an unsaved cancel is not reported as done")
+        assertEquals(listOf(id), refused.unarmed.value.map { it.id }, "still listed")
+        refused.failSavesForTest = false
+        assertTrue(refused.cancel(id))
+        assertTrue(refused.unarmed.value.isEmpty())
+        assertFalse(f.readText().contains("\"id\":\"$id\",\"label\""), "gone from the stored timers")
+        scheduleFails = false
+        restart()
+        assertTrue(timers(f).active.value.isEmpty(), "not retried at the next start")
+    }
+
+    @Test
+    fun unarmedTimersCountAgainstTheLimit() {
+        val f = tmp()
+        val t0 = timers(f)
+        repeat(DesktopTimers.MAX_ACTIVE) { assertTrue(t0.set(DesktopTimerAction("%032x".format(it), 600, "")) is DesktopTimers.Outcome.Set) }
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        assertEquals(DesktopTimers.MAX_ACTIVE, refused.unarmed.value.size)
+        scheduleFails = false
+        assertEquals(DesktopTimers.Outcome.Failed("too_many_timers"), refused.set(DesktopTimerAction(id, 60, "")))
+        assertTrue(refused.cancel("%032x".format(0)))
+        assertTrue(refused.set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set)
+    }
+
+    @Test
+    fun unarmedTimersStayInTheCancellableListAfterTheDialogIsClosed() {
+        // Review 6408252786: the one-time dialog was the only place to cancel an unarmed timer.
+        // The list rows come from the timers alone, so closing the dialog cannot hide them.
+        val f = tmp()
+        val t0 = timers(f)
+        repeat(DesktopTimers.MAX_ACTIVE) { assertTrue(t0.set(DesktopTimerAction("%032x".format(it), 600, "")) is DesktopTimers.Outcome.Set) }
+        restart()
+        scheduleFails = true
+        val refused = timers(f)
+        scheduleFails = false
+        var rows = timerListRows(refused.active.value, refused.unarmed.value)
+        assertEquals(DesktopTimers.MAX_ACTIVE, rows.size, "all 20 unarmed timers are listed")
+        assertTrue(rows.all { it.unarmed })
+        assertEquals(DesktopTimers.Outcome.Failed("too_many_timers"), refused.set(DesktopTimerAction(id, 60, "")))
+        // Cancel one from the list, without a restart: it leaves the list and frees a place.
+        assertTrue(refused.cancel(rows.first().timer.id))
+        rows = timerListRows(refused.active.value, refused.unarmed.value)
+        assertEquals(DesktopTimers.MAX_ACTIVE - 1, rows.size)
+        assertTrue(refused.set(DesktopTimerAction(id, 60, "")) is DesktopTimers.Outcome.Set)
+        rows = timerListRows(refused.active.value, refused.unarmed.value)
+        assertEquals(id, rows.first().timer.id, "running timers first")
+        assertFalse(rows.first().unarmed)
+        assertEquals(DesktopTimers.MAX_ACTIVE, rows.size)
+    }
+
+    @Test
+    fun theTimerListDoesNotDependOnTheUnarmedDialog() {
+        // The overlay shows the list whenever timerListRows is non-empty; the dialog's
+        // "seen" flag must not gate it (static read of the composable, no UI test harness here).
+        val src = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/KalivTimerOverlay.kt").readText()
+        val listStart = src.indexOf("val rows = timerListRows(active, unarmed)")
+        val listEnd = src.indexOf("var unarmedSeen")
+        assertTrue(listStart in 0 until listEnd, "the list is built before, and apart from, the dialog state")
+        val list = src.substring(listStart, listEnd)
+        assertTrue("if (rows.isNotEmpty())" in list)
+        assertFalse("unarmedSeen" in list, "the list is not gated by the dialog")
+        assertTrue("verticalScroll" in list, "20 rows scroll")
+        // Review 6408546949: `rows.filterNot { it.unarmed }.forEach` passed the checks above. The list
+        // renders every row it was given: exactly one loop, straight over rows, with nothing that
+        // drops, filters or slices them on the way.
+        assertEquals(1, Regex("""\.forEach\s*\{""").findAll(list).count { it.range.first > list.indexOf("Popup(") },
+            "one loop inside the list")
+        assertTrue(Regex("""\brows\.forEach\s*\{\s*row\s*->""").containsMatchIn(list), "the loop is rows.forEach { row ->")
+        for (narrowing in listOf("filter", "take", "drop", "first(", "subList", "slice", "distinct", "rows.size", "?.let { rows")) {
+            assertFalse(narrowing in list.substring(list.indexOf("Popup(")), "the list does not narrow its rows ($narrowing)")
+        }
+        assertTrue(Regex("""if \(row\.unarmed\)""").containsMatchIn(list), "an unarmed row is drawn, with its own label")
+        assertTrue(Regex("""TextButton\(onClick = \{\s*cancelError = if \(timers\.cancel\(t\.id\)\)""").containsMatchIn(list),
+            "every row cancels through DesktopTimers.cancel")
+    }
+
+    @Test
     fun fiveHundredPersistedIdsFromAnEarlierProcessAllStayDuplicates() {
         val f = tmp()
         f.parentFile.mkdirs()
