@@ -213,6 +213,12 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		writeErr(w, http.StatusUnauthorized, "no authenticated device")
 		return
 	}
+	// O1: a recorded turn is a use of the conversation authority; without the
+	// grant it is refused before the body is read and before any model call.
+	if !conversationsAllowed(dv) {
+		writeConversationsGrantRequired(w)
+		return
+	}
 	st := s.Conversations
 	if st == nil {
 		writeErr(w, http.StatusServiceUnavailable, "conversation store unavailable; nothing was sent")

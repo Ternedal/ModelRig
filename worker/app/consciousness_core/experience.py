@@ -10,6 +10,7 @@ import hashlib
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from ..memory.context_service import (
     MAX_TURN_CONTEXT_CHARS,
@@ -88,7 +89,7 @@ class ExperienceCandidate(StrictModel):
         str | None,
         Field(min_length=1, max_length=1000),
     ] = None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class MemoryContextSnapshot(StrictModel):
@@ -102,7 +103,7 @@ class MemoryContextSnapshot(StrictModel):
     authority: Literal["reference_data"]
     sent_to_model: Literal[False]
     source_ref: NonEmptyRef
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class MemoryHandoffDecision(StrictModel):
@@ -114,7 +115,7 @@ class MemoryHandoffDecision(StrictModel):
         "blocked_secret",
     ]
     reason: BoundedText
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class MemoryDurableReceiptRef(StrictModel):
@@ -129,7 +130,7 @@ class MemoryDurableReceiptRef(StrictModel):
     skipped_count: Annotated[int, Field(ge=0, strict=True)]
     replayed: bool
     sent_to_store: bool
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _validate_experience(

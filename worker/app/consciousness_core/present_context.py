@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, Mapping, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 from .lived_continuity import LivedContinuityReceipt
 from .temporal import TemporalState
@@ -40,12 +41,12 @@ class PresentContextProjection(StrictModel):
     episode_review_ref: NonEmptyRef | None
     reference_only: Literal[True]
     raw_chain_of_thought_included: Literal[False]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def project_present_context(

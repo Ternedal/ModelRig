@@ -10,6 +10,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .sleep import WakeReceipt
 
@@ -68,10 +69,10 @@ class PostWakeContinuityState(StrictModel):
     crash_timestamp_claimed: Literal[False]
     self_state_store_write_applied: Literal[False]
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_semantics(self) -> "PostWakeContinuityState":
@@ -166,12 +167,12 @@ class ContinuityContextProjection(StrictModel):
     duration_confidence: UnitInterval
     cognition_during_gap: Literal[False]
     crash_timestamp_claimed: Literal[False]
-    identity_authority: Literal[False]
-    persistent_state_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    identity_authority: StrictFalse
+    persistent_state_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_projection(self) -> "ContinuityContextProjection":

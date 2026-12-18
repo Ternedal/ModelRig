@@ -41,14 +41,17 @@ func newConvRig(t *testing.T, flag string) *convRig {
 	t.Helper()
 	t.Setenv(conversationsAPIFlag, flag)
 	t.Setenv(conversationsDirEnv, "")
+	t.Setenv(conversationsScopeEnv, "")
+	t.Setenv(conversationsGrantAdmin, "")
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state.json"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
 	for _, d := range []store.Device{
-		{ID: convWinID, Name: "Windows", TokenHash: auth.Hash(convWinToken)},
-		{ID: convPhoneID, Name: "Pixel", TokenHash: auth.Hash(convPhoneToken)},
+		// O1: both hold the conversations grant (the default scope requires it).
+		{ID: convWinID, Name: "Windows", TokenHash: auth.Hash(convWinToken), Grants: []string{store.ConversationsGrant}},
+		{ID: convPhoneID, Name: "Pixel", TokenHash: auth.Hash(convPhoneToken), Grants: []string{store.ConversationsGrant}},
 	} {
 		d.CreatedAt, d.LastSeen = time.Now(), time.Now()
 		if err := st.AddDevice(d); err != nil {
@@ -192,7 +195,7 @@ func TestConversationJourneyWindowsToAndroid(t *testing.T) {
 
 	// 1. Windows starts the conversation.
 	out := r.expect(r.do("PUT", conv, convWinToken, `{"title":"Ferieplan","source":"chat","model":"qwen3:14b"}`), http.StatusCreated)
-	if out["access_scope"] != "installation" || out["schema"] != conversations.Schema {
+	if out["access_scope"] != "device_grant" || out["schema"] != conversations.Schema {
 		t.Fatalf("envelope = %v", out)
 	}
 	r.expect(r.do("POST", conv+"/messages", convWinToken, convMsgBody(1, "user", "Hvor skal vi hen?")), http.StatusCreated)

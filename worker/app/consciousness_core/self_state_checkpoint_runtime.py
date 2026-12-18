@@ -10,6 +10,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .cycle import self_state_ref
 from .self_state import (
@@ -50,10 +51,10 @@ class RuntimeSelfStateCheckpointResult(StrictModel):
     ledger_reanchored: bool
     intermediate_history_persisted: Literal[False]
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "RuntimeSelfStateCheckpointResult":

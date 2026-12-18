@@ -5,10 +5,13 @@ package httpapi
 // Default off. Only KALIV_CONVERSATIONS_API=1 exactly mounts the routes, and
 // only then does the server open (and create) the store directory, so an
 // appliance without the switch is byte-for-byte unchanged on disk and on the
-// wire. Every route is behind authMW: a paired, unrevoked device of this
-// installation. Access scope is the installation (every paired device of this
-// rig); a narrower per-person or per-device policy is an open owner decision
-// and is reported as such in every response ("access_scope").
+// wire. Every conversation route is behind authMW: a paired, unrevoked device
+// of this installation, which by default must also hold the per-device
+// "conversations" grant (O1, #2541; installation scope only as the pilot on
+// KALIV_CONVERSATIONS_SCOPE=installation). The scope in force is reported in
+// every response ("access_scope"). The only routes without authMW are the two
+// grant-administration routes (exact opt-in, loopback, separate admin key),
+// recorded in docs/devcontrol/dc-l16/conversation-grant-admin-route-transition.json.
 //
 // Nothing here talks to the worker, Ollama or the cloud. Storing a
 // conversation does not change what a chat turn sends anywhere: the #2248
@@ -32,10 +35,40 @@ import (
 const (
 	conversationsAPIFlag       = "KALIV_CONVERSATIONS_API"
 	conversationsDirEnv        = "MODELRIG_CONVERSATIONS_DIR"
-	conversationsAccessScope   = "installation"
+	conversationsScopeEnv      = "KALIV_CONVERSATIONS_SCOPE"
+	conversationsGrantAdmin    = "KALIV_CONVERSATIONS_GRANT_ADMIN"
+	conversationsScopeGrant    = "device_grant"
+	conversationsScopeInstall  = "installation"
 	conversationsSmallBodyMax  = 16 << 10
 	conversationsAppendBodyMax = 2 << 20 // JSON escaping can grow 256 KiB of content
 )
+
+// conversationsAccessScope is who may use the conversation authority (owner
+// decision O1, #2541). By default a paired device needs the explicit
+// per-device "conversations" grant (default deny). Installation scope -- every
+// paired device -- is the controlled pilot, and only on the exact opt-in
+// KALIV_CONVERSATIONS_SCOPE=installation; any other value is the grant.
+func conversationsAccessScope() string {
+	if os.Getenv(conversationsScopeEnv) == conversationsScopeInstall {
+		return conversationsScopeInstall
+	}
+	return conversationsScopeGrant
+}
+
+// conversationsAllowed reports whether this authenticated device may use the
+// conversation authority under the current scope.
+func conversationsAllowed(dv store.Device) bool {
+	return conversationsAccessScope() == conversationsScopeInstall || dv.HasGrant(store.ConversationsGrant)
+}
+
+// writeConversationsGrantRequired answers a device without the grant. Nothing
+// about any conversation is revealed, and nothing is sent anywhere.
+func writeConversationsGrantRequired(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{
+		"error":  "this device has no conversations grant; nothing was sent",
+		"reason": "conversations_grant_required",
+	})
+}
 
 // ConversationsAPIEnabled reports whether the conversation authority is switched on.
 func ConversationsAPIEnabled() bool { return os.Getenv(conversationsAPIFlag) == "1" }
@@ -60,6 +93,14 @@ func OpenConversationsFromEnv(cfg config.Config) (*conversations.Store, error) {
 }
 
 func (s *server) registerConversationRoutes() {
+	// O1 grant administration: not a paired-device capability (a device must
+	// never grant itself). Exact opt-in, loopback only, separate admin key, like
+	// A4-16's agent4:read. Independent of the API switch, so devices can be
+	// granted before the authority is switched on.
+	if os.Getenv(conversationsGrantAdmin) == "1" {
+		s.mux.HandleFunc("PUT /api/v1/admin/devices/{id}/grants/conversations", s.handleConversationsGrantAdmin)
+		s.mux.HandleFunc("DELETE /api/v1/admin/devices/{id}/grants/conversations", s.handleConversationsGrantAdmin)
+	}
 	if !ConversationsAPIEnabled() {
 		return
 	}
@@ -78,6 +119,10 @@ func (s *server) conversationCaller(w http.ResponseWriter, r *http.Request) (*co
 	dv, ok := r.Context().Value(deviceKey).(store.Device)
 	if !ok || dv.ID == "" {
 		writeErr(w, http.StatusUnauthorized, "no authenticated device")
+		return nil, "", false
+	}
+	if !conversationsAllowed(dv) {
+		writeConversationsGrantRequired(w)
 		return nil, "", false
 	}
 	if s.Conversations == nil {
@@ -135,7 +180,7 @@ func writeConversationErr(w http.ResponseWriter, err error, current *conversatio
 }
 
 func conversationEnvelope(extra map[string]any) map[string]any {
-	out := map[string]any{"schema": conversations.Schema, "access_scope": conversationsAccessScope}
+	out := map[string]any{"schema": conversations.Schema, "access_scope": conversationsAccessScope()}
 	for k, v := range extra {
 		out[k] = v
 	}

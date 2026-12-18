@@ -14,6 +14,14 @@ func (s *Store) SetAgent4ReadGrant(
 	deviceID string,
 	enabled bool,
 ) (Device, bool, bool, error) {
+	return s.setFixedGrant(deviceID, agent4ReadGrant, enabled)
+}
+
+// setFixedGrant adds or removes one fixed, code-defined grant on one paired
+// device: idempotent, persisted, and on a persistence failure the exact
+// previous in-memory grant slice is restored before the error is returned.
+// Callers pass a constant; this is not an arbitrary-scope API.
+func (s *Store) setFixedGrant(deviceID, grant string, enabled bool) (Device, bool, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -24,8 +32,8 @@ func (s *Store) SetAgent4ReadGrant(
 
 		oldGrants := append([]string(nil), s.d.Devices[i].Grants...)
 		hadGrant := false
-		for _, grant := range oldGrants {
-			if grant == agent4ReadGrant {
+		for _, g := range oldGrants {
+			if g == grant {
 				hadGrant = true
 				break
 			}
@@ -36,12 +44,12 @@ func (s *Store) SetAgent4ReadGrant(
 		}
 
 		if enabled {
-			s.d.Devices[i].Grants = append(oldGrants, agent4ReadGrant)
+			s.d.Devices[i].Grants = append(oldGrants, grant)
 		} else {
 			next := make([]string, 0, len(oldGrants))
-			for _, grant := range oldGrants {
-				if grant != agent4ReadGrant {
-					next = append(next, grant)
+			for _, g := range oldGrants {
+				if g != grant {
+					next = append(next, g)
 				}
 			}
 			s.d.Devices[i].Grants = next
