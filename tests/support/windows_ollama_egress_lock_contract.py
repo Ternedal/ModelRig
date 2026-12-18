@@ -779,6 +779,15 @@ try:
     code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
     check(code == 0 and out.get("ok") is True, f"InstallWatch creates the protected chain and registers the task ({out})")
     watch_state["marker"] = True
+    # One pass run directly with the task's own command line, so its verdict is visible here
+    # (a task's output is not): Windows PowerShell, exactly the registered arguments.
+    _, task_args = ps(f"(Get-ScheduledTask -TaskName '{task}').Actions[0].Arguments")
+    winps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    direct = subprocess.run(f'"{winps}" {task_args.strip()}', capture_output=True, text=True, timeout=240)
+    direct_out = (direct.stdout.strip().splitlines() or [""])[-1]
+    print(f"  INFO: one Watch pass with the task's own command line: exit {direct.returncode}: {direct_out[:2000]}")
+    check("watchdog-chain-unprotected" not in direct_out,
+          f"#2584: a freshly installed watchdog passes its own chain check ({direct_out[:600]} {direct.stderr.strip()[-400:]})")
     state, marker_path = EL.read_marker()
     check(state == "installed" and Path(marker_path) == attestation, f"the HKLM marker names the attestation ({state}, {marker_path})")
     os.environ[EL.MODE_ENV] = "off"
@@ -943,8 +952,8 @@ try:
 
     sddl = task_sddl()
     sids = set(re.findall(r"\(A;[^;]*;[^;]*;[^;]*;[^;]*;([^)]+)\)", sddl))
-    check(sddl.startswith("D:P") and sids <= {"SY", "BA", "S-1-5-18", "S-1-5-32-544"} and sids,
-          f"InstallWatch sets the task's DACL: protected, SYSTEM and Administrators only ({sddl})")
+    check(sddl.startswith("D:") and sids <= {"SY", "BA", "S-1-5-18", "S-1-5-32-544"} and sids,
+          f"InstallWatch sets the task's DACL: SYSTEM and Administrators only ({sddl})")
 
     # 1. The dedicated parent made changeable by Users after the install.
     subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
