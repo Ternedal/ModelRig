@@ -860,17 +860,23 @@ står uændret.]**
   riggen. Release-run 49608824987 producerede 9 assets. `physical-proof/2.0.22`
   ligger på samme SHA (#2390, kommentarerne 7747989251 og 7750378582).
 - **Gate 2** (`consciousness_live_lifecycle`) er QUALIFIED på `5382e8eb`. Anders
-  kørte den 15/12 kl. 18:55 (#2390, kommentar 7744605561). De øvrige V1-gates
-  på 2.0.22 venter på næste rigsession (#2390).
-- **Anders 15/12:** "vi kører jo stadig udvikling og ikke freeze". Arbejde på
-  riggen venter til freeze, og der landes løbende efter landingsplanen. Hver PR
-  kræver ChatGPT-ACCEPT, grøn Stage B og Anders' go bundet til den præcise
-  SHA. Konkurrerende PR'er samles i tog.
+  kørte den 15/12 kl. 18:55 (#2390, kommentar 7744605561). De øvrige fysiske
+  V1-gates på 2.0.22 (9, 4, 3, 8 og gate 10 for søsterrepoerne) venter på næste
+  rigsession. Gate 1 kræver ikke riggen: den tages til sidst, når de fire pins
+  er valgt (#2390, kommentar 7836505622).
+- **Anders 15/12 (i Foundation-sessionen, gengivet):** der udvikles stadig;
+  det er ikke freeze. Arbejde på riggen venter til freeze, og der landes
+  løbende efter landingsplanen. Hver PR kræver ChatGPT-ACCEPT og Anders' go
+  bundet til den præcise SHA. Grøn Stage B kræves for produkt- og
+  testændringer. En PR, der kun rører dokumentationsklassen (ADR-SYS-002
+  D1/D2), kræver den ikke; CI melder Stage B som ikke påkrævet. De beskyttede
+  dokumenter (D2) er undtaget fra dokumentationsklassen. Konkurrerende PR'er
+  samles i tog.
 - **Landet 15–18/12 (tog):**
   - #2606 `26b0b5de`: egress-kontrakt-retry og strikte literals i
     consciousness_core.
-  - #2609 `f981521a`: afgrænset fejltekst på Android og trevejs-verdict i
-    egress-proben.
+  - #2609 `f981521a`: afgrænset fejltekst på Android, trevejs-verdict i
+    egress-proben og #2605 (en afvist besked siger, at den ikke fik svar).
   - #2611 `71676be2`: dependabot samt "udført uden svar" (#2587).
   - #2619 `54c664f4`: Android-paritet for #2419.
   - #2625 `88c633fa`: #2621 lægger dev-appliancens runtime-mappe uden for
@@ -879,7 +885,9 @@ står uændret.]**
   - #2620 `9c809179`: codeql-action 4.39.7, sqlite-jdbc 3.55.0.0 og Gradle
     9.9.4.
   - #2627 `f93a6c48`: to testopfølgninger.
-  - Fra Unified-sporet er #2613 (U1-S4) og #2623 (U1 O1 device grant) landet.
+  - Fra Unified-sporet er landet: #2600 (U1-S1, samtaleautoritet på riggen,
+    default off), #2603 (U1-S2), #2610 (U1-S3, Android), #2613 (U1-S4) og
+    #2623 (U1 O1 device grant).
 - **Organisering (Anders 15/12 og 18/12, #2275/#2541):**
   - Claude 1 = Foundation Lead: V1, sikkerhed, drift og releasekvalificering.
   - Claude 2 = Unified Lead: U1–U5.
@@ -888,8 +896,9 @@ står uændret.]**
   - Anders ejer produkt, fysisk validering, merge, release, signering og
     aktivering.
 - **Åbent på Foundation-sporet:**
-  - De resterende V1-gates på 2.0.22, herunder gate 3 (VisionRig #178), skal
-    køres på riggen.
+  - De resterende fysiske V1-gates på 2.0.22, herunder gate 3 (VisionRig
+    #178), skal køres på riggen. Samlet rigliste: #2390, kommentar
+    7836505622.
   - #2281 (APK-pin) står på HOLD, indtil et betroet certifikat-digest er
     hentet fra riggen.
   - #2540 (desktop-timere) er opdateret til main og venter på review.
