@@ -277,6 +277,16 @@ class DesktopTimersTest {
         assertTrue("if (rows.isNotEmpty())" in list)
         assertFalse("unarmedSeen" in list, "the list is not gated by the dialog")
         assertTrue("verticalScroll" in list, "20 rows scroll")
+        // Review 6408546949: `rows.filterNot { it.unarmed }.forEach` passed the checks above. The list
+        // renders every row it was given: exactly one loop, straight over rows, with nothing that
+        // drops, filters or slices them on the way.
+        assertEquals(1, Regex("""\.forEach\s*\{""").findAll(list).count { it.range.first > list.indexOf("Popup(") },
+            "one loop inside the list")
+        assertTrue(Regex("""\brows\.forEach\s*\{\s*row\s*->""").containsMatchIn(list), "the loop is rows.forEach { row ->")
+        for (narrowing in listOf("filter", "take", "drop", "first(", "subList", "slice", "distinct", "rows.size", "?.let { rows")) {
+            assertFalse(narrowing in list.substring(list.indexOf("Popup(")), "the list does not narrow its rows ($narrowing)")
+        }
+        assertTrue(Regex("""if \(row\.unarmed\)""").containsMatchIn(list), "an unarmed row is drawn, with its own label")
         assertTrue(Regex("""TextButton\(onClick = \{\s*cancelError = if \(timers\.cancel\(t\.id\)\)""").containsMatchIn(list),
             "every row cancels through DesktopTimers.cancel")
     }
