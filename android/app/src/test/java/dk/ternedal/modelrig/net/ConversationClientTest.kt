@@ -242,6 +242,12 @@ class ConversationClientTest {
             """{"conversations":[1],"has_more":false}""", """{"conversations":[{"id":"x"}],"has_more":false}""",
             """{"conversations":[{}],"has_more":false}""", "not json", "",
             """{"conversations":[],"has_more":false,"next_cursor":"x"}""",
+            """{"conversations":[{"id":"$conv","last_seq":"3"}],"has_more":false}""",
+            """{"conversations":[{"id":"$conv","last_seq":1.5}],"has_more":false}""",
+            """{"conversations":[{"id":"$conv"}],"has_more":false}""",
+            """{"conversations":[{"id":"$conv","last_seq":-1}],"has_more":false}""",
+            """{"conversations":[{"id":"$conv","last_seq":1,"title":3}],"has_more":false}""",
+            """{"conversations":[{"id":"$conv","last_seq":1,"unavailable":"yes"}],"has_more":false}""",
         )
         for (body in bad) {
             enqueue(200, body)
@@ -250,6 +256,12 @@ class ConversationClientTest {
             } catch (_: ModelRigException) {
             }
         }
+        // The rig's real last page: "" is no cursor.
+        enqueue(200, """{"conversations":[{"id":"$conv","title":"T","source":"rig","model":"q","last_seq":2}],"next_cursor":"","has_more":false}""")
+        val last = client().list()
+        assertEquals(listOf(conv), last.listedIds)
+        assertEquals(2L, last.items.single().lastSeq)
+        assertNull(last.next)
         enqueue(200, """{"conversations":[{"id":"$conv","title":"T","unavailable":true}],"has_more":true,"next_cursor":"c1"}""")
         val page = client().list()
         assertTrue(page.items.isEmpty())

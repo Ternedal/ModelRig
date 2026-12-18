@@ -326,7 +326,8 @@ class ConversationRecordingTest {
         val before = rig.requestCount
         assertFalse(ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt", stillWritable = { false }))
         assertEquals(0, rig.requestCount - before)
-        for (passes in 1..3) {
+        // Checks: before availability, before the binding, after it, before each append.
+        for ((passes, requests) in listOf(1 to 1, 2 to 1, 3 to 2, 4 to 3)) {
             val server = MockWebServer().apply { start() }
             try {
                 server.enqueue(MockResponse().setBody("""{"conversations":[],"has_more":false}"""))
@@ -334,11 +335,29 @@ class ConversationRecordingTest {
                 var checks = 0
                 assertFalse(ConversationRecording.recordCloudTurn(ConversationClient(server.url("/").toString(), "t"),
                     conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt", stillWritable = { checks++ < passes }))
-                // The mark lands after `passes` checks: availability, ensure, the user message.
-                assertEquals("passes=$passes", passes, server.requestCount)
+                // The mark lands after `passes` checks; the requests made before it are all.
+                assertEquals("passes=$passes", requests, server.requestCount)
             } finally {
                 server.shutdown()
             }
+        }
+    }
+
+    // U1-S3c (P2.3 on #2629, rev. 3): the binding succeeds, then the mark lands before the
+    // next request: nothing is created or appended.
+    @Test
+    fun aMarkWhileTheBindingIsReadStopsTheWriteback() {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(MockResponse().setBody("""{"conversations":[],"has_more":false}"""))
+            repeat(3) { server.enqueue(MockResponse().setResponseCode(201)) }
+            var marked = false
+            assertFalse(ConversationRecording.recordCloudTurn(ConversationClient(server.url("/").toString(), "t"),
+                conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt",
+                boundToThisRig = { marked = true; true }, stillWritable = { !marked }))
+            assertEquals("availability only", 1, server.requestCount)
+        } finally {
+            server.shutdown()
         }
     }
 }

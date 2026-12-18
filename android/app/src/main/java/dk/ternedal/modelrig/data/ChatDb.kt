@@ -418,6 +418,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * can never save the same job twice, whichever writes first. A message that would then
      * carry neither text nor media is not written.
      */
+    /** Whether the message is in the conversation now (false: gone, or deleted on the rig). */
     fun addMessage(
         convId: Long,
         role: String,
@@ -425,7 +426,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         mediaJobs: List<MediaJobRef> = emptyList(),
         clientId: String? = null,
         provisional: Boolean = false,
-    ) = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
+    ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
     private fun addMessageLocked(
         convId: Long,
@@ -434,11 +435,11 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         mediaJobs: List<MediaJobRef>,
         clientId: String? = null,
         provisional: Boolean = false,
-    ) {
+    ): Boolean {
         val media = if (mediaJobs.isEmpty()) emptyList() else {
             val known = mediaJobIds(convId)
             val fresh = mediaJobs.filter { it.jobId !in known }
-            if (fresh.isEmpty() && content.isEmpty()) return
+            if (fresh.isEmpty() && content.isEmpty()) return true // nothing new: already there
             fresh
         }
         val now = System.currentTimeMillis()
@@ -450,7 +451,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // written to it, also by a turn already under way when it was marked. The mark and
         // this check both run under persistLock, so neither can slip between the other.
         db.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString())).use {
-            if (!it.moveToFirst()) return
+            if (!it.moveToFirst()) return false // gone, or deleted on the rig (read-only)
         }
         val id = clientId?.takeIf { isConversationRef(it) }
         // U1-S3 (P2.2): one client id is one row. If a sync already brought this message
@@ -469,7 +470,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                         arrayOf<Any>(encodeMediaJobs(present.second + media), present.first),
                     )
                 }
-                return
+                return true // already there
             }
         }
         db.insert("message", null, ContentValues().apply {
@@ -482,6 +483,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("provisional", if (provisional) 1 else 0)
         })
         db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
+        return true
     }
 
     /** One stored message with what the bubble needs; [loadMessages] is the text-only view of the same rows. */

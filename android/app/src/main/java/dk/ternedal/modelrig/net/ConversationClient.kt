@@ -154,9 +154,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 else -> throw ModelRigException("conversation list next_cursor is not a string")
             }
             if (hasMore && next == null) throw ModelRigException("conversation list says has_more without a cursor")
-            // U1-S3c (P2.5 on #2629, rev. 2): a last page has no cursor; one with a cursor
-            // contradicts itself and is not a page.
-            if (!hasMore && root.has("next_cursor") && root.opt("next_cursor") != JSONObject.NULL) {
+            // U1-S3c (P2.5 on #2629, rev. 3): a last page has no cursor -- the rig sends "" (or
+            // nothing, or null); a non-empty cursor on it contradicts itself and is not a page.
+            if (!hasMore && next != null) {
                 throw ModelRigException("conversation list says it ended but gives a cursor")
             }
             val listed = ArrayList<String>(arr.length())
@@ -166,8 +166,25 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 val id = o.opt("id") as? String
                 if (id == null || !isUuid(id)) throw ModelRigException("conversation list item has no valid id")
                 listed.add(id)
-                if (o.optBoolean("unavailable")) continue
-                items.add(RemoteConversation(id, o.optString("title"), o.optString("source"), o.optString("model"), o.optLong("last_seq")))
+                val unavailable = when (val u = o.opt("unavailable")) {
+                    null, JSONObject.NULL -> false
+                    is Boolean -> u
+                    else -> throw ModelRigException("conversation list item unavailable is not a boolean")
+                }
+                if (unavailable) continue
+                // The fields a sync acts on, of their own types (P2.5 rev. 3).
+                fun text(key: String): String = when (val v = o.opt(key)) {
+                    null, JSONObject.NULL -> ""
+                    is String -> v
+                    else -> throw ModelRigException("conversation list item field is not a string")
+                }
+                val lastSeq = when (val v = o.opt("last_seq")) {
+                    is Int -> v.toLong()
+                    is Long -> v
+                    else -> throw ModelRigException("conversation list item has no integer last_seq")
+                }
+                if (lastSeq < 0) throw ModelRigException("conversation list item has a negative last_seq")
+                items.add(RemoteConversation(id, text("title"), text("source"), text("model"), lastSeq))
             }
             return Page(items, next, hasMore, listed)
         }

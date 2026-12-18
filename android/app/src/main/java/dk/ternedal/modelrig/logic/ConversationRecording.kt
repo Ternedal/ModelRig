@@ -100,6 +100,8 @@ object ConversationRecording {
             if (!stillWritable()) return false
             if (client.availability() != ConversationClient.Availability.AVAILABLE) return false
             if (!stillWritable() || !boundToThisRig()) return false
+            // P2.3 rev. 3: a mark that lands while the binding is read stops the writeback too.
+            if (!stillWritable()) return false
             client.ensure(conversationRef, title, source, model)
             if (!stillWritable()) return false
             client.append(conversationRef, userMessageId, "user", userText)

@@ -99,7 +99,7 @@ class ConversationSyncTest {
                     if (path.startsWith("/api/v1/conversations?")) {
                         val arr = JSONArray()
                         synchronized(rig) { rig.forEach { (id, m) -> arr.put(JSONObject().put("id", id).put("title", "T").put("source", "rig").put("model", "qwen").put("last_seq", m.size)) } }
-                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", false).toString())
+                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", false).put("next_cursor", "").toString())
                     }
                     val m = Regex("/api/v1/conversations/([0-9a-f-]+)/messages\\?after_seq=(\\d+)&limit=(\\d+)").find(path)
                         ?: return MockResponse().setResponseCode(404)
@@ -298,7 +298,8 @@ class ConversationSyncTest {
                 val o = JSONObject().put("conversations", JSONArray().put(
                     JSONObject().put("id", cid(i)).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 1),
                 )).put("has_more", i + 1 < n)
-                if (i + 1 < n) o.put("next_cursor", "p${i + 1}")
+                // The rig's own format (conversations.go): "" on the last page.
+                o.put("next_cursor", if (i + 1 < n) "p${i + 1}" else "")
                 MockResponse().setBody(o.toString())
             } else {
                 val id = path.substringAfter("/conversations/").substringBefore("/")
@@ -488,6 +489,29 @@ class ConversationSyncTest {
             } finally {
                 server.shutdown()
             }
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629, rev. 3): the rig's real last page ({"has_more":false,
+    // "next_cursor":""}) ends the walk: missing conversations are asked for.
+    @Test
+    fun theRigsRealLastPageEndsTheWalk() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000013"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("""{"conversations":[],"next_cursor":"","has_more":false}""")
+            else if (path.startsWith("/api/v1/conversations/")) {
+                asked.add(path)
+                MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(1, r.markedDeleted)
+            assertEquals(listOf("/api/v1/conversations/$gone"), asked)
+        } finally {
+            server.shutdown()
         }
     }
 }

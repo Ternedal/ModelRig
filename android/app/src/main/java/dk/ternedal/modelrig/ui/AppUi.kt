@@ -924,6 +924,8 @@ private fun ChatScreen(
     val context = LocalContext.current
     // Offline-kø: beskeder skrevet mens riggen var væk. Telefonens eget
     // regnskab — riggen kender den ikke, og INTET herfra sendes af sig selv.
+    // U1-S3c (P1.1 on #2629, rev. 3): the queued message the next onSend carries, if any.
+    var queueSendItem by remember { mutableStateOf<dk.ternedal.modelrig.data.OfflineQueue.Item?>(null) }
     val queueStore = remember {
         dk.ternedal.modelrig.data.OfflineQueue(
             context.getSharedPreferences("kaliv_queue", android.content.Context.MODE_PRIVATE),
@@ -1138,6 +1140,8 @@ private fun ChatScreen(
     // human decides -- nothing has run when this is non-null.
     var toolsMode by remember { mutableStateOf(store.toolsMode) }
     var pendingTool by remember { mutableStateOf<dk.ternedal.modelrig.net.ToolTurn?>(null) }
+    // U1-S3c (P2.4 on #2629, rev. 3): the card's owner and rig, fixed when it is proposed.
+    var pendingToolOwner by remember { mutableStateOf<dk.ternedal.modelrig.logic.CardOwner?>(null) }
     // The confirmation id whose decision is being sent AND applied. Held until
     // the card's transition (incl. persistence) is done, so a second tap can
     // never send another decision for the same card meanwhile.
@@ -1573,6 +1577,7 @@ private fun ChatScreen(
         // reloads; the id this screen just minted is already on screen.
         if (openConvId != null && openConvId == convId) return@LaunchedEffect
         voiceNavigationRevision++
+        pendingToolOwner = null
         // A voice turn belongs to the conversation it started in.
         stopVoiceTurn()
         messages.clear()
@@ -1639,6 +1644,11 @@ private fun ChatScreen(
     }
 
     val onSend: () -> Unit = onSend@{
+        // U1-S3c (P1.1 on #2629, rev. 3): a message from the offline queue leaves the queue
+        // only once this turn has been accepted for its conversation (below); any refusal on
+        // the way keeps it queued.
+        val fromQueue = queueSendItem
+        queueSendItem = null
         val t = input.trim()
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && pendingImageB64 == null) || busy) return@onSend
@@ -1678,14 +1688,31 @@ private fun ChatScreen(
         scope.launch {
             // persist: create conversation lazily, then the user message
             val cid = withContext(Dispatchers.IO) {
+                // U1-S3c (P1.1 on #2629, rev. 3): a conversation deleted on the rig takes no turn.
+                if (convAtSend != null && db.isRigDeleted(convAtSend)) return@withContext null
                 val id = convAtSend ?: db.newConversation(
                     source = if (useCloud) "cloud" else if (useRag) "rag" else "rig",
                     model = if (useCloud) cModel else rigModel,
                     title = t,
                 )
-                db.addMessage(id, "user", t, clientId = userMessageId)
-                id
+                if (db.addMessage(id, "user", t, clientId = userMessageId)) id else null
             }
+            if (cid == null) {
+                // Refused before anything was sent: the message was not taken, so a queued one
+                // stays queued; the bubble says why.
+                if (voiceNavigationRevision == navAtSend && convId == convAtSend) {
+                    messages.getOrNull(idx)?.let {
+                        messages[idx] = it.copy(streaming = false, error = true, text = dk.ternedal.modelrig.net.ConversationGoneException.TEXT)
+                    }
+                    rigDeleted = convAtSend != null
+                }
+                activeCall = null
+                if (activeStop === turnStop) activeStop = null
+                busy = false
+                return@launch
+            }
+            // Accepted: the message is in its conversation now, so it leaves the queue.
+            fromQueue?.let { queued = queueStore.remove(it) }
             // #2475: the conversation's rig-facing id. A media job the turn queues records it,
             // so the job can be put back here if the app dies before its own save.
             val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
@@ -1895,7 +1922,12 @@ private fun ChatScreen(
             // media references: what the turn queued before it is saved with this turn, below.
             // The card is shown only where the turn still is; after a switch it is not put on
             // another conversation's screen (nothing has executed; the card expires).
-            proposal?.let { if (shown()) pendingTool = it.copy(mediaJobs = emptyList()) }
+            proposal?.let {
+                if (shown()) {
+                    pendingTool = it.copy(mediaJobs = emptyList())
+                    pendingToolOwner = dk.ternedal.modelrig.logic.CardOwner(cid, navAtSend, rigBase, rigToken)
+                }
+            }
             // The reply saved is the turn's own (TurnOwner), never read back from the list on
             // screen, which a switch replaces.
             val raw = owner.text()
@@ -2136,7 +2168,12 @@ private fun ChatScreen(
                 if (marked && convId == cidNow) rigDeleted = true
             }
             // Same as the main path: a parked write proposal surfaces the card, without references.
-            proposal?.let { if (shown()) pendingTool = it.copy(mediaJobs = emptyList()) }
+            proposal?.let {
+                if (shown()) {
+                    pendingTool = it.copy(mediaJobs = emptyList())
+                    pendingToolOwner = dk.ternedal.modelrig.logic.CardOwner(cidNow, navAtRetry, rigBase, rigToken)
+                }
+            }
             // The reply saved is the turn's own (TurnOwner), not read back from the list.
             val raw = owner.text()
             val cancelled = err != null && raw.isNotEmpty()
@@ -2728,13 +2765,11 @@ private fun ChatScreen(
                 onSend = { item ->
                     // Ét tryk = én besked. Vi tømmer ALDRIG køen i ét hug,
                     // og vi sender kun den du valgte.
-                    // U1-S3c (P1.1 on #2629, rev. 2): a conversation deleted on the rig takes
-                    // nothing, so the queued message stays in the queue instead of being lost.
-                    if (!rigDeleted && !busy) {
-                        queued = queueStore.remove(item)
-                        input = item.text
-                        onSend()
-                    }
+                    // U1-S3c (P1.1 on #2629, rev. 3): the item leaves the queue only when the
+                    // turn is accepted for its conversation (onSend); a refusal keeps it.
+                    queueSendItem = item
+                    input = item.text
+                    onSend()
                 },
                 onEdit = { item ->
                     queued = queueStore.remove(item)
@@ -3216,19 +3251,26 @@ private fun ChatScreen(
                                     // card that is on screen at the moment of the tap.
                                     if (toolInFlightFor != null || cid == null) return@decide
                                     if (pendingTool?.confirmationId != cid) return@decide
+                                    // U1-S3c (P2.4 on #2629, rev. 3): only to the rig that issued the
+                                    // card, and only while its conversation is still on screen.
+                                    val cardOwner = pendingToolOwner ?: return@decide
+                                    if (!cardOwner.allows(convId, voiceNavigationRevision, store.baseUrl ?: "", store.token)) {
+                                        toolCardError = "Kortet hører til en anden samtale eller rig og kan ikke afgøres her."
+                                        return@decide
+                                    }
                                     toolInFlightFor = cid
                                     toolCardError = null
                                     toolDecisionSentFor = cid
                                     // The decision belongs to the conversation that proposed it,
                                     // even if the user switches away while it is in flight.
-                                    val ownerConv = convId
+                                    val ownerConv = cardOwner.conversation
                                     scope.launch {
                                         try {
                                             val r = withContext(Dispatchers.IO) {
                                                 runCatching {
                                                     // U1-S3c (P1.1 on #2629): no decision for a conversation deleted on the rig.
                                                     dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, ownerConv)
-                                                    ModelRigClient(store.baseUrl ?: "", store.token)
+                                                    ModelRigClient(cardOwner.rigBase, cardOwner.rigToken)
                                                         .toolsConfirm(cid, approve)
                                                 }
                                             }
@@ -3270,7 +3312,11 @@ private fun ChatScreen(
                                                     override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
                                                         messages.add(Msg("assistant", text, mediaJobs = media))
                                                     }
-                                                    override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) { pendingTool = card }
+                                                    // A chained card keeps the owner and rig of the card it follows.
+                                                    override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) {
+                                                        pendingTool = card
+                                                        pendingToolOwner = if (card != null) cardOwner else null
+                                                    }
                                                     override fun setCardError(text: String) { toolCardError = text }
                                                     // Persist it. What you approved, and what Kaliv did about it,
                                                     // belongs in the conversation that proposed it -- not only in
