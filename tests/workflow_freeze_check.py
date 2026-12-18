@@ -375,6 +375,69 @@ def _strip_git(repo):
     return repo
 
 
+# --- _strip_git itself (review of #2635): the retry is exercised, not only present --------
+def _strip_git_with(fake_rmtree, repo):
+    real = _sh.rmtree
+    _sh.rmtree = fake_rmtree
+    try:
+        return _strip_git(repo)
+    finally:
+        _sh.rmtree = real
+
+
+def _fixture_dir():
+    d = Path(tempfile.mkdtemp(prefix="strip-"))
+    (d / ".git" / "objects").mkdir(parents=True)
+    return d
+
+
+_calls = []
+_real_rmtree = _sh.rmtree
+
+
+def _vanishes_once_real(path):
+    _calls.append(path)
+    if len(_calls) == 1:
+        raise FileNotFoundError(2, "No such file or directory", str(Path(path) / "objects"))
+    _real_rmtree(path)
+
+
+_d = _fixture_dir()
+_calls.clear()
+_strip_git_with(_vanishes_once_real, _d)
+check(len(_calls) == 2 and not (_d / ".git").exists(),
+      "_strip_git retries after a FileNotFoundError and then removes .git")
+
+_d = _fixture_dir()
+_n = []
+def _always_vanishing(path):
+    _n.append(path)
+    raise FileNotFoundError(2, "No such file or directory", str(Path(path) / "objects"))
+try:
+    _strip_git_with(_always_vanishing, _d)
+    _raised = None
+except AssertionError as e:
+    _raised = e
+check(len(_n) == 5 and _raised is not None and ".git still present" in str(_raised),
+      "five FileNotFoundErrors with .git still there is an AssertionError, not a silent pass")
+
+_d = _fixture_dir()
+def _denied(path):
+    raise PermissionError(13, "Permission denied", str(path))
+try:
+    _strip_git_with(_denied, _d)
+    _perm = None
+except PermissionError as e:
+    _perm = e
+check(_perm is not None, "any other error (PermissionError) is raised, not retried away")
+
+_d = _fixture_dir()
+_real_rmtree(_d / ".git")
+def _already_gone(path):
+    raise FileNotFoundError(2, "No such file or directory", str(path))
+check(_strip_git_with(_already_gone, _d) == _d, "a .git that is already gone is success")
+
+
 def _gitless_api(repo=None, tamper=None, exclude=None, *, release_draft=False, release_missing=False,
                  compare_status="behind", sha="c" * 40,
                  ci=("completed", "success"), codeql=("completed", "success")):
