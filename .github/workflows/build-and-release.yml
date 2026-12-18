@@ -362,7 +362,13 @@ jobs:
             # capability object (both exes are up here). Ollama is intentionally
             # dead, so don't assert overall ok -- assert the parts that don't
             # depend on it: worker version + all 5 capability keys present.
-            $hf = Invoke-RestMethod -Uri http://127.0.0.1:8099/health/full -TimeoutSec 5
+            # The first /health/full on a cold runner took 3.4 s (2.0.21), 5.1 s and
+            # 4.2 s (2.0.22, attempts 1 and 2); 5 s failed a release on timing alone.
+            # Allow 30 s and print the time, so a real slowdown is visible, not hidden.
+            $hfWatch = [System.Diagnostics.Stopwatch]::StartNew()
+            $hf = Invoke-RestMethod -Uri http://127.0.0.1:8099/health/full -TimeoutSec 30
+            $hfWatch.Stop()
+            Write-Host "health/full answered in $($hfWatch.ElapsedMilliseconds) ms"
             if ($hf.checks.worker.version -ne $expected) { throw "health/full worker version mismatch: got '$($hf.checks.worker.version)', expected '$expected'" }
             foreach ($k in @("asr","tts","pdf","docx","cuda")) {
               if ($null -eq $hf.capabilities.$k) { throw "health/full missing capability key '$k'" }
