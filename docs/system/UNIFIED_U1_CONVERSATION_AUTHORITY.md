@@ -321,3 +321,14 @@ Evidence: `TurnAdmissionDraftTest` (queue send keeps draft A and its picture on 
 - Mutation check, each caught: no headers, any 410 taken as a deletion, no `uncertain`, a sources line counted as an answer, no second binding check, the wrong source, the screen sending without the record.
 
 **Not covered.** The desktop's document turns (the same step there). Tool and voice turns from the clients (#2628 sections 14 and 15). No phone and no rig run.
+
+**Rev. 1 after ChatGPT's branch review (#2275 comment 7844906751).**
+- **P2.1, a rig without #2628.** A rig that records a turn sets `X-Kaliv-Conversation-User-Seq` before it runs the turn (#2628, `conversation_turn.go`). A rig with the conversation API but without #2628 forwards the document turn unrecorded and without that header. The phone now checks for the header at runtime: a recorded document turn whose 2xx answer lacks a positive user seq is refused as `turn_not_recorded` before any word is shown ("Rig'en gemmer ikke dokumentsvar i samtalen endnu (den skal opdateres) …"). So the phone and the rig cannot hold different histories of a turn. With mixed versions, document chat on such a rig shows this refusal until the rig is updated; a rig without the conversation API (O6 off) answers unrecorded as before.
+- **P2.2, a failure after the first words.** The rule is the chat route's (section 9, P2.4). Before any word of the answer, an ending that is not the rig's typed decision is `conversation_uncertain`. After the first word, the failure is the stream's own error (an error line, or the end without `done`): the words already shown stay, and the screen keeps them as a provisional reply under the derived reply id. The rig recorded no answer (section 13), so a retry of the same message asks it again. The doc for this slice previously named only the first case.
+- **Evidence.**
+  - `aRigThatDoesNotRecordTheDocumentTurnShowsNoAnswer`: no header, `""`, `0`, `-1` or `x` gives `turn_not_recorded` with nothing shown; without the conversation API the turn is answered.
+  - `aFailureAfterTheFirstWordsKeepsThemAndIsTheStreamsError`: text then an error line, and text then EOF, give the stream error and keep "Halv".
+  - The body is now compared byte for byte.
+  - `stopDuringThePreflightSendsNoDocumentTurn` and `stopAfterThePreflightSendsNoDocumentTurn`.
+  - A source check that send and retry save the reply under the derived reply id.
+- **Mutation check, each caught:** no capability check, a header that is only present (any value), a body changed when recorded, the document call not registered with Stop.

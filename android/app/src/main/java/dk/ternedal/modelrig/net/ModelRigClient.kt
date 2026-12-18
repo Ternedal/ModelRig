@@ -493,6 +493,12 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 }
                 throw ModelRigException("rag chat failed (${resp.code})")
             }
+            // U1-S3d (review P2.1): a rig that records the turn says so before it runs it
+            // (#2628). A rig without that answers the document turn unrecorded; its answer is
+            // not shown, so the phone and the rig cannot part ways over it.
+            if (record != null && resp.header(ConversationTurnRefusedException.USER_SEQ_HEADER)?.toLongOrNull()?.let { it > 0 } != true) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.NOT_RECORDED)
+            }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             // The sources header is now recognised by SHAPE, not by position --
             // it was "the first line", which quietly meant a stream that opened

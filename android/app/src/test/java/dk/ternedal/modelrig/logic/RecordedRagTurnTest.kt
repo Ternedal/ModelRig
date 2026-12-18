@@ -35,11 +35,16 @@ class RecordedRagTurnTest {
     private var probe: MockResponse = MockResponse().setBody("""{"conversations":[],"has_more":false,"next_cursor":""}""")
     private var rag: () -> MockResponse = { answer("Svar") }
     private val gone = """{"error":"conversation deleted"}"""
+    private var onCreate: () -> Unit = {}
 
-    private fun answer(text: String) = MockResponse().setBody(
+    // A rig with #2628 says it recorded the turn before it runs it.
+    private fun recorded(body: String) = MockResponse().setHeader(ConversationTurnRefusedException.USER_SEQ_HEADER, "1").setBody(body)
+
+    private fun answerBody(text: String) =
         """{"phase":"retrieving"}""" + "\n" + """{"sources":[{"source":"a.pdf","chunk_index":0,"score":0.9}]}""" + "\n" +
-            """{"message":{"role":"assistant","content":"$text"},"done":false}""" + "\n" + """{"done":true}""" + "\n",
-    )
+            """{"message":{"role":"assistant","content":"$text"},"done":false}""" + "\n" + """{"done":true}""" + "\n"
+
+    private fun answer(text: String) = recorded(answerBody(text))
 
     @Before
     fun setUp() {
@@ -50,7 +55,7 @@ class RecordedRagTurnTest {
                     seen.add("${request.method} ${path.substringBefore('?')}")
                     return when {
                         request.method == "GET" && path.startsWith("/api/v1/conversations?") -> probe
-                        request.method == "PUT" -> { creates.add(request.body.readUtf8()); MockResponse().setResponseCode(201).setBody("{}") }
+                        request.method == "PUT" -> { creates.add(request.body.readUtf8()); onCreate(); MockResponse().setResponseCode(201).setBody("{}") }
                         path == "/api/v1/rag/chat" -> { ragRequests.add(request); rag() }
                         else -> MockResponse().setResponseCode(404)
                     }
@@ -100,7 +105,8 @@ class RecordedRagTurnTest {
         val unrecorded = ragRequests.last()
         assertNull(unrecorded.getHeader(ConversationClient.CONVERSATION_HEADER))
         assertNull(unrecorded.getHeader(ConversationClient.MESSAGE_HEADER))
-        assertEquals(JSONObject(recorded.body.clone().readUtf8()).toString(), JSONObject(unrecorded.body.clone().readUtf8()).toString())
+        // Byte for byte (review mutation A), not only the same JSON.
+        assertEquals(recorded.body.clone().readUtf8(), unrecorded.body.clone().readUtf8())
         assertEquals("no create while the rig keeps no conversations", 1, creates.size)
     }
 
@@ -114,8 +120,8 @@ class RecordedRagTurnTest {
             MockResponse().setResponseCode(502) to ConversationTurnRefusedException.UNCERTAIN,
             MockResponse().setResponseCode(410).setBody("proxy") to ConversationTurnRefusedException.REFUSED,
             // A stream with only the worker's own lines, then the end: no answer, fate unknown.
-            MockResponse().setBody("""{"phase":"retrieving"}""" + "\n" + """{"sources":[]}""" + "\n") to ConversationTurnRefusedException.UNCERTAIN,
-            MockResponse().setBody("""{"sources":[]}""" + "\n" + """{"error":"embedding failed"}""" + "\n") to ConversationTurnRefusedException.UNCERTAIN,
+            recorded("""{"phase":"retrieving"}""" + "\n" + """{"sources":[]}""" + "\n") to ConversationTurnRefusedException.UNCERTAIN,
+            recorded("""{"sources":[]}""" + "\n" + """{"error":"embedding failed"}""" + "\n") to ConversationTurnRefusedException.UNCERTAIN,
         )) {
             rag = { resp }
             refused(reason) { turn() }
@@ -126,6 +132,74 @@ class RecordedRagTurnTest {
         } catch (e: ConversationGoneException) {
             assertTrue(e.fromRig)
         }
+    }
+
+    // Review P2.1: a rig with the conversation API but without #2628 answers the document turn
+    // without recording it (no user-seq header). The answer is not shown.
+    @Test
+    fun aRigThatDoesNotRecordTheDocumentTurnShowsNoAnswer() {
+        for (header in listOf(null, "", "0", "-1", "x")) {
+            rag = {
+                val r = MockResponse().setBody(answerBody("Svar"))
+                if (header != null) r.setHeader(ConversationTurnRefusedException.USER_SEQ_HEADER, header)
+                r
+            }
+            val out = StringBuilder()
+            refused(ConversationTurnRefusedException.NOT_RECORDED) { turn(out = out) }
+            assertEquals("<$header>: nothing shown", "", out.toString())
+        }
+        // The same rig without the conversation API: an unrecorded turn, answered as before.
+        probe = MockResponse().setResponseCode(404)
+        rag = { MockResponse().setBody(answerBody("Svar")) }
+        assertEquals("Svar", turn())
+    }
+
+    // Review P2.2: after the first words of the answer, a failure is the stream's own (as on the
+    // chat route): the words already shown stay, and the error is the stream error -- the
+    // reply is kept as provisional and the rig did not record it. Not conversation_uncertain.
+    @Test
+    fun aFailureAfterTheFirstWordsKeepsThemAndIsTheStreamsError() {
+        for (tail in listOf("""{"error":"model failed"}""" + "\n", "")) {
+            rag = { recorded("""{"sources":[]}""" + "\n" + """{"message":{"role":"assistant","content":"Halv"},"done":false}""" + "\n" + tail) }
+            val out = StringBuilder()
+            try {
+                turn(out = out); fail("<$tail> must fail")
+            } catch (e: ConversationTurnRefusedException) {
+                fail("<$tail>: typed as ${e.reason}")
+            } catch (e: ModelRigException) {
+                assertEquals("Halv", out.toString())
+            }
+        }
+    }
+
+    // Review mutation B: Stop while the preflight's create runs ends the turn before RAG.
+    @Test
+    fun stopDuringThePreflightSendsNoDocumentTurn() {
+        val stop = RecordedRigTurn.Stop()
+        onCreate = { stop.stop() }
+        try {
+            turn(stop = stop); fail("a stopped turn must not go on")
+        } catch (e: java.io.IOException) {
+            assertEquals("Canceled", e.message)
+        }
+        assertEquals(1, creates.size)
+        assertTrue("no document turn after Stop: $seen", ragRequests.isEmpty())
+    }
+
+    // A Stop after the preflight, as the binding is read the last time: the document turn is
+    // still not sent (the Stop is sticky and reaches the request).
+    @Test
+    fun stopAfterThePreflightSendsNoDocumentTurn() {
+        val stop = RecordedRigTurn.Stop()
+        var reads = 0
+        try {
+            turn(stop = stop, binding = { if (++reads == 2) stop.stop(); RecordedRigTurn.Binding.Unbound })
+            fail("a stopped turn must not go on")
+        } catch (e: java.io.IOException) {
+            assertEquals("Canceled", e.message)
+        }
+        assertEquals(1, creates.size)
+        assertTrue("no document turn after Stop: $seen", ragRequests.isEmpty())
     }
 
     @Test
@@ -177,5 +251,7 @@ class RecordedRagTurnTest {
         assertEquals(2, Regex("""RecordedRigTurn\.rag\(""").findAll(ui).count())
         assertEquals(2, Regex("""ragChatStream\(t, rigModel, srcFilter, registerCall = hook, record = recorded,""").findAll(ui).count())
         assertEquals("no unrecorded document call", 2, Regex("""\.ragChatStream\(""").findAll(ui).count())
+        // Review mutation C: the reply is saved under the derived reply id on send and retry.
+        assertEquals(2, Regex("""clientId = dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(userMessageId\),\s*provisional = err != null""").findAll(ui).count())
     }
 }
