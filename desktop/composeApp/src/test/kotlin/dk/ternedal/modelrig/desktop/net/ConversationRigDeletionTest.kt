@@ -126,6 +126,16 @@ class ConversationRigDeletionTest {
             """{"conversations":[{"id":"$a","unavailable":"yes"}],"has_more":false}""",
             """{"conversations":[$item,$item],"has_more":false,"next_cursor":""}""",
             """{"conversations":[$item,{"id":"$a","unavailable":true}],"has_more":false,"next_cursor":""}""",
+            // Review P2.1: the rig always sends the cursor as a string; null is no field's value.
+            """{"conversations":[$item],"has_more":false}""",
+            """{"conversations":[$item],"has_more":false,"next_cursor":null}""",
+            """{"conversations":[{"id":"$a","last_seq":1,"unavailable":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","last_seq":1,"title":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","last_seq":1,"source":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","last_seq":1,"model":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","last_seq":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":null,"last_seq":1}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[],"has_more":null,"next_cursor":""}""",
         )
         for (page in bad) {
             Rig { _, _ -> ok(200, page) }.use { rig ->
@@ -214,6 +224,31 @@ class ConversationRigDeletionTest {
             val l = FakeLocal(mutableMapOf(b to "rig-b"))
             ConversationSync.pull(ConversationClient(rig.base, "t"), l, keyA)
             assertEquals(0, probes(rig)); assertTrue(l.deleted.isEmpty())
+        }
+    }
+
+    // Review P2.1: a last page the client refuses -- no cursor, a null cursor, a null field --
+    // is no walk to the end: nothing missing is asked for, nothing is marked.
+    @Test
+    fun anInvalidLastPageAsksForNothing() {
+        for (last in listOf(
+            """{"conversations":[],"has_more":false}""",
+            """{"conversations":[],"has_more":false,"next_cursor":null}""",
+            """{"conversations":[{"id":"$a","last_seq":0,"unavailable":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","last_seq":0,"title":null}],"has_more":false,"next_cursor":""}""",
+        )) {
+            listRig(listOf(page(listOf(c), 1), last)) { ok(410, gone) }.use { rig ->
+                val l = FakeLocal(mutableMapOf(b to keyA))
+                assertTrue(runCatching { ConversationSync.pull(ConversationClient(rig.base, "t"), l, keyA) }.isFailure, last)
+                assertEquals(0, rig.seen.count { it == "GET /api/v1/conversations/$b" }, last)
+                assertTrue(l.deleted.isEmpty(), last)
+            }
+        }
+        // The same walk with the rig's real last page does ask, and marks.
+        listRig(listOf(page(listOf(c), 1), page(emptyList(), null))) { ok(410, gone) }.use { rig ->
+            val l = FakeLocal(mutableMapOf(b to keyA))
+            ConversationSync.pull(ConversationClient(rig.base, "t"), l, keyA)
+            assertEquals(setOf(b), l.deleted)
         }
     }
 

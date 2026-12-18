@@ -151,9 +151,10 @@ class ConversationClient(baseUrl: String, private val token: String?) {
      * list walked to its end decides which conversations are asked for (as Android after
      * #2629): an object with a "conversations" array of objects, each with a lowercase-UUID
      * "id" named once on the page, a boolean "has_more", and a string "next_cursor" that is
-     * non-empty exactly when there is more (the rig sends "" on the last page). An available
-     * item has an integer "last_seq" >= 0; "unavailable" is a boolean if present; the text
-     * fields are strings if present. Anything else is not a page.
+     * non-empty exactly when there is more (the rig always sends it, "" on the last page). An
+     * available item has an integer "last_seq" >= 0; "unavailable" is a boolean and the text
+     * fields are strings -- each may be absent, never null or another type (review on
+     * U1-S3c-2, P2.1). Anything else is not a page.
      */
     fun list(cursor: String? = null, limit: Int = 100): Page<RemoteConversation> {
         val q = "?limit=$limit" + (cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") } ?: "")
@@ -164,9 +165,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val arr = root["conversations"] as? JsonArray ?: bad("has no conversations array")
         val hasMore = (root["has_more"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: bad("has no has_more")
         val next = when (val c = root["next_cursor"]) {
-            null, JsonNull -> null
-            is JsonPrimitive -> if (c.isString) c.content.takeIf { it.isNotEmpty() } else bad("next_cursor is not a string")
-            else -> bad("next_cursor is not a string")
+            is JsonPrimitive -> if (c.isString && c !is JsonNull) c.content.takeIf { it.isNotEmpty() } else bad("next_cursor is not a string")
+            else -> bad("has no next_cursor string")
         }
         if (hasMore && next == null) bad("says has_more without a cursor")
         if (!hasMore && next != null) bad("says it ended but gives a cursor")
@@ -179,14 +179,15 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             if (id in listed) bad("page names a conversation twice")
             listed.add(id)
             val unavailable = when (val u = o["unavailable"]) {
-                null, JsonNull -> false
-                is JsonPrimitive -> if (u.isString) bad("item unavailable is not a boolean") else u.booleanOrNull ?: bad("item unavailable is not a boolean")
+                null -> false
+                is JsonPrimitive -> if (u.isString || u is JsonNull) bad("item unavailable is not a boolean")
+                    else u.booleanOrNull ?: bad("item unavailable is not a boolean")
                 else -> bad("item unavailable is not a boolean")
             }
             if (unavailable) continue
             fun text(key: String): String = when (val v = o[key]) {
-                null, JsonNull -> ""
-                is JsonPrimitive -> if (v.isString) v.content else bad("item field is not a string")
+                null -> ""
+                is JsonPrimitive -> if (v.isString && v !is JsonNull) v.content else bad("item field is not a string")
                 else -> bad("item field is not a string")
             }
             val lastSeq = (o["last_seq"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: bad("item has no integer last_seq")

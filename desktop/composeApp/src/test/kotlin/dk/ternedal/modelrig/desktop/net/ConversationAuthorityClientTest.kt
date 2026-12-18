@@ -739,7 +739,7 @@ class ConversationAuthorityClientTest {
                     val i = Regex("cursor=p(\\d+)").find(p)?.groupValues?.get(1)?.toInt() ?: 0
                     val more = i + 1 < n
                     200 to """{"conversations":[{"id":"${cid(i)}","title":"T$i","source":"rig","model":"q","last_seq":1}],""" +
-                        """"has_more":$more${if (more) ",\"next_cursor\":\"p${i + 1}\"" else ""}}"""
+                        """"has_more":$more,"next_cursor":"${if (more) "p${i + 1}" else ""}"}"""
                 }
                 else -> {
                     val id = p.substringAfter("/conversations/").substringBefore("/")
