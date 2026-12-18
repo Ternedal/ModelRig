@@ -55,6 +55,8 @@ object RecordedRigTurn {
     /** A conversation's local binding to a rig (`conversation.rig_key`). */
     sealed interface Binding {
         data object Gone : Binding
+        /** U1-S3c: the rig reported the conversation deleted; it is read-only here. */
+        data object DeletedOnRig : Binding
         data object Unbound : Binding
         data class Bound(val rigKey: String) : Binding
     }
@@ -66,6 +68,7 @@ object RecordedRigTurn {
     fun checkBinding(binding: Binding, rigKey: String?) {
         when (binding) {
             Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+            Binding.DeletedOnRig -> throw dk.ternedal.modelrig.net.ConversationGoneException(fromRig = false)
             Binding.Unbound -> Unit
             is Binding.Bound -> if (binding.rigKey != rigKey) {
                 throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
@@ -141,7 +144,13 @@ object RecordedRigTurn {
             optedIn = optedIn,
             register = stop::register,
             rig = { register, onEmit -> chat(target.client(), recorded, register, onEmit) },
-            cloud = { register -> cloud!!.invoke(register) },
+            // U1-S3c (P1.1 on #2629, rev. 2): the binding once more just before the fallback
+            // -- a sync may have marked the conversation deleted while the rig was asked.
+            cloud = { register ->
+                stop.check()
+                checkBinding(binding(), target.key)
+                cloud!!.invoke(register)
+            },
         )
     }
 }
