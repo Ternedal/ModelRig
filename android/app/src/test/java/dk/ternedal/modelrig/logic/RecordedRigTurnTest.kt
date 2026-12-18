@@ -256,6 +256,12 @@ class RecordedRigTurnTest {
     @Test
     fun aGoneConversationSendsNothing() {
         expectRefused(ConversationTurnRefusedException.REFUSED) { run(binding = { RecordedRigTurn.Binding.Gone }) }
+        // U1-S3c: a conversation deleted on the rig sends nothing, to the rig or the cloud.
+        try {
+            run(binding = { RecordedRigTurn.Binding.DeletedOnRig })
+            org.junit.Assert.fail("a rig-deleted conversation was sent")
+        } catch (_: dk.ternedal.modelrig.net.ConversationGoneException) {
+        }
         assertTrue(seen.isEmpty())
     }
 
@@ -310,5 +316,44 @@ class RecordedRigTurnTest {
         rig.dispatcher = held
         expectStopped { tools(RecordedRigTurn.Target(rig.url("/").toString(), token), RecordedRigTurn.Binding.Unbound) }
         assertTrue(seen.none { it.contains("/tools/chat") })
+    }
+
+    // U1-S3c (P1.1 on #2629, rev. 2): the conversation is marked deleted while the rig is
+    // asked; the rig then fails in a way that allows the fallback: the cloud is not asked.
+    @Test
+    fun aMarkWhileTheRigIsAskedStopsTheFallback() {
+        probe = MockResponse().setResponseCode(404) // unrecorded turn: the plain fallback path
+        chat = MockResponse().setResponseCode(500)
+        var marked = false
+        val result = runCatching { RecordedRigTurn.run(
+            target = target(),
+            conversationRef = conv, userMessageId = idA, userText = "A", model = "qwen",
+            binding = { if (marked) RecordedRigTurn.Binding.DeletedOnRig else RecordedRigTurn.Binding.Unbound },
+            bind = { true }, stop = stop, optedIn = { true },
+            chat = { client, recorded, register, onEmit ->
+                marked = true // the sync marks it while this call is under way
+                client.chatStream("qwen", listOf("user" to "A"),
+                    registerCall = register, record = recorded, onDelta = { onEmit() })
+            },
+            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register) {} },
+        ) }
+        val e = result.exceptionOrNull()
+        assertTrue("refused as deleted, got $result", e is dk.ternedal.modelrig.net.ConversationGoneException)
+        assertEquals("no cloud call after the mark", 0, cloud.requestCount)
+        // Without the mark the same failure does fall back (the test reaches the fallback).
+        marked = false
+        cloud.enqueue(MockResponse().setBody("""{"message":{"role":"assistant","content":"x"},"done":true}""" + "\n"))
+        val fell = RecordedRigTurn.run(
+            target = target(),
+            conversationRef = conv, userMessageId = idA, userText = "A", model = "qwen",
+            binding = { RecordedRigTurn.Binding.Unbound }, bind = { true }, stop = RecordedRigTurn.Stop(), optedIn = { true },
+            chat = { client, recorded, register, onEmit ->
+                client.chatStream("qwen", listOf("user" to "A"),
+                    registerCall = register, record = recorded, onDelta = { onEmit() })
+            },
+            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register) {} },
+        )
+        assertTrue("the control case falls back", fell)
+        assertEquals(1, cloud.requestCount)
     }
 }

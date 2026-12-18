@@ -18,7 +18,14 @@ import dk.ternedal.modelrig.net.ConversationGoneException
  *   by the rig's: the rig is the authority;
  * - `rig_seq` moves forward only with the page it covers, so a failed page is read again.
  *
- * One pull at a time per process. Nothing is deleted or renamed locally (S3c).
+ * One pull at a time per process.
+ *
+ * U1-S3c (#2541, 17/12: "markér som slettet, behold lokalt"): a conversation the rig
+ * answers 410 for is marked deleted on the rig (`conversation.rig_deleted_at`) and kept,
+ * read-only, until the user deletes it here. Only an explicit 410 marks: absence from the
+ * list alone does not. A bound conversation missing from a list walked to its end is asked
+ * for (one message read); 404, an error or anything else leaves it as it is. Renames are
+ * not followed yet.
  */
 object ConversationSync {
 
@@ -29,6 +36,12 @@ object ConversationSync {
         /** The last rig seq taken for this rig id (0 if none), or null if it is another rig's. */
         fun rigSeq(ref: String, rigKey: String): Long?
 
+        /** U1-S3c: the rig ids of this rig's conversations not yet marked deleted. */
+        fun boundRefs(rigKey: String): List<String>
+
+        /** U1-S3c: marks this rig's conversation deleted on the rig; false if it was not. */
+        fun markRigDeleted(ref: String, rigKey: String): Boolean
+
         /** Applies one page atomically; not accepted if the conversation is another rig's. */
         fun applyFromRig(
             conv: ConversationClient.RemoteConversation,
@@ -38,7 +51,12 @@ object ConversationSync {
         ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0)
+    data class Result(
+        val conversationsCreated: Int,
+        val messagesAdded: Int,
+        val messagesReplaced: Int = 0,
+        val markedDeleted: Int = 0,
+    )
 
     private val single = Any()
 
@@ -53,16 +71,31 @@ object ConversationSync {
         rigKey: String,
         normalize: (String) -> String = { it },
         maxPages: Int = 50,
+        // The conversation list is walked to its end every pull (its cursor is not kept,
+        // so a capped walk never reached conversations past the cap; same fix as the
+        // desktop, #2613). This only guards against a rig that never ends the list; a
+        // cursor seen twice ends it too. [maxPages] bounds message pages per conversation.
+        maxListPages: Int = 10_000,
     ): Result = synchronized(single) {
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return@synchronized Result(0, 0)
         var created = 0
         var added = 0
         var replaced = 0
+        var marked = 0
         var cursor: String? = null
         var pages = 0
+        val seenCursors = HashSet<String>()
+        val listed = HashSet<String>()
+        var walkedToEnd = false
+        var inconsistent = false
         do {
             val page = client.list(cursor)
+            // A conversation named again on a later page: the list moved under the walk, or is
+            // inconsistent. The pages are still applied, but the walk does not count as complete
+            // (P2.5 on #2629, rev. 4), so nothing missing is asked for this time.
+            for (id in page.listedIds) if (!listed.add(id)) inconsistent = true
             for (rc in page.items) {
+                listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
                 var after = have
@@ -71,7 +104,10 @@ object ConversationSync {
                     val msgs = try {
                         client.messages(rc.id, after)
                     } catch (_: ConversationGoneException) {
-                        break // deleted between list and read: S3c decides what the phone does
+                        // Deleted between list and read: marked only when the authority's own
+                        // read of it says so (U1-S3c P2.1 rev. 2).
+                        if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
+                        break
                     }
                     if (msgs.items.isEmpty()) break
                     val items = msgs.items
@@ -89,10 +125,23 @@ object ConversationSync {
                     if (!msgs.hasMore) break
                 }
             }
-            cursor = page.next
+            val next = page.next
+            if (next != null && !seenCursors.add(next)) break // a repeated cursor: not walked to the end
+            if (!page.hasMore && next == null) walkedToEnd = true
+            cursor = next
             pages++
-        } while (page.hasMore && cursor != null && pages < maxPages)
-        Result(created, added, replaced)
+        } while (page.hasMore && cursor != null && pages < maxListPages)
+        // Only a list walked to its end says what the rig no longer lists; even then only
+        // the rig's own 410 marks a conversation deleted.
+        if (walkedToEnd && !inconsistent) {
+            for (ref in local.boundRefs(rigKey)) {
+                if (ref in listed) continue
+                // The authority's own read of it: only its 410 marks (P2.1 rev. 2); 404, an
+                // error or no answer leaves it as it is.
+                if (client.confirmGone(ref) && local.markRigDeleted(ref, rigKey)) marked++
+            }
+        }
+        Result(created, added, replaced, marked)
     }
 
     /**
