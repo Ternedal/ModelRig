@@ -254,3 +254,12 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
 - Evidence: `aListPageIsReadStrictly` (unavailable items with `title: null`, `source: 123`, `model: []`, a string, negative or `null` `last_seq`; the rig-shaped and bare unavailable items accepted) and `anInvalidLastPageAsksForNothing` (an invalid unavailable item on the last page: no probe, no mark).
 - Mutation check, each caught: the skip moved back before the field check, a loose `last_seq` on an unavailable item, `markRigDeleted(id)` without the lock, `markRigDeleted(ref)` without the lock.
 - **Local rename and delete (the review's question).** Read-only covers the conversation's messages and everything tied to the rig: turns, sync, binding, route and media. The user may still rename the local title or delete the local copy. This matches Android as accepted on #2629 (`renameConversation` and `deleteConversation` are not guarded there either). It is the reading of "Markér som slettet, behold lokalt" that both clients now share. A stricter rule would be a new owner decision.
+
+**Rev. 3 after ChatGPT's review on #2275 (comment 7844160159, P2.2).**
+- **The fix.** The RAG turn did not read the mark again between admission and its request: a sync could mark the conversation in between, and the RAG request still went out. It now runs through `DesktopRagTurn`. That reads the mark right before the request, refuses with `ConversationGoneException(fromRig = false)`, and refuses too if the read fails. This makes it the same as the chat path (`checkBinding` in `DesktopChatTurn`) and the tools path (the binding after admission). The window between that last read and the network call is unchanged and accepted, as on the other paths.
+- **Evidence.**
+  - `aRagTurnMarkedAfterAdmissionReachesNoRig` is deterministic and uses real SQLite. It admits the turn with the message stored, marks the conversation through the sync, then runs the RAG turn with the screen's check. The rig gets 0 requests.
+  - `aRagTurnMarkedAfterAdmissionSendsNothing` shows that a still-writable conversation's RAG turn is sent as before.
+  - A source check shows the screen sends RAG only through `DesktopRagTurn`, with the database check.
+- **Lock test.** It now waits for both marks to have started before it checks that neither finished (a start barrier).
+- **Mutation check, each caught:** no re-check in `DesktopRagTurn`, the screen passing an always-writable check.

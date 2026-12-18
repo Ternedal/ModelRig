@@ -413,3 +413,25 @@ internal object DesktopTurnAdmission {
         else -> sent + "\n" + current
     }
 }
+
+/**
+ * U1-S3c-2 (rev. 3, review 7844160159 P2.2): the RAG turn, after admission. A sync may mark the
+ * conversation deleted on the rig between admission and the request: the mark is read again
+ * right before anything is sent, as the chat and tools paths do through the binding.
+ */
+internal object DesktopRagTurn {
+    fun run(
+        client: dk.ternedal.modelrig.desktop.net.RagClient,
+        text: String,
+        model: String?,
+        sourceFilter: String?,
+        stillWritable: () -> Boolean,
+        onSources: (List<String>) -> Unit,
+        onPhase: (String) -> Unit,
+        onDelta: (String) -> Unit,
+    ) {
+        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, onDelta = onDelta)
+    }
+}
+

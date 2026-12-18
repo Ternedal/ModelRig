@@ -537,9 +537,14 @@ fun App() {
                                     }
                                 }
                             }
-                            RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
-                                .chatStream(text, turnConfig.localModel, srcFilter, onSources = onSources,
-                                    onPhase = onPhase) { delta ->
+                            // U1-S3c-2: the mark is read again right before the request (a sync
+                            // may have marked the conversation since admission); a failed read refuses.
+                            DesktopRagTurn.run(
+                                RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
+                                text, turnConfig.localModel, srcFilter,
+                                stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
+                                onSources = onSources, onPhase = onPhase,
+                            ) { delta ->
                                     scope.launch {
                                         lastSource = ChatResult.Source.LOCAL
                                         val cur = messages[assistantIdx]

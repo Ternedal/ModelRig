@@ -88,8 +88,11 @@ class DesktopRigDeletionDbTest {
                 listOf(RemoteMessage(2, "assistant", "Bornholm", "phone", "cccccccc-0000-4000-8000-000000000002")), 2)
         }.apply { start() }
         assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        val byId = java.util.concurrent.CompletableFuture.supplyAsync { db.markRigDeleted(id, rigA) }
-        val byRef = java.util.concurrent.CompletableFuture.supplyAsync { local.markRigDeleted(ref, rigA) }
+        // Both marks are under way (started) before the wait begins (review: a start barrier).
+        val started = java.util.concurrent.CountDownLatch(2)
+        val byId = java.util.concurrent.CompletableFuture.supplyAsync { started.countDown(); db.markRigDeleted(id, rigA) }
+        val byRef = java.util.concurrent.CompletableFuture.supplyAsync { started.countDown(); local.markRigDeleted(ref, rigA) }
+        assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
         Thread.sleep(300)
         assertFalse(byId.isDone, "markRigDeleted(id) ran inside the sync's transaction")
         assertFalse(byRef.isDone, "markRigDeleted(ref) ran inside the sync's transaction")
@@ -100,6 +103,38 @@ class DesktopRigDeletionDbTest {
         // The sync's page landed before the mark, and nothing after it.
         assertEquals(listOf("Hvor?", "Bornholm"), db.loadMessages(id).map { it.content })
         assertFalse(db.addMessage(id, "user", "mere"))
+    }
+
+    /**
+     * Rev. 3 (review P2.2), deterministic: the turn is admitted (its message stored), then a
+     * sync marks the conversation, then the RAG turn runs with the screen's own check -- and
+     * the rig gets no request.
+     */
+    @Test
+    fun aRagTurnMarkedAfterAdmissionReachesNoRig() = withDatabase { db ->
+        val id = bound(db)
+        val admitted = DesktopTurnAdmission.admit(id, { db.isRigDeleted(it) }, { error("x") }) { c -> db.addMessage(c, "user", "hej") }
+        assertEquals(DesktopTurnAdmission.Result.Admitted(id), admitted)
+        assertTrue(db.syncLocal().markRigDeleted(ref, rigA))
+        val hits = java.util.concurrent.atomic.AtomicInteger()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { ex -> hits.incrementAndGet(); ex.sendResponseHeaders(200, -1); ex.close() }
+            start()
+        }
+        try {
+            val e = runCatching {
+                dk.ternedal.modelrig.desktop.DesktopRagTurn.run(
+                    dk.ternedal.modelrig.desktop.net.RagClient("http://127.0.0.1:${server.address.port}", "t"),
+                    "hej", "q", null,
+                    stillWritable = { runCatching { !db.isRigDeleted(id) }.getOrDefault(false) },
+                    onSources = {}, onPhase = {},
+                ) {}
+            }.exceptionOrNull()
+            assertTrue(e is dk.ternedal.modelrig.desktop.net.ConversationGoneException && !e.fromRig, "$e")
+            assertEquals(0, hits.get())
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

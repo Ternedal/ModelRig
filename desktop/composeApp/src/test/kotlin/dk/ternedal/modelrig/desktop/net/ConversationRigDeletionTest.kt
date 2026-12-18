@@ -371,6 +371,31 @@ class ConversationRigDeletionTest {
         assertEquals("hej\nmere", DesktopTurnAdmission.restore("mere", "hej"))
     }
 
+    // Rev. 3 (review P2.2): a RAG turn whose conversation was marked after admission sends
+    // nothing; one still writable is sent as before.
+    @Test
+    fun aRagTurnMarkedAfterAdmissionSendsNothing() {
+        Rig { _, _ -> ok(200, "") }.use { rig ->
+            val e = assertFailsWith<ConversationGoneException> {
+                dk.ternedal.modelrig.desktop.DesktopRagTurn.run(
+                    RagClient(rig.base, "t"), "hej", "q", null, stillWritable = { false },
+                    onSources = {}, onPhase = {},
+                ) {}
+            }
+            assertFalse(e.fromRig)
+            assertTrue(rig.seen.isEmpty(), "${rig.seen}")
+        }
+        Rig { _, _ -> ok(200, "") }.use { rig ->
+            runCatching {
+                dk.ternedal.modelrig.desktop.DesktopRagTurn.run(
+                    RagClient(rig.base, "t"), "hej", "q", null, stillWritable = { true },
+                    onSources = {}, onPhase = {},
+                ) {}
+            }
+            assertTrue(rig.seen.isNotEmpty(), "a writable conversation's RAG turn is sent")
+        }
+    }
+
     /**
      * The chat screen's wiring (a source check; the desktop has no Compose UI tests): both
      * turn paths are admitted through DesktopTurnAdmission, a 410 marks only after confirmGone,
@@ -387,6 +412,10 @@ class ConversationRigDeletionTest {
         assertTrue(Regex("""db\.addMessage\(id, "user", text""").findAll(send).count() == 2, "the user message is stored only through admission")
         assertTrue(send.contains("rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey)"))
         assertTrue(send.contains("stillWritable = { !db.isRigDeleted(cid) }"))
+        // Rev. 3: the RAG request goes only through DesktopRagTurn, which reads the mark first.
+        assertTrue(send.contains("DesktopRagTurn.run("))
+        assertTrue(send.contains("stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) }"))
+        assertFalse(send.contains(".chatStream(text, turnConfig.localModel, srcFilter"), "no direct RAG request")
         val decide = ui.substring(ui.indexOf("fun decide(approve: Boolean)"))
         assertTrue(decide.indexOf("db.isRigDeleted(convId)") in 0 until decide.indexOf("busy = true"))
         assertTrue(ui.contains("enabled = chatConfirmationPresentation.newTurnEnabled && !rigDeleted"))
