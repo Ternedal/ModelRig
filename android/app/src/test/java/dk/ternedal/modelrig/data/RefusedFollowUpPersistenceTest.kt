@@ -3,13 +3,16 @@ package dk.ternedal.modelrig.data
 import android.content.Context
 import dk.ternedal.modelrig.logic.ToolConfirmationPolicy
 import dk.ternedal.modelrig.net.MediaJobRef
+import dk.ternedal.modelrig.net.MediaRefusal
 import dk.ternedal.modelrig.net.RigRefusal
 import dk.ternedal.modelrig.net.RigRefusalText
 import dk.ternedal.modelrig.net.ToolTurn
+import dk.ternedal.modelrig.ui.chat.MediaRefusalNotice
 import dk.ternedal.modelrig.ui.chat.TurnNotices
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -115,5 +118,93 @@ class RefusedFollowUpPersistenceTest {
         val saved = chatDb.loadMessages(conv).filter { it.first == "assistant" }.map { it.second }
         assertEquals("what was shown is what a reopened conversation holds", shown, saved)
         assertFalse(saved.joinToString("\n").contains("Intet blev sendt"))
+    }
+
+    // ---- #2419 (review 6381593377 on #2612): a media refusal after an approval ----------------
+
+    private val noteReceipt = "Noten er gemt. Billedet kunne ikke laves."
+    private val refusedOnly = ToolTurn(
+        "executed", noteReceipt, "note_append", null, null, 0,
+        mediaRefusals = listOf(MediaRefusal(MediaJobRef.Kind.IMAGE, "backend_unavailable")),
+    )
+
+    private suspend fun confirm(conv: Long, onScreen: Long, next: ToolTurn, carried: List<MediaJobRef>): List<String> {
+        val shown = mutableListOf<String>()
+        ToolConfirmationPolicy.apply(
+            cid = "c1", ownerConv = conv, next = next, error = null, carried = carried,
+            // What the chat screen passes (no timer here).
+            notices = TurnNotices.afterConfirmation(next),
+            host = object : ToolConfirmationPolicy.Host {
+                override fun currentConv() = onScreen
+                override fun currentCardId() = if (onScreen == conv) "c1" else null
+                override fun show(text: String, media: List<MediaJobRef>) { shown.add(text) }
+                override fun setCard(card: ToolTurn?) {}
+                override fun setCardError(text: String) {}
+                override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) {
+                    chatDb.addMessage(conv, "assistant", text, media)
+                }
+            },
+        )
+        return shown
+    }
+
+    @Test
+    fun aMediaRefusalAfterAnApprovalIsShownWithItsCodeAndSaved() = kotlinx.coroutines.runBlocking {
+        val conv = chatDb.newConversation("rig", "local", "note")
+        val shown = confirm(conv, onScreen = conv, next = refusedOnly, carried = emptyList())
+        val notice = MediaRefusalNotice.text(refusedOnly.mediaRefusals, 0)!!
+        assertTrue(notice, notice.endsWith("(backend_unavailable)"))
+        assertEquals(listOf(noteReceipt, notice), shown)
+        reopen()
+        assertEquals(listOf(noteReceipt, notice), chatDb.loadMessages(conv).filter { it.first == "assistant" }.map { it.second })
+    }
+
+    @Test
+    fun aMediaRefusalAfterAnApprovalFollowsItsConversationWhenTheUserNavigatedAway() = kotlinx.coroutines.runBlocking {
+        val conv = chatDb.newConversation("rig", "local", "note")
+        val other = chatDb.newConversation("rig", "local", "andet")
+        val shown = confirm(conv, onScreen = other, next = refusedOnly, carried = emptyList())
+        assertTrue("nothing is shown in another conversation", shown.isEmpty())
+        reopen()
+        val notice = MediaRefusalNotice.text(refusedOnly.mediaRefusals, 0)!!
+        assertEquals(listOf(noteReceipt, notice), chatDb.loadMessages(conv).filter { it.first == "assistant" }.map { it.second })
+        assertTrue(chatDb.loadMessages(other).none { it.first == "assistant" })
+    }
+
+    @Test
+    fun noRefusalOrAJobInTheSameAnswerMeansNoMediaLine() = kotlinx.coroutines.runBlocking {
+        val plain = ToolTurn("executed", "Noten er gemt.", "note_append", null, null, 0)
+        assertTrue(TurnNotices.afterConfirmation(plain).isEmpty())
+        // A job queued in this answer: its bubble is the answer, as on the ordinary send.
+        val withJob = refusedOnly.copy(mediaJobs = listOf(job))
+        assertTrue(TurnNotices.afterConfirmation(withJob).isEmpty())
+        val conv = chatDb.newConversation("rig", "local", "note")
+        assertEquals(listOf(noteReceipt), confirm(conv, onScreen = conv, next = withJob, carried = listOf(job)))
+    }
+
+    @Test
+    fun aPictureMadeBeforeTheApprovalDoesNotHideALaterRefusal() = kotlinx.coroutines.runBlocking {
+        // Review 6386145670: the card's own references are emptied once saved, and an earlier
+        // picture must not hide a refused clip after the approval.
+        val clipRefused = refusedOnly.copy(
+            answer = "Noten er gemt. Klippet kunne ikke laves.",
+            mediaRefusals = listOf(MediaRefusal(MediaJobRef.Kind.VIDEO, "backend_unavailable")),
+        )
+        val conv = chatDb.newConversation("rig", "local", "note")
+        // The picture queued before the card rides in `carried`; the answer has no job of its own.
+        val shown = confirm(conv, onScreen = conv, next = clipRefused, carried = listOf(job))
+        val notice = MediaRefusalNotice.text(clipRefused.mediaRefusals, 0)!!
+        assertTrue(notice, notice.contains("videoen") && notice.endsWith("(backend_unavailable)"))
+        assertEquals(listOf("Noten er gemt. Klippet kunne ikke laves.", notice), shown)
+    }
+
+    @Test
+    fun theMediaLineComesBeforeARefusedFollowUp() {
+        val both = refusedOnly.copy(refusal = RigRefusal.EGRESS_LOCK)
+        val lines = TurnNotices.afterConfirmation(both)
+        assertEquals(2, lines.size)
+        assertTrue(lines[0], lines[0].endsWith("(backend_unavailable)"))
+        assertEquals(RigRefusalText.EGRESS_LOCK_FOLLOW_UP, lines[1])
+        assertTrue(TurnNotices.afterConfirmation(null).isEmpty())
     }
 }

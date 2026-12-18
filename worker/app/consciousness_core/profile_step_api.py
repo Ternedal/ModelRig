@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from ..netguard import is_loopback
 from .cycle import cognitive_profile_ref, self_state_ref, workspace_ref, world_state_ref
@@ -72,10 +73,10 @@ class ProfileBackedStepReceipt(StrictModel):
     internal_thread_created: Literal[False]
     internal_timer_created: Literal[False]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_step_shape(self) -> "ProfileBackedStepReceipt":

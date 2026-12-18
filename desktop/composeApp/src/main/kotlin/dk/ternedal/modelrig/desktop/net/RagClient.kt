@@ -263,7 +263,7 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
                     }
                     sawDone = true
                 }
-                is RagStreamParser.Event.Refused -> throw RigRefusedException(event.refusal)
+                is RagStreamParser.Event.Refused -> throw RigRefusedException(event.refusal, afterContent = sawContent)
                 RagStreamParser.Event.Failure ->
                     throw OllamaException(RagClientErrors.worker("rag chat"))
                 RagStreamParser.Event.Ignored -> Unit

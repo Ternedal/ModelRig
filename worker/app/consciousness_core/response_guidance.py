@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from ..strict_literals import StrictFalse
 
 from .contracts import ThoughtProposal
 from .cycle import proposal_ref
@@ -50,10 +51,10 @@ class ResponseGuidanceEnvelope(StrictModel):
     source_field: Literal["thought-proposal.response_intent"]
     contains_only_response_intent: Literal[True]
     raw_chain_of_thought_included: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

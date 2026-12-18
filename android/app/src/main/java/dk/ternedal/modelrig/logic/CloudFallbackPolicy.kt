@@ -1,5 +1,7 @@
 package dk.ternedal.modelrig.logic
 
+import dk.ternedal.modelrig.net.ConversationGoneException
+import dk.ternedal.modelrig.net.ConversationTurnRefusedException
 import dk.ternedal.modelrig.net.RigRefusedException
 import okhttp3.Call
 
@@ -14,7 +16,8 @@ import okhttp3.Call
  * only the current user message (D5, `CloudCurrentMessageOnlyTest`). This policy only
  * decides WHETHER the fallback runs.
  *
- * A request the rig REFUSED is never sent to the cloud either (#2576). The fallback
+ * A request the rig REFUSED is never sent to the cloud either (#2576), nor a recorded turn
+ * the rig would not run (U1-S2: [dk.ternedal.modelrig.net.ConversationTurnRefusedException]). The fallback
  * answers a rig that is down. A refusal ([RigRefusedException]) is the rig deciding
  * that the conversation stays on the machine, and it looked like any other failure.
  */
@@ -70,7 +73,11 @@ object CloudFallbackPolicy {
             // kotlinx.coroutines.CancellationException is this JVM type: a cancelled
             // coroutine is a stop too.
             val cancelled = e is java.util.concurrent.CancellationException || rigCall?.isCanceled() == true
-            val refused = e is RigRefusedException
+            // A recorded turn the rig would not run (U1-S2) is the rig deciding too:
+            // already answered, already running, or its conversation unavailable or
+            // deleted. The cloud would answer it a second time, or outside the history.
+            val refused = e is RigRefusedException || e is ConversationTurnRefusedException ||
+                e is ConversationGoneException
             if (!shouldFallback(emitted, cancelled, refused, hasCloudKey, optedIn())) throw e
         }
         cloud { call ->

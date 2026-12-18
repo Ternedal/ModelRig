@@ -92,4 +92,25 @@ class SafeErrorTextTest {
         fail("expected ModelRigException for $code $body, but the client accepted the response")
         throw AssertionError("unreachable")
     }
+
+    // U1-S3 (P2.4): a refused recorded turn is worded by its reason code alone; an unknown
+    // reason gets the generic sentence, and nothing the rig sent is ever shown.
+    @Test
+    fun aRefusedRecordedTurnIsWordedByItsReasonOnly() {
+        val known = dk.ternedal.modelrig.net.ConversationTurnRefusedException(
+            dk.ternedal.modelrig.net.ConversationTurnRefusedException.LIMIT,
+        )
+        assertEquals(
+            dk.ternedal.modelrig.net.ConversationTurnRefusedException.textFor(known.reason),
+            safeErrorText(known, "fb"),
+        )
+        val unknown = dk.ternedal.modelrig.net.ConversationTurnRefusedException(secret)
+        val shown = safeErrorText(unknown, "fb")
+        assertFalse(shown.contains("secret"))
+        assertEquals(dk.ternedal.modelrig.net.ConversationTurnRefusedException.textFor("anything"), shown)
+        // The rig's body is never read into the reason beyond its known codes.
+        val fromBody = dk.ternedal.modelrig.net.ConversationTurnRefusedException.fromResponse(409, """{"reason":"$secret"}""")!!
+        assertEquals(dk.ternedal.modelrig.net.ConversationTurnRefusedException.CONFLICT, fromBody.reason)
+        assertFalse(safeErrorText(fromBody, "fb").contains("secret"))
+    }
 }

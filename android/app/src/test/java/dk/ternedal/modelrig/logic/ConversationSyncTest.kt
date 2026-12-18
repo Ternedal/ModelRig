@@ -1,0 +1,275 @@
+package dk.ternedal.modelrig.logic
+
+import dk.ternedal.modelrig.net.ConversationClient
+import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
+import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Unified U1-S3b: what the rig holds reaches the phone, atomically per page, deduped by
+ * client id, the rig winning over a provisional or different local copy, bound to one rig.
+ * The real client against a MockWebServer rig with two-message pages; the phone's database
+ * is a fake with the same rules as ChatDb.applyFromRig (that one is pinned by
+ * ConversationSyncPersistenceTest).
+ */
+class ConversationSyncTest {
+    private lateinit var server: MockWebServer
+    private val rigA = "rig-a"
+    private val convA = "aaaaaaaa-0000-4000-8000-000000000001"
+    private val convB = "bbbbbbbb-0000-4000-8000-000000000002"
+    private val rig = linkedMapOf<String, MutableList<JSONObject>>()
+    private var available = true
+    private val gone = mutableSetOf<String>()
+
+    private data class Row(val content: String, val provisional: Boolean, val media: Int)
+
+    private class FakeLocal : ConversationSync.Local {
+        val convs = mutableMapOf<String, String?>() // ref -> rig key
+        val seqs = mutableMapOf<String, Long>()
+        val rows = mutableMapOf<String, LinkedHashMap<String, Row>>() // ref -> client id -> row
+        var failNext = 0
+        @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
+            ref !in convs -> 0L
+            convs[ref] != null && convs[ref] != rigKey -> null
+            else -> seqs[ref] ?: 0L
+        }
+        @Synchronized override fun applyFromRig(conv: RemoteConversation, rigKey: String, messages: List<RemoteMessage>, lastSeq: Long): ConversationSync.Applied {
+            if (failNext > 0) { failNext--; throw IllegalStateException("insert failed") }
+            if (conv.id in convs && convs[conv.id] != null && convs[conv.id] != rigKey) return ConversationSync.Applied(false, false, 0, 0)
+            var created = false; var added = 0; var replaced = 0
+            for (m in messages) {
+                val existing = rows[conv.id]?.get(m.clientMessageId)
+                when {
+                    existing == null -> {
+                        if (conv.id !in convs) { convs[conv.id] = rigKey; created = true }
+                        rows.getOrPut(conv.id) { LinkedHashMap() }[m.clientMessageId] = Row(m.content, false, m.mediaJobs.size); added++
+                    }
+                    existing.provisional || existing.content != m.content -> {
+                        rows[conv.id]!![m.clientMessageId] = Row(m.content, false, m.mediaJobs.size); replaced++
+                    }
+                }
+            }
+            if (conv.id in convs) { convs[conv.id] = convs[conv.id] ?: rigKey; seqs[conv.id] = maxOf(seqs[conv.id] ?: 0L, lastSeq) }
+            return ConversationSync.Applied(true, created, added, replaced)
+        }
+        @Synchronized fun hold(ref: String, clientId: String, content: String, provisional: Boolean = false, rigKey: String? = null) {
+            if (ref !in convs) convs[ref] = rigKey
+            rows.getOrPut(ref) { LinkedHashMap() }[clientId] = Row(content, provisional, 0)
+        }
+        fun texts(ref: String) = rows[ref]?.values?.map { it.content }.orEmpty()
+    }
+
+    private var nextId = 1
+    private fun msg(conv: String, role: String, content: String, media: Boolean = false): String {
+        val list = rig.getOrPut(conv) { mutableListOf() }
+        val id = "cccccccc-0000-4000-8000-%012d".format(nextId++)
+        val o = JSONObject().put("seq", list.size + 1).put("role", role).put("content", content)
+            .put("device_id", "windows").put("client_message_id", id)
+        if (media) o.put("media_jobs", JSONArray().put(JSONObject().put("job_id", "job$nextId").put("kind", "image")))
+        list.add(o)
+        return id
+    }
+
+    @Before
+    fun setUp() {
+        server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    if (!available) return MockResponse().setResponseCode(404)
+                    if (path.startsWith("/api/v1/conversations?")) {
+                        val arr = JSONArray()
+                        synchronized(rig) { rig.forEach { (id, m) -> arr.put(JSONObject().put("id", id).put("title", "T").put("source", "rig").put("model", "qwen").put("last_seq", m.size)) } }
+                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", false).toString())
+                    }
+                    val m = Regex("/api/v1/conversations/([0-9a-f-]+)/messages\\?after_seq=(\\d+)&limit=(\\d+)").find(path)
+                        ?: return MockResponse().setResponseCode(404)
+                    val id = m.groupValues[1]
+                    if (id in gone) return MockResponse().setResponseCode(410)
+                    val after = m.groupValues[2].toLong()
+                    val all = synchronized(rig) { rig[id].orEmpty().filter { it.getLong("seq") > after } }
+                    val page = all.take(2)
+                    val arr = JSONArray(); page.forEach { arr.put(it) }
+                    return MockResponse().setBody(JSONObject().put("messages", arr).put("has_more", all.size > 2).toString())
+                }
+            }
+            start()
+        }
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun client() = ConversationClient(server.url("/").toString(), "t")
+    private fun pull(local: FakeLocal) = ConversationSync.pull(client(), local, rigA)
+
+    @Test
+    fun aConversationFromAnotherDeviceAppearsOnce() {
+        msg(convA, "user", "Hvor skal vi hen?")
+        msg(convA, "assistant", "Bornholm")
+        msg(convA, "user", "Hvornår?")
+        val local = FakeLocal()
+        assertEquals(ConversationSync.Result(1, 3, 0), pull(local))
+        assertEquals(listOf("Hvor skal vi hen?", "Bornholm", "Hvornår?"), local.texts(convA))
+        assertEquals(ConversationSync.Result(0, 0, 0), pull(local))
+        msg(convA, "assistant", "I juli")
+        assertEquals(ConversationSync.Result(0, 1, 0), pull(local))
+    }
+
+    @Test
+    fun whatThePhoneAlreadyHoldsIsNotAddedTwice() {
+        val local = FakeLocal()
+        local.hold(convB, msg(convB, "user", "fra telefonen"), "fra telefonen")
+        local.hold(convB, msg(convB, "assistant", "svar"), "svar")
+        msg(convB, "user", "fra pc'en")
+        assertEquals(ConversationSync.Result(0, 1, 0), pull(local))
+        assertEquals(listOf("fra telefonen", "svar", "fra pc'en"), local.texts(convB))
+    }
+
+    // P2.1: the phone saved a stopped/partial reply under the reply's id; the rig holds the
+    // complete one. The rig's replaces it, once.
+    @Test
+    fun aProvisionalReplyIsReplacedByTheRigsCompleteOne() {
+        val local = FakeLocal()
+        local.hold(convB, msg(convB, "user", "spørgsmål"), "spørgsmål")
+        val replyId = msg(convB, "assistant", "det fulde svar")
+        local.hold(convB, replyId, "det ful\n\n_[afbrudt]_", provisional = true)
+        assertEquals(ConversationSync.Result(0, 0, 1), pull(local))
+        assertEquals(listOf("spørgsmål", "det fulde svar"), local.texts(convB))
+        assertEquals(ConversationSync.Result(0, 0, 0), pull(local))
+    }
+
+    // The rig is the authority: a local copy with other text under the same id gives way.
+    @Test
+    fun aDifferentLocalCopyGivesWayToTheRig() {
+        val local = FakeLocal()
+        local.hold(convB, msg(convB, "assistant", "riggens svar"), "skyens svar")
+        assertEquals(ConversationSync.Result(0, 0, 1), pull(local))
+        assertEquals(listOf("riggens svar"), local.texts(convB))
+    }
+
+    // The display form is applied before comparing, so the phone's own (stripped) reply is
+    // not rewritten on every sync.
+    @Test
+    fun theDisplayFormIsComparedNotTheRawText() {
+        val local = FakeLocal()
+        local.hold(convB, msg(convB, "assistant", "Hej 👋"), "Hej")
+        val r = ConversationSync.pull(client(), local, rigA, normalize = { it.replace(" 👋", "") })
+        assertEquals(ConversationSync.Result(0, 0, 0), r)
+    }
+
+    // P2.1b: only the reply is cleaned for display; the user's own words are kept exactly,
+    // imported or already on the phone, and a repeated pull changes nothing.
+    @Test
+    fun theUsersWordsAreNeverCleaned() {
+        val local = FakeLocal()
+        local.hold(convB, msg(convB, "user", "Hej 👋  der"), "Hej 👋  der")
+        msg(convB, "assistant", "Svar 👋")
+        msg(convB, "user", "Ny 🎉 ")
+        val clean: (String) -> String = { it.replace(" 👋", "").replace(" 🎉", "") }
+        assertEquals(ConversationSync.Result(0, 2, 0), ConversationSync.pull(client(), local, rigA, normalize = clean))
+        assertEquals(listOf("Hej 👋  der", "Svar", "Ny 🎉 "), local.texts(convB))
+        assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(client(), local, rigA, normalize = clean))
+    }
+
+    // P2.2: a page that fails to apply is not acknowledged; the next pull reads it again.
+    @Test
+    fun aFailedPageIsReadAgain() {
+        msg(convA, "user", "a")
+        msg(convA, "assistant", "b")
+        val local = FakeLocal()
+        local.failNext = 1
+        runCatching { pull(local) }
+        assertEquals(0L, local.seqs[convA] ?: 0L)
+        assertEquals(ConversationSync.Result(1, 2, 0), pull(local))
+    }
+
+    // P2.2: a media-only message between two texts is taken, not acknowledged and dropped.
+    @Test
+    fun aMediaOnlyMessageIsTaken() {
+        msg(convA, "user", "lav et billede")
+        msg(convA, "assistant", "", media = true)
+        msg(convA, "user", "tak")
+        val local = FakeLocal()
+        assertEquals(ConversationSync.Result(1, 3, 0), pull(local))
+        assertEquals(1, local.rows[convA]!!.values.toList()[1].media)
+    }
+
+    // P2.2: pulls at the same moment take each message once.
+    @Test
+    fun concurrentPullsTakeEachMessageOnce() {
+        repeat(5) { msg(convA, if (it % 2 == 0) "user" else "assistant", "m$it") }
+        val local = FakeLocal()
+        val pool = Executors.newFixedThreadPool(4)
+        val start = CountDownLatch(1)
+        val results = (1..4).map { pool.submit<ConversationSync.Result> { start.await(); pull(local) } }
+        start.countDown()
+        val added = results.sumOf { it.get(10, TimeUnit.SECONDS).messagesAdded }
+        pool.shutdown()
+        assertEquals(5, added)
+        assertEquals(5, local.texts(convA).size)
+    }
+
+    // P2.5: a conversation bound to another rig is left alone.
+    @Test
+    fun anotherRigsConversationIsLeftAlone() {
+        msg(convA, "user", "fra rig A")
+        val local = FakeLocal()
+        local.hold(convA, "dddddddd-0000-4000-8000-000000000009", "min", rigKey = "rig-b")
+        assertEquals(ConversationSync.Result(0, 0, 0), pull(local))
+        assertEquals(listOf("min"), local.texts(convA))
+    }
+
+    @Test
+    fun noSyncWithoutTheRig() {
+        msg(convA, "user", "x")
+        available = false
+        val local = FakeLocal()
+        assertEquals(ConversationSync.Result(0, 0, 0), pull(local))
+        assertEquals("only the probe", 1, server.requestCount)
+    }
+
+    @Test
+    fun aConversationDeletedMeanwhileIsSkipped() {
+        msg(convA, "user", "x")
+        msg(convB, "user", "y")
+        gone.add(convA)
+        val local = FakeLocal()
+        assertEquals(ConversationSync.Result(1, 1, 0), pull(local))
+        assertTrue(convA !in local.convs)
+    }
+
+    @Test
+    fun theRigKeyIsStableAndNeedsAToken() {
+        assertEquals(ConversationSync.rigKey("tok"), ConversationSync.rigKey("tok"))
+        assertTrue(ConversationSync.rigKey("tok") != ConversationSync.rigKey("other"))
+        assertEquals(null, ConversationSync.rigKey(null))
+        assertEquals(null, ConversationSync.rigKey(" "))
+    }
+
+    @Test
+    fun aRetrySendsOnlyWhatCameBeforeItsQuestion() {
+        // A fails, then B fails; retrying A must not send B as the current question.
+        data class M(val role: String, val text: String, val error: Boolean = false)
+        val screen = listOf(M("user", "A"), M("assistant", "fejl A", true), M("user", "B"), M("assistant", "fejl B", true))
+        val h = TurnHistory.forRetry(screen, 1) { it.error }
+        assertEquals(listOf(M("user", "A")), h)
+        val h2 = TurnHistory.forRetry(screen, 3) { it.error }
+        assertEquals(listOf(M("user", "A"), M("user", "B")), h2)
+    }
+}

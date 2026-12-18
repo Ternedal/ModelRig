@@ -23,7 +23,7 @@ func msgID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n
 
 func open(t *testing.T, dir string) *Store {
 	t.Helper()
-	s, err := Open(dir)
+	s, err := restart(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -60,7 +60,7 @@ func fileSize(t *testing.T, path string) int64 {
 // J1 core: what one device writes, another device reads in the rig's order,
 // with provenance, and all of it survives a restart unchanged.
 func TestCrossDeviceConversationSurvivesRestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "Hej fra Windows", winDev)
@@ -98,7 +98,7 @@ func TestCrossDeviceConversationSurvivesRestart(t *testing.T) {
 }
 
 func TestCreateIsIdempotentAndDoesNotRewrite(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	before := fileSize(t, s.path(convA))
@@ -112,7 +112,7 @@ func TestCreateIsIdempotentAndDoesNotRewrite(t *testing.T) {
 }
 
 func TestAppendReplayIsIdempotentAndConflictIsRefused(t *testing.T) {
-	s := open(t, t.TempDir())
+	s := open(t, storeDir(t))
 	mustCreate(t, s, convA, winDev)
 	first := mustAppend(t, s, convA, 1, "user", "én gang", winDev)
 	size := fileSize(t, s.path(convA))
@@ -137,7 +137,7 @@ func TestAppendReplayIsIdempotentAndConflictIsRefused(t *testing.T) {
 }
 
 func TestMediaJobsRoundTripAndAreCopied(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	jobs := []MediaJob{{JobID: strings.Repeat("ab", 16), Kind: "image"}, {JobID: strings.Repeat("cd", 16), Kind: "video"}}
@@ -147,7 +147,8 @@ func TestMediaJobsRoundTripAndAreCopied(t *testing.T) {
 	}
 	jobs[0].Kind = "video" // the caller's slice must not alias stored state
 	m.MediaJobs[1].Kind = "image"
-	msgs, _, _, _ := open(t, dir).Messages(convA, 0, 0)
+	s = open(t, dir) // a restart: the earlier instance is retired
+	msgs, _, _, _ := s.Messages(convA, 0, 0)
 	if msgs[0].MediaJobs[0].Kind != "image" || msgs[0].MediaJobs[1].Kind != "video" || msgs[0].Content != "" {
 		t.Fatalf("stored media = %+v", msgs[0])
 	}
@@ -160,7 +161,7 @@ func TestMediaJobsRoundTripAndAreCopied(t *testing.T) {
 }
 
 func TestPaging(t *testing.T) {
-	s := open(t, t.TempDir())
+	s := open(t, storeDir(t))
 	mustCreate(t, s, convA, winDev)
 	for i := 1; i <= 7; i++ {
 		mustAppend(t, s, convA, i, "user", fmt.Sprint(i), winDev)
@@ -183,7 +184,7 @@ func TestPaging(t *testing.T) {
 }
 
 func TestTitleUsesRevisionAndRejectsStaleBase(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	c := mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "x", phoneDv) // revision moves on elsewhere
@@ -204,7 +205,7 @@ func TestTitleUsesRevisionAndRejectsStaleBase(t *testing.T) {
 }
 
 func TestListOrdersByUpdateAndMarksUnavailable(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	base := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
 	tick := 0
@@ -222,7 +223,7 @@ func TestListOrdersByUpdateAndMarksUnavailable(t *testing.T) {
 }
 
 func TestDeleteIsDurableAndBlocksResurrection(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "privat", winDev)
@@ -233,7 +234,10 @@ func TestDeleteIsDurableAndBlocksResurrection(t *testing.T) {
 	if _, err := os.Stat(s.path(convA)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("log still on disk: %v", err)
 	}
-	for _, s := range []*Store{s, open(t, dir)} {
+	for round := 0; round < 2; round++ {
+		if round == 1 {
+			s = open(t, dir) // after a restart too; the earlier instance is retired
+		}
 		if _, err := s.Get(convA); !errors.Is(err, ErrGone) {
 			t.Fatalf("Get after delete = %v", err)
 		}
@@ -257,7 +261,7 @@ func TestDeleteIsDurableAndBlocksResurrection(t *testing.T) {
 }
 
 func TestInterruptedDeleteIsFinishedOnOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	s.fault = func(op string) error {
@@ -285,7 +289,7 @@ func TestInterruptedDeleteIsFinishedOnOpen(t *testing.T) {
 // A crash mid-append leaves a torn last line. Open cuts it off and the next
 // append continues the sequence on a clean line.
 func TestTornTailIsCutAndSequenceContinues(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustAppend(t, s, convA, 1, "user", "hel", winDev)
@@ -310,7 +314,7 @@ func TestTornTailIsCutAndSequenceContinues(t *testing.T) {
 }
 
 func TestEmptyLogFromUnfinishedCreateIsRemoved(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	path := filepath.Join(dir, convA+logSuffix)
 	if err := os.WriteFile(path, []byte(`{"v":1,"rev":1,"type":"crea`), 0o600); err != nil {
 		t.Fatal(err)
@@ -357,7 +361,7 @@ func TestCorruptLogIsUnavailableAndUntouched(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := storeDir(t)
 			s := open(t, dir)
 			mustCreate(t, s, convA, winDev)
 			mustAppend(t, s, convA, 1, "user", "x", winDev)
@@ -395,7 +399,7 @@ func TestCorruptLogIsUnavailableAndUntouched(t *testing.T) {
 }
 
 func TestUnreadableTombstonesRefuseToOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	mustCreate(t, s, convB, winDev)
@@ -407,7 +411,7 @@ func TestUnreadableTombstonesRefuseToOpen(t *testing.T) {
 	if err := os.WriteFile(tp, append([]byte("junk\n"), raw...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(dir); err == nil {
+	if _, err := restart(dir); err == nil {
 		t.Fatal("Open accepted an unreadable tombstone list")
 	}
 }
@@ -415,7 +419,7 @@ func TestUnreadableTombstonesRefuseToOpen(t *testing.T) {
 func TestFailedWriteLeavesNoTraceAndStateUnchanged(t *testing.T) {
 	for _, op := range []string{"write", "sync"} {
 		t.Run(op, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := storeDir(t)
 			s := open(t, dir)
 			mustCreate(t, s, convA, winDev)
 			mustAppend(t, s, convA, 1, "user", "før", winDev)
@@ -462,7 +466,7 @@ func TestFailedWriteLeavesNoTraceAndStateUnchanged(t *testing.T) {
 func TestFailedWriteThatCannotBeUndoneStopsWrites(t *testing.T) {
 	for _, how := range []string{"truncate", "rollback sync"} {
 		t.Run(how, func(t *testing.T) {
-			s := open(t, t.TempDir())
+			s := open(t, storeDir(t))
 			mustCreate(t, s, convA, winDev)
 			if how == "truncate" {
 				s.fileSync = func(*os.File) error { return errors.New("fsync failed") }
@@ -490,7 +494,7 @@ func TestFailedWriteThatCannotBeUndoneStopsWrites(t *testing.T) {
 func TestFailedCreateDoesNotReserveTheID(t *testing.T) {
 	for _, how := range []string{"file sync", "dir sync"} {
 		t.Run(how, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := storeDir(t)
 			s := open(t, dir)
 			fail := true
 			if how == "file sync" {
@@ -526,7 +530,7 @@ func TestFailedCreateDoesNotReserveTheID(t *testing.T) {
 }
 
 func TestInputValidation(t *testing.T) {
-	s := open(t, t.TempDir())
+	s := open(t, storeDir(t))
 	mustCreate(t, s, convA, winDev)
 	bad := []struct {
 		name string
@@ -572,7 +576,7 @@ func TestInputValidation(t *testing.T) {
 }
 
 func TestConcurrentAppendsFromTwoDevicesGetUniqueContiguousSeq(t *testing.T) {
-	dir := t.TempDir()
+	dir := storeDir(t)
 	s := open(t, dir)
 	mustCreate(t, s, convA, winDev)
 	const n = 40
@@ -603,3 +607,71 @@ func TestConcurrentAppendsFromTwoDevicesGetUniqueContiguousSeq(t *testing.T) {
 		seen[m.ClientMessageID] = true
 	}
 }
+
+func TestMessageByClientIDReadsOnly(t *testing.T) {
+	dir := storeDir(t)
+	s := open(t, dir)
+	mustCreate(t, s, convA, winDev)
+	in := AppendInput{ClientMessageID: "00000000-0000-4000-8000-000000000001", Role: "user", Content: "hej"}
+	if _, _, _, err := s.Append(convA, in, winDev); err != nil {
+		t.Fatal(err)
+	}
+	m, ok, err := s.MessageByClientID(convA, in.ClientMessageID)
+	if err != nil || !ok || m.Seq != 1 || m.Content != "hej" {
+		t.Fatalf("found = %v %v %v", m, ok, err)
+	}
+	if _, ok, err := s.MessageByClientID(convA, "00000000-0000-4000-8000-000000000002"); ok || err != nil {
+		t.Fatalf("unknown client id = %v %v", ok, err)
+	}
+	if _, _, err := s.MessageByClientID(convA, "NOT-A-UUID"); err == nil {
+		t.Fatal("an invalid client id was accepted")
+	}
+	if _, _, err := s.MessageByClientID("00000000-0000-4000-8000-0000000000ff", in.ClientMessageID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown conversation = %v", err)
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, convA+".jsonl"))
+	if _, _, err := s.Delete(convA, winDev); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.MessageByClientID(convA, in.ClientMessageID); !errors.Is(err, ErrGone) {
+		t.Fatalf("deleted conversation = %v", err)
+	}
+	if len(before) == 0 {
+		t.Fatal("log was empty before delete")
+	}
+}
+
+// storeDir is t.TempDir for a store: before the directory is removed, every
+// store under it is closed, so its owner lock is released (on Windows an open
+// lock file cannot be deleted).
+func storeDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() { closeStoresUnder(dir) })
+	return dir
+}
+
+func closeStoresUnder(dir string) {
+	abs, _ := filepath.Abs(dir)
+	prefix := ownerKey(abs)
+	owned.Lock()
+	var open []*Store
+	for key, o := range owned.dirs {
+		if key == prefix || strings.HasPrefix(key, prefix+string(filepath.Separator)) {
+			open = append(open, o.store)
+		}
+	}
+	owned.Unlock()
+	for _, s := range open {
+		_ = s.Close()
+	}
+}
+
+// restartWith is a process restart in a test: whatever store is open on dir
+// is closed (a process exit would release it), then dir is opened again.
+func restartWith(dir string, setup func(*Store)) (*Store, error) {
+	closeStoresUnder(dir)
+	return openWith(dir, setup)
+}
+
+func restart(dir string) (*Store, error) { return restartWith(dir, nil) }

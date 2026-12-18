@@ -256,6 +256,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_comfy_supervisor.py`
 - `tests/worker_comfy_video_adapter.py`
 - `tests/worker_comfy_weights.py`
+- `tests/worker_confirm_executed_without_answer.py`
 - `tests/worker_confirm_outbound_reads.py`
 - `tests/worker_confirmation_impact.py`
 - `tests/worker_consciousness_core_autonomous_checkpoint.py`
@@ -342,6 +343,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_consciousness_core_sleep_lifecycle.py`
 - `tests/worker_consciousness_core_sleep_self_state_binding.py`
 - `tests/worker_consciousness_core_status_api.py`
+- `tests/worker_consciousness_core_strict_literals.py`
 - `tests/worker_consciousness_core_supervisor.py`
 - `tests/worker_consciousness_core_supervisor_lifecycle.py`
 - `tests/worker_consciousness_core_temporal.py`
@@ -491,6 +493,8 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_scheduler_time.py`
 - `tests/worker_scheduler_time_store.py`
 - `tests/worker_staged_sink_conformance.py`
+- `tests/worker_strict_confirmation_routes.py`
+- `tests/worker_strict_literal_security_fields.py`
 - `tests/worker_t038_operator_read.py`
 - `tests/worker_timer_tool.py`
 - `tests/worker_tool_actor_binding.py`
@@ -585,9 +589,11 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_design_tokens.py`
 - `tests/workflow_desktop_agent3_termination_ui_contract.py`
 - `tests/workflow_desktop_shell_theme_tokens.py`
+- `tests/workflow_dev_appliance_runtime_dir.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_ed25519_runtime.py`
+- `tests/workflow_egress_probe_semantics.py`
 - `tests/workflow_era_pins.py`
 - `tests/workflow_exact_head_concurrency.py`
 - `tests/workflow_freeze_check.py`

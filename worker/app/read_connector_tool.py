@@ -18,6 +18,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
+from .strict_literals import StrictTrue
 
 from . import paths as _paths
 from . import tools as _tools
@@ -367,7 +368,7 @@ class RevokeGrantReq(BaseModel):
         max_length=64,
         pattern=r"^[0-9a-f]{64}$",
     )
-    confirm_revoke: Literal[True]
+    confirm_revoke: StrictTrue
 
 
 def _scope_from_req(req: GrantScopeReq) -> ReadConnectorScope:

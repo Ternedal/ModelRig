@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .cycle import (
     RuntimeWorldState,
@@ -57,7 +58,7 @@ class WorldEvidenceEvent(StrictModel):
     # reducer appends to each admitted observation.
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=31)]
     observed_sequence: Annotated[int, Field(ge=0, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def unique_sources(self) -> "WorldEvidenceEvent":
@@ -93,10 +94,10 @@ class WorldTransitionReceipt(StrictModel):
     durable_memory_binding_unchanged: Literal[True]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def transition_shape(self) -> "WorldTransitionReceipt":
@@ -124,7 +125,7 @@ class WorldTransitionResult(StrictModel):
     world: RuntimeWorldState
     state: PersistentSelfState
     receipt: WorldTransitionReceipt
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

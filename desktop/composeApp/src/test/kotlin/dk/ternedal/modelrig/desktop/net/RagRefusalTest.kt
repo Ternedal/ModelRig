@@ -80,6 +80,31 @@ class RagRefusalTest {
     }
 
     @Test
+    fun aRefusalAfterPartOfTheAnswerSaysTheAnswerWasCutOff() {
+        // Review 6366510789 on #2591: "Der kom intet svar." must not stand under text that came.
+        val out = StringBuilder()
+        val e = assertFailsWith<RigRefusedException> {
+            ragChat(200, "{\"message\":{\"content\":\"Første del\"}}\n$refusalLine\n", out)
+        }
+        assertEquals("Første del", out.toString())
+        assertSame(RigRefusal.EGRESS_LOCK, e.refusal)
+        assertEquals(true, e.afterContent)
+        assertEquals(RigRefusalText.EGRESS_LOCK_INTERRUPTED, e.message)
+        assertEquals(e.message, ClientErrorCopy.safeOrNull(e.message.orEmpty()), "the screen shows it verbatim")
+        assertFalse(e.message.orEmpty().contains("intet svar"))
+        assertFalse(e.message.orEmpty().contains("super-secret"))
+    }
+
+    @Test
+    fun aRefusalBeforeAnyContentKeepsTheNoAnswerSentence() {
+        val e = assertFailsWith<RigRefusedException> {
+            ragChat(200, "{\"sources\":[{\"source\":\"noter.md\"}]}\n{\"phase\":\"generating\"}\n$refusalLine\n")
+        }
+        assertEquals(false, e.afterContent, "sources and a phase are not part of the answer")
+        assertEquals(RigRefusalText.EGRESS_LOCK, e.message)
+    }
+
+    @Test
     fun a403WithTheReasonIsARefusal() {
         assertRefusal(assertFailsWith<RigRefusedException> { ragChat(403, refusalBody) })
     }
