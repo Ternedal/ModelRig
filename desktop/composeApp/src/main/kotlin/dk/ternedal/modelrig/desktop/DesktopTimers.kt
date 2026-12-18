@@ -159,7 +159,8 @@ class DesktopTimers(
                 return Outcome.Duplicate
             }
             val pruned = prune(seen)
-            if (_active.value.size >= MAX_ACTIVE) return Outcome.Failed("too_many_timers")
+            // An unarmed timer is still a timer the user has: it counts against the limit.
+            if (_active.value.size + _unarmed.value.size >= MAX_ACTIVE) return Outcome.Failed("too_many_timers")
             if (pruned.size >= MAX_SEEN) return Outcome.Failed("too_many_recent")
             val left = action.durationS * 1000L
             val timer = Timer(action.actionId, action.label, action.durationS,
@@ -181,10 +182,20 @@ class DesktopTimers(
         }
     }
 
-    /** True only when the removal is saved; false leaves it armed and listed, unchanged. */
+    /**
+     * True only when the removal is saved; false leaves it armed and listed, unchanged.
+     * Also cancels a timer the scheduler refused at start, so it is not retried at the next start.
+     */
     fun cancel(id: String): Boolean {
         synchronized(lock) {
-            val hit = _active.value.firstOrNull { it.id == id } ?: return false
+            val hit = _active.value.firstOrNull { it.id == id }
+            if (hit == null) {
+                val unarmedHit = _unarmed.value.firstOrNull { it.id == id } ?: return false
+                val nextUnarmed = _unarmed.value - unarmedHit
+                if (!save(_active.value, seen, nextUnarmed)) return false
+                _unarmed.value = nextUnarmed
+                return true
+            }
             val next = _active.value - hit
             if (!save(next, seen)) return false
             armed.remove(id)?.cancel()
@@ -229,10 +240,10 @@ class DesktopTimers(
     private fun sane(t: Timer) = DesktopClientActions.isActionId(t.id) && DesktopClientActions.validLabel(t.label) &&
         t.durationS in DesktopClientActions.MIN_SECONDS..DesktopClientActions.MAX_SECONDS
 
-    private fun save(active: List<Timer>, seenList: List<Seen>): Boolean {
+    private fun save(active: List<Timer>, seenList: List<Seen>, unarmed: List<Timer> = _unarmed.value): Boolean {
         val f = file ?: return !failSavesForTest
         // A timer the scheduler refused at start stays on disk for the next start's retry.
-        val onDisk = active + _unarmed.value.filter { u -> active.none { it.id == u.id } }
+        val onDisk = active + unarmed.filter { u -> active.none { it.id == u.id } }
         val dir = f.absoluteFile.parentFile
         val tmp = File(dir, f.name + ".tmp")
         return try {
