@@ -41,9 +41,11 @@ class ConversationSyncTest {
         val seqs = mutableMapOf<String, Long>()
         val rows = mutableMapOf<String, LinkedHashMap<String, Row>>() // ref -> client id -> row
         var failNext = 0
+        val deleted = mutableSetOf<String>()
         @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
             ref !in convs -> 0L
             convs[ref] != null && convs[ref] != rigKey -> null
+            ref in deleted -> null
             else -> seqs[ref] ?: 0L
         }
         @Synchronized override fun applyFromRig(conv: RemoteConversation, rigKey: String, messages: List<RemoteMessage>, lastSeq: Long): ConversationSync.Applied {
@@ -65,6 +67,10 @@ class ConversationSyncTest {
             if (conv.id in convs) { convs[conv.id] = convs[conv.id] ?: rigKey; seqs[conv.id] = maxOf(seqs[conv.id] ?: 0L, lastSeq) }
             return ConversationSync.Applied(true, created, added, replaced)
         }
+        @Synchronized override fun boundRefs(rigKey: String): List<String> =
+            convs.filter { it.value == rigKey && it.key !in deleted }.keys.toList()
+        @Synchronized override fun markRigDeleted(ref: String, rigKey: String): Boolean =
+            convs[ref] == rigKey && deleted.add(ref)
         @Synchronized fun hold(ref: String, clientId: String, content: String, provisional: Boolean = false, rigKey: String? = null) {
             if (ref !in convs) convs[ref] = rigKey
             rows.getOrPut(ref) { LinkedHashMap() }[clientId] = Row(content, provisional, 0)
@@ -93,12 +99,12 @@ class ConversationSyncTest {
                     if (path.startsWith("/api/v1/conversations?")) {
                         val arr = JSONArray()
                         synchronized(rig) { rig.forEach { (id, m) -> arr.put(JSONObject().put("id", id).put("title", "T").put("source", "rig").put("model", "qwen").put("last_seq", m.size)) } }
-                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", false).toString())
+                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", false).put("next_cursor", "").toString())
                     }
                     val m = Regex("/api/v1/conversations/([0-9a-f-]+)/messages\\?after_seq=(\\d+)&limit=(\\d+)").find(path)
                         ?: return MockResponse().setResponseCode(404)
                     val id = m.groupValues[1]
-                    if (id in gone) return MockResponse().setResponseCode(410)
+                    if (id in gone) return MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
                     val after = m.groupValues[2].toLong()
                     val all = synchronized(rig) { rig[id].orEmpty().filter { it.getLong("seq") > after } }
                     val page = all.take(2)
@@ -271,5 +277,282 @@ class ConversationSyncTest {
         assertEquals(listOf(M("user", "A")), h)
         val h2 = TurnHistory.forRetry(screen, 3) { it.error }
         assertEquals(listOf(M("user", "A"), M("user", "B")), h2)
+    }
+
+    private fun listRig(handler: (String) -> MockResponse): MockWebServer = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = handler(request.path.orEmpty())
+        }
+        start()
+    }
+
+    // Codex P2 on #2613, same on Android: the conversation list is walked to its end --
+    // more list pages than the message-page budget -- and a repeated cursor ends it.
+    @Test
+    fun theWholeConversationListIsWalked() {
+        val n = 60
+        fun cid(i: Int) = "aaaaaaaa-0000-4000-8000-%012d".format(i)
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                val i = Regex("cursor=p(\\d+)").find(path)?.groupValues?.get(1)?.toInt() ?: 0
+                val o = JSONObject().put("conversations", JSONArray().put(
+                    JSONObject().put("id", cid(i)).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 1),
+                )).put("has_more", i + 1 < n)
+                // The rig's own format (conversations.go): "" on the last page.
+                o.put("next_cursor", if (i + 1 < n) "p${i + 1}" else "")
+                MockResponse().setBody(o.toString())
+            } else {
+                val id = path.substringAfter("/conversations/").substringBefore("/")
+                val m = JSONObject().put("seq", 1).put("role", "user").put("content", "x").put("device_id", "p")
+                    .put("client_message_id", "cccccccc" + id.substring(8))
+                MockResponse().setBody(JSONObject().put("messages", JSONArray().put(m)).put("has_more", false).toString())
+            }
+        }
+        try {
+            val local = FakeLocal()
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA, maxPages = 50)
+            assertEquals(ConversationSync.Result(n, n, 0), r)
+            assertEquals(n, local.convs.size)
+        } finally {
+            server.shutdown()
+        }
+        val same = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"same"}""")
+            else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(ConversationClient(same.url("/").toString(), "t"), FakeLocal(), rigA))
+            assertTrue("a repeated cursor ends the walk: ${same.requestCount}", same.requestCount <= 3)
+        } finally {
+            same.shutdown()
+        }
+    }
+
+    // The guard itself: a rig handing out new cursors forever is stopped by it.
+    @Test
+    fun theListGuardStopsAnEndlessRig() {
+        var n = 0
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                synchronized(this) { n++ }
+                MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"c$n"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            assertEquals(ConversationSync.Result(0, 0, 0), ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), FakeLocal(), rigA, maxListPages = 7))
+            assertEquals("probe + exactly the guard's pages", 1 + 7, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (#2541, 17/12: "markér som slettet, behold lokalt"): only the rig's own 410
+    // marks a conversation deleted; absence, 404 or an error does not; another rig's
+    // conversation is never asked for; an incomplete walk asks for nothing.
+    @Test
+    fun onlyTheRigsOwn410MarksAConversationDeleted() {
+        fun cid(i: Int) = "aaaaaaaa-0000-4000-8000-%012d".format(i)
+        val listed = cid(1); val gone = cid(2); val missing = cid(3); val broken = cid(4); val other = cid(5); val goneOnRead = cid(6)
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                MockResponse().setBody(JSONObject().put("conversations", JSONArray()
+                    .put(JSONObject().put("id", listed).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 0))
+                    .put(JSONObject().put("id", goneOnRead).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 5)),
+                ).put("has_more", false).toString())
+            } else if (path.startsWith("/api/v1/conversations/")) {
+                val id = path.substringAfter("/conversations/").substringBefore("/")
+                asked.add(id)
+                when (id) {
+                    gone, goneOnRead -> MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    missing -> MockResponse().setResponseCode(404).setBody("""{"error":"not found"}""")
+                    broken -> MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}""")
+                    else -> MockResponse().setBody("""{"messages":[],"has_more":false}""")
+                }
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal()
+            for (ref in listOf(listed, gone, missing, broken, goneOnRead)) local.convs[ref] = rigA
+            local.convs[other] = "rig-b"
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(2, r.markedDeleted)
+            assertEquals(setOf(gone, goneOnRead), local.deleted)
+            assertTrue("another rig's conversation is never asked for: $asked", other !in asked)
+            assertTrue("a listed conversation is not probed: $asked", asked.count { it == listed } == 0)
+            // Marked once: the next pull neither asks again nor counts it.
+            asked.clear()
+            val again = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(0, again.markedDeleted)
+            assertTrue("a marked conversation is not asked for again: $asked", gone !in asked && goneOnRead !in asked)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun anIncompleteListWalkMarksNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000009"
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"same"}""")
+            else if (path.startsWith("/api/v1/conversations/")) MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(0, r.markedDeleted)
+            assertTrue(local.deleted.isEmpty())
+            val capped = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA, maxListPages = 1)
+            assertEquals(0, capped.markedDeleted)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629): a page that is not a page ends the pull; nothing is asked for.
+    @Test
+    fun aListThatIsNotAPageAsksForNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000010"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("{}")
+            else if (path.startsWith("/api/v1/conversations/")) {
+                asked.add(path)
+                MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            try {
+                ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+                org.junit.Assert.fail("{} was taken as a page")
+            } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
+            }
+            assertTrue(asked.isEmpty())
+            assertTrue(local.deleted.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629, rev. 2): a cursor repeated onto a "last" page is not the end;
+    // nothing missing is asked for.
+    @Test
+    fun aRepeatedCursorOntoALastPageAsksForNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000011"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var listCalls = 0
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) {
+                listCalls++
+                if (listCalls == 1) MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"x"}""")
+                else MockResponse().setBody("""{"conversations":[],"has_more":true,"next_cursor":"x"}""")
+            } else if (path.startsWith("/api/v1/conversations/")) {
+                asked.add(path)
+                MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(0, r.markedDeleted)
+            assertTrue("nothing asked for: $asked", asked.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (P2.1 on #2629, rev. 2): a listed conversation whose message read answers the
+    // exact 410 is marked only when the authority's own read confirms it.
+    @Test
+    fun aReadsOwn410MarksOnlyWhenTheAuthorityConfirms() {
+        val conv = "aaaaaaaa-0000-4000-8000-000000000012"
+        for (authority in listOf(410, 200)) {
+            val server = listRig { path ->
+                when {
+                    path.startsWith("/api/v1/conversations?") -> MockResponse().setBody(JSONObject().put("conversations", JSONArray()
+                        .put(JSONObject().put("id", conv).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 3)),
+                    ).put("has_more", false).toString())
+                    path.startsWith("/api/v1/conversations/$conv/messages") ->
+                        MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    path.startsWith("/api/v1/conversations/$conv") ->
+                        if (authority == 410) MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                        else MockResponse().setBody("""{"id":"$conv"}""")
+                    else -> MockResponse().setBody("""{"messages":[],"has_more":false}""")
+                }
+            }
+            try {
+                val local = FakeLocal().apply { convs[conv] = rigA }
+                val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+                assertEquals("authority $authority", if (authority == 410) 1 else 0, r.markedDeleted)
+            } finally {
+                server.shutdown()
+            }
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629, rev. 3): the rig's real last page ({"has_more":false,
+    // "next_cursor":""}) ends the walk: missing conversations are asked for.
+    @Test
+    fun theRigsRealLastPageEndsTheWalk() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000013"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = listRig { path ->
+            if (path.startsWith("/api/v1/conversations?")) MockResponse().setBody("""{"conversations":[],"next_cursor":"","has_more":false}""")
+            else if (path.startsWith("/api/v1/conversations/")) {
+                asked.add(path)
+                MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+            } else MockResponse().setBody("""{"messages":[],"has_more":false}""")
+        }
+        try {
+            val local = FakeLocal().apply { convs[gone] = rigA }
+            val r = ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA)
+            assertEquals(1, r.markedDeleted)
+            assertEquals(listOf("/api/v1/conversations/$gone"), asked)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // U1-S3c (P2.5 on #2629, rev. 4): a page that names a conversation twice is not a page;
+    // a conversation named again on a later page leaves the walk incomplete. Neither asks for
+    // anything missing.
+    @Test
+    fun repeatedConversationsAskForNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000014"
+        val twice = "aaaaaaaa-0000-4000-8000-000000000015"
+        fun item() = JSONObject().put("id", twice).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 0)
+        for (samePage in listOf(true, false)) {
+            val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val server = listRig { path ->
+                when {
+                    path.startsWith("/api/v1/conversations?") -> {
+                        val second = path.contains("cursor=p1")
+                        val o = if (samePage) JSONObject().put("conversations", JSONArray().put(item()).put(item())).put("has_more", false).put("next_cursor", "")
+                        else if (!second) JSONObject().put("conversations", JSONArray().put(item())).put("has_more", true).put("next_cursor", "p1")
+                        else JSONObject().put("conversations", JSONArray().put(item())).put("has_more", false).put("next_cursor", "")
+                        MockResponse().setBody(o.toString())
+                    }
+                    path.startsWith("/api/v1/conversations/$gone") -> {
+                        asked.add(path)
+                        MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    }
+                    else -> MockResponse().setBody("""{"messages":[],"has_more":false}""")
+                }
+            }
+            try {
+                val local = FakeLocal().apply { convs[gone] = rigA }
+                val r = runCatching { ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA) }
+                assertTrue("samePage=$samePage asked $asked", asked.isEmpty())
+                assertTrue(local.deleted.isEmpty())
+                if (samePage) assertTrue("a page naming one twice is refused", r.isFailure)
+                // Across pages the walk completes as a pull (the pages are applied); it only
+                // does not count as having seen the whole list (rev. 5, review 6410523503).
+                else assertTrue("a repeat across pages is not an error: ${r.exceptionOrNull()}", r.isSuccess)
+            } finally {
+                server.shutdown()
+            }
+        }
     }
 }

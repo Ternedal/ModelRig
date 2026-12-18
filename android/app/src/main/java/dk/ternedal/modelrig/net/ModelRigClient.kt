@@ -391,7 +391,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     val errorBody = boundedErrorText(resp)
                     RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
                     if (record != null) {
-                        if (resp.code == 410) throw ConversationGoneException()
+                        // U1-S3c (P2.1 on #2629): only the conversation authority's own 410 is a
+                        // deletion; any other 410 is an answer the turn cannot trust (typed below).
+                        if (resp.code == 410 && ConversationClient.isAuthorityGone(resp, errorBody)) throw ConversationGoneException()
                         // P2.4: every answer to a recorded turn is typed and fails closed: the
                         // authority's decisions by status, any other 5xx as uncertain.
                         throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
