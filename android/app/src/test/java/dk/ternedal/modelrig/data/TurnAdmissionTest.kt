@@ -120,8 +120,48 @@ class TurnAdmissionTest {
         assertTrue(admit in 0 until settle && settle < dispatchStart)
         val removals = Regex("""queueStore\.remove\(""").findAll(ui).count()
         assertEquals("send (settleQueued), edit and discard only", 3, removals)
-        val gate = ui.indexOf("TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)")
-        val draft = ui.indexOf("input = item.text", gate)
-        assertTrue(gate >= 0 && draft > gate && draft - gate < 200)
+        // Rev. 5: the queue's send does not write the draft at all; the send takes its text
+        // through take() and a refusal puts the draft back through restore().
+        assertTrue(ui.indexOf("TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)") >= 0)
+        assertEquals(-1, ui.indexOf("input = item.text"))
+        val take = ui.indexOf("TurnAdmission.take(input, pendingImageB64, fromQueue?.text)")
+        assertTrue(take in 0 until admit)
+        assertTrue(ui.indexOf("input = taken.draftAfter") > take && ui.indexOf("pendingImageB64 = taken.imageAfter") > take)
+        val restore = ui.indexOf("TurnAdmission.restore(input, pendingImageB64, taken, fromQueue != null)")
+        assertTrue(restore in settle until dispatchStart)
+        val applied = ui.substring(restore, dispatchStart)
+        assertTrue("the restored draft is put back", applied.contains("input = draft") && applied.contains("pendingImageB64 = picture"))
+    }
+
+    // Rev. 5 (review 6410523503): a storage error is a refusal, not a crash; a message whose
+    // row is stored stays taken even if moving its conversation up the list fails.
+    @Test
+    fun aStorageErrorIsARefusal() {
+        val conv = db.newConversation("rig", "qwen", "T")
+        val throwingStore = TurnAdmission.admit(conv, { false }, { error("no new conversation") }) {
+            throw android.database.sqlite.SQLiteDiskIOException("disk")
+        }
+        assertEquals(TurnAdmission.Result.NotStored, throwingStore)
+        val throwingCheck = TurnAdmission.admit(conv, { throw android.database.sqlite.SQLiteDatabaseLockedException("locked") }, { error("x") }) { true }
+        assertEquals(TurnAdmission.Result.NotStored, throwingCheck)
+        val throwingNew = TurnAdmission.admit(null, { false }, { throw IllegalStateException("cannot create") }) { true }
+        assertEquals(TurnAdmission.Result.NotStored, throwingNew)
+        assertEquals(listOf("kø-besked"), queueRun(throwingStore))
+        // Cancellation is not swallowed.
+        val cancelled = runCatching {
+            TurnAdmission.admit(conv, { false }, { error("x") }) { throw kotlin.coroutines.cancellation.CancellationException("stop") }
+        }
+        assertTrue(cancelled.exceptionOrNull() is kotlin.coroutines.cancellation.CancellationException)
+    }
+
+    @Test
+    fun aStoredRowStaysTakenWhenTheListUpdateFails() {
+        val conv = db.newConversation("rig", "qwen", "T")
+        db.writableDatabase.execSQL(
+            "CREATE TRIGGER refuse_touch BEFORE UPDATE ON conversation BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        val r = admit(conv)
+        assertTrue(r is TurnAdmission.Result.Admitted)
+        assertEquals(1, db.loadMessages(conv).size)
     }
 }

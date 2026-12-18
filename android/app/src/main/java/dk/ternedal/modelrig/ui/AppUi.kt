@@ -1649,14 +1649,17 @@ private fun ChatScreen(
         // the way keeps it queued.
         val fromQueue = queueSendItem
         queueSendItem = null
-        val t = input.trim()
+        // U1-S3c (P1.1 on #2629, rev. 5): a queued message is sent as itself; the draft and its
+        // picture are not touched by it (TurnAdmission.take).
+        val taken = dk.ternedal.modelrig.logic.TurnAdmission.take(input, pendingImageB64, fromQueue?.text)
+        val t = taken.text
         // Allow an image-only turn (vision: "describe this" with no text).
-        if ((t.isEmpty() && pendingImageB64 == null) || busy) return@onSend
+        if ((t.isEmpty() && taken.image == null) || busy) return@onSend
         if (rigDeleted) return@onSend
         // An open confirmation card blocks a new turn (desktop #933).
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
-        messages.add(Msg("user", t, clientMessageId = userMessageId)); input = ""; busy = true
+        messages.add(Msg("user", t, clientMessageId = userMessageId)); input = taken.draftAfter; busy = true
         val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
         activeStop = turnStop
         // Route decision comes from the ONE table-tested router (see
@@ -1678,8 +1681,8 @@ private fun ChatScreen(
         // Capture + clear the pending image now (this turn owns it). RAG is
         // text retrieval, not vision, so images are only sent on cloud/rig
         // chat, never the RAG branch.
-        val imageB64 = if (useRag) null else pendingImageB64
-        pendingImageB64 = null
+        val imageB64 = if (useRag) null else taken.image
+        pendingImageB64 = taken.imageAfter
         // U1-S3c (P2.4 on #2629): the turn's conversation, rig and navigation are fixed
         // here, before anything suspends: a switch meanwhile cannot give the turn another owner.
         val convAtSend = convId
@@ -1720,7 +1723,10 @@ private fun ChatScreen(
                         "Beskeden kunne ikke gemmes på telefonen, så den blev ikke sendt."
                     }
                     messages.add(Msg("assistant", why, error = true))
-                    if (input.isEmpty()) input = t
+                    // The draft (text and picture) comes back; a queued message is still queued.
+                    val (draft, picture) = dk.ternedal.modelrig.logic.TurnAdmission.restore(input, pendingImageB64, taken, fromQueue != null)
+                    input = draft
+                    pendingImageB64 = picture
                 }
                 activeCall = null
                 if (activeStop === turnStop) activeStop = null
@@ -2783,9 +2789,9 @@ private fun ChatScreen(
                     // U1-S3c (P1.1 on #2629, rev. 3): the item leaves the queue only when the
                     // turn is accepted for its conversation (onSend); a refusal keeps it.
                     // A turn that cannot start now leaves the queue and the draft untouched.
+                    // It is sent as itself: the draft is not touched (rev. 5).
                     if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)) {
                         queueSendItem = item
-                        input = item.text
                         onSend()
                     }
                 },

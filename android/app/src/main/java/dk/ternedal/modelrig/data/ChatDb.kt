@@ -485,7 +485,12 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
         // only a stored row counts as the message being in the conversation.
         if (rowId == -1L) return false
-        db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
+        // The row is stored: the message is in the conversation. Moving the conversation up the
+        // list is secondary; if that fails the message is still taken (P1.1 on #2629, rev. 5).
+        try {
+            db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
+        } catch (_: android.database.SQLException) {
+        }
         return true
     }
 

@@ -547,6 +547,9 @@ class ConversationSyncTest {
                 assertTrue("samePage=$samePage asked $asked", asked.isEmpty())
                 assertTrue(local.deleted.isEmpty())
                 if (samePage) assertTrue("a page naming one twice is refused", r.isFailure)
+                // Across pages the walk completes as a pull (the pages are applied); it only
+                // does not count as having seen the whole list (rev. 5, review 6410523503).
+                else assertTrue("a repeat across pages is not an error: ${r.exceptionOrNull()}", r.isSuccess)
             } finally {
                 server.shutdown()
             }
