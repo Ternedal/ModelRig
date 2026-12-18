@@ -422,14 +422,17 @@ check(len(_n) == 5 and _raised is not None and ".git still present" in str(_rais
       "five FileNotFoundErrors with .git still there is an AssertionError, not a silent pass")
 
 _d = _fixture_dir()
+_denied_calls = []
 def _denied(path):
+    _denied_calls.append(path)
     raise PermissionError(13, "Permission denied", str(path))
 try:
     _strip_git_with(_denied, _d)
     _perm = None
 except PermissionError as e:
     _perm = e
-check(_perm is not None, "any other error (PermissionError) is raised, not retried away")
+check(_perm is not None and len(_denied_calls) == 1,
+      "any other error (PermissionError) is raised at once, not retried")
 
 _d = _fixture_dir()
 _real_rmtree(_d / ".git")
