@@ -263,3 +263,45 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
   - A source check shows the screen sends RAG only through `DesktopRagTurn`, with the database check.
 - **Lock test.** It now waits for both marks to have started before it checks that neither finished (a start barrier).
 - **Mutation check, each caught:** no re-check in `DesktopRagTurn`, the screen passing an always-writable check.
+
+## 19. Slice 3d-2: the desktop records document (RAG) turns
+
+**Depends on** #2628 (backend), and on the desktop slice U1-S3c-2: this branch starts from its accepted head `17ba5689`. The rules are those of the Android slice, as accepted on #2275 (comment 7845719802).
+
+**The turn.** `DesktopRagTurn.run` reads the mark (U1-S3c-2), then runs the chat turn's preflight through `ConversationRecording.prepareTurn`:
+- the binding before and after;
+- O6 (only while the rig keeps conversations, and only when the local source is the rig);
+- the conversation bound to this rig and created there as source `rag`.
+
+It then reads the mark once more and sends the document turn with the record. `RagClient.chatStream(record = …)` sends the two U1-S2 headers with the body unchanged. The screen gives it the same conversation id, message id, rig and binding as the chat turn, and saves the reply under the derived reply id. There is no cloud route.
+
+**Answers.** They are typed as on the recorded chat turn:
+- The rig's refusals keep their reason.
+- Only the authority's own 410 is a deletion.
+- `conversation_uncertain` covers every other non-2xx, an error line before any word, a stream that ends before any word, and a `done` that comes without a reply. The `phase` and `sources` lines are not an answer.
+- After the first words, a failure is the stream's own error, and the words shown stay as a provisional reply.
+- A 2xx without a positive `X-Kaliv-Conversation-User-Seq` comes from a rig without #2628, and is refused as `turn_not_recorded` before any word is shown.
+
+**Evidence.**
+- `RecordedRagDesktopTest`, a local HTTP rig:
+  - the headers, the `rag` create, and sequence numbers 1, 2 and 42;
+  - the same body byte for byte without the record;
+  - nine typed answers and the authority's 410;
+  - a rig without #2628 (no header, `""`, `0`, `-1`, `x`) shows nothing, while with O6 off the turn is answered;
+  - text followed by an error line, and text followed by EOF;
+  - the unrecorded turn is unchanged;
+  - deleted on the rig, another rig's conversation and a mark already set send nothing, and the same holds when any of them changes during the preflight;
+  - the screen's wiring (a source check).
+- Mutation check, each caught (10):
+  - no headers;
+  - any 410 taken as a deletion;
+  - no `uncertain`;
+  - sources counted as an answer;
+  - no capability check;
+  - a sequence that must be 1;
+  - `done` without a reply accepted;
+  - no second mark check;
+  - the wrong source;
+  - the screen sending without the record.
+
+**Not covered.** No Stop for a desktop turn exists to carry over: the desktop chat turn has none either. Tool and voice turns from the clients. No Windows rig run.
