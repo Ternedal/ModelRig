@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -64,7 +67,10 @@ func (s *server) toolTurnKind(workerPath string, stream bool) recordedTurnKind {
 		maxBody:  toolTurnMaxBody,
 		userText: toolTurnUserText,
 		observer: func(w http.ResponseWriter) turnObserver { return newToolTurnObserver(w, stream) },
-		run:      func(w http.ResponseWriter, r *http.Request) { s.forwardToolActor(w, r, workerPath) },
+		run: func(w http.ResponseWriter, r *http.Request) {
+			s.toolCards() // the earlier run's cards are held before this turn's can be
+			s.forwardToolActor(w, r, workerPath)
+		},
 	}
 }
 
@@ -110,8 +116,12 @@ func (o *toolTurnObserver) Write(p []byte) (int, error) {
 	if o.status == 0 {
 		o.status = http.StatusOK
 	}
-	// The card is held before the bytes that carry it reach the client.
-	o.sniffCards(p)
+	// The card is held before the bytes that carry it reach the client. A card
+	// that cannot be held durably does not reach it: the response stops here.
+	if err := o.sniffCards(p); err != nil {
+		o.invalid = true
+		return 0, err
+	}
 	n, err := o.dst.Write(p)
 	if n > 0 {
 		o.observe(p[:n])
@@ -142,7 +152,7 @@ func (o *toolTurnObserver) cleanEnd() bool { return o.ended && errors.Is(o.endEr
 // lowercase UUID in a string after "confirmation_id". Holding too much is
 // safe (a held id that is no card refuses nothing that exists); missing one
 // is not, so the match is wide.
-func (o *toolTurnObserver) sniffCards(p []byte) {
+func (o *toolTurnObserver) sniffCards(p []byte) error {
 	seen := append(append([]byte(nil), o.tail...), p...)
 	if keep := 256; len(seen) > keep {
 		o.tail = append(o.tail[:0], seen[len(seen)-keep:]...)
@@ -153,7 +163,7 @@ func (o *toolTurnObserver) sniffCards(p []byte) {
 	for {
 		i := bytes.Index(seen, key)
 		if i < 0 {
-			return
+			return nil
 		}
 		seen = seen[i+len(key):]
 		j := bytes.IndexByte(seen, '"')
@@ -161,8 +171,10 @@ func (o *toolTurnObserver) sniffCards(p []byte) {
 			continue
 		}
 		if id := string(seen[j+1 : j+37]); conversations.ValidID(id) && !o.holds(id) {
+			if err := toolConfirmations.retire(id, time.Now()); err != nil {
+				return err
+			}
 			o.cards = append(o.cards, id)
-			toolConfirmations.retire(id, time.Now())
 		}
 	}
 }
@@ -333,17 +345,132 @@ type toolCard struct {
 type toolConfirmRegistry struct {
 	mu       sync.Mutex
 	held     map[string]*toolCard
-	openedAt time.Time // cards from before this are unknown to the rig
+	openedAt time.Time // while the rig cannot know earlier cards, unknown ones are refused until openedAt+TTL
 	fullTill time.Time // after the registry was full, unknown cards are refused until then
+	path     string    // where the held cards survive a restart ("" = memory only)
+	loaded   bool
 }
 
-// toolConfirmations holds every card that passed through a recorded tool turn
-// in this process. The worker holds its cards for 60 s; the rig holds them
-// for toolConfirmTTL. A confirmation without the U1 headers is forwarded only
-// for a card this rig does not hold, and only when the rig would hold it if it
-// were a recorded turn's: not within toolConfirmTTL of the rig's start or of
-// the registry being full.
+// toolCards is the registry after the held cards of an earlier run were loaded
+// (once per process, at the first tool or confirmation request: the route
+// registration is sealed by the DC-L16 pins, so the load is not done there).
+func (s *server) toolCards() *toolConfirmRegistry {
+	c := toolConfirmations
+	c.mu.Lock()
+	loaded := c.loaded
+	c.mu.Unlock()
+	if !loaded {
+		c.load(toolCardsFile(ConversationsDir(s.Cfg)), s.Conversations, time.Now())
+	}
+	return c
+}
+
+// toolConfirmations holds every card that passed through a recorded tool turn.
+// The worker holds its cards for 60 s; the rig holds them for toolConfirmTTL,
+// on disk next to the conversation store, written before a card reaches the
+// client, so a restart does not forget them (loadToolCards). A confirmation
+// without the U1 headers is forwarded only for a card the rig does not hold,
+// and only while the rig is sure it would hold it if it were a recorded turn's:
+// not before the held cards were loaded, not for toolConfirmTTL after they
+// could not be read, and not for toolConfirmTTL after the registry was full.
 var toolConfirmations = newToolConfirmRegistry(time.Now())
+
+// toolCardsFile is where the held cards are kept: beside the conversation
+// store's directory (never inside it: the store owns every file there).
+func toolCardsFile(conversationsDir string) string {
+	return filepath.Clean(conversationsDir) + ".tool-cards.json"
+}
+
+type toolCardRecord struct {
+	ID       string    `json:"id"`
+	ConvID   string    `json:"conversation_id,omitempty"`
+	ClientID string    `json:"client_message_id,omitempty"`
+	DeviceID string    `json:"device_id,omitempty"`
+	Expires  time.Time `json:"expires"`
+	Retired  bool      `json:"retired"`
+}
+
+// load reads the held cards of an earlier run and binds them to this run's
+// store. No file: there were none, and unknown cards are ordinary from now
+// on. A file that cannot be read or parsed: the rig cannot know, so unknown
+// cards are refused for toolConfirmTTL (fail closed), and the file is
+// replaced by the next write.
+func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.loaded {
+		return
+	}
+	c.loaded = true
+	c.path = path
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		c.openedAt = time.Time{}
+		return
+	}
+	var recs []toolCardRecord
+	if err == nil {
+		err = json.Unmarshal(raw, &recs)
+	}
+	if err != nil {
+		log.Printf("tool cards: earlier cards unreadable; unknown cards refused for a while")
+		c.openedAt = now
+		return
+	}
+	for _, r := range recs {
+		if !conversations.ValidID(r.ID) || !now.Before(r.Expires) {
+			continue
+		}
+		c.held[r.ID] = &toolCard{
+			turn:     toolTurnKey{store: st, convID: r.ConvID, clientID: r.ClientID},
+			deviceID: r.DeviceID, expires: r.Expires, retired: r.Retired,
+		}
+	}
+	c.openedAt = time.Time{}
+}
+
+// persistLocked writes the held cards: a temporary file, synced, renamed over
+// the old one, the directory synced. Callers hold c.mu.
+func (c *toolConfirmRegistry) persistLocked() error {
+	if c.path == "" {
+		return nil
+	}
+	recs := make([]toolCardRecord, 0, len(c.held))
+	for id, v := range c.held {
+		recs = append(recs, toolCardRecord{ID: id, ConvID: v.turn.convID, ClientID: v.turn.clientID,
+			DeviceID: v.deviceID, Expires: v.expires, Retired: v.retired})
+	}
+	raw, err := json.Marshal(recs)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(c.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tool-cards-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(raw); err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), c.path); err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
 
 func newToolConfirmRegistry(now time.Time) *toolConfirmRegistry {
 	return &toolConfirmRegistry{held: map[string]*toolCard{}, openedAt: now}
@@ -365,18 +492,21 @@ func (c *toolConfirmRegistry) roomLocked(id string, now time.Time) bool {
 	return false
 }
 
-// retire holds a card as refused everywhere (seen, not bound).
-func (c *toolConfirmRegistry) retire(id string, now time.Time) {
+// retire holds a card as refused everywhere (seen, not bound), durably: an
+// error means it is not held and must not reach the client.
+func (c *toolConfirmRegistry) retire(id string, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruneLocked(now)
 	if v, ok := c.held[id]; ok {
 		v.retired = true
-		return
+		return c.persistLocked()
 	}
 	if c.roomLocked(id, now) {
 		c.held[id] = &toolCard{retired: true, expires: now.Add(toolConfirmTTL)}
+		return c.persistLocked()
 	}
+	return nil // full: every unknown card is refused until fullTill
 }
 
 // bind binds a card to the turn that parked on it.
@@ -387,7 +517,18 @@ func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string,
 	if !c.roomLocked(id, now) {
 		return false
 	}
+	prev := c.held[id]
 	c.held[id] = &toolCard{turn: turn, deviceID: deviceID, expires: now.Add(toolConfirmTTL)}
+	if err := c.persistLocked(); err != nil {
+		// Not durably bound: it stays held as it was (retired when the turn's
+		// observer saw it), so it is refused rather than forgotten.
+		if prev != nil {
+			c.held[id] = prev
+		} else {
+			c.held[id] = &toolCard{retired: true, expires: now.Add(toolConfirmTTL)}
+		}
+		return false
+	}
 	return true
 }
 
@@ -416,6 +557,12 @@ func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string,
 			other.retired = true
 		}
 	}
+	if err := c.persistLocked(); err != nil {
+		// Retired in memory, so refused here; on disk they may still be bound,
+		// which after a restart refuses no less.
+		log.Printf("tool cards: a chosen card could not be written; refused from now on")
+		return false
+	}
 	return true
 }
 
@@ -429,7 +576,7 @@ func (c *toolConfirmRegistry) unrecordedAllowed(id string, now time.Time) (bool,
 	if _, ok := c.held[id]; ok {
 		return false, toolConfirmBoundToTurn
 	}
-	if now.Before(c.openedAt.Add(toolConfirmTTL)) || now.Before(c.fullTill) {
+	if (!c.openedAt.IsZero() && now.Before(c.openedAt.Add(toolConfirmTTL))) || now.Before(c.fullTill) {
 		return false, toolConfirmUnverifiable
 	}
 	return true, ""
@@ -479,7 +626,7 @@ func (s *server) unrecordedToolConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id, isString := jsonStringValue(top["confirmation_id"]); isString {
-		if allowed, reason := toolConfirmations.unrecordedAllowed(id, time.Now()); !allowed {
+		if allowed, reason := s.toolCards().unrecordedAllowed(id, time.Now()); !allowed {
 			msg := "this card belongs to a recorded turn; confirm it with the turn's headers; nothing was sent"
 			status := http.StatusConflict
 			if reason == toolConfirmUnverifiable {
@@ -552,7 +699,7 @@ func (s *server) recordedToolConfirm(w http.ResponseWriter, r *http.Request, con
 			"reason": toolConfirmNotBound,
 		})
 	}
-	if !toolConfirmations.matches(confirmID, turn, dv.ID, time.Now()) {
+	if !s.toolCards().matches(confirmID, turn, dv.ID, time.Now()) {
 		notBound()
 		return
 	}
@@ -569,7 +716,7 @@ func (s *server) recordedToolConfirm(w http.ResponseWriter, r *http.Request, con
 		})
 		return
 	}
-	if !toolConfirmations.take(confirmID, turn, dv.ID, time.Now()) {
+	if !s.toolCards().take(confirmID, turn, dv.ID, time.Now()) {
 		notBound()
 		return
 	}

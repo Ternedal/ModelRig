@@ -3,6 +3,8 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -147,31 +149,100 @@ func TestACardIsHeldBeforeTheTurnEnds(t *testing.T) {
 	}
 }
 
-// After the rig starts, and after the registry was full, an unknown card is
-// refused for toolConfirmTTL (it may be a recorded turn's the rig forgot);
-// after that, a legacy card is the existing forward.
-func TestUnknownCardsAreRefusedWhileTheRigCannotKnowThem(t *testing.T) {
+// The cards are held on disk, written before a card reaches the client: after
+// a restart a recorded turn's card is still refused without the headers and
+// still confirmable with them. No file: no earlier cards, so a legacy card is
+// the existing forward at once (the activation probe's case). A file that
+// cannot be read: unknown cards are refused for toolConfirmTTL. A full
+// registry: unknown cards are refused for toolConfirmTTL.
+func TestHeldCardsSurviveARestart(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/confirm/chat": answered("ok")}))
+	r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("no card file: %v", err)
+	}
+	// The process restarts: a new store, a new registry.
+	r.restart()
+	toolConfirmations = newToolConfirmRegistry(time.Now().Add(-time.Hour))
+	hits := r.workerHits.Load()
+	if rec := r.call("POST", toolsConfirm, convPhoneToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusConflict || r.workerHits.Load() != hits {
+		t.Fatalf("after restart, unheadered = %d", rec.Code)
+	}
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("after restart, headered = %d %s", rec.Code, rec.Body.String())
+	}
+	if h := r.history(); len(h) != 2 {
+		t.Fatalf("history = %v", h)
+	}
+}
+
+func TestNoCardFileMeansLegacyCardsAreForwardedAtOnce(t *testing.T) {
 	r := newTurnRig(t)
 	r.create()
 	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	toolConfirmations = newToolConfirmRegistry(time.Now()) // just started
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusOK || r.workerHits.Load() != 1 {
+		t.Fatalf("legacy card = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAnUnreadableCardFileRefusesUnknownCardsForAWhile(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+	if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	toolConfirmations = newToolConfirmRegistry(time.Now())
 	rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), toolConfirmUnverifiable) || r.workerHits.Load() != 0 {
-		t.Fatalf("after start = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("unreadable file = %d %s", rec.Code, rec.Body.String())
 	}
-	toolConfirmations = newToolConfirmRegistry(time.Now().Add(-time.Hour))
-	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusOK || r.workerHits.Load() != 1 {
-		t.Fatalf("legacy card = %d", rec.Code)
+	toolConfirmations.mu.Lock()
+	toolConfirmations.openedAt = time.Now().Add(-toolConfirmTTL - time.Second)
+	toolConfirmations.mu.Unlock()
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusOK {
+		t.Fatalf("after the window = %d", rec.Code)
 	}
-	// Full: the next card cannot be held, so unknown cards are refused for a while.
+}
+
+func TestAFullRegistryRefusesUnknownCardsForAWhile(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+	reg := toolConfirmations
 	now := time.Now()
+	reg.load(toolCardsFile(filepath.Join(r.dir, "conversations")), r.conv, now)
 	for i := 0; i < toolConfirmMax; i++ {
-		toolConfirmations.retire(fmt.Sprintf("00000000-0000-4000-8000-%012d", i), now)
+		reg.held[fmt.Sprintf("00000000-0000-4000-8000-%012d", i)] = &toolCard{retired: true, expires: now.Add(time.Minute)}
 	}
-	toolConfirmations.retire(cardID2, now)
-	hits := r.workerHits.Load()
-	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID2, "approve"), nil); rec.Code != http.StatusServiceUnavailable || r.workerHits.Load() != hits {
+	if err := reg.retire(cardID2, now); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusServiceUnavailable || r.workerHits.Load() != 0 {
 		t.Fatalf("while full = %d", rec.Code)
+	}
+}
+
+// A card that cannot be held durably never reaches the client.
+func TestACardThatCannotBeHeldDoesNotReachTheClient(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+	if err := os.MkdirAll(filepath.Join(file, "blocks-the-rename"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.setWorker(toolWorker(map[string]string{"/tools/chat/stream": parked(cardID)}))
+	rec := r.call("POST", toolsStreamPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	if strings.Contains(rec.Body.String(), cardID) {
+		t.Fatalf("the card reached the client: %s", rec.Body.String())
+	}
+	if h := r.history(); len(h) != 1 {
+		t.Fatalf("history = %v", h)
 	}
 }
 
