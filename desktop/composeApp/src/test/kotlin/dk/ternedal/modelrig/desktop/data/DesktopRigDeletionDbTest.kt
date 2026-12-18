@@ -72,6 +72,36 @@ class DesktopRigDeletionDbTest {
             DesktopTurnAdmission.admit(id, { db.isRigDeleted(it) }, { error("x") }) { c -> db.addMessage(c, "user", "hej") })
     }
 
+    /**
+     * Rev. 2 (review): the mark takes the same lock as every write. While a sync holds it in
+     * its open transaction, neither mark can slip in; each lands once the sync is done.
+     */
+    @Test
+    fun aMarkWaitsForTheLockEveryWriteHolds() = withDatabase { db ->
+        val id = bound(db)
+        val local = db.syncLocal()
+        val inside = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        db.syncWriteHook = { inside.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        val sync = Thread {
+            local.applyFromRig(RemoteConversation(ref, "Ferie", "rig", "qwen", 2), rigA,
+                listOf(RemoteMessage(2, "assistant", "Bornholm", "phone", "cccccccc-0000-4000-8000-000000000002")), 2)
+        }.apply { start() }
+        assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val byId = java.util.concurrent.CompletableFuture.supplyAsync { db.markRigDeleted(id, rigA) }
+        val byRef = java.util.concurrent.CompletableFuture.supplyAsync { local.markRigDeleted(ref, rigA) }
+        Thread.sleep(300)
+        assertFalse(byId.isDone, "markRigDeleted(id) ran inside the sync's transaction")
+        assertFalse(byRef.isDone, "markRigDeleted(ref) ran inside the sync's transaction")
+        db.syncWriteHook = null
+        release.countDown()
+        sync.join(5000)
+        assertEquals(1, listOf(byId.get(5, java.util.concurrent.TimeUnit.SECONDS), byRef.get(5, java.util.concurrent.TimeUnit.SECONDS)).count { it })
+        // The sync's page landed before the mark, and nothing after it.
+        assertEquals(listOf("Hvor?", "Bornholm"), db.loadMessages(id).map { it.content })
+        assertFalse(db.addMessage(id, "user", "mere"))
+    }
+
     @Test
     fun aTurnMarkMatchesItsRigOnly() = withDatabase { db ->
         val id = bound(db)

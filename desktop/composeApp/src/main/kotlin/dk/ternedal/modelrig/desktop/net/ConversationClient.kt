@@ -184,15 +184,23 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                     else u.booleanOrNull ?: bad("item unavailable is not a boolean")
                 else -> bad("item unavailable is not a boolean")
             }
-            if (unavailable) continue
+            // Every item is read whole, an unavailable one too (rev. 2, review P2.1a): its fields
+            // are checked before it is set aside.
             fun text(key: String): String = when (val v = o[key]) {
                 null -> ""
                 is JsonPrimitive -> if (v.isString && v !is JsonNull) v.content else bad("item field is not a string")
                 else -> bad("item field is not a string")
             }
-            val lastSeq = (o["last_seq"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: bad("item has no integer last_seq")
+            val title = text("title")
+            val source = text("source")
+            val model = text("model")
+            val lastSeq = when (val v = o["last_seq"]) {
+                null -> if (unavailable) 0L else bad("item has no integer last_seq")
+                else -> (v as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.longOrNull ?: bad("item has no integer last_seq")
+            }
             if (lastSeq < 0) bad("item has a negative last_seq")
-            items.add(RemoteConversation(id, text("title"), text("source"), text("model"), lastSeq))
+            if (unavailable) continue
+            items.add(RemoteConversation(id, title, source, model, lastSeq))
         }
         return Page(items, next, hasMore, listed)
     }

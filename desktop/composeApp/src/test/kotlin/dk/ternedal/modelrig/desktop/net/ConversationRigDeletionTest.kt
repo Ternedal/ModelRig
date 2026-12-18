@@ -136,6 +136,13 @@ class ConversationRigDeletionTest {
             """{"conversations":[{"id":"$a","last_seq":null}],"has_more":false,"next_cursor":""}""",
             """{"conversations":[{"id":null,"last_seq":1}],"has_more":false,"next_cursor":""}""",
             """{"conversations":[],"has_more":null,"next_cursor":""}""",
+            // Rev. 2 (review P2.1a): an unavailable item is read whole too.
+            """{"conversations":[{"id":"$a","unavailable":true,"title":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","unavailable":true,"source":123}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","unavailable":true,"model":[]}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","unavailable":true,"last_seq":"0"}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","unavailable":true,"last_seq":-1}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","unavailable":true,"last_seq":null}],"has_more":false,"next_cursor":""}""",
         )
         for (page in bad) {
             Rig { _, _ -> ok(200, page) }.use { rig ->
@@ -147,6 +154,13 @@ class ConversationRigDeletionTest {
             assertEquals(listOf(a), page.items.map { it.id })
             assertEquals(listOf(a, b), page.listedIds)
             assertEquals(null, page.next)
+        }
+        // A valid unavailable item, as the rig writes one (all fields), and a bare one, are listed.
+        val rigShaped = """{"id":"$b","title":"T","source":"rig","model":"q","created_at":"2026-12-18T10:00:00Z","last_seq":0,"unavailable":true}"""
+        Rig { _, _ -> ok(200, """{"conversations":[$rigShaped,{"id":"$c","unavailable":true}],"has_more":false,"next_cursor":""}""") }.use { rig ->
+            val page = ConversationClient(rig.base, "t").list()
+            assertTrue(page.items.isEmpty())
+            assertEquals(listOf(b, c), page.listedIds)
         }
         Rig { _, _ -> ok(200, """{"conversations":[],"has_more":true,"next_cursor":"p1"}""") }.use { rig ->
             assertEquals("p1", ConversationClient(rig.base, "t").list().next)
@@ -236,6 +250,7 @@ class ConversationRigDeletionTest {
             """{"conversations":[],"has_more":false,"next_cursor":null}""",
             """{"conversations":[{"id":"$a","last_seq":0,"unavailable":null}],"has_more":false,"next_cursor":""}""",
             """{"conversations":[{"id":"$a","last_seq":0,"title":null}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$a","unavailable":true,"title":null,"source":123}],"has_more":false,"next_cursor":""}""",
         )) {
             listRig(listOf(page(listOf(c), 1), last)) { ok(410, gone) }.use { rig ->
                 val l = FakeLocal(mutableMapOf(b to keyA))
