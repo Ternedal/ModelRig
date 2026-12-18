@@ -576,7 +576,84 @@ function Get-FileSha256([string]$path) { (Get-FileHash -LiteralPath $path -Algor
 function Get-WatchExecutable { "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
 function Get-WatchArguments([string]$envPath, [string]$ollamaPath) {
     $scriptCopy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
-    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`""
+    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`" -TaskName `"$TaskName`""
+}
+
+# The task's own security descriptor (#2584): who may change the task. Only SYSTEM and
+# Administrators may hold a right that changes it; InstallWatch sets exactly that.
+$TaskSddl = 'D:P(A;;FA;;;SY)(A;;FA;;;BA)'
+$TaskWriteMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+function Get-TaskComObject {
+    $svc = New-Object -ComObject Schedule.Service
+    $svc.Connect()
+    $svc.GetFolder('\').GetTask($TaskName)
+}
+function Get-TaskSecurityProblem {
+    try { $sddl = (Get-TaskComObject).GetSecurityDescriptor(4) } catch { return "the task's security descriptor is unreadable: $_" }
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($sddl) } catch { return "the task's security descriptor does not parse: $sddl" }
+    if (-not $sd.DiscretionaryAcl) { return "the task has no DACL (anyone may change it): $sddl" }
+    foreach ($ace in $sd.DiscretionaryAcl) {
+        if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed) { continue }
+        $sid = $ace.SecurityIdentifier.Value
+        if ($TrustedSids -contains $sid) { continue }
+        if ($ace.AccessMask -band $TaskWriteMask) { return "$sid may change the watchdog task ($sddl)" }
+    }
+    $null
+}
+
+# Everything about the installed task that InstallWatch decides (#2584; Pull's P1.2):
+# present, SYSTEM at the highest run level, exactly one action with exactly the
+# registered executable and arguments, no working directory, only SYSTEM and
+# Administrators may change it. Pull also requires it enabled; Watch is the task.
+function Get-WatchTaskProblems([string]$envPath, [string]$ollamaPath, [switch]$RequireEnabled) {
+    $problems = @()
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) { return @("watchdog task '$TaskName' is not installed") }
+    if ($RequireEnabled -and ($task.State -eq 'Disabled' -or -not $task.Settings.Enabled)) { $problems += 'the watchdog task is disabled' }
+    if ($task.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) { $problems += "the watchdog task does not run as SYSTEM ($($task.Principal.UserId))" }
+    if ("$($task.Principal.RunLevel)" -ne 'Highest') { $problems += "the watchdog task does not run at the highest level ($($task.Principal.RunLevel))" }
+    # Exactly one action: the Windows PowerShell executable with exactly the arguments
+    # InstallWatch registers, compared whole, not by substring.
+    # The reference is what InstallWatch RECORDED in the protected HKLM marker, not only
+    # what this run's own parameters give: a task whose arguments were changed runs Watch
+    # with the changed parameters, and would otherwise agree with itself (#2584).
+    $recorded = $null
+    $mp = Get-RegistryProtectionProblem $MarkerKey
+    if ($mp) { $problems += "marker ${MarkerKey}: $mp" }
+    else {
+        try { $recorded = (Get-ItemProperty -LiteralPath $MarkerKey -Name 'TaskArguments' -ErrorAction Stop).TaskArguments } catch { }
+        if (-not $recorded) { $problems += 'the HKLM marker does not record the task arguments (run InstallWatch)' }
+    }
+    $expected = Get-WatchArguments $envPath $ollamaPath
+    if ($recorded -and $recorded -ne $expected) { $problems += 'this run''s parameters are not the ones InstallWatch recorded' }
+    $actions = @($task.Actions)
+    if ($actions.Count -ne 1) { $problems += "the watchdog task has $($actions.Count) actions, expected exactly 1" }
+    else {
+        $a = $actions[0]
+        if ("$($a.Execute)" -ne (Get-WatchExecutable)) { $problems += "the watchdog task runs '$($a.Execute)', not Windows PowerShell" }
+        if ("$($a.Arguments)" -ne $expected) { $problems += 'the watchdog task arguments are not exactly the ones InstallWatch registers' }
+        elseif ($recorded -and "$($a.Arguments)" -ne $recorded) { $problems += 'the watchdog task arguments are not the ones InstallWatch recorded' }
+        if ($a.WorkingDirectory) { $problems += 'the watchdog task sets a working directory InstallWatch does not' }
+    }
+    $sec = Get-TaskSecurityProblem
+    if ($sec) { $problems += $sec }
+    $problems
+}
+
+# The dedicated parent of the watchdog directory (#2584): protected, and holding the
+# watchdog directory and nothing else -- what InstallWatch verified, verified every pass.
+function Get-WatchParentProblems {
+    $full = [IO.Path]::GetFullPath($WatchDir).TrimEnd('\')
+    $parent = Split-Path -Parent $full
+    $problems = @()
+    $p = Get-ProtectionProblem $parent
+    if ($p) { $problems += "watchdog parent ${parent}: $p" }
+    $leaf = Split-Path -Leaf $full
+    try {
+        $extra = @(Get-ChildItem -LiteralPath $parent -Force -ErrorAction Stop | Where-Object { $_.Name -ne $leaf } | ForEach-Object { $_.FullName })
+        if ($extra.Count -gt 0) { $problems += "unexpected content in ${parent}: $($extra -join '; ')" }
+    } catch { $problems += "watchdog parent ${parent} unreadable: $_" }
+    $problems
 }
 
 # Established connections to the Ollama port from processes OUTSIDE the installation.
@@ -671,9 +748,19 @@ switch ($Mode) {
         foreach ($p in @((Get-WatchDirShapeProblem), (Get-ProtectionProblem $WatchDir), (Get-ProtectionProblem $PSCommandPath),
                          (Get-ProtectionProblem (Join-Path $PSScriptRoot 'Read-KalivEnvFile.ps1')))) { if ($p) { $chain += $p } }
         if ((Split-Path -Parent $PSCommandPath) -ne ([IO.Path]::GetFullPath($WatchDir).TrimEnd('\'))) { $chain += 'Watch must run from the protected copy in the watchdog directory' }
+        # The dedicated parent and the task itself, every pass (#2584): what InstallWatch
+        # verified once can have been changed since.
+        $chain += @(Get-WatchParentProblems)
+        $watchEnv = $null
+        try { $watchEnv = (Resolve-Path -LiteralPath $EnvFile -ErrorAction Stop).Path } catch { $chain += "env file unresolvable: $EnvFile" }
+        if ($watchEnv) { $chain += @(Get-WatchTaskProblems $watchEnv (Get-LongPath $OllamaDir)) }
         if ($chain.Count -gt 0) {
-            # Nothing written here could be trusted; Kaliv refuses a stale attestation anyway.
-            Write-Result @{ ok = $false; state = 'watchdog-chain-unprotected'; errors = [object[]]$chain } 1
+            # Nothing written here could be trusted. The last attestation is withdrawn so
+            # Kaliv refuses at once instead of until it goes stale (#2584); if even that
+            # fails, Kaliv still refuses it once it is stale.
+            $withdrawn = $false
+            try { Remove-Item -LiteralPath (Join-Path $WatchDir 'attestation.json') -Force -ErrorAction Stop; $withdrawn = $true } catch { }
+            Write-Result @{ ok = $false; state = 'watchdog-chain-unprotected'; errors = [object[]]$chain; attestation_withdrawn = $withdrawn } 1
         }
         $errors = @()
         # A maintenance window (#2555): attest "maintenance" (Kaliv refuses) and do NOT
@@ -776,13 +863,19 @@ switch ($Mode) {
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+        # Who may change the task: SYSTEM and Administrators only (#2584).
+        try { (Get-TaskComObject).SetSecurityDescriptor($TaskSddl, 0) } catch { Write-Result @{ ok = $false; error = "could not set the watchdog task's security descriptor: $_" } 2 }
         # Last: the marker that makes the lock "required" in every Kaliv process.
         New-Item -Path $MarkerKey -Force | Out-Null
         New-ItemProperty -Path $MarkerKey -Name 'AttestationPath' -PropertyType String -Value (Join-Path $WatchDir 'attestation.json') -Force | Out-Null
+        # The reference every Watch pass and Pull compare the task against (#2584).
+        New-ItemProperty -Path $MarkerKey -Name 'TaskArguments' -PropertyType String -Value (Get-WatchArguments $envPath $ollamaPath) -Force | Out-Null
         foreach ($k in @((Split-Path -Parent $MarkerKey), $MarkerKey)) {
             $p = Get-RegistryProtectionProblem $k
             if ($p) { Write-Result @{ ok = $false; error = "marker ${k}: $p" } 2 }
         }
+        $taskProblems = @(Get-WatchTaskProblems $envPath $ollamaPath)
+        if ($taskProblems.Count -gt 0) { Write-Result @{ ok = $false; error = "the registered watchdog task is not what InstallWatch registers: $($taskProblems -join '; ')" } 2 }
         Start-ScheduledTask -TaskName $TaskName
         Write-Result @{ ok = $true; task = $TaskName; watch_dir = $WatchDir; env_file = $envPath; ollama_dir = $ollamaPath; marker = $MarkerKey } 0
     }
@@ -841,27 +934,14 @@ switch ($Mode) {
         # The watchdog that will re-lock after a crash must be THIS one, enabled and alive (P1.2).
         $chain = @()
         foreach ($p in @((Get-WatchDirShapeProblem), (Get-ProtectionProblem $WatchDir))) { if ($p) { $chain += $p } }
-        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        if (-not $task) { $chain += "watchdog task '$TaskName' is not installed" }
-        else {
-            if ($task.State -eq 'Disabled' -or -not $task.Settings.Enabled) { $chain += 'the watchdog task is disabled' }
-            if ($task.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) { $chain += "the watchdog task does not run as SYSTEM ($($task.Principal.UserId))" }
-            # Exactly one action: the Windows PowerShell executable with exactly the
-            # arguments InstallWatch registers (P1.2), compared whole, not by substring.
-            $copy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
-            $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
-            $actions = @($task.Actions)
-            if ($actions.Count -ne 1) { $chain += "the watchdog task has $($actions.Count) actions, expected exactly 1" }
-            else {
-                $a = $actions[0]
-                if ("$($a.Execute)" -ne (Get-WatchExecutable)) { $chain += "the watchdog task runs '$($a.Execute)', not Windows PowerShell" }
-                if ("$($a.Arguments)" -ne (Get-WatchArguments $envPath $ollamaPath)) { $chain += 'the watchdog task arguments are not exactly the ones InstallWatch registers for this window' }
-                if ($a.WorkingDirectory) { $chain += 'the watchdog task sets a working directory InstallWatch does not' }
-            }
-            $p = Get-ProtectionProblem $copy
-            if ($p) { $chain += "watchdog script: $p" }
-            elseif ((Get-FileSha256 $copy) -ne (Get-FileSha256 $PSCommandPath)) { $chain += 'the installed watchdog script differs from this one (run InstallWatch first)' }
-        }
+        # The watchdog's task exactly as InstallWatch registers it, enabled (P1.2, #2584).
+        $envPath = (Resolve-Path -LiteralPath $EnvFile).Path
+        $chain += @(Get-WatchTaskProblems $envPath $ollamaPath -RequireEnabled)
+        $chain += @(Get-WatchParentProblems)
+        $copy = Join-Path $WatchDir 'ollama-egress-lock.ps1'
+        $p = Get-ProtectionProblem $copy
+        if ($p) { $chain += "watchdog script: $p" }
+        elseif ((Get-FileSha256 $copy) -ne (Get-FileSha256 $PSCommandPath)) { $chain += 'the installed watchdog script differs from this one (run InstallWatch first)' }
         $attPath = Join-Path $WatchDir 'attestation.json'
         $markerPath = $null
         try { $markerPath = (Get-ItemProperty -LiteralPath $MarkerKey -Name 'AttestationPath' -ErrorAction Stop).AttestationPath } catch { }

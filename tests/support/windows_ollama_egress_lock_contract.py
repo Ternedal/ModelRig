@@ -32,6 +32,7 @@ from __future__ import annotations
 import glob
 import http.server
 import json
+import re
 import os
 import shutil
 import socket
@@ -917,6 +918,78 @@ try:
     env_file.write_text(f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "locked", "restored")
+
+    print("\n-- #2584: the dedicated parent and the task are verified on every pass, not only at install")
+
+    def withdrawn(seconds: int = 150) -> bool:
+        """The next pass refuses its own chain: it withdraws the attestation (Kaliv refuses at once)."""
+        deadline = time.time() + seconds
+        ps(f"Start-ScheduledTask -TaskName '{task}'")
+        while time.time() < deadline:
+            if not attestation.exists():
+                return True
+            time.sleep(1)
+        return False
+
+    def task_sddl() -> str:
+        _, out = ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                    f"$s.GetFolder('\\').GetTask('{task}').GetSecurityDescriptor(4)")
+        return out.strip()
+
+    def set_task_sddl(sddl: str) -> bool:
+        ok_set, _ = ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                       f"$s.GetFolder('\\').GetTask('{task}').SetSecurityDescriptor('{sddl}', 0)")
+        return ok_set
+
+    sddl = task_sddl()
+    sids = set(re.findall(r"\(A;[^;]*;[^;]*;[^;]*;[^;]*;([^)]+)\)", sddl))
+    check(sddl.startswith("D:P") and sids <= {"SY", "BA", "S-1-5-18", "S-1-5-32-544"} and sids,
+          f"InstallWatch sets the task's DACL: protected, SYSTEM and Administrators only ({sddl})")
+
+    # 1. The dedicated parent made changeable by Users after the install.
+    subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
+    gone = withdrawn()
+    ok, reason = admitted()
+    check(gone and not ok, f"a parent changeable by Users after the install: the pass refuses and withdraws "
+                           f"the attestation, Kaliv refuses at once ({gone}, {reason})")
+    subprocess.run(["icacls", str(watch_parent), "/remove:g", "*S-1-5-32-545"], capture_output=True, check=True)
+    subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], capture_output=True, check=True)
+    r = until_state("locked")
+    check(r.get("state") == "locked" and admitted()[0], "parent protected again -> locked and admitted")
+
+    # 2. Foreign content in the dedicated parent.
+    (watch_parent / "planted.txt").write_text("x")
+    gone = withdrawn()
+    check(gone and not admitted()[0], "foreign content in the dedicated parent: refused on the next pass, not only at install")
+    (watch_parent / "planted.txt").unlink()
+    r = until_state("locked")
+    check(r.get("state") == "locked" and admitted()[0], "foreign content gone -> locked and admitted")
+
+    # 3. The task made changeable by Users.
+    set_task_sddl("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
+    gone = withdrawn()
+    check(gone and not admitted()[0], f"a task Users may change: refused on the next pass ({task_sddl()})")
+    set_task_sddl("D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+    r = until_state("locked")
+    check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
+
+    # 4. The task's arguments changed to ANOTHER valid set: Watch then runs with the changed
+    # parameters and would agree with itself; the reference is what InstallWatch recorded.
+    changed, detail = ps(
+        f"$t = Get-ScheduledTask -TaskName '{task}'; $a = $t.Actions[0]; "
+        f"$new = $a.Arguments.Replace('-Group \"{GROUP}\"', '-Group \"{GROUP} changed\"'); "
+        f"if ($new -eq $a.Arguments) {{ throw 'no -Group to change' }}; "
+        f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute $a.Execute -Argument $new) | Out-Null")
+    check(changed, f"the test changes the task's -Group argument ({detail[-200:]})")
+    gone = withdrawn()
+    check(gone and not admitted()[0], "a task whose arguments changed after the install: refused on the next pass")
+    check(ps(f"Get-NetFirewallRule -Group '{GROUP} changed' -ErrorAction SilentlyContinue | Measure-Object | "
+             f"ForEach-Object {{ if ($_.Count) {{ throw 'rules under the changed group' }} }}")[0],
+          "and that pass created nothing under the changed group (the chain is checked before any Apply)")
+    code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
+    check(code == 0 and out.get("ok") is True, f"InstallWatch again restores the task ({out})")
+    r = until_state("locked")
+    check(r.get("state") == "locked" and admitted()[0], "task restored -> locked and admitted")
 
     print("\n-- #2555: Pull opens a watchdog-coordinated maintenance window")
     # The fake ollama.exe is a Python interpreter, so `ollama.exe pull <model>` runs the
