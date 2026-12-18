@@ -56,6 +56,14 @@ class FakeOllama:
         self.short_by = short_by
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        # #2546: embedding input is document text, so the embed model is proven local
+        # first. Answer that proof; it is metadata, not an embedding request, and is
+        # not recorded (the counts below are about embedding traffic).
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "nomic-embed-text:latest", "size": 1,
+                                                         "details": {"format": "gguf"}}]})
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"details": {"format": "gguf"}, "modelfile": "FROM local"})
         payload = json.loads(request.content or b"{}")
         self.requests.append((request.url.path, payload))
         if request.url.path == "/api/embed":

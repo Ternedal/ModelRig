@@ -250,6 +250,9 @@ def a_full_run_qualifies_and_saves_raw_bytes(r: Run) -> None:
     ], f"probe, adapter, qualifier in that order: {r.scripts_called()}")
     adapter = r.commands.calls[1]
     check(adapter[adapter.index("--candidate-sha") + 1] == SHA, "the adapter gets the candidate SHA")
+    probe = r.commands.calls[0]
+    check("--timeout" in probe and float(probe[probe.index("--timeout") + 1]) >= 120,
+          f"the probe gets time for a real model step (#2592), not its 20 s default: {probe}")
     record = r.record()
     check(record["verdict"] == "QUALIFIED" and record["production_activation"] is False, "the run record says QUALIFIED")
     for key in ("live_cycle", "pre_restart_status", "pre_swap_snapshot", "post_swap_snapshot",

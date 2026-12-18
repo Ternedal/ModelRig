@@ -1,0 +1,82 @@
+[
+ {
+  "url": "http://127.0.0.1:11434",
+  "canonical": "http://127.0.0.1:11434"
+ },
+ {
+  "url": "http://127.0.0.1:11434/",
+  "canonical": "http://127.0.0.1:11434"
+ },
+ {
+  "url": "  http://127.0.0.1:1  ",
+  "canonical": "http://127.0.0.1:1"
+ },
+ {
+  "url": "http://127.0.0.1:65535",
+  "canonical": "http://127.0.0.1:65535"
+ },
+ {
+  "url": "http://127.0.0.1:011434",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1:0",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1:65536",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1:",
+  "canonical": null
+ },
+ {
+  "url": "http://localhost:11434",
+  "canonical": null
+ },
+ {
+  "url": "http://[::1]:11434",
+  "canonical": null
+ },
+ {
+  "url": "http://10.0.0.5:11434",
+  "canonical": null
+ },
+ {
+  "url": "https://127.0.0.1:11434",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1:11434/api",
+  "canonical": null
+ },
+ {
+  "url": "http://u@127.0.0.1:11434",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1:11434?x=1",
+  "canonical": null
+ },
+ {
+  "url": "http://127.0.0.1:11434#f",
+  "canonical": null
+ },
+ {
+  "url": "HTTP://127.0.0.1:11434",
+  "canonical": "http://127.0.0.1:11434"
+ },
+ {
+  "url": "http://127.0.0.1:+1434",
+  "canonical": null
+ },
+ {
+  "url": "",
+  "canonical": null
+ }
+]

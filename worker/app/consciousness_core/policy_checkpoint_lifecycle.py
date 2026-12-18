@@ -201,7 +201,7 @@ def compose_policy_checkpoint_service_lifespan(
                 if service is not None:
                     try:
                         delattr(app.state, _POLICY_CHECKPOINT_STATE)
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner

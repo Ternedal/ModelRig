@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .autonomous_trigger_policy import (
     DEFAULT_AUTONOMOUS_TRIGGER_POLICY,
@@ -91,10 +92,10 @@ class AutonomousCognitionTickReceipt(StrictModel):
     internal_thread_created: Literal[False]
     internal_timer_created: Literal[False]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_outcome_shape(self) -> "AutonomousCognitionTickReceipt":

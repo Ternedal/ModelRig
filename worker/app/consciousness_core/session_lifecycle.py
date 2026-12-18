@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from ..person_api import registry_path
 from ..person_registry import PersonRegistry
@@ -169,7 +170,7 @@ class LiveCognitiveSessionState(StrictModel):
     bootstrap_receipt_ref: NonEmptyRef
     completed_cycles: Annotated[int, Field(ge=0, strict=True)]
     last_transition_receipt_ref: NonEmptyRef | None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_bindings(self) -> "LiveCognitiveSessionState":
@@ -197,10 +198,10 @@ class WorldEvidenceAdmissionResult(StrictModel):
     live_state: LiveCognitiveSessionState
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def admission_shape(self) -> "WorldEvidenceAdmissionResult":
@@ -221,10 +222,10 @@ class CognitiveSessionStep(StrictModel):
     live_state: LiveCognitiveSessionState
     context_updated: bool
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:
@@ -1555,7 +1556,7 @@ def compose_cognitive_session_lifespan(
                     session.close()
                     try:
                         delattr(app.state, "consciousness_session")
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner

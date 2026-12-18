@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .. import paths as _paths
 from .liveness import RuntimeLivenessStore
@@ -57,7 +58,7 @@ class SleepBinding(StrictModel):
     open_goal_refs: Annotated[list[NonEmptyRef], Field(max_length=64)]
     open_loop_refs: Annotated[list[NonEmptyRef], Field(max_length=64)]
     pending_review_refs: Annotated[list[NonEmptyRef], Field(max_length=64)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_self_state_binding(self) -> "SleepBinding":
@@ -81,7 +82,7 @@ class SleepWakeAcknowledgement(StrictModel):
     durable_self_state_ref: NonEmptyRef | None = None
     durable_self_state_revision: Annotated[int, Field(ge=1, strict=True)] | None = None
     planned_sleep_consumed: Literal[True]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_self_state_binding(self) -> "SleepWakeAcknowledgement":
@@ -566,14 +567,14 @@ def compose_sleep_lifecycle_lifespan(inner_lifespan, runtime_factory):
                             app.state,
                             "consciousness_sleep_wake_receipt",
                         )
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
                     try:
                         delattr(
                             app.state,
                             "consciousness_sleep_runtime",
                         )
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner

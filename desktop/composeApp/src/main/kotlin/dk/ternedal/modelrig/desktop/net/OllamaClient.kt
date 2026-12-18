@@ -146,6 +146,7 @@ class OllamaClient(
 
         val resp = sendText(builder.build(), "chat")
         if (resp.statusCode() !in 200..299) {
+            RigRefusal.fromErrorBody(resp.statusCode(), resp.body())?.let { throw RigRefusedException(it) }
             throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
         }
         return runCatching {
@@ -160,43 +161,80 @@ class OllamaClient(
      * Uses stream=true; each line is a partial ChatResponse whose message.content
      * is the delta.
      */
-    fun chatStream(model: String, messages: List<ChatMessage>, onDelta: (String) -> Unit) {
-        val payload = json.encodeToString(
-            ChatRequest.serializer(),
-            ChatRequest(model = model, messages = messages, stream = true, think = think),
-        )
-        val builder = HttpRequest.newBuilder()
-            .uri(endpoint(chatPath, "chat"))
-            .timeout(requestTimeout)
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(payload))
-        authorize(builder, "chat")
-
-        val resp = sendLines(builder.build(), "chat stream")
-        if (resp.statusCode() !in 200..299) {
-            throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
-        }
-        // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not
-        // success. A dropped socket or proxy timeout also ends the sequence
-        // cleanly, so completion requires Ollama's explicit done=true line, and
-        // an undecodable line is an error rather than silently skipped.
-        var sawDone = false
-        resp.body().forEach { line ->
-            if (line.isBlank()) return@forEach
-            val item = runCatching {
-                json.decodeFromString(ChatResponse.serializer(), line)
-            }.getOrElse {
-                throw OllamaException(OllamaClientErrors.invalidResponse("chat stream"))
-            }
-            item.error?.takeIf { it.isNotBlank() }
-                ?.let { throw OllamaException(OllamaClientErrors.remote("chat stream")) }
-            if (item.message.content.isNotEmpty()) onDelta(item.message.content)
-            if (item.done) sawDone = true
-        }
-        if (!sawDone) {
-            throw OllamaException(
-                "chat stream ended without done=true — the response was interrupted and is not complete"
+    fun chatStream(model: String, messages: List<ChatMessage>, record: RecordedTurn? = null, onDelta: (String) -> Unit) {
+        var emitted = false
+        val reply = StringBuilder()
+        // #2613 P2.3: the whole recorded request -- building it included -- is inside the
+        // recorded classification below.
+        try {
+            val payload = json.encodeToString(
+                ChatRequest.serializer(),
+                ChatRequest(model = model, messages = messages, stream = true, think = think),
             )
+            val builder = HttpRequest.newBuilder()
+                .uri(endpoint(chatPath, "chat"))
+                .timeout(requestTimeout)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+            authorize(builder, "chat")
+            // U1-S2: the rig records this turn; the headers only name it, the body is unchanged.
+            record?.let {
+                builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+                builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+            }
+            val resp = sendLines(builder.build(), "chat stream")
+            if (resp.statusCode() !in 200..299) {
+                val errorBody = RigRefusal.boundedBody(resp.body())
+                RigRefusal.fromErrorBody(resp.statusCode(), errorBody)?.let { throw RigRefusedException(it) }
+                if (record != null) {
+                    if (resp.statusCode() == 410) throw ConversationGoneException()
+                    // As Android (#2610 P2.4): every answer to a recorded turn is typed and
+                    // fails closed: the authority's decisions by status, any other 5xx uncertain.
+                    throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
+                }
+                throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
+            }
+            // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not
+            // success. A dropped socket or proxy timeout also ends the sequence
+            // cleanly, so completion requires Ollama's explicit done=true line, and
+            // an undecodable line is an error rather than silently skipped.
+            var sawDone = false
+            resp.body().use { lines -> lines.forEach { line ->
+                if (line.isBlank()) return@forEach
+                val item = runCatching {
+                    json.decodeFromString(ChatResponse.serializer(), line)
+                }.getOrElse {
+                    throw OllamaException(OllamaClientErrors.invalidResponse("chat stream"))
+                }
+                item.error?.takeIf { it.isNotBlank() }
+                    ?.let { throw OllamaException(OllamaClientErrors.remote("chat stream")) }
+                if (item.message.content.isNotEmpty()) {
+                    emitted = true
+                    reply.append(item.message.content)
+                    onDelta(item.message.content)
+                }
+                if (item.done) sawDone = true
+            } }
+            if (!sawDone) {
+                throw OllamaException(
+                    "chat stream ended without done=true — the response was interrupted and is not complete"
+                )
+            }
+            // #2613 P2.3: a recorded turn is a success only with a reply the rig records
+            // (non-blank). done=true without one is not an answer: uncertain, not the cloud's.
+            if (record != null && reply.isBlank()) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+        } catch (e: Exception) {
+            // As Android (#2610 P2.4b): a recorded turn that ends before any answer for a
+            // reason that is not the rig's typed decision -- transport, an empty, cut or
+            // error stream -- has an unknown fate on the rig. Not the cloud's to answer.
+            if (record != null && !emitted && e !is RigRefusedException &&
+                e !is ConversationTurnRefusedException && e !is ConversationGoneException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
         }
     }
 

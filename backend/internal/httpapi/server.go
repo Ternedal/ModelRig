@@ -12,13 +12,14 @@ import (
 
 	"modelrig/internal/auth"
 	"modelrig/internal/config"
+	"modelrig/internal/conversations"
 	"modelrig/internal/proxy"
 	"modelrig/internal/store"
 )
 
 // Deps are the collaborators the HTTP layer needs.
 type Deps struct {
-	Media MediaCatalog // nil until a verified installation-scoped catalog adapter is configured
+	Media  MediaCatalog // nil until a verified installation-scoped catalog adapter is configured
 	Cfg    config.Config
 	Store  *store.Store
 	Ollama *proxy.Client
@@ -27,6 +28,10 @@ type Deps struct {
 	// requests that legitimately take minutes: voice turns (Whisper loads
 	// into VRAM first) and large document ingest (many embedding calls).
 	WorkerSlow *proxy.Client
+	// Conversations is the rig-side conversation authority (Unified U1). Nil
+	// unless KALIV_CONVERSATIONS_API=1 and the store opened; the routes are
+	// mounted by the switch alone and answer 503 while this is nil.
+	Conversations *conversations.Store
 }
 
 type server struct {
@@ -114,6 +119,9 @@ func (s *server) routes() {
 	// forwarding either an observability read or a standing-grant mutation.
 	// Media generation jobs: default off, behind authMW, forwarded only to a loopback worker.
 	s.registerMediaJobRoutes()
+
+	// Unified U1 conversation authority: default off, see conversations.go.
+	s.registerConversationRoutes()
 
 	if githubConnectorPilotEnabled() {
 		s.mux.Handle("GET /api/v1/github-connector/grants", s.authMW(http.HandlerFunc(s.handleGitHubConnectorGrants)))

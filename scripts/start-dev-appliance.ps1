@@ -39,6 +39,7 @@ Set-StrictMode -Version Latest
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "Read-KalivEnvFile.ps1")
+. (Join-Path $PSScriptRoot "DevApplianceLauncher.ps1")
 
 if ([string]::IsNullOrWhiteSpace($ApplianceDir)) {
     $ApplianceDir = Join-Path (Split-Path -Parent $repoRoot) "ModelRig-appliance"
@@ -46,8 +47,23 @@ if ([string]::IsNullOrWhiteSpace($ApplianceDir)) {
 if ([string]::IsNullOrWhiteSpace($VisionRigDir)) {
     $VisionRigDir = Join-Path (Split-Path -Parent $repoRoot) "VisionRig"
 }
-$runtimeDir = Join-Path $repoRoot "validation\dev-appliance"
+# The runtime directory (the built exe, the .cmd launchers, state.json) lives OUTSIDE the
+# checkout (#2578): the same checkout is the candidate for the freeze gate, and a directory
+# left inside it made Blok 0 stop with "Working tree er ikke ren" / NOT FROZEN. One directory
+# per checkout, named by the checkout's leaf name and a hash of its full path, so two checkouts
+# never share a state file. That is not process isolation: the stray-worker and port clean-up in
+# Stop-DevProcesses is rig-wide on purpose (see there). The appliance's data file is not here; it
+# stays in -ApplianceDir (MODELRIG_DATA).
+$runtimeBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
+$checkoutTag = (Split-Path -Leaf $repoRoot) + "-" + (
+    [BitConverter]::ToString(
+        [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($repoRoot.ToLowerInvariant()))
+    ).Replace("-", "").Substring(0, 16).ToLowerInvariant())
+$runtimeDir = Join-Path (Join-Path (Join-Path $runtimeBase "Kaliv") "dev-appliance") $checkoutTag
 $stateFile = Join-Path $runtimeDir "state.json"
+# Where it used to be. Read once by -Stop (a dev appliance started by an older copy of this
+# script) and named, never written to.
+$legacyRuntimeDir = Join-Path $repoRoot "validation\dev-appliance"
 
 function Escape-CmdValue {
     param([string]$Value)
@@ -76,40 +92,49 @@ function Stop-StrayWorkers {
     # Workers that lost their port but not their life: uvicorn parent/child
     # pairs from earlier runs keep the scheduler lease through the DB and the
     # new worker then skips every tick ("lease MISTET til en anden ejer" --
-    # seen on the rig 3/9, four of them). Anything running the worker app
-    # from this checkout that is not the one we are about to start goes.
+    # seen on the rig 3/9, four of them). RIG-WIDE ON PURPOSE (review 6390409546 on #2621):
+    # the dev appliance is the rig's single dev/release switch, and a worker app from ANY
+    # checkout holds that lease. Its command line does not name its checkout (cmd /d cd's
+    # there first), so this cannot be narrowed to one checkout; it says what it stops instead.
     Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match 'app\.entrypoint:app' -or $_.CommandLine -match 'app\.main:app' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        ForEach-Object {
+            Write-Host "  Stopper worker-proces $($_.ProcessId) (rig-wide oprydning): $($_.CommandLine)" -ForegroundColor DarkGray
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
 }
 
 function Stop-DevProcesses {
+    # Returns $false if a launcher this appliance may have started is still there
+    # (Stop-RecordedLaunchers in DevApplianceLauncher.ps1); -Stop then fails before
+    # KalivBootstrap, and a start refuses.
     Stop-StrayWorkers
-    if (Test-Path -LiteralPath $stateFile) {
-        try {
-            $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
-            foreach ($name in "backend_pid", "worker_pid", "visionrig_pid") {
-                $property = $state.PSObject.Properties[$name]
-                if ($null -ne $property -and $property.Value) {
-                    Stop-Process -Id ([int]$property.Value) -Force -ErrorAction SilentlyContinue
-                }
-            }
-        } catch { }
-        Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
+    $allStopped = Stop-RecordedLaunchers -Directories @($runtimeDir, $legacyRuntimeDir)
+    if (Test-Path -LiteralPath $legacyRuntimeDir) {
+        Write-Host "  NB: $legacyRuntimeDir er en rest fra en aeldre dev-appliance og goer checkoutet urent" -ForegroundColor Yellow
+        Write-Host "      for fryse-tjekket. Den bruges ikke laengere; flyt eller slet den." -ForegroundColor Yellow
     }
+    # The chosen ports, RIG-WIDE ON PURPOSE: the dev appliance takes them over from whatever dev
+    # process holds them, as before. Only a python or modelrig-server-dev process is stopped, and
+    # it is named; anything else on the port makes the start fail closed further down.
     foreach ($port in $BackendPort, $WorkerPort, $VisionRigPort) {
         $owner = Get-ListenerPid -Port $port
         if ($owner) {
             $proc = Get-Process -Id $owner -ErrorAction SilentlyContinue
             if ($proc -and ($proc.ProcessName -match '^(python|modelrig-server-dev)$')) {
+                Write-Host "  Stopper $($proc.ProcessName) $owner paa port $port (rig-wide overtagelse)." -ForegroundColor DarkGray
                 Stop-Process -Id $owner -Force -ErrorAction SilentlyContinue
             }
         }
     }
+    return $allStopped
 }
 
 if ($Stop) {
-    Stop-DevProcesses
+    if (-not (Stop-DevProcesses)) {
+        Write-Host "Dev-appliancen er IKKE stoppet helt; state-filen er bevaret. Koer -Stop igen, eller luk vinduet." -ForegroundColor Red
+        exit 1
+    }
     Start-Sleep -Seconds 2
     try { Start-ScheduledTask -TaskName KalivBootstrap -ErrorAction Stop } catch {
         Write-Host "KalivBootstrap kunne ikke startes: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -156,7 +181,7 @@ Write-Host ""
 
 # --- release appliance down, ports free -------------------------------------
 Stop-ReleaseAppliance
-Stop-DevProcesses
+if (-not (Stop-DevProcesses)) { throw "En tidligere dev-appliance-launcher kunne ikke stoppes; se ovenfor." }
 Start-Sleep -Seconds 2
 $requiredPorts = @($BackendPort, $WorkerPort)
 if (-not $SkipVisionRig) { $requiredPorts += $VisionRigPort }
@@ -252,7 +277,10 @@ $backendCmd = Join-Path $runtimeDir "backend.cmd"
 title Kaliv DEV backend ($($head.Substring(0,10)))
 cd /d "$escapedRepo"
 $setLines
-"$(Escape-CmdValue $backendExe)"
+REM The exe sits next to this file. %~dp0 instead of its absolute path (review 6390409546 on
+REM #2621): the runtime directory is under %LOCALAPPDATA% now, which can hold letters this
+REM ASCII file cannot carry (a profile named Joergen with an o-slash), and cmd would not find the exe.
+"%~dp0modelrig-server-dev.exe"
 "@ | Set-Content -LiteralPath $backendCmd -Encoding ASCII
 
 $workerCmd = Join-Path $runtimeDir "worker.cmd"
@@ -286,13 +314,22 @@ $visionRig = $null
 if ($visionRigCmd) {
     $visionRig = Start-Process -FilePath "cmd.exe" -ArgumentList "/k", "`"$visionRigCmd`"" -PassThru
 }
-@{
-    head = $head
-    backend_pid = $backend.Id
-    worker_pid = $worker.Id
-    visionrig_pid = $(if ($visionRig) { $visionRig.Id } else { $null })
-    started_at = (Get-Date).ToString("o")
-} | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
+$launchState = [ordered]@{ head = $head; started_at = (Get-Date).ToString("o") }
+foreach ($launched in @(@("backend", $backend), @("worker", $worker), @("visionrig", $visionRig))) {
+    $role = $launched[0]; $proc = $launched[1]
+    $launchState["${role}_pid"] = $null
+    if ($null -eq $proc) { continue }
+    $launchState["${role}_pid"] = $proc.Id
+    # What -Stop will compare against: without it a later -Stop refuses this PID.
+    $identity = Get-LauncherIdentity -ProcessId $proc.Id -Target (Join-Path $runtimeDir "$role.cmd")
+    if ($null -ne $identity) {
+        $launchState["${role}_command_line"] = $identity.command_line
+        $launchState["${role}_created"] = $identity.created
+    } else {
+        Write-Host "  Kunne ikke registrere launcher-identitet for $role (pid $($proc.Id)); -Stop vil afvise den og fejle, til vinduet er lukket." -ForegroundColor Yellow
+    }
+}
+$launchState | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
 
 $deadline = (Get-Date).AddSeconds(90)
 $backendOk = $false; $workerOk = $false; $visionRigOk = $SkipVisionRig.IsPresent; $version = $null

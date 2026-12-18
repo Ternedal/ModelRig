@@ -3,9 +3,9 @@
 > **Genereret af `scripts/activation_readiness.py`. Ret ikke i hånden.**
 > Den her side findes fordi de dokumenter der plejede at svare på spørgsmålet alle var driftet på én gang, og det er den side et menneske læser i præcis det øjeblik hvor de beslutter at give software lov til at handle selv. Den fejler lukket: ingen rapport = ikke klar.
 
-**Version på main:** `2.0.21`
+**Version på main:** `2.0.22`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2026-12-08 06:43 UTC
+**Genereret:** 2026-12-17 08:43 UTC
 
 ---
 
@@ -50,7 +50,8 @@ Hver probe bygger de RIGTIGE komponenter mod engangs-databaser og injicerer fejl
 Bound mode beskytter kun workeren, hvis BÅDE backend og worker kører bound med samme hemmelighed. En bound backend foran en legacy-worker lader workerens direkte ruter stå åbne for enhver lokal proces. Det er en kendsgerning om riggen, ikke noget én proces kan bevise om den anden, så det kræver en versionsbundet aktiveringsrapport (#2508 P2.3).
 
 - **Rapport:** `validation/tool-actor-activation-latest.json` (mangler)
-- **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med grant = 200, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
+- **Kræver:** backend og worker i bound, matchende secret-fingerprints, prober (direkte /tools/propose og /tools/confirm = 403, confirm/chat uden grant = 403, med backendens grant = 409 ukendt bekræftelse og grantet forbrugt i den probede workers replay-ledger, genbrugt grant = 403), uafhængigt sikkerhedsreview og Anders' go
+- **Proberne samles med:** `python scripts/tool_actor_activation_probe.py --env-file <modelrig.env> --expected-commit <sha fra release-evidens>` (kun loopback, deterministisk: ingen modeltur, intet udføres; skriver aldrig `security_review` eller `owner_go`, de er menneskers)
 - **Blokerende:** ingen aktiveringsrapport på disken
 
 ---
@@ -81,7 +82,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 
 ## Switches (læst fra koden, ikke fra hukommelsen)
 
-**0 af 44 feature-switches er tændt som default.** (37 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
+**0 af 46 feature-switches er tændt som default.** (40 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
 
 | Switch | Default | Tilstand |
 |---|---|---|
@@ -109,6 +110,9 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `KALIV_CONSCIOUSNESS_SUPERVISOR_ENABLED` | `0` | slukket |
 | `KALIV_CONSCIOUSNESS_TURN_COGNITION_ENABLED` | `0` | slukket |
 | `KALIV_CONSCIOUSNESS_VISIONRIG_ENABLED` | `0` | slukket |
+| `KALIV_CONVERSATIONS_API` | `0` | slukket |
+| `KALIV_CONVERSATIONS_GRANT_ADMIN` | `0` | slukket |
+| `KALIV_CONVERSATIONS_SCOPE` | `(unset)` | indstilling |
 | `KALIV_DATA_DIR` | `(unset)` | indstilling |
 | `KALIV_DESKTOP_ALLOWLIST_FILE` | `(tom)` | indstilling |
 | `KALIV_DEVCONTROL_PILOT` | `0` | slukket |
@@ -131,6 +135,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `KALIV_MEMORY4_SEMANTIC_ENABLED` | `(tom)` | slukket |
 | `KALIV_MEMORY4_WRITE_ENABLED` | `(tom)` | slukket |
 | `KALIV_MEMORY4_WRITE_INDEXED_PROTECTED` | `(tom)` | slukket |
+| `KALIV_OLLAMA_EGRESS_LOCK` | `(unset)` | indstilling |
 | `KALIV_PULL_READ_TIMEOUT_S` | `600` | indstilling |
 | `KALIV_READ_CONNECTOR_PILOT` | `0` | slukket |
 | `KALIV_SCHEDULER` | `(tom)` | slukket |
@@ -152,6 +157,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `MODELRIG_ADMIN_KEY` | `(unset)` | indstilling |
 | `MODELRIG_CLAIM_MAX` | `(unset)` | indstilling |
 | `MODELRIG_CONFIG` | `(unset)` | indstilling |
+| `MODELRIG_CONVERSATIONS_DIR` | `(unset)` | indstilling |
 | `MODELRIG_DATA` | `(unset)` | slukket |
 | `MODELRIG_EMBED_BATCH` | `32` | indstilling |
 | `MODELRIG_EMBED_MODEL` | `nomic-embed-text` | indstilling |

@@ -21,6 +21,7 @@ from functools import wraps
 from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+from ..strict_literals import StrictFalse
 
 from .contracts import CognitiveProfile, PersonalitySnapshot
 from .continuity import PostWakeContinuityState
@@ -79,7 +80,7 @@ class SupervisorBridgeStep(_StrictModel):
     internal_thread_created: Literal[False] = False
     internal_timer_created: Literal[False] = False
     automatic_repeat: Literal[False] = False
-    production_activation: Literal[False] = False
+    production_activation: StrictFalse = False
 
 
 def supervisor_lifecycle_enabled(
@@ -378,7 +379,7 @@ def compose_supervisor_lifecycle_lifespan(
                     bridge.close()
                     try:
                         delattr(app.state, "consciousness_supervisor")
-                    except AttributeError:
+                    except (AttributeError, KeyError):  # Starlette State raises KeyError
                         pass
 
     composed.__wrapped__ = authority_owner

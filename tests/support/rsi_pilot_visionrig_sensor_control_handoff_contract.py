@@ -70,7 +70,22 @@ def run_contract() -> None:
         route = _load(MEDIA_ROUTE_HANDOFF)["tracked_source_transition"]
         assert route["from_git_blob_sha"] == SUCCESSOR_SHA
         assert media_transition["from_git_blob_sha"] == route["to_git_blob_sha"]
-        assert media_transition["to_git_blob_sha"] == server_sha
+        conv_path = ROOT / "docs/devcontrol/dc-l16/conversation-route-source-transition.json"
+        if media_transition["to_git_blob_sha"] != server_sha and conv_path.is_file():
+            # #2600 extends the chain once more (conversation route registration).
+            conv = _load(conv_path)["tracked_source_transition"]
+            assert conv["path"] == "backend/internal/httpapi/server.go"
+            assert conv["from_git_blob_sha"] == media_transition["to_git_blob_sha"]
+            # Exact link, independent of the inventory contract (review
+            # 6350877807, P2): a rewritten record cannot move the seal.
+            assert conv == {
+                "path": "backend/internal/httpapi/server.go",
+                "from_git_blob_sha": "0cd1fa1117aefdc8a63b1a0d84a5c4db987673fa",
+                "to_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+            }
+            assert conv["to_git_blob_sha"] == server_sha
+        else:
+            assert media_transition["to_git_blob_sha"] == server_sha
 
     server = code_of(SERVER)
     control = code_of(CONTROL_CENTER)

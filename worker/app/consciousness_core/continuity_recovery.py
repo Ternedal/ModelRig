@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from ..strict_literals import StrictFalse
 
 from .continuity import (
     ContinuityKnowledge,
@@ -62,11 +63,11 @@ class ContinuityRecoveryCompletionReceipt(StrictModel):
     crash_timestamp_claimed: Literal[False]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

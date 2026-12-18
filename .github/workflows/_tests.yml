@@ -706,7 +706,7 @@ jobs:
 
       - name: Appliance Go tests on real Windows
         working-directory: backend
-        run: go test ./cmd/modelrig-updater/ ./cmd/modelrig-supervisor/ ./internal/heartbeat/
+        run: go test ./cmd/modelrig-updater/ ./cmd/modelrig-supervisor/ ./internal/heartbeat/ ./internal/conversations/
 
       # The repository-authority wrapper is run by the operator in PowerShell on
       # Windows. Run its contract there too, against a fake gh.
@@ -757,6 +757,8 @@ jobs:
           python tests/support/windows_media_preflight_contract.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/support/windows_lease_dir_acl_contract.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/support/windows_ollama_egress_lock_contract.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/support/windows_media_env_set_contract.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

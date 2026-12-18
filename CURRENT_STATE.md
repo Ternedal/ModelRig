@@ -6,7 +6,7 @@
 > code, so it cannot quietly become untrue. If a fact belongs here, teach
 > the generator to read it -- do not type it in.
 
-**Version:** 2.0.21
+**Version:** 2.0.22
 
 ## Tools the model can see
 
@@ -256,6 +256,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_comfy_supervisor.py`
 - `tests/worker_comfy_video_adapter.py`
 - `tests/worker_comfy_weights.py`
+- `tests/worker_confirm_executed_without_answer.py`
 - `tests/worker_confirm_outbound_reads.py`
 - `tests/worker_confirmation_impact.py`
 - `tests/worker_consciousness_core_autonomous_checkpoint.py`
@@ -342,6 +343,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_consciousness_core_sleep_lifecycle.py`
 - `tests/worker_consciousness_core_sleep_self_state_binding.py`
 - `tests/worker_consciousness_core_status_api.py`
+- `tests/worker_consciousness_core_strict_literals.py`
 - `tests/worker_consciousness_core_supervisor.py`
 - `tests/worker_consciousness_core_supervisor_lifecycle.py`
 - `tests/worker_consciousness_core_temporal.py`
@@ -384,6 +386,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_file_capabilities_scope_authority.py`
 - `tests/worker_gallery_temporary_candidates.py`
 - `tests/worker_gpu_lease.py`
+- `tests/worker_guard_refusal_status.py`
 - `tests/worker_hardening.py`
 - `tests/worker_hardening_stream_disconnect.py`
 - `tests/worker_home_rig_e2e_fixture.py`
@@ -405,6 +408,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_kaliv_software_exact_green_qualifier.py`
 - `tests/worker_kaliv_voicerig_physical_qualifier.py`
 - `tests/worker_lease_dir_acl.py`
+- `tests/worker_local_model_guard.py`
 - `tests/worker_media_chat_chain.py`
 - `tests/worker_media_conversation_ref_http.py`
 - `tests/worker_media_executor.py`
@@ -431,6 +435,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_migrate.py`
 - `tests/worker_netguard.py`
 - `tests/worker_occurrence_ledger.py`
+- `tests/worker_ollama_egress_lock.py`
 - `tests/worker_paths.py`
 - `tests/worker_person_registry.py`
 - `tests/worker_person_runtime.py`
@@ -488,6 +493,8 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_scheduler_time.py`
 - `tests/worker_scheduler_time_store.py`
 - `tests/worker_staged_sink_conformance.py`
+- `tests/worker_strict_confirmation_routes.py`
+- `tests/worker_strict_literal_security_fields.py`
 - `tests/worker_t038_operator_read.py`
 - `tests/worker_timer_tool.py`
 - `tests/worker_tool_actor_binding.py`
@@ -582,8 +589,11 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_design_tokens.py`
 - `tests/workflow_desktop_agent3_termination_ui_contract.py`
 - `tests/workflow_desktop_shell_theme_tokens.py`
+- `tests/workflow_dev_appliance_runtime_dir.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
+- `tests/workflow_ed25519_runtime.py`
+- `tests/workflow_egress_probe_semantics.py`
 - `tests/workflow_era_pins.py`
 - `tests/workflow_exact_head_concurrency.py`
 - `tests/workflow_freeze_check.py`
@@ -610,6 +620,8 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_milestone3_current_main.py`
 - `tests/workflow_milestone3_current_main_handoff.py`
 - `tests/workflow_mrbody_cross_repo_contract.py`
+- `tests/workflow_ollama_egress_lock_static.py`
+- `tests/workflow_ollama_egress_refusal_probe.py`
 - `tests/workflow_ollama_inference_benchmark.py`
 - `tests/workflow_ollama_local_perf_probe.py`
 - `tests/workflow_ollama_local_perf_probe_edges.py`
@@ -671,6 +683,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_t037_provider_request_boundary.py`
 - `tests/workflow_t037_read_connector_boundary.py`
 - `tests/workflow_test_coverage.py`
+- `tests/workflow_tool_actor_activation_probe.py`
 - `tests/workflow_updater_status_consistency.py`
 - `tests/workflow_validation_stack_v1_gates.py`
 - `tests/workflow_voice_change_observations.py`
@@ -680,3 +693,4 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_web_research_parity.py`
 - `tests/workflow_windows_lease_dir_acl_junction.py`
 - `tests/workflow_worker_entrypoints.py`
+- `tests/workflow_worker_package_parity.py`

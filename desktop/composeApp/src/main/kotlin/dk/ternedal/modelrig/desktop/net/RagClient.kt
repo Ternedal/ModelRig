@@ -2,6 +2,7 @@ package dk.ternedal.modelrig.desktop.net
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -32,7 +33,14 @@ private data class RagContentLine(
 )
 
 @Serializable
-private data class RagErrorLine(val error: String = "")
+private data class RagErrorLine(
+    val error: String = "",
+    // An error line can be the rig's refusal ({"error", "reason", "status": 403}). Raw JSON on
+    // purpose: a status or a reason of an unexpected type must not make the line undecodable,
+    // which would lose the error altogether.
+    val reason: JsonElement? = null,
+    val status: JsonElement? = null,
+)
 
 @Serializable
 private data class RagPhaseLine(val phase: String = "")
@@ -90,6 +98,13 @@ internal object RagStreamParser {
          */
         data object Failure : Event
 
+        /**
+         * The error line is the rig REFUSING (the egress lock): status 403 and a reason the app
+         * knows. Kept apart from [Failure] so the reader can say what happened instead of
+         * "remote error".
+         */
+        data class Refused(val refusal: RigRefusal) : Event
+
         data object Ignored : Event
     }
 
@@ -101,10 +116,13 @@ internal object RagStreamParser {
         if (sources != null) {
             return Event.Sources(sources.map { it.source }.filter { it.isNotEmpty() })
         }
-        val error = runCatching {
-            json.decodeFromString(RagErrorLine.serializer(), line).error
-        }.getOrDefault("")
-        if (error.isNotEmpty()) return Event.Failure
+        val errorLine = runCatching {
+            json.decodeFromString(RagErrorLine.serializer(), line)
+        }.getOrNull()
+        if (errorLine != null && errorLine.error.isNotEmpty()) {
+            RigRefusal.fromStreamError(errorLine.status, errorLine.reason)?.let { return Event.Refused(it) }
+            return Event.Failure
+        }
         val phase = runCatching {
             json.decodeFromString(RagPhaseLine.serializer(), line).phase
         }.getOrDefault("")
@@ -216,6 +234,8 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
 
         val resp = sendLines(builder.build(), "rag chat")
         if (resp.statusCode() !in 200..299) {
+            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))
+                ?.let { throw RigRefusedException(it) }
             throw OllamaException(RagClientErrors.http("rag chat", resp.statusCode()))
         }
         // Fail-closed, som OllamaClient.chatStream (F-005) og som Androids
@@ -243,6 +263,7 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
                     }
                     sawDone = true
                 }
+                is RagStreamParser.Event.Refused -> throw RigRefusedException(event.refusal, afterContent = sawContent)
                 RagStreamParser.Event.Failure ->
                     throw OllamaException(RagClientErrors.worker("rag chat"))
                 RagStreamParser.Event.Ignored -> Unit

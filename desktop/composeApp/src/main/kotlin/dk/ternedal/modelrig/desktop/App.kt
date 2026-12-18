@@ -358,6 +358,11 @@ fun App() {
                     val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
+                            // U1-S4: the tools turn sends the history too; a conversation bound
+                            // to another rig is not sent here (as Android, #2610 P2.5a).
+                            ConversationRecording.checkBinding(
+                                db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
+                            )
                             ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                 .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
                                     conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
@@ -402,7 +407,9 @@ fun App() {
                                 pendingCard = turn
                             }
                             else -> {
-                                val ans = turn.answer.ifBlank { "(tomt svar, status: ${turn.status})" }
+                                // answerText: the answer and, under it, a refused later model call
+                                // (#2585). `ans` is both what the bubble shows and what is saved.
+                                val ans = turn.answerText("(tomt svar, status: ${turn.status})")
                                 // #2419: jobs the turn queued (image_generate / video_generate)
                                 // follow the message, on screen and in the stored conversation.
                                 val jobs = turn.mediaJobRefs()
@@ -418,7 +425,7 @@ fun App() {
                         }
                     }.onFailure { e ->
                         messages[assistantIdxT] = messages[assistantIdxT].copy(
-                            text = "Fejl: ${apiErrorHint(e.message)}", streaming = false,
+                            text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
                         )
                     }
                     busy = false
@@ -441,16 +448,28 @@ fun App() {
                 // only after ChatRouter identifies the source that actually answered.
                 // RAG executes through the local worker, so its metadata is the
                 // captured local model regardless of normal-chat route preference.
+                // U1-S4: the user message's client id in the rig's conversation authority.
+                val userMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
                 val cid = withContext(Dispatchers.IO) {
                     val id = convId ?: db.newConversation(
                         source = if (useRag) "rag" else PendingChatConversationProvenance.source,
                         model = if (useRag) turnConfig.ragConversationModel() else PendingChatConversationProvenance.model,
                         title = text,
                     )
-                    db.addMessage(id, "user", text)
+                    db.addMessage(id, "user", text, clientId = userMessageId)
                     id
                 }
                 if (convId == null) convId = cid
+                // O6: only when the local source is the rig's backend, and only while the rig
+                // keeps conversations (probed per turn in ConversationRecording).
+                val localIsRig = turnConfig.localPath == "/api/v1/chat"
+                val rigConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
+                    turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
+                )
+                // The rig this turn talks to (turnConfig is read once per turn); none for a
+                // direct Ollama, whatever token the settings keep.
+                val rigKey = DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken)
+                var convRef: String? = null
 
                 var answeredSource: ChatResult.Source? = null
                 val err = withContext(Dispatchers.IO) {
@@ -485,24 +504,14 @@ fun App() {
                                     }
                                 }
                         } else {
-                            val local = OllamaClient(
-                                baseUrl = turnConfig.localUrl,
-                                chatPath = turnConfig.localPath,
-                                bearer = turnConfig.deviceToken.ifBlank { null },
-                            )
-                            val cloud = if (turnConfig.cloudKey.isNotBlank())
-                                OllamaClient(baseUrl = "https://ollama.com", chatPath = "/api/chat", bearer = turnConfig.cloudKey, think = false)
-                            else null
-                            answeredSource = ChatRouter(
-                                local = local,
-                                localModel = turnConfig.localModel,
-                                cloud = cloud,
-                                cloudModel = turnConfig.cloudModel,
-                                preferLocal = turnConfig.preferLocal,
-                                autoFallback = turnConfig.autoCloudFallback,
-                                localSystem = turnConfig.localSystem,
-                                cloudSystem = turnConfig.cloudSystem,
-                            ).chatStream(history) { src, delta ->
+                            convRef = db.conversationRef(cid)
+                            // U1-S4: the shared turn -- binding (route-aware), recording (O6),
+                            // routing and fallback (DesktopChatTurn).
+                            answeredSource = DesktopChatTurn.run(
+                                turnConfig, convRef, userMessageId, text, history,
+                                binding = { db.bindingOf(cid) },
+                                bind = { key -> db.bindRig(cid, key) },
+                            ) { src, delta ->
                                 answeredSource = src
                                 scope.launch {
                                     lastSource = src
@@ -516,13 +525,17 @@ fun App() {
                 val cur = messages[assistantIdx]
                 val cancelled = err != null && cur.text.isNotEmpty()
                 val msg = if (err == null) cur.text
-                    else if (cur.text.isEmpty()) "Fejl: ${apiErrorHint(err.message)}"
-                    else cur.text + "\n[afbrudt: ${apiErrorHint(err.message)}]"
+                    else if (cur.text.isEmpty()) "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}"
+                    else cur.text + "\n[afbrudt: ${ChatErrorText.of(err, ::apiErrorHint)}]"
                 messages[assistantIdx] = cur.copy(text = msg, streaming = false)
                 if (err == null || cancelled) {
                     val finalText = messages[assistantIdx].text
                     withContext(Dispatchers.IO) {
-                        db.addMessage(cid, "assistant", finalText)
+                        // An interrupted reply is provisional: the rig's complete one under the
+                        // same id replaces it on the next sync.
+                        db.addMessage(cid, "assistant", finalText,
+                            clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
+                            provisional = err != null)
                         answeredSource?.let { source ->
                             val provenance = turnConfig.completedProvenance(source)
                             // Provenance failure must not relabel an already-produced answer as interrupted.
@@ -530,6 +543,19 @@ fun App() {
                             runCatching {
                                 db.updateConversationRoute(cid, provenance.source, provenance.model)
                             }
+                        }
+                    }
+                    // O5: a turn the cloud answered did not pass the rig; write it there, to
+                    // the rig only, in the background.
+                    if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {
+                        val reply = finalText
+                        val ref = convRef
+                        scope.launch(Dispatchers.IO) {
+                            ConversationRecording.recordCloudTurn(
+                                rigConversations, localIsRig, ref, userMessageId, text, reply,
+                                title = text, model = turnConfig.cloudModel,
+                                boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                            )
                         }
                     }
                 }
@@ -774,6 +800,10 @@ fun App() {
                     if (showConvos) {
                         ConversationsPanel(
                             db = db,
+                            syncClient = if (localPath == "/api/v1/chat") {
+                                dk.ternedal.modelrig.desktop.net.ConversationClient(localUrl, deviceToken.ifBlank { null })
+                            } else null,
+                            syncRigKey = DesktopChatTurn.rigKeyFor(localPath, deviceToken),
                             activeConvId = convId,
                             presentation = conversationBrowserPresentation,
                             onDeleted = { deletedId ->
@@ -1022,7 +1052,8 @@ fun App() {
                             pendingCard = null
                             pendingCardTurnConfig = null
                             pendingCardError = null
-                            val text = next.answer.ifBlank { if (approve) "Udført." else "Afvist." }
+                            // answerText, as for an ordinary turn (#2585): shown and saved.
+                            val text = next.answerText(if (approve) "Udført." else "Afvist.")
                             // A turn that continued after the approval may have queued media too,
                             // and what it queued before the card is already rendering.
                             val jobs = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
@@ -1127,6 +1158,8 @@ fun App() {
 @Composable
 private fun ConversationsPanel(
     db: DesktopChatDb,
+    syncClient: dk.ternedal.modelrig.desktop.net.ConversationClient?,
+    syncRigKey: String?,
     activeConvId: Long?,
     presentation: KalivConversationBrowserPresentation,
     onOpen: (Long) -> Unit,
@@ -1137,6 +1170,16 @@ private fun ConversationsPanel(
     // that reads as "no conversations"; every later failure is fixed Danish copy
     // chosen by the operation, never the exception's text.
     var listState by remember { mutableStateOf(loadConversationList(::recordConversationLoadFailure) { db.listConversations() }) }
+    // U1-S4: conversations another device wrote on the rig appear here. Only while the rig
+    // keeps conversations (O6) and the local source is the rig; a failure leaves the list.
+    LaunchedEffect(Unit) {
+        val client = syncClient ?: return@LaunchedEffect
+        val key = syncRigKey ?: return@LaunchedEffect
+        val pulled = withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal(), key) }.getOrNull() }
+        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0)) {
+            listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
+        }
+    }
     val convos = listState.conversations
     var panelError by remember {
         mutableStateOf(if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null)

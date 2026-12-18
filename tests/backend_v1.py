@@ -11,8 +11,10 @@ class FakeOllama(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         if self.path == "/api/tags":
+            # #2545: the backend proves a chat model local before forwarding.
             body = json.dumps({"models": [
-                {"name": "qwen2.5-coder:7b"}, {"name": "nomic-embed-text"}]}).encode()
+                {"name": "qwen2.5-coder:7b", "size": 1, "details": {"format": "gguf"}},
+                {"name": "nomic-embed-text:latest", "size": 1, "details": {"format": "gguf"}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -29,6 +31,14 @@ class FakeOllama(BaseHTTPRequestHandler):
         else:
             self.send_response(404); self.end_headers()
     def do_POST(self):
+        if self.path == "/api/show":
+            n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+            body = json.dumps({"details": {"format": "gguf"}, "modelfile": "FROM local"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+            return
         if self.path == "/api/chat":
             n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
             self.send_response(200)
@@ -122,17 +132,37 @@ try:
     s, b = req("GET", "/api/v1/models/running", BASE, token=tok)
     check(s == 200 and "size_vram" in b, "models/running proxy -> 200 + size_vram present")
 
-    # pull a model: request body reaches Ollama untouched, NDJSON progress streams through
+    # pull a model: Ollama receives the body the backend built from the validated
+    # name (models_admin.go), NDJSON progress streams through
     s, b = req("POST", "/api/v1/models/pull", BASE, token=tok, body={"model": "llama3.2:3b"})
     pull_lines = [json.loads(l) for l in b.strip().splitlines() if l.strip()]
     check(s == 200 and len(pull_lines) == 5, f"pull streams all progress lines -> got {len(pull_lines)}")
     check(pull_lines[-1].get("status") == "success", f"pull final line is success -> {pull_lines[-1] if pull_lines else None}")
-    check(seen_pull_body == json.dumps({"model": "llama3.2:3b"}), f"pull request body forwarded untouched -> {seen_pull_body}")
+    check(seen_pull_body == '{"model":"llama3.2:3b"}', f"pull: Ollama received exactly the rebuilt body -> {seen_pull_body}")
 
-    # delete a model: request body reaches Ollama untouched
+    # delete a model: Ollama receives the rebuilt body, never the client's bytes
     s, b = req("DELETE", "/api/v1/models/delete", BASE, token=tok, body={"model": "llama3.2:3b"})
     check(s == 200, "delete model -> 200")
-    check(seen_delete_body == json.dumps({"model": "llama3.2:3b"}), f"delete request body forwarded untouched -> {seen_delete_body}")
+    check(seen_delete_body == '{"model":"llama3.2:3b"}', f"delete: Ollama received exactly the rebuilt body -> {seen_delete_body}")
+
+    # The management routes take one model name and nothing else (#2545, condition 7
+    # before activation). Through the real router and auth: anything more is refused
+    # with 400 and the daemon is not called.
+    seen_pull_body = seen_delete_body = None
+    s, b = req("POST", "/api/v1/models/pull", BASE, token=tok, body={"model": "llama3.2:3b", "prompt": "private text"})
+    check(s == 400 and json.loads(b).get("reason") == "invalid_management_request" and seen_pull_body is None,
+          f"pull with a second key -> 400, nothing sent -> {s} {b.strip()} {seen_pull_body}")
+    s, b = req("POST", "/api/v1/models/pull", BASE, token=tok, body={"model": "private text"})
+    check(s == 400 and json.loads(b).get("reason") == "invalid_model_name" and seen_pull_body is None,
+          f"pull with text instead of a model name -> 400, nothing sent -> {s} {b.strip()}")
+    s, b = req("DELETE", "/api/v1/models/delete", BASE, token=tok, body={"name": "llama3.2:3b"})
+    check(s == 400 and seen_delete_body is None, f"delete with another key -> 400, nothing sent -> {s} {b.strip()}")
+    s, b = req("GET", "/api/v1/models?note=private+text", BASE, token=tok)
+    check(s == 400 and json.loads(b).get("reason") == "unexpected_query", f"models with a query string -> 400 -> {s} {b.strip()}")
+    s, b = req("GET", "/api/v1/models/running?note=private+text", BASE, token=tok)
+    check(s == 400 and json.loads(b).get("reason") == "unexpected_query", f"models/running with a query string -> 400 -> {s} {b.strip()}")
+    s, b = req("POST", "/api/v1/models/pull?insecure=true", BASE, token=tok, body={"model": "llama3.2:3b"})
+    check(s == 400 and seen_pull_body is None, f"pull with a query string -> 400, nothing sent -> {s} {b.strip()}")
 
     # auth still enforced on the new endpoints (no token -> 401)
     s, b = req("GET", "/api/v1/models/running", BASE, token=None)

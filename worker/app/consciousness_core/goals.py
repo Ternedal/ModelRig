@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from ..strict_literals import StrictFalse
 
 
 UnitInterval = Annotated[
@@ -88,7 +89,7 @@ class GoalCandidate(StrictModel):
     parent_goal_ref: NonEmptyRef | None
     constraints: Annotated[list[BoundedText], Field(max_length=32)]
     success_conditions: Annotated[list[BoundedText], Field(min_length=1, max_length=32)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class GoalAdmissionEvidence(StrictModel):
@@ -98,7 +99,7 @@ class GoalAdmissionEvidence(StrictModel):
     source_refs: Annotated[list[NonEmptyRef], Field(min_length=1, max_length=32)]
     admitted_priority: UnitInterval
     admitted_sequence: Annotated[int, Field(ge=0, strict=True)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class GoalRecord(StrictModel):
@@ -121,7 +122,7 @@ class GoalRecord(StrictModel):
     last_review_sequence: Annotated[int, Field(ge=0, strict=True)]
     expiry_sequence: Annotated[int | None, Field(ge=0, strict=True)] = None
     transition_evidence_refs: Annotated[list[NonEmptyRef], Field(max_length=64)]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class IntentionRecord(StrictModel):
@@ -134,7 +135,7 @@ class IntentionRecord(StrictModel):
     predicted_outcome_refs: Annotated[list[NonEmptyRef], Field(max_length=32)]
     required_authority: RequiredAuthority
     status: Literal["candidate", "selected", "dispatched", "satisfied", "failed", "cancelled"]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class Agent3IntentHandoff(StrictModel):
@@ -146,7 +147,7 @@ class Agent3IntentHandoff(StrictModel):
     predicted_outcome_refs: Annotated[list[NonEmptyRef], Field(max_length=32)]
     required_authority: Literal["agent3"]
     execution_started: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _digest(payload: Mapping[str, Any]) -> str:

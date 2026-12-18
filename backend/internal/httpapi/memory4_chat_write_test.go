@@ -76,7 +76,7 @@ func TestMemory4ChatBothFlagsOffKeepsDirectProxyContract(t *testing.T) {
 	defer ollama.Close()
 
 	raw := "{\n  \"model\":\"qwen\", \"messages\":[{\"role\":\"user\",\"content\":\"hello\"}], \"stream\":true\n}"
-	s := memory4DirectServer(worker.URL, ollama.URL)
+	s := memory4DirectServer(t, worker.URL, ollama.URL)
 	rec := httptest.NewRecorder()
 	s.handleMemory4Chat(rec, memory4Request(raw))
 	if rec.Code != http.StatusOK {
@@ -138,7 +138,7 @@ func TestMemory4ChatWriteOnlyStreamsExactBytesFlushesAndPostsOriginalTurn(t *tes
 	raw := `{"model":"qwen","messages":[{"role":"user","content":" remember this "}],"stream":true}`
 	req := memory4Request(raw)
 	req.Header.Set("X-Request-ID", "client-controlled-provenance")
-	s := memory4DirectServer(worker.URL, ollama.URL)
+	s := memory4DirectServer(t, worker.URL, ollama.URL)
 	rec := newMemory4FlushRecorder()
 	s.handleMemory4Chat(rec, req)
 
@@ -195,7 +195,7 @@ func TestMemory4ChatReadAndWritePersistsOriginalUserNotInjectedContext(t *testin
 	defer ollama.Close()
 
 	raw := `{"model":"qwen","messages":[{"role":"user","content":"what do I like?"}],"stream":false}`
-	s := memory4DirectServer(worker.URL, ollama.URL)
+	s := memory4DirectServer(t, worker.URL, ollama.URL)
 	rec := httptest.NewRecorder()
 	s.handleMemory4Chat(rec, memory4Request(raw))
 	if rec.Code != http.StatusOK {
@@ -253,7 +253,7 @@ func TestMemory4ChatWriteSuppressionNeverChangesClientStream(t *testing.T) {
 			}))
 			defer ollama.Close()
 
-			s := memory4DirectServer(worker.URL, ollama.URL)
+			s := memory4DirectServer(t, worker.URL, ollama.URL)
 			rec := httptest.NewRecorder()
 			s.handleMemory4Chat(rec, memory4Request(`{"model":"qwen","messages":[{"role":"user","content":"hello"}],"stream":true}`))
 			if rec.Code != http.StatusOK || rec.Body.String() != tc.response {
@@ -281,7 +281,7 @@ func TestMemory4ChatWorkerRefusalAfterTerminalIsNonFatal(t *testing.T) {
 	}))
 	defer ollama.Close()
 
-	s := memory4DirectServer(worker.URL, ollama.URL)
+	s := memory4DirectServer(t, worker.URL, ollama.URL)
 	rec := httptest.NewRecorder()
 	s.handleMemory4Chat(rec, memory4Request(`{"model":"qwen","messages":[{"role":"user","content":"hello"}],"stream":false}`))
 	if rec.Code != http.StatusOK || rec.Body.String() != response {
@@ -301,7 +301,7 @@ func TestMemory4ChatWriteRequiresLoopbackWorkerWithoutBreakingChat(t *testing.T)
 	}))
 	defer ollama.Close()
 
-	s := memory4DirectServer("http://192.0.2.20:8099", ollama.URL)
+	s := memory4DirectServer(t, "http://192.0.2.20:8099", ollama.URL)
 	rec := httptest.NewRecorder()
 	s.handleMemory4Chat(rec, memory4Request(`{"model":"qwen","messages":[{"role":"user","content":"hello"}],"stream":false}`))
 	if rec.Code != http.StatusOK || rec.Body.String() != response {
@@ -318,7 +318,7 @@ func TestMemory4CompletedTurnWriteReceiptIsStrict(t *testing.T) {
 	}))
 	defer worker.Close()
 
-	s := memory4DirectServer(worker.URL, "http://127.0.0.1:11434")
+	s := memory4DirectServer(t, worker.URL, "http://127.0.0.1:11434")
 	req := memory4Request(`{"model":"qwen","messages":[{"role":"user","content":"hello"}]}`)
 	err := s.requestMemory4CompletedTurnWrite(req, memory4CompletedTurnWriteRequest{
 		UserText:      "hello",

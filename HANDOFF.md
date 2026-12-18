@@ -848,7 +848,174 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 26/11)
+## 9. Kø — hvem har bolden (16/7, opdateret 14/12)
+
+### 14/12: V1 flyttet til 2.0.22; landingstoget og bumpet
+
+**[14/12 — status. `v2.0.21` er publiceret 13/12 (release-go på `10e11594`).
+Stage A bestod på riggen 14/12 (#2390, kommentar
+7706004984); gate 10 er samlet (kommentar 7706143281). Gate 2 fejlede på
+tankemotorens manglende skema (#2592) → rettet i #2593. 2.0.21-blokkene
+nedenfor står uændret.]**
+
+- **Anders' beslutning 14/12 (#2275, kommentar 7706426836):** landingspausen er
+  ophævet, og V1 flyttes fra 2.0.21 til 2.0.22. Parkerede PR'er lander efter
+  landingsplanen (#2545, kommentar 7702834969).
+- **Landingstoget #2596** (`landing/train-2.0.22`) fletter 20 accepterede PR'er
+  ind på deres accepterede heads oven på main `86c9539d` (#2594). Undtaget: #2540
+  og #2577 (ingen ACCEPT). ChatGPT ACCEPT på `74a5359e` (review 6339203236);
+  Anders' go er betinget af grøn Stage B på netop den SHA.
+- **Bumpet #2597** (`release/bump-2.0.22`, versionCode 302) følger §4 pkt. 11.
+  Kandidaten er `physical-proof/2.0.22`, når `v2.0.22` er publiceret.
+  **Stage B-kilden er den signerede 2.0.20** (Anders 14/12), dvs. overgangen
+  2.0.20 → 2.0.22, fordi riggens appliance står på 2.0.20.
+- **Rækkefølge:** toget lander → bumpet flyttes til main og får ACCEPT, Stage B
+  og Anders' SHA-bundne go → Anders' særskilte release-go og tag `v2.0.22` →
+  Stage A, Stage B og V1-gates på riggen på 2.0.22.
+- **Ingen tag, release, signering eller aktivering** uden Anders' særskilte go.
+  `KALIV_OLLAMA_EGRESS_LOCK` forbliver slået fra.
+
+### 13/12: egress-låsens rig-gate er kørt med afvigelser; tilbage er Anders' afgørelse om to af dem, gennemgang, frysning og release-go
+
+**[13/12 — main = `cc44ebeb` (#2568), VERSION 2.0.21. Landet 12–13/12, hver på
+Anders' go bundet til fuld SHA og med hver sin freeze-undtagelse: #2569 (godkendt
+head `18c66303`, squash `d93ff5e0`, D13) og #2568 (godkendt head `03454e89`, squash
+`cc44ebeb`, D14). Tagget `v2.0.21` findes ikke. Intet er udgivet eller aktiveret.]**
+
+**Rig-gaten for Ollama-egress-låsen** blev kørt af Anders på riggen 13/12 kl.
+10:15–11:18 i dev-kanalen, på træet `cfc3e0c4` (det samme træ som main `cc44ebeb`).
+Resultat pr. punkt, afvigelser og fund: #2545, kommentar 7670448672. Låsen blev
+fjernet igen bagefter. **Ikke beståede punkter:** cloud-videresendelsen (punkt 2
+og 6; riggen har ingen cloud-model, `ollama pull` var kun en netværkskontrol),
+IPv4-mapped IPv6, punkt 9d (watchdoggens reparation blev set, men der blev ikke
+lavet chat-kald), Kalivs første minut efter reboot og Kalivs svar under en
+Ollama-opdatering. Se "Run on the rig" i `docs/security/OLLAMA_EGRESS_LOCK.md`.
+
+**Ejerbeslutninger 13/12 (#2545, kommentar 7670538487):**
+- Dev-kørslen er nok til rig-gaten før tagget, med de fire afvigelser, der var
+  noteret dengang (punkt 2/6, IPv4-mapped, appens skærm, første minut efter
+  boot). Punkt 9d og Ollama-opdateringen stod som bestået, da han svarede;
+  gennemgangen har siden flyttet dem til ikke bestået, og beslutningen dækker
+  dem først, når Anders siger det.
+- Den menneskelige sikkerhedsgennemgang laves i fællesskab; Anders er mennesket i
+  den, og underskriften er hans. Den er ikke gennemført endnu.
+- Ollamas selvopgradering skrives ind i driftsafsnittet før releasen.
+- De fysiske tjek af timere, ASR-forvarmning, #2106 og #2274 køres ikke nu.
+
+**Den fælles sikkerhedsgennemgang** (pakke: #2545, kommentar 7656719125): bidrag
+fra Claude (kommentar 7670576524; ikke uafhængigt, Claude har implementeret
+låsen) og fra ChatGPT (kommentar 7670725065). Begge anbefaler godkendelse med
+betingelser for en release, hvor mekanismen er slået fra, og ikke for aktivering.
+Det er input og ikke en godkendelse. Anders' underskrift udestår.
+
+**Rig-gatens status før tagget** (detaljer: "Run on the rig" i dokumentet):
+- **Bestået som skrevet:** punkt 3, 4, 5, 8, 10 og 9a–9c.
+- **Ikke bestået, men båret af Anders' beslutning 13/12:** punkt 2/6,
+  IPv4-mapped IPv6, appens skærm (9) og første minut efter boot (11).
+- **Ikke bestået og ikke båret af nogen ejerbeslutning:** punkt 9d og
+  Ollama-opdateringen (11).
+
+**Tilbage før tagget:**
+- #2575 (driftsproceduren for Ollama-opdatering og præciseringerne af
+  administrations- og tidsgrænser) landet med egen freeze-undtagelse og
+  SHA-bundet go.
+- **Anders' afgørelse om punkt 9d og Ollama-opdateringen.** Hvert punkt skal
+  enten bestås som skrevet eller accepteres udtrykkeligt af Anders. Spørgsmålet
+  står i #2545, kommentar 7673406383; afgørelsen registreres på #2545. Findes
+  den ikke dér, udestår den, og 2.0.21 bliver på HOLD.
+- Anders' underskrift på sikkerhedsgennemgangen.
+- Frysning af den nye main-SHA med `scripts/candidate_freeze_check.py`.
+- Release-go.
+
+**Før aktivering, ikke før tagget:** de otte betingelser i "Before activation" i
+`docs/security/OLLAMA_EGRESS_LOCK.md`. Låsen er slået fra i 2.0.21.
+
+**`stage-b-verdict` er rød på main `cc44ebeb`.** `stage-b-downstream-3` ramte
+grænsen på 3600 s i `rsi_pilot_exact_task_post_release_attestation_contract.py`
+(exit 124). Det samme træ var grønt på PR-headen `03454e89` (1889 s). På de to
+foregående main-kørsler tog kontrakten 3339 s og 3416 s, så marginen var i
+forvejen under 8 %. Observation i #1682; kæden hører ikke til denne session.
+`candidate_freeze_check.py` gav FROZEN på `cc44ebeb` 13/12; den kræver `ci`,
+`agent3-diagnostics`, `agent3-full-diagnostics` og `codeql`, ikke Stage B-kæden.
+
+**Fire ting, riggen og gennemgangen lærte os:**
+- **Ollama opgraderer sig selv ved opstart**, også med låsen på, og kan med låsen
+  på ikke hente en ny installer. En opgradering, der blev afbrudt under
+  reboot-testen, efterlod Ollama uden `lib\ollama` (#2574).
+- **Den installerede appliance starter selv efter reboot** og tager portene, så en
+  reboot-test i dev-kanalen ser ikke Kalivs første minut. Det hører til Stage B.
+- **En afvisning var 403 på backend-stien, men 502 på worker-stien** (#2573).
+  Rettet i kode og tests: låsens afvisning er 403 med årsagskoden på begge stier.
+  Ikke kørt på rig.
+- **Klienternes cloud-fallback kørte efter en afvisning fra låsen** (læst i koden,
+  ikke kørt; #2576). Med tilvalget slået til og en cloud-nøgle gemt sendte Android
+  og desktop den aktuelle besked til Ollama Cloud ved enhver rig-fejl før output.
+  Rettet i kode og enhedstests for låsens afvisning på backend-stien (#2576):
+  klienterne genkender `egress_lock_unverified`, viser afvisningen og falder ikke
+  tilbage til cloud. Andre rig-fejl falder stadig tilbage. Ikke kørt på rig eller
+  enhed. Tilvalget er slået fra som standard. Betingelse før aktivering.
+
+### 10–12/12: Ollama-egress-låsen er på `main`; 2.0.21 kan fryses, men står på HOLD
+
+**[12/12 — main = `3040f174` (#2557), VERSION 2.0.21, Android `versionCode` 301.
+Landet 11/12, hver på Anders' go bundet til fuld SHA efter SHA-bundet ACCEPT fra
+ChatGPT og med hver sin freeze-undtagelse: #2554 (godkendt head `0f619ea4`, squash
+på main `5f10f708`, D11) og #2557 (godkendt head `9f5bdc4a`, squash på main
+`3040f174`, D12). Tagget `v2.0.21` findes ikke. Intet er udgivet eller aktiveret.]**
+
+**Hvad der er nyt på `main`:**
+- **Ollama-egress-låsen og Kalivs admission** (#2545, beslutning F option A):
+  `docs/security/OLLAMA_EGRESS_LOCK.md`. Windows Firewall-regler pr. Ollama-exe, en
+  SYSTEM-watchdog der attesterer hvert minut, HKLM-markøren
+  `SOFTWARE\Kaliv\OllamaEgressLock`, og en admission i workeren, som backendens
+  direkte chat-sti spørger. Bevist på Windows-runneren med en stand-in-daemon.
+  **Ikke** kørt på riggen, **ikke** slået til.
+
+**Hvor 2.0.21 står (målt 12/12 på `3040f174`):**
+- `scripts/candidate_freeze_check.py --expected-sha <fuld sha>` i et rent worktree:
+  `FROZEN PRE-RELEASE CANDIDATE`. CI og exact-head-qualification er grønne på SHA'en.
+- V1-gate-tavlen med ModelRig `3040f174`, BodyRig `597ed0be`, VisionRig `1969682e`,
+  VoiceRig `6067684a`: `software_exact_green` er STALE (ref'en fra 20/11 binder til
+  en ældre ModelRig-pin), de seks andre er MISSING.
+- **HOLD på release**, indtil to ting er sket: rig-gaten for låsen (inkl. D7 og
+  reboot) og den menneskelige sikkerhedsgennemgang. Pakken til gennemgangen ligger
+  på #2545 (kommentar 7656719125). Hvem der gennemgår er en åben ejerbeslutning.
+
+**Rækkefølgen — to rigsessioner med en release imellem:**
+1. **Session A, før tag**, på dev-appliancen på den frosne SHA: låsens rig-gate,
+   og de nye 2.0.21-funktioner (timere, ASR-forvarmning, #2106, #2274) med en
+   kandidat-APK fra `candidate-apk.yml`.
+2. **Release:** sikkerhedsgennemgang, gate 10-verdict for ModelRig mens main står
+   på pinnen, Anders' release-go, tag, build-and-release (9 assets), grenen
+   `physical-proof/2.0.21`.
+3. **Session B, efter release:** Stage A, V1-gate 2/3/8 på valideringsstakken, soak
+   med Stage B 2.0.20 → 2.0.21, gate 5, gate 1, manifestet.
+
+Stage A og Stage B er ikke en forudsætning for tagget (§4, `RIGDAG_SIMPEL.md`).
+
+**Scope (Anders 12/12):** #2403/#2507 (Kaliv VR) og #2281 (APK-certifikat-pin) er
+uden for 2.0.21. De blokerer hverken frysningen eller tagget.
+
+**Parkeret til efter 2.0.21-manifestet** — hver kræver Anders' go bundet til fuld
+SHA. Alle er draft undtagen #2542, som er åben og ikke draft. ACCEPT fra ChatGPT på
+de nævnte heads, undtagen #2568:
+- Uafhængige: #2563 (`29302975`), #2566 (`9544dcb1`), #2561 (`800bab92`), #2559
+  (`a139b353`), derefter #2560 (`817b6335`, kræver Anders' godkendelse af
+  Ed25519-pinnen).
+- Stakke, bunden først: #2558 (`401d8de8`) → #2567 (`d6509d25`); #2542
+  (`2d44c325`) → #2564 (`4b0d9a4e`); #2562 (`221696e8`, D12b) → #2565 (`ab9602a0`).
+  En stablet PR skal pege på `main`, når bunden er landet: ny SHA, delta-review.
+- #2568: kontrakten for låsen kørt mod den **frosne** worker. NO ACCEPT (review
+  6314979952) på `75fafb03`; en rettet head kræver nyt review.
+
+**Tre ting, vi lærte:**
+- **Freeze-guard-tjekket håndhæver intet**, så længe `KALIV_FREEZE` ikke er `1`.
+  Et grønt freeze-guard er ikke en freeze-undtagelse; den giver Anders.
+- **Workeren har ingen token.** Dens eneste adgangskontrol er loopback. D7 var
+  godkendt med ordene "loopback and the existing token"; ordlyden er rettet i
+  dokumentet, og Anders genbekræftede D7 i den rettede ordlyd 12/12.
+- **Grøn CI på kildekoden siger intet om den frosne worker.** Låsens admission
+  var kun kørt fra kildekode, også i dev-kanalen på riggen. #2568 lukker hullet i CI.
 
 ### 23–26/11: puljen ryddet, Stage B fra ca. 200 til ca. 150 minutter — og hvad målingerne lærte os
 

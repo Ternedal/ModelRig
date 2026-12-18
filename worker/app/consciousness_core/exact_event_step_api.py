@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from ..netguard import is_loopback
 from .cycle import cognitive_profile_ref, self_state_ref, workspace_ref, world_state_ref
@@ -92,10 +93,10 @@ class ExactEventStepReceipt(StrictModel):
         Literal["IDLE", "HOLD", "CHECKPOINT", "REQUIRED"] | None
     ) = None
     self_state_store_write_applied: bool = False
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    production_activation: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "ExactEventStepReceipt":

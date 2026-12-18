@@ -1,0 +1,512 @@
+[
+ {
+  "name": "local",
+  "model": "qwen3:14b",
+  "tags": {
+   "models": [
+    {
+     "name": "qwen3:14b",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": null
+ },
+ {
+  "name": "untagged name is name:latest",
+  "model": "llama3",
+  "tags": {
+   "models": [
+    {
+     "name": "llama3:latest",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": null
+ },
+ {
+  "name": "cloud tag -cloud",
+  "model": "gpt-oss:120b-cloud",
+  "tags": {
+   "models": [
+    {
+     "name": "gpt-oss:120b-cloud",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_cloud_tagged"
+ },
+ {
+  "name": "cloud tag :cloud",
+  "model": "kimi:cloud",
+  "tags": {
+   "models": [
+    {
+     "name": "kimi:cloud",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_cloud_tagged"
+ },
+ {
+  "name": "cloud tag mixed case",
+  "model": "Kimi-K2:Thinking-CLOUD",
+  "tags": {
+   "models": [
+    {
+     "name": "Kimi-K2:Thinking-CLOUD",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_cloud_tagged"
+ },
+ {
+  "name": "not installed",
+  "model": "qwen3:14b",
+  "tags": {
+   "models": [
+    {
+     "name": "other:1b",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_installed"
+ },
+ {
+  "name": "show without modelfile (cloud as measured)",
+  "model": "deep:671b",
+  "tags": {
+   "models": [
+    {
+     "name": "deep:671b",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   }
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "empty modelfile",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": ""
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "remote field in show",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x",
+   "remote_host": "https://ollama.com"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "falsy remote field in show is ignored",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x",
+   "remote_host": ""
+  },
+  "expected": null
+ },
+ {
+  "name": "zero remote field is ignored",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x",
+   "remote_x": 0
+  },
+  "expected": null
+ },
+ {
+  "name": "remote field in tags",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     },
+     "remote_model": "m"
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "zero size",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 0,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "negative size",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": -5,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "float size",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 1.0,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "string size",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": "5",
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "boolean size",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": true,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "not gguf",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "safetensors"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "show not gguf",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "x"
+   },
+   "modelfile": "F"
+  },
+  "expected": "model_not_local"
+ },
+ {
+  "name": "show without details",
+  "model": "m:1",
+  "tags": {
+   "models": [
+    {
+     "name": "m:1",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "modelfile": "F"
+  },
+  "expected": "model_unverified"
+ },
+ {
+  "name": "tags not a list",
+  "model": "m:1",
+  "tags": {
+   "models": "x"
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_unverified"
+ },
+ {
+  "name": "tags missing",
+  "model": "m:1",
+  "tags": {},
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_unverified"
+ },
+ {
+  "name": "empty model",
+  "model": "",
+  "tags": {
+   "models": [
+    {
+     "name": ":latest",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_unverified"
+ },
+ {
+  "name": "whitespace model",
+  "model": "  ",
+  "tags": {
+   "models": [
+    {
+     "name": "  :latest",
+     "size": 123,
+     "details": {
+      "format": "gguf"
+     }
+    }
+   ]
+  },
+  "show": {
+   "details": {
+    "format": "gguf"
+   },
+   "modelfile": "FROM x"
+  },
+  "expected": "model_unverified"
+ }
+]

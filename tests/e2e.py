@@ -52,7 +52,9 @@ class FakeOllama(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/tags":
-            self._json({"models": [{"name": "qwen2.5-coder:7b"}, {"name": "nomic-embed-text"}]})
+            # #2545: the local route proves its model local (gguf, positive size, /api/show).
+            self._json({"models": [{"name": n, "size": 1, "details": {"format": "gguf"}}
+                                   for n in ("qwen2.5-coder:7b", "nomic-embed-text:latest")]})
         else:
             self.send_response(404)
             self.end_headers()
@@ -60,7 +62,9 @@ class FakeOllama(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(n) or b"{}")
-        if self.path == "/api/embeddings":
+        if self.path == "/api/show":
+            self._json({"details": {"format": "gguf"}, "modelfile": "FROM local"})
+        elif self.path == "/api/embeddings":
             self._json({"embedding": _vec(payload.get("prompt", ""))})
         elif self.path == "/api/chat":
             if payload.get("stream"):

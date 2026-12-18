@@ -1,0 +1,78 @@
+{
+  "schema": "kaliv-conversation-grant-admin-route-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "conversation-grant-admin-route-only",
+  "purpose": "Unified U1 O1 (#2623): two operator routes that add or remove the fixed per-device 'conversations' grant. Registered from registerConversationRoutes (conversations.go), which the sealed server.go already calls since #2600; server.go itself is unchanged. Unlike the conversation routes of #2600 they are NOT Bearer-authenticated (a paired device must never grant itself): exact opt-in, loopback only, a separate operator key, audited, like A4-16's agent4:read administration.",
+  "pull_request": 2623,
+  "authorization": {
+    "issue": 2541,
+    "comment_id": 7800363179,
+    "authorized_by": "Ternedal",
+    "decision": "O1 grant administered like agent4:read; grant required by default once KALIV_CONVERSATIONS_API is on"
+  },
+  "registered_from": {
+    "path": "backend/internal/httpapi/conversations.go",
+    "function": "registerConversationRoutes",
+    "handler_path": "backend/internal/httpapi/conversations_grants_admin.go"
+  },
+  "routes": [
+    "PUT /api/v1/admin/devices/{id}/grants/conversations",
+    "DELETE /api/v1/admin/devices/{id}/grants/conversations"
+  ],
+  "implementation_choice": {
+    "feature_flag": "KALIV_CONVERSATIONS_GRANT_ADMIN",
+    "exact_opt_in_value": "1",
+    "default_off": true,
+    "bearer_authenticated": false,
+    "loopback_only": true,
+    "admin_key_env": "MODELRIG_ADMIN_KEY",
+    "admin_key_header": "X-Admin-Key",
+    "constant_time_key_compare": true,
+    "audited": true,
+    "fixed_grant": "conversations",
+    "independent_of_conversations_api": true,
+    "worker_reached": false,
+    "production_activation": false
+  },
+  "sealed_server_go": {
+    "path": "backend/internal/httpapi/server.go",
+    "changed": false,
+    "git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e"
+  },
+  "authority_state": {
+    "production_activation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false
+  },
+  "pinned_sources": {
+    "normalization": "tests/support/source_code.py code_of (comments stripped), the function from its signature to its closing brace at column 0, whitespace runs collapsed to one space, sha256 of the UTF-8 text",
+    "functions": [
+      {
+        "path": "backend/internal/httpapi/conversations.go",
+        "signature": "func (s *server) registerConversationRoutes()",
+        "sha256": "c7eddd22f2de37d037f8750f9f214d203d57b553b810350f5fd369d0d6b7aeab"
+      },
+      {
+        "path": "backend/internal/httpapi/conversations_grants_admin.go",
+        "signature": "func (s *server) handleConversationsGrantAdmin(",
+        "sha256": "1ed13bee826a25a9b94c3ca9af1b6207a4dda66234f63e05b0312477b74b6a74"
+      },
+      {
+        "path": "backend/internal/httpapi/handlers.go",
+        "signature": "func isLoopbackRemote(",
+        "sha256": "c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0"
+      },
+      {
+        "path": "backend/internal/httpapi/handlers.go",
+        "signature": "func clientIP(",
+        "sha256": "266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567"
+      },
+      {
+        "path": "backend/internal/httpapi/agent4_grants_admin.go",
+        "signature": "func constantTimeSecretEqual(",
+        "sha256": "54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81"
+      }
+    ],
+    "flag_constant": "conversationsGrantAdmin = \"KALIV_CONVERSATIONS_GRANT_ADMIN\""
+  }
+}

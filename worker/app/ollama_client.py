@@ -7,11 +7,15 @@ of leaking a stack trace.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import socket
 from urllib.parse import urlparse
 
 import httpx
+
+from . import local_model
+from . import ollama_egress_lock
 
 OLLAMA_URL = os.getenv("MODELRIG_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("MODELRIG_EMBED_MODEL", "nomic-embed-text")
@@ -34,6 +38,13 @@ TIMEOUT = float(os.getenv("MODELRIG_OLLAMA_TIMEOUT", "600"))
 KEEP_ALIVE = os.getenv("MODELRIG_OLLAMA_KEEP_ALIVE", "30m")
 
 
+def _local_client(timeout: float) -> httpx.AsyncClient:
+    """The ONE transport for the local route (#2546 review P1.1): no proxy from the
+    environment and no redirects, for the model proof AND for the request that
+    carries the conversation, so what was verified is exactly where the data goes."""
+    return httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False)
+
+
 class OllamaError(RuntimeError):
     """Any failure talking to Ollama (unreachable, non-200, malformed body)."""
 
@@ -48,11 +59,14 @@ async def embed(text: str, model: str | None = None) -> list[float]:
     modern first, keep legacy so a downgraded Ollama still works.
     """
     model = model or EMBED_MODEL
+    # Embedding input is document text (RAG): the same proof as chat (#2546 P1.2).
+    await require_local_model(model)
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/embed",
                              json={"model": model, "input": text, "keep_alive": KEEP_ALIVE})
             if r.status_code in (404, 405):
+                await require_local_model(model)  # re-proven before the fallback send (#2546 P1.4)
                 r = await c.post(f"{OLLAMA_URL}/api/embeddings",
                                  json={"model": model, "prompt": text, "keep_alive": KEEP_ALIVE})
     except httpx.HTTPError as e:
@@ -102,9 +116,12 @@ async def embed_many(texts: list[str], model: str | None = None,
     size = batch_size or EMBED_BATCH
     out: list[list[float]] = []
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        async with _local_client(TIMEOUT) as c:
             for start in range(0, len(texts), size):
                 batch = texts[start:start + size]
+                # Proven before EVERY batch (#2546 P1.4): a long ingest must not
+                # reuse a proof made minutes ago. embed_each re-proves per text.
+                await require_local_model(model)
                 r = await c.post(f"{OLLAMA_URL}/api/embed",
                                  json={"model": model, "input": batch,
                                        "keep_alive": KEEP_ALIVE})
@@ -124,12 +141,89 @@ async def embed_many(texts: list[str], model: str | None = None,
     return out
 
 
-async def chat(messages: list[dict], model: str | None = None) -> str:
-    model = model or GEN_MODEL
+class ModelNotLocalError(OllamaError):
+    """#2545: the requested model is not proven local; nothing was sent to it."""
+
+    def __init__(self, exc: local_model.ModelNotLocal):
+        super().__init__(str(exc))
+        self.code = exc.code
+        self.model = exc.model
+
+
+class EgressLockUnverifiedError(OllamaError):
+    """#2554: the egress lock is required and not verified; nothing was sent to Ollama."""
+
+    def __init__(self, exc: ollama_egress_lock.EgressLockUnverified, model: str = ""):
+        super().__init__(str(exc))
+        self.code = exc.code
+        self.reason = exc.reason
+        self.model = model
+
+
+_PROOF_MAX_BYTES = 4 << 20
+
+
+def _strict_json(response: httpx.Response) -> object:
+    """Metadata as the Go guard reads it (#2546 P2.3): within the size bound, one
+    document, no duplicate key at any level. Anything else is unverified."""
+    raw = response.content
+    if len(raw) > _PROOF_MAX_BYTES:
+        raise ValueError("metadata exceeds the size bound")
+
+    def no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key in metadata")
+        return dict(pairs)
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicates)
+
+
+async def require_local_model(model: str) -> None:
+    """Prove ``model`` runs on this rig before any message is sent to it (#2545).
+
+    The daemon at OLLAMA_URL also serves Ollama Cloud models, which forward the
+    prompt upstream; the connection being local proves nothing. Only the model
+    name leaves here. Fail closed: a missing, malformed or slow answer refuses.
+
+    First, when the egress lock is required (#2554), the watchdog's attestation must
+    show the firewall barrier verified for this very endpoint; otherwise nothing,
+    not even the model name, is sent.
+    """
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
-            r = await c.post(f"{OLLAMA_URL}/api/chat",
-                             json={"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE})
+        ollama_egress_lock.require(OLLAMA_URL)
+    except ollama_egress_lock.EgressLockUnverified as exc:
+        raise EgressLockUnverifiedError(exc, model) from None
+    try:
+        async with _local_client(10.0) as c:
+            tags_r = await c.get(f"{OLLAMA_URL}/api/tags")
+            tags = _strict_json(tags_r) if tags_r.status_code == 200 else None
+            code = local_model.assess(model, tags, None)
+            if code not in (None, local_model.UNVERIFIED) or tags is None:
+                raise local_model.ModelNotLocal(code or local_model.UNVERIFIED, model)
+            show_r = await c.post(f"{OLLAMA_URL}/api/show", json={"model": model})
+            show = _strict_json(show_r) if show_r.status_code == 200 else None
+    except local_model.ModelNotLocal as exc:
+        raise ModelNotLocalError(exc) from None
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ModelNotLocalError(local_model.ModelNotLocal(local_model.UNVERIFIED, model)) from exc
+    code = local_model.assess(model, tags, show)
+    if code is not None:
+        raise ModelNotLocalError(local_model.ModelNotLocal(code, model))
+
+
+async def chat(messages: list[dict], model: str | None = None,
+               format: dict | None = None) -> str:
+    """One non-streamed chat. ``format`` is Ollama's structured output: a JSON
+    schema the answer is constrained to. Left out of the request when None."""
+    model = model or GEN_MODEL
+    await require_local_model(model)
+    body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE}
+    if format is not None:
+        body["format"] = format
+    try:
+        async with _local_client(TIMEOUT) as c:
+            r = await c.post(f"{OLLAMA_URL}/api/chat", json=body)
     except httpx.HTTPError as e:
         raise OllamaError(f"cannot reach Ollama at {OLLAMA_URL}: {e}") from e
     if r.status_code != 200:
@@ -142,17 +236,23 @@ def _validate_cloud_url(base_url: str) -> None:
 
     A client passes cloud_base_url and the worker makes a server-side request to
     it. Reject non-http(s) schemes and any host that resolves to a
-    loopback/private/link-local/reserved address, so a caller cannot turn the
-    worker into a proxy for internal services (127.0.0.1, 169.254.169.254,
-    10/172.16/192.168, ...). Public cloud hosts (Ollama Cloud) are unaffected.
+    loopback/private/link-local/reserved or otherwise non-global address, so a
+    caller cannot turn the worker into a proxy for internal services (127.0.0.1,
+    169.254.169.254, 10/172.16/192.168, 100.64/10, ...). Public cloud hosts
+    (Ollama Cloud) are unaffected.
 
     Set KALIV_CLOUD_ALLOW_PRIVATE=1 to bypass -- e.g. a trusted Ollama upstream
-    on your own LAN. NOTE: the check resolves the host at validation time; it is
+    on your own LAN -- but only while the Ollama egress lock is off (#2554). NOTE: the check resolves the host at validation time; it is
     not a defence against DNS-rebinding between here and httpx's own connect.
     That residual is accepted for a single-user, token-gated platform.
     """
     if os.getenv("KALIV_CLOUD_ALLOW_PRIVATE", "0") == "1":
-        return
+        # #2554 P1.17: a "private cloud" upstream can be the local Ollama itself, reached
+        # without the egress admission and the local-model proof. While the egress lock is
+        # required (or misconfigured) the override has no effect: private and loopback hosts
+        # are refused as for everyone else, and public cloud hosts keep working.
+        if ollama_egress_lock.mode() == "off":
+            return
     parsed = urlparse(base_url)
     if parsed.scheme not in ("http", "https"):
         raise OllamaError(f"cloud url scheme not allowed: {parsed.scheme or '(none)'!r}")
@@ -166,11 +266,20 @@ def _validate_cloud_url(base_url: str) -> None:
         raise OllamaError(f"cloud host does not resolve: {host}") from e
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_loopback or ip.is_private or ip.is_link_local
+        # An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is classified as the IPv4 address
+        # it carries (#2567 review): Python's classification of mapped addresses has
+        # changed between versions, and the rig (3.11) and CI (3.12) must agree.
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        # not is_global also covers what is_private misses, e.g. the shared address
+        # space 100.64.0.0/10 (carrier-grade NAT, and the range Tailscale assigns),
+        # which is not "private" in Python's sense but is never a public cloud host.
+        if (ip.is_loopback or ip.is_private or ip.is_link_local or not ip.is_global
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
             raise OllamaError(
                 f"cloud host {host} resolves to a non-public address ({ip}); "
-                "refused to prevent SSRF (set KALIV_CLOUD_ALLOW_PRIVATE=1 to allow)")
+                "refused to prevent SSRF (KALIV_CLOUD_ALLOW_PRIVATE=1 allows it only while the "
+                "Ollama egress lock is off)")
 
 
 async def chat_tools(messages: list[dict], tools: list[dict],
@@ -196,6 +305,10 @@ async def chat_tools(messages: list[dict], tools: list[dict],
     model = model or GEN_MODEL
     if base_url:
         _validate_cloud_url(base_url)
+    else:
+        # The local route: the conversation (history, system prompt, RAG, tool
+        # results) may go only to a model proven local (#2545).
+        await require_local_model(model)
     # keep_alive is a local-VRAM directive; don't send it to a cloud upstream
     # (same fix as chat_stream -- it can hang the cloud request).
     payload: dict = {"model": model, "messages": messages, "stream": False}
@@ -206,13 +319,62 @@ async def chat_tools(messages: list[dict], tools: list[dict],
     url = (base_url or OLLAMA_URL).rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+        # Local route: the verified transport. Explicit cloud route: unchanged.
+        async with (httpx.AsyncClient(timeout=TIMEOUT) if base_url else _local_client(TIMEOUT)) as c:
             r = await c.post(f"{url}/api/chat", json=payload, headers=headers)
     except httpx.HTTPError as e:
         raise OllamaError(f"cannot reach Ollama at {url}: {e}") from e
     if r.status_code != 200:
         raise OllamaError(f"chat failed ({r.status_code}): {r.text[:200]}")
-    return r.json().get("message", {}) or {}
+    # #2612 reviews P2.2/P2.2a: the answer must have the shape the callers rely on. Anything
+    # else is the model failing (OllamaError), never an empty success or a crash further on.
+    try:
+        body = r.json()
+    except ValueError as e:
+        raise OllamaError("chat answer is not JSON") from e
+    return valid_chat_message(body)
+
+
+def valid_chat_message(body: object) -> dict:
+    """The "message" of a non-streaming /api/chat answer, checked; OllamaError if malformed.
+
+    A message is an object. "content" is a string (absent or null reads as ""). "tool_calls"
+    is absent, null or a list; each call an object whose "function" is an object with a
+    non-empty string "name" and "arguments" that are an object or a string (a string is
+    parsed by the caller). Nothing else passes.
+    """
+    if not isinstance(body, dict):
+        raise OllamaError("chat answer is not an object")
+    message = body.get("message")
+    if not isinstance(message, dict):
+        raise OllamaError("chat answer has no message object")
+    content = message.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise OllamaError("chat answer content is not a string")
+    calls = message.get("tool_calls")
+    if calls is None:
+        calls = []
+    if not isinstance(calls, list):
+        raise OllamaError("chat answer tool_calls is not a list")
+    for call in calls:
+        fn = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(fn, dict):
+            raise OllamaError("chat answer has a tool call without a function object")
+        name = fn.get("name")
+        if not isinstance(name, str) or not name:
+            raise OllamaError("chat answer has a tool call without a name")
+        args = fn.get("arguments", {})
+        if args is not None and not isinstance(args, (dict, str)):
+            raise OllamaError("chat answer has tool call arguments of the wrong type")
+    checked = dict(message)
+    checked["content"] = content
+    if calls:
+        checked["tool_calls"] = calls
+    else:
+        checked.pop("tool_calls", None)
+    return checked
 
 
 async def chat_stream(messages: list[dict], model: str | None = None,
@@ -232,6 +394,8 @@ async def chat_stream(messages: list[dict], model: str | None = None,
     model = model or GEN_MODEL
     if base_url:
         _validate_cloud_url(base_url)
+    else:
+        await require_local_model(model)  # #2545, before the first yield
     url = (base_url or OLLAMA_URL).rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     # keep_alive tells a LOCAL Ollama how long to keep the model in VRAM. Ollama
@@ -241,7 +405,7 @@ async def chat_stream(messages: list[dict], model: str | None = None,
     payload: dict = {"model": model, "messages": messages, "stream": True}
     if not base_url:
         payload["keep_alive"] = KEEP_ALIVE
-    client = httpx.AsyncClient(timeout=TIMEOUT)
+    client = httpx.AsyncClient(timeout=TIMEOUT) if base_url else _local_client(TIMEOUT)
     try:
         async with client.stream("POST", f"{url}/api/chat", headers=headers,
                                  json=payload) as r:

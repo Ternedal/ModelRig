@@ -278,13 +278,16 @@ def read_credential_security(path: str | os.PathLike[str]) -> tuple[str, list[Ac
         api.k32.CloseHandle(ctypes.c_void_p(value))
 
 
-def read_private_credential_windows(path: str | os.PathLike[str], max_bytes: int, *, api: _Api | None = None) -> bytes:
+def read_private_credential_windows(path: str | os.PathLike[str], max_bytes: int, *, api: _Api | None = None,
+                                    judge=None) -> bytes:
     """Judge and read a credential file through ONE handle; raise CredentialFileRefused.
 
     The handle is opened with FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES
     and FILE_SHARE_READ only, so the file cannot be written, renamed or deleted
     while it is judged and read. The size comes from the same handle. The bytes
     are read only after ``evaluate_credential_acl`` accepted that handle's DACL.
+    ``judge`` replaces that judgment for files with a stricter rule (the egress-lock
+    attestation, #2554, which the process user itself must not be able to write).
     """
     try:
         api = api or _Api()
@@ -306,7 +309,7 @@ def read_private_credential_windows(path: str | os.PathLike[str], max_bytes: int
             process_sid = api.process_sid()
         except (CredentialAclUnavailable, OSError, ValueError, TypeError) as exc:
             raise CredentialFileRefused("unverifiable", str(exc) or type(exc).__name__) from None
-        ok, reason = evaluate_credential_acl(owner_sid, aces, process_sid)
+        ok, reason = (judge or evaluate_credential_acl)(owner_sid, aces, process_sid)
         if not ok:
             raise CredentialFileRefused("permissions", reason)
         buffer = ctypes.create_string_buffer(max_bytes + 1)

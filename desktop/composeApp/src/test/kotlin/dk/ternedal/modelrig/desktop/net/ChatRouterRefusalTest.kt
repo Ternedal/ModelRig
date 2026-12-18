@@ -1,0 +1,154 @@
+package dk.ternedal.modelrig.desktop.net
+
+import com.sun.net.httpserver.HttpServer
+import dk.ternedal.modelrig.desktop.ClientErrorCopy
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+
+/**
+ * A refusal by the rig is never answered by the cloud (#2576).
+ *
+ * The automatic cloud fallback (opt-in) answers a rig that failed before it
+ * produced anything. The Ollama egress lock refuses in order to keep the
+ * conversation on the machine, and its refusal looked like any other failure:
+ * HTTP 403 became "chat failed (403)" and the router moved on to the cloud.
+ *
+ * Two real servers stand in for the rig and the cloud. The cloud server's
+ * request count is the evidence that nothing was sent there.
+ */
+class ChatRouterRefusalTest {
+    private val turn = listOf(ChatMessage("user", "hvad står der i mine noter?"))
+    private val secret = "token=super-secret C:\\Users\\an001\\private"
+    private val refusal =
+        """{"error":"the Ollama egress lock is not verified; nothing was sent","reason":"egress_lock_unverified","detail":"$secret"}"""
+            .replace("\\", "\\\\")
+    private val cloudStream = "{\"message\":{\"role\":\"assistant\",\"content\":\"sky\"},\"done\":true}\n"
+
+    private class Fake(status: Int, body: String) : AutoCloseable {
+        val hits = AtomicInteger()
+        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                hits.incrementAndGet()
+                exchange.requestBody.readAllBytes()
+                val bytes = body.toByteArray()
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        val base get() = "http://127.0.0.1:${server.address.port}"
+        override fun close() = server.stop(0)
+    }
+
+    private fun router(rig: Fake, cloud: Fake, autoFallback: Boolean = true, preferLocal: Boolean = true) = ChatRouter(
+        local = OllamaClient(baseUrl = rig.base, chatPath = "/api/v1/chat", bearer = "device-token"),
+        localModel = "qwen3:14b",
+        cloud = OllamaClient(baseUrl = cloud.base, chatPath = "/api/chat", bearer = "cloud-key", think = false),
+        cloudModel = "cloud-model",
+        preferLocal = preferLocal,
+        autoFallback = autoFallback,
+    )
+
+    @Test
+    fun streamRefusalIsNotAnsweredByTheCloud() = Fake(403, refusal).use { rig ->
+        Fake(200, cloudStream).use { cloud ->
+            val out = StringBuilder()
+            val e = assertFailsWith<RigRefusedException> {
+                router(rig, cloud).chatStream(turn) { _, d -> out.append(d) }
+            }
+            assertSame(RigRefusal.EGRESS_LOCK, e.refusal)
+            assertEquals(1, rig.hits.get())
+            assertEquals(0, cloud.hits.get(), "the fallback is on and a key is set; the refusal must still stop here")
+            assertEquals("", out.toString())
+        }
+    }
+
+    @Test
+    fun nonStreamingRefusalIsNotAnsweredByTheCloud() = Fake(403, refusal).use { rig ->
+        Fake(200, "{\"message\":{\"role\":\"assistant\",\"content\":\"sky\"}}").use { cloud ->
+            val e = assertFailsWith<RigRefusedException> { router(rig, cloud).chat(turn) }
+            assertSame(RigRefusal.EGRESS_LOCK, e.refusal)
+            assertEquals(0, cloud.hits.get())
+        }
+    }
+
+    @Test
+    fun theRefusalIsShownAsItsOwnFixedSentence() = Fake(403, refusal).use { rig ->
+        Fake(200, cloudStream).use { cloud ->
+            val e = assertFailsWith<RigRefusedException> {
+                router(rig, cloud, autoFallback = false).chatStream(turn) { _, _ -> }
+            }
+            assertEquals(RigRefusalText.EGRESS_LOCK, e.message)
+            assertEquals(e.message, ClientErrorCopy.safeOrNull(e.message.orEmpty()), "the screen shows it verbatim")
+            assertFalse(e.message.orEmpty().contains("super-secret"), "nothing the server sent is shown")
+            // apiErrorHint explains "(403)" as the tool layer being off and any "401" as
+            // a pairing problem; the sentence carries no status and no digits at all.
+            assertFalse(e.message.orEmpty().contains("(403)"), "it must not be read as 'tool layer off'")
+            assertFalse(e.message.orEmpty().any { it.isDigit() }, "no status code may leak into the status mapping")
+        }
+    }
+
+    @Test
+    fun aRefusalAfterAFailedCloudFirstAttemptIsStillARefusal() = Fake(403, refusal).use { rig ->
+        Fake(500, "{}").use { cloud ->
+            assertFailsWith<RigRefusedException> {
+                router(rig, cloud, preferLocal = false).chatStream(turn) { _, _ -> }
+            }
+            assertEquals(1, cloud.hits.get(), "cloud first is the user's own choice and is unchanged")
+            assertEquals(1, rig.hits.get())
+        }
+    }
+
+    @Test
+    fun otherFailuresStillFallBack() {
+        val cases = listOf(
+            502 to "{\"detail\":\"cannot reach Ollama\"}",
+            403 to "{\"detail\":\"the tool layer is disabled\"}",
+            403 to "{\"error\":\"the model is not verified as local; nothing was sent\",\"reason\":\"model_unverified\"}",
+            403 to "not json at all",
+            403 to "{\"reason\":42}",
+            403 to "[\"egress_lock_unverified\"]",
+            502 to refusal,
+        )
+        for ((status, body) in cases) {
+            Fake(status, body).use { rig ->
+                Fake(200, cloudStream).use { cloud ->
+                    val out = StringBuilder()
+                    val source = router(rig, cloud).chatStream(turn) { _, d -> out.append(d) }
+                    assertEquals(ChatResult.Source.CLOUD, source, "$status $body")
+                    assertEquals("sky", out.toString(), "$status $body")
+                    assertEquals(1, cloud.hits.get(), "$status $body")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun withoutTheOptInNothingReachesTheCloudEitherWay() = Fake(502, "{}").use { rig ->
+        Fake(200, cloudStream).use { cloud ->
+            assertFailsWith<OllamaException> {
+                router(rig, cloud, autoFallback = false).chatStream(turn) { _, _ -> }
+            }
+            assertEquals(0, cloud.hits.get())
+        }
+    }
+
+    @Test
+    fun onlyAKnownReasonInASmall403ObjectIsARefusal() {
+        assertSame(RigRefusal.EGRESS_LOCK, RigRefusal.fromErrorBody(403, "{\"reason\":\"egress_lock_unverified\"}"))
+        assertNull(RigRefusal.fromErrorBody(403, null))
+        assertNull(RigRefusal.fromErrorBody(403, ""))
+        assertNull(RigRefusal.fromErrorBody(403, "{\"reason\":\"EGRESS_LOCK_UNVERIFIED\"}"))
+        assertNull(RigRefusal.fromErrorBody(403, "{\"detail\":\"egress_lock_unverified\"}"))
+        assertNull(RigRefusal.fromErrorBody(200, "{\"reason\":\"egress_lock_unverified\"}"))
+        assertNull(RigRefusal.fromErrorBody(502, "{\"reason\":\"egress_lock_unverified\"}"))
+        val padded = "{\"reason\":\"egress_lock_unverified\",\"detail\":\"" + "x".repeat(RigRefusal.MAX_BODY_CHARS) + "\"}"
+        assertNull(RigRefusal.fromErrorBody(403, padded), "an oversized body is not read as a refusal")
+    }
+}

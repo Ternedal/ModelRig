@@ -370,6 +370,12 @@ class Tool:
     # destructive, admin -- must be stated, because a tool does not become
     # dangerous by accident.
     impact: Impact | None = None
+    # #2612 review 6379477864 P2.1a: what may be shown to the user about a run of this tool
+    # when the model's own answer is missing. Takes the tool's raw result and returns a short,
+    # fixed sentence that is true of that result, or None when it cannot say. Never the raw
+    # result: it can hold secrets, tokens, private data or rig paths. A tool without one gets
+    # a neutral sentence that claims nothing about the outcome.
+    receipt: "Callable[[str], str | None] | None" = None
     cancellation: Cancellation = "none"
     # Is running this twice the same as running it once? (F-614)
     #
@@ -840,6 +846,30 @@ def _run_cancel_job(args: dict) -> str:
                 f"næste kontrolpunkt (typisk inden for få sekunder).")
     return f"Job {job_id} findes ikke eller er allerede afsluttet."
 
+# ---- receipts (#2612): fixed sentences true of a result, never the result itself ----------
+
+def _receipt_note_append(result: str) -> "str | None":
+    # _run_note_append returns only after the text is written; a failure raises.
+    return "Noten er gemt." if result.startswith("appended ") else None
+
+
+def _receipt_cancel_job(result: str) -> "str | None":
+    if result.startswith("Annullering af job ") and "er anmodet" in result:
+        return "Annullering af jobbet er anmodet. Det stopper ved næste kontrolpunkt; det er ikke stoppet endnu."
+    if result.endswith("findes ikke eller er allerede afsluttet."):
+        return "Jobbet findes ikke eller er allerede afsluttet. Intet blev annulleret."
+    return None
+
+
+def _receipt_delete_model(result: str) -> "str | None":
+    return "Modellen er slettet." if result.startswith("Slettede Ollama-modellen ") else None
+
+
+def _receipt_pull_model(result: str) -> "str | None":
+    if result.startswith("Startede download af "):
+        return "Hentningen af modellen er startet som et job. Den er ikke færdig endnu."
+    return None
+
 REGISTRY: dict[str, Tool] = {
     "rig_status": Tool(
         name="rig_status",
@@ -852,6 +882,7 @@ REGISTRY: dict[str, Tool] = {
     ),
     "note_append": Tool(
         name="note_append",
+        receipt=_receipt_note_append,
         schedulable=True, risk="write",
         network="none",
         sensitivity="private",  # your own text, written back to you
@@ -893,6 +924,7 @@ REGISTRY: dict[str, Tool] = {
     ),
     "cancel_job": Tool(
         name="cancel_job",
+        receipt=_receipt_cancel_job,
         # Cancelling an already-cancelled job leaves the same state, so a
         # crash mid-cancel can be replayed rather than escalated to a human.
         idempotent=True,
@@ -919,6 +951,7 @@ REGISTRY: dict[str, Tool] = {
     ),
     "delete_model": Tool(
         name="delete_model",
+        receipt=_receipt_delete_model,
         schedulable=False,
         impact="destructive",
         unschedulable_because="sletning af en model er uigenkaldelig og kan ikke fortrydes kl. 03:00", risk="write",
@@ -935,6 +968,7 @@ REGISTRY: dict[str, Tool] = {
     ),
     "pull_model": Tool(
         name="pull_model",
+        receipt=_receipt_pull_model,
         cancellation="cooperative",
         schedulable=False,
         impact="admin",

@@ -17,7 +17,7 @@ import sys as _sys
 
 from . import main_impl as _impl
 
-VERSION = "2.0.21"
+VERSION = "2.0.22"
 _impl.VERSION = VERSION
 _impl.app.version = VERSION
 

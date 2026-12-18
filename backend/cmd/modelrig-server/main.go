@@ -63,6 +63,16 @@ func main() {
 	// KALIV_MEDIA_INTERNAL_SECRET and a loopback worker.
 	mediaCatalog := httpapi.MediaCatalogFromEnv(cfg.WorkerBaseURL)
 
+	// Unified U1: opened (and its directory created) only when
+	// KALIV_CONVERSATIONS_API=1. A store that cannot be read does not stop the
+	// server; the conversation routes answer 503 instead.
+	conversationStore, convErr := httpapi.OpenConversationsFromEnv(cfg)
+	if convErr != nil {
+		log.Printf("level=error conversations store unavailable: %v", convErr)
+	} else if conversationStore != nil {
+		log.Printf("  conversation store: %s", httpapi.ConversationsDir(cfg))
+	}
+
 	handler := httpapi.New(httpapi.Deps{
 		Media:      mediaCatalog,
 		Cfg:        cfg,
@@ -70,6 +80,8 @@ func main() {
 		Ollama:     ollamaClient,
 		Worker:     workerClient,
 		WorkerSlow: workerSlowClient,
+
+		Conversations: conversationStore,
 	})
 
 	httpServer := &http.Server{

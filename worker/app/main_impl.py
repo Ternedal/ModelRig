@@ -70,6 +70,60 @@ async def _loopback_only(request: Request, call_next):
     return await call_next(request)
 
 
+class GuardRefusal(HTTPException):
+    """#2573: the Ollama egress lock refused; nothing was sent to Ollama.
+
+    The lock (#2554) refuses before any prompt leaves the worker. That is a
+    decision, not an upstream failure: it answers 403 with the body the backend's
+    chat path writes (``local_model_guard.go``) -- ``error``, a machine-readable
+    ``reason`` and ``detail`` -- so a client can tell "refused, do not send this
+    anywhere" from "the rig is unavailable" on either path.
+
+    Only the lock. The local-model proof (#2545) also raises an OllamaError when
+    it refuses, but on this path that covers a daemon that is simply down
+    (``model_unverified``), and an outage answers 502 here by contract
+    (``tests/worker_unit.py``). Whether those refusals should move too is a
+    separate decision; every OllamaError other than the lock's stays as it was.
+    """
+
+    def __init__(self, reason: str, error: str, detail: str):
+        super().__init__(status_code=403, detail=detail)
+        self.reason = reason
+        self.error = error
+
+    def body(self) -> dict:
+        return {"error": self.error, "reason": self.reason, "detail": self.detail}
+
+
+_EGRESS_REFUSED = "the Ollama egress lock is not verified; nothing was sent"
+
+
+def _guard_refusal(e: Exception) -> "GuardRefusal | None":
+    """The lock's refusal behind ``e``, or None for every other Ollama failure."""
+    if isinstance(e, oc.EgressLockUnverifiedError):
+        return GuardRefusal(e.code, _EGRESS_REFUSED, e.reason)
+    return None
+
+
+def _ollama_http_error(e: Exception) -> HTTPException:
+    """What an OllamaError answers over HTTP: 403 for the lock's refusal, else 502."""
+    return _guard_refusal(e) or HTTPException(status_code=502, detail=str(e))
+
+
+def _ollama_stream_error(e: Exception) -> dict:
+    """The same decision for a response whose headers are already sent: the line
+    carries ``reason`` and ``status`` 403 for a refusal, and the text as before."""
+    refusal = _guard_refusal(e)
+    if refusal is None:
+        return {"error": str(e)}
+    return {**refusal.body(), "status": 403}
+
+
+@app.exception_handler(GuardRefusal)
+async def _guard_refusal_response(_request: Request, exc: GuardRefusal) -> JSONResponse:
+    return JSONResponse(status_code=403, content=exc.body())
+
+
 from . import tool_actor as _tool_actor  # noqa: E402
 
 
@@ -252,6 +306,19 @@ class QueryReq(BaseModel):
     min_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
+@app.get("/internal/ollama-egress/admission")
+def ollama_egress_admission(backend_endpoint: str | None = None) -> dict:
+    """#2554: whether a conversation may be sent to the local Ollama right now.
+
+    The backend asks this before it forwards a chat to Ollama itself, passing the
+    endpoint IT forwards to; the answer binds that endpoint to the worker's own and
+    to the attestation, and names the canonical endpoint it covers. Both paths share
+    one admission (worker/app/ollama_egress_lock.py). No secrets."""
+    from . import ollama_egress_lock
+    verdict = ollama_egress_lock.admission(oc.OLLAMA_URL, backend_endpoint=backend_endpoint)
+    return {"schema": "kaliv-ollama-egress-admission/v2", **verdict}
+
+
 @app.get("/healthz")
 def healthz() -> dict:
     return {
@@ -426,7 +493,7 @@ async def ingest(req: IngestReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {"documents": len(req.documents), "chunks_added": chunks, "replaced": replaced, "total": store.count()}
 
 
@@ -482,7 +549,7 @@ async def ingest_pdf(req: IngestPdfReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "pages": extracted["pages"],
@@ -560,7 +627,7 @@ async def ingest_image(req: IngestImageReq) -> dict:
             [{"role": "user", "content": _VISION_PROMPT,
               "images": [req.image_base64]}], model=model)
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     text = (text or "").strip()
     if not text:
         # Mirrors the honest 422 for unextractable PDFs: say so, index nothing.
@@ -571,7 +638,7 @@ async def ingest_image(req: IngestImageReq) -> dict:
         chunks, replaced = await rag.ingest(store, [{"text": text, "source": src}],
                                   chunk_size=req.chunk_size, overlap=req.overlap)
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {"source": src, "model": model, "extracted_chars": len(text),
             "chunks_added": chunks, "replaced": replaced, "total": store.count()}
 
@@ -607,7 +674,7 @@ async def ingest_docx(req: IngestDocxReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "paragraphs": extracted["paragraphs"],
@@ -852,10 +919,20 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         reference away: no bubble, and a retry of the turn queued a second render. The turn now
         ends answered with the references and a fixed sentence; ``answer_fallback`` names why the
         model's own words are missing (a code, never an exception text)."""
-        if not media_jobs and not client_actions:
+        # #2612 review 6381439342: a media refusal is part of what the turn did too (the app shows
+        # its specific notice from media_refusals); a model failure after it must not erase it.
+        if not media_jobs and not client_actions and not media_refusals:
             return None
         kinds = {job.get("kind") for job in media_jobs}
-        if not media_jobs:
+        if not media_jobs and not client_actions:
+            refused = {r.get("tool") for r in media_refusals}
+            if refused == {_IMAGE_TOOL}:
+                text = "Billedet kunne ikke laves."
+            elif refused == {_VIDEO_TOOL}:
+                text = "Klippet kunne ikke laves."
+            else:
+                text = "Det bestilte kunne ikke laves."
+        elif not media_jobs:
             from .timer_tool import honest_answer as _timer_answer
             text = _timer_answer(client_actions)
         elif len(media_jobs) == 1 and kinds == {"image"}:
@@ -864,12 +941,34 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
             text = "Klippet er på vej — det vises her, når det er færdigt. Det tager et par minutter."
         else:
             text = "Det er på vej — det vises her, når det er færdigt."
-        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d actions=%d", reason,
-                        len(media_jobs), len(client_actions))
+        _logger.warning("level=warn tool_loop media_kept reason=%s jobs=%d actions=%d refusals=%d", reason,
+                        len(media_jobs), len(client_actions), len(media_refusals))
         return {"status": "answered", "answer": text, "answer_fallback": reason,
                 "tool": tools_used[-1] if tools_used else None, "tools_used": tools_used,
                 "sources": sources, "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
                 "context": context or [], "origin": origin}
+
+    def _keep_queued_after_model_failure(e: Exception) -> "dict | None":
+        """_keep_queued for a model call that failed, without losing WHY it failed.
+
+        #2579 review (P2): with a job or an action already queued, the turn ends answered,
+        and every model failure was named ``model_unavailable``. A refusal by the egress
+        lock is a decision, not an outage, and it disappeared into that code: the client
+        got an answered turn with nothing that said the rig had refused. The queued
+        references still stand (the job is rendering; a 403 would throw them away, and a
+        retry would queue a second render), so the turn stays answered and the refusal
+        travels on it: ``answer_fallback`` is the lock's code, and ``refusal`` carries the
+        code and the reason, as the 403 body does. It is the FOLLOW-UP that was refused;
+        the earlier calls of this turn had been admitted, so the 403's sentence "nothing
+        was sent" is deliberately not repeated here.
+        """
+        refusal = _guard_refusal(e)
+        if refusal is None:
+            return _keep_queued("model_unavailable")
+        kept = _keep_queued(refusal.reason)
+        if kept is not None:
+            kept["refusal"] = {"reason": refusal.reason, "detail": refusal.detail}
+        return kept
 
     _BODY_STATES = {"generating": "thinking", "tool_run": "waiting_for_tool"}
 
@@ -888,98 +987,119 @@ async def _run_tool_loop(messages: list[dict], model: "str | None",
         if on_phase is not None:
             await on_phase(name)
 
-    for step in range(TOOL_MAX_STEPS):
-        await _phase("generating")
-        try:
-            msg = await oc.chat_tools(messages, tools=_schema, model=model,
-                                      base_url=cloud_base_url, api_key=cloud_key)
-        except oc.OllamaError as e:
-            kept = _keep_queued("model_unavailable")
-            if kept is not None:
-                return kept
-            raise HTTPException(status_code=502, detail=str(e))
-        calls = msg.get("tool_calls") or []
-        _logger.info("level=info tool_loop step=%d has_calls=%s", step, bool(calls))
-        if not calls:
-            return {"status": "answered", "answer": msg.get("content", ""),
-                    "tool": tools_used[-1] if tools_used else None,
-                    "tools_used": tools_used, "sources": sources,
-                    "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
-                    # De udsnit der FAKTISK laa i konteksten. "sources" er
-                    # navnene; dette er hvad der blev laest. Vi paastaar IKKE
-                    # hvilken saetning i svaret der brugte hvilket udsnit --
-                    # det ved ingen her, og et gaet ville se ud som et bevis.
-                    "context": context or [],
-                    "origin": origin}
-        fn = (calls[0] or {}).get("function", {}) or {}
-        name = fn.get("name", "")
-        args = fn.get("arguments") or {}
-        if isinstance(args, str):
-            import json as _json
+    # #2612 review 6379477864 P2.2b: whatever a step raises that is not already a controlled
+    # HTTP answer must not throw away what this turn already queued (a rendering job, a timer
+    # action): the turn ends answered with the references, as on a model failure (#2462).
+    try:
+        for step in range(TOOL_MAX_STEPS):
+            await _phase("generating")
             try:
-                args = _json.loads(args)
-            except Exception:
-                kept = _keep_queued("tool_arguments_invalid")
+                msg = await oc.chat_tools(messages, tools=_schema, model=model,
+                                          base_url=cloud_base_url, api_key=cloud_key)
+            except oc.OllamaError as e:
+                kept = _keep_queued_after_model_failure(e)
                 if kept is not None:
                     return kept
-                raise HTTPException(status_code=400, detail="tool arguments are not valid JSON")
-        messages.append({"role": "assistant", "content": msg.get("content", ""),
-                         "tool_calls": calls[:1]})
-        # Modellen har valgt et vaerktoej; naa er det gaten og vaerktoejet der
-        # arbejder, ikke modellen. Fasen skal skifte HER, ikke da turen startede.
-        await _phase("tool_run")
+                raise _ollama_http_error(e)
+            calls = msg.get("tool_calls") or []
+            # #2612 review P2.2: a tool call that is not an object with an object "function" is a
+            # malformed model answer. It is handled as a model failure (what is queued is kept),
+            # never an AttributeError further down.
+            if not isinstance(calls, list) or not all(
+                    isinstance(c, dict) and isinstance(c.get("function", {}) or {}, dict) for c in calls):
+                kept = _keep_queued("model_answer_malformed")
+                if kept is not None:
+                    return kept
+                raise HTTPException(status_code=502, detail="the model's answer is malformed")
+            _logger.info("level=info tool_loop step=%d has_calls=%s", step, bool(calls))
+            if not calls:
+                return {"status": "answered", "answer": msg.get("content", ""),
+                        "tool": tools_used[-1] if tools_used else None,
+                        "tools_used": tools_used, "sources": sources,
+                        "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions,
+                        # De udsnit der FAKTISK laa i konteksten. "sources" er
+                        # navnene; dette er hvad der blev laest. Vi paastaar IKKE
+                        # hvilken saetning i svaret der brugte hvilket udsnit --
+                        # det ved ingen her, og et gaet ville se ud som et bevis.
+                        "context": context or [],
+                        "origin": origin}
+            fn = (calls[0] or {}).get("function", {}) or {}
+            name = fn.get("name", "")
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                import json as _json
+                try:
+                    args = _json.loads(args)
+                except Exception:
+                    kept = _keep_queued("tool_arguments_invalid")
+                    if kept is not None:
+                        return kept
+                    raise HTTPException(status_code=400, detail="tool arguments are not valid JSON")
+            messages.append({"role": "assistant", "content": msg.get("content", ""),
+                             "tool_calls": calls[:1]})
+            # Modellen har valgt et vaerktoej; naa er det gaten og vaerktoejet der
+            # arbejder, ikke modellen. Fasen skal skifte HER, ikke da turen startede.
+            await _phase("tool_run")
+            try:
+                result = await asyncio.to_thread(
+                    t.GATE.propose_as, actor, name, args, conversation_id,
+                    messages=messages, model=model, origin=origin,
+                )
+            except t.ToolDenied as e:
+                kept = _keep_queued("tool_denied")  # a later call in the turn; the queued job stands
+                if kept is not None:
+                    return kept
+                m = str(e)
+                if m.startswith("unknown tool"):
+                    raise HTTPException(status_code=404, detail=m)
+                if "disabled" in m:
+                    raise HTTPException(status_code=403, detail=m)
+                raise HTTPException(status_code=400, detail=m)
+            except t.ToolError as e:
+                kept = _keep_queued("tool_error")
+                if kept is not None:
+                    return kept
+                raise HTTPException(status_code=503, detail=str(e))
+            if result["status"] == "confirmation_required":
+                # media_jobs too: a picture queued earlier in this turn is already rendering,
+                # and without its reference here the client could never show its bubble.
+                return {**result, "extra_tool_calls_ignored": len(calls) - 1,
+                        "tools_used": tools_used, "sources": sources,
+                        "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
+            tools_used.append(name)
+            last_result = result["result"]
+            if name in _MEDIA_TOOLS:
+                ref = _image_job_ref(result["result"])
+                if ref is not None:
+                    media_jobs.append(ref)
+                else:
+                    code = _media_refusal(result["result"])
+                    if code is not None and len(media_refusals) < TOOL_MAX_STEPS:
+                        media_refusals.append({"tool": name, "code": code})
+            if name == _TIMER_TOOL:
+                action = _client_action(result["result"])
+                if action is not None:
+                    client_actions.append(action)
+            messages.append({"role": "tool", "content": result["result"]})
         try:
-            result = await asyncio.to_thread(
-                t.GATE.propose_as, actor, name, args, conversation_id,
-                messages=messages, model=model, origin=origin,
-            )
-        except t.ToolDenied as e:
-            kept = _keep_queued("tool_denied")  # a later call in the turn; the queued job stands
+            answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
+        except oc.OllamaError as e:
+            kept = _keep_queued_after_model_failure(e)
             if kept is not None:
                 return kept
-            m = str(e)
-            if m.startswith("unknown tool"):
-                raise HTTPException(status_code=404, detail=m)
-            if "disabled" in m:
-                raise HTTPException(status_code=403, detail=m)
-            raise HTTPException(status_code=400, detail=m)
-        except t.ToolError as e:
-            kept = _keep_queued("tool_error")
-            if kept is not None:
-                return kept
-            raise HTTPException(status_code=503, detail=str(e))
-        if result["status"] == "confirmation_required":
-            # media_jobs too: a picture queued earlier in this turn is already rendering,
-            # and without its reference here the client could never show its bubble.
-            return {**result, "extra_tool_calls_ignored": len(calls) - 1,
-                    "tools_used": tools_used, "sources": sources,
-                    "context": context or [], "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
-        tools_used.append(name)
-        last_result = result["result"]
-        if name in _MEDIA_TOOLS:
-            ref = _image_job_ref(result["result"])
-            if ref is not None:
-                media_jobs.append(ref)
-            else:
-                code = _media_refusal(result["result"])
-                if code is not None and len(media_refusals) < TOOL_MAX_STEPS:
-                    media_refusals.append({"tool": name, "code": code})
-        if name == _TIMER_TOOL:
-            action = _client_action(result["result"])
-            if action is not None:
-                client_actions.append(action)
-        messages.append({"role": "tool", "content": result["result"]})
-    try:
-        answer = await _final_answer(messages, model, cloud_base_url, cloud_key)
-    except oc.OllamaError as e:
-        kept = _keep_queued("model_unavailable")
+            raise _ollama_http_error(e)
+        return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
+                "tools_used": tools_used, "answer": answer, "origin": origin,
+                "tool_result": last_result, "steps_exhausted": True,
+                "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        kept = _keep_queued("continuation_failed")
         if kept is not None:
+            _logger.warning("level=warn tool_loop unexpected=%s kept=1", type(e).__name__)
             return kept
-        raise HTTPException(status_code=502, detail=str(e))
-    return {"status": "answered", "tool": tools_used[-1] if tools_used else None,
-            "tools_used": tools_used, "answer": answer, "origin": origin,
-            "tool_result": last_result, "steps_exhausted": True,
-            "media_jobs": media_jobs, "media_refusals": media_refusals, "client_actions": client_actions}
+        raise
 
 
 async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" = None) -> dict:
@@ -1061,7 +1181,7 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
             res = await rag.query(store, req.message, top_k=req.rag_top_k,
                                   synthesize=False, source=req.rag_source)
         except oc.OllamaError as e:
-            raise HTTPException(status_code=502, detail=str(e))
+            raise _ollama_http_error(e)
         matches = res.get("matches", [])
         sources = sorted({m["source"] or str(m["id"]) for m in matches})
         # Citat-grundlaget: hvilke udsnit blev hentet, hvor godt matchede de,
@@ -1212,12 +1332,93 @@ async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type:
             # Et gate-afslag eller en Ollama-fejl er en HTTP-status i den
             # request/response-verden loopet stammer fra. Headers er sendt her,
             # saa den skal baere sin GRUND ud som en linje i stedet.
-            yield (json.dumps({"error": e.detail, "status": e.status_code}) + "\n").encode()
+            line = {"error": e.detail, "status": e.status_code}
+            if isinstance(e, GuardRefusal):
+                line = {**e.body(), "status": e.status_code}
+            yield (json.dumps(line) + "\n").encode()
         except Exception as e:  # efterlad aldrig konsumenten i tvivl
             _logger.exception("level=error tools_chat_stream unexpected=%r", str(e))
             yield (json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n").encode()
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_actions: list,
+                             e: Exception) -> dict:
+    """#2587: the approved write ran; what came after it failed. The turn ends answered.
+
+    GATE.confirm returned, so the tool ran without an exception (a tool error is a ToolError
+    and a 503, a refusal at execution a ToolDenied and a 409, both before this point). That is
+    not the same as the tool having done what was asked: cancel_job of an unknown job and an
+    invalid set_timer return text that says nothing happened (review 6378614073 P2.1). So the
+    answer is the tool's OWN result, not a claim of success: Anders' decision 16/12 was to
+    follow the tool's result. The answer is the tool's own RECEIPT (tools.Tool.receipt): a
+    fixed sentence true of that result, never the raw result, which can hold secrets, tokens,
+    private data or rig paths (review 6379477864 P2.1a). A tool without a receipt gets a
+    neutral sentence that claims nothing about the outcome. A timer the approved write
+    produced is answered as the timer path always is and travels as a client action.
+
+    The model's follow-up, or a later step, then failed: Ollama down or a malformed answer
+    (502), the egress lock's refusal (403, GuardRefusal), or anything else -- including an
+    unexpected exception (P2.2). That used to reach the client as an error, which the apps read
+    as "the decision did not arrive, try again", and the retry met a used confirmation (409).
+    ``answer_fallback`` names why the model's own words are missing (a code, never an
+    exception text). A refusal also travels as ``refusal``, as on #2579's queued turns.
+    """
+    refusal = e if isinstance(e, GuardRefusal) else None
+    if refusal is not None:
+        fallback = refusal.reason
+    elif isinstance(e, HTTPException) and e.status_code == 502:
+        fallback = "model_unavailable"
+    else:
+        fallback = "continuation_failed"
+    _logger.warning("level=warn tools_confirm executed_without_answer tool=%s fallback=%s error=%s",
+                    tool, fallback, type(e).__name__)
+    if approved_actions:
+        from .timer_tool import honest_answer as _timer_answer
+        answer = _timer_answer(approved_actions)
+    else:
+        answer = _receipt_of(tool, tool_result) + " Modellens svar mangler."
+    out = {"status": "executed", "executed_write": tool, "tool": tool, "tools_used": [tool],
+           "answer": answer, "answer_fallback": fallback,
+           "sources": [], "media_jobs": [], "media_refusals": [], "client_actions": list(approved_actions),
+           "context": [], "origin": origin}
+    if refusal is not None:
+        out["refusal"] = {"reason": refusal.reason, "detail": refusal.detail}
+    return out
+
+
+def _unwrapped(result: "str | None") -> str:
+    """The tool's own text inside tools.wrap_as_data's envelope (for the receipt only)."""
+    text = result or ""
+    head, tail = "<<<TOOL_OUTPUT_DATA_NOT_INSTRUCTIONS>>>\n", "\n<<<END_TOOL_OUTPUT>>>"
+    if text.startswith(head) and text.endswith(tail):
+        text = text[len(head):-len(tail)]
+    return text
+
+
+def _receipt_of(tool: str, raw_result: str) -> str:
+    """What may be said about an approved run when the model's words are missing (#2612).
+
+    The tool's own receipt if it has one and it can speak to this result; otherwise a neutral
+    sentence. Never the raw result. A receipt that raises or returns something that is not a
+    short string is ignored: a receipt is a claim, so a broken one must not make one."""
+    from . import tools as t
+    spec = t.REGISTRY.get(tool)
+    fn = getattr(spec, "receipt", None) if spec is not None else None
+    said = None
+    if fn is not None:
+        try:
+            said = fn(raw_result or "")
+        except Exception:  # noqa: BLE001
+            said = None
+    if isinstance(said, str) and said.strip() and len(said) <= _RECEIPT_MAX:
+        return said.strip()
+    return "Handlingen blev kørt efter din godkendelse, men resultatet vises ikke her."
+
+
+# A receipt is one or two fixed sentences.
+_RECEIPT_MAX = 300
 
 
 @app.post("/tools/confirm/chat")
@@ -1255,6 +1456,7 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
 
     messages = list(res.get("messages") or [])
     messages.append({"role": "tool", "content": res["result"]})
+    raw_result = _unwrapped(res.get("result"))
     # Agent v2: after an approved write the model may keep going in the same loop
     # -- read more and then answer, or propose ANOTHER write (which gets its own
     # card). The continuation stays on the ORIGINAL model's local/cloud footing:
@@ -1263,13 +1465,31 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
     orig_origin = res.get("origin", "local")
     cont_base = req.cloud_base_url if orig_origin == "cloud" else None
     cont_key = req.cloud_key if orig_origin == "cloud" else None
-    out = await _run_tool_loop(
-        messages, res.get("model"), cont_base, cont_key,
-        res.get("conversation_id"), orig_origin, [], [res["tool"]],
-        # A further write proposed here belongs to whoever approved this one.
-        actor=_tool_actor_of(request),
-        initial_client_actions=approved_actions,
-    )
+    try:
+        out = await _run_tool_loop(
+            messages, res.get("model"), cont_base, cont_key,
+            res.get("conversation_id"), orig_origin, [], [res["tool"]],
+            # A further write proposed here belongs to whoever approved this one.
+            actor=_tool_actor_of(request),
+            initial_client_actions=approved_actions,
+        )
+    except Exception as e:  # noqa: BLE001 -- the write ran; whatever failed after it ends the turn answered
+        return _executed_without_answer(res["tool"], orig_origin, raw_result, approved_actions, e)
+    # #2612 review 6381343545: the loop kept queued work (a media job, a timer from a later
+    # step) and answered with its own fixed sentence about THAT. The approved write must not
+    # vanish from the answer: its receipt comes first, the queued work's sentence after.
+    if (out.get("status") == "answered" and out.get("answer_fallback") and not approved_actions):
+        out["answer"] = (_receipt_of(res["tool"], raw_result) + " " + (out.get("answer") or "")).strip()
+    # #2612 review 6379477864 P2.2a: a follow-up that answered with nothing is a missing
+    # answer too. The turn keeps what the loop gathered (media, actions) and says what ran.
+    if (out.get("status") == "answered" and not (out.get("answer") or "").strip()
+            and not out.get("answer_fallback")):
+        if approved_actions:
+            from .timer_tool import honest_answer as _timer_answer
+            out["answer"] = _timer_answer(approved_actions)
+        else:
+            out["answer"] = _receipt_of(res["tool"], raw_result) + " Modellens svar mangler."
+        out["answer_fallback"] = "model_answer_empty"
     if out["status"] == "confirmation_required":
         return {**out, "executed_write": res["tool"]}
     # #2535 review P2.1: the rig has no receipt from the device, so the model's prose
@@ -1314,7 +1534,7 @@ async def query(req: QueryReq) -> dict:
             min_score=req.min_score,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
 
 
 @app.post("/rag/chat")
@@ -1348,7 +1568,7 @@ async def rag_chat(req: QueryReq):
                 source=req.source, min_score=req.min_score,
             ))["matches"]
         except oc.OllamaError as e:
-            yield (json.dumps({"error": str(e)}) + "\n").encode()
+            yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
             return
 
         context = "\n\n".join(f"[{m['source'] or m['id']}] {m['text']}" for m in matches)
@@ -1397,7 +1617,7 @@ async def rag_chat(req: QueryReq):
             async for chunk in oc.chat_stream(messages, model=req.model):
                 yield chunk
         except oc.OllamaError as e:
-            yield (json.dumps({"error": str(e)}) + "\n").encode()
+            yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
         except asyncio.CancelledError:
             # The client hung up. Nothing to report to nobody; let the
             # cancellation propagate so the response closes cleanly.
@@ -1511,7 +1731,7 @@ async def ingest_pptx(req: IngestPptxReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "slides": extracted["slides"],
@@ -1563,7 +1783,7 @@ async def ingest_html(req: IngestHtmlReq) -> dict:
             chunk_size=req.chunk_size, overlap=req.overlap,
         )
     except oc.OllamaError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ollama_http_error(e)
     return {
         "source": req.source,
         "title": extracted["title"],
@@ -1703,6 +1923,10 @@ async def voice_converse(req: ConverseReq) -> dict:
         # A missing Voice backend (ASR/TTS not installed) -> honest 501.
         _logger.info("level=warn voice=converse backend_missing=%r", str(e))
         raise HTTPException(status_code=501, detail=str(e))
+    except oc.EgressLockUnverifiedError as e:
+        # The lock's refusal is a decision, not a pipeline failure (#2573). It is
+        # caught here, before RuntimeError, because an OllamaError is one.
+        raise _ollama_http_error(e)
     except RuntimeError as e:
         # Backend IS installed but failed at load/run time (voice model file
         # not found, wrong voices dir, CUDA DLLs, ...) -> 503, and the full
@@ -1759,6 +1983,8 @@ async def voice_converse_upload(req: ConverseUploadReq) -> dict:
     except voice_pipeline.VoiceBackendMissing as e:
         _logger.info("level=warn voice=converse_upload backend_missing=%r", str(e))
         raise HTTPException(status_code=501, detail=str(e))
+    except oc.EgressLockUnverifiedError as e:
+        raise _ollama_http_error(e)  # before RuntimeError; see /voice/converse (#2573)
     except RuntimeError as e:
         # Installed-but-broken (model load, voices dir, CUDA) -> 503 + the real
         # cause with traceback in the worker console. See /voice/converse.
@@ -1863,6 +2089,12 @@ async def voice_converse_stream(req: ConverseUploadReq):
         except voice_pipeline.VoiceBackendMissing as e:
             _logger.info("level=warn voice=converse_stream backend_missing=%r", str(e))
             await queue.put({"type": "error", "status": 501, "detail": str(e)})
+        except oc.EgressLockUnverifiedError as e:
+            # Before RuntimeError; see /voice/converse (#2573). Headers are sent,
+            # so the refusal travels as the error event, with its reason.
+            refusal = _guard_refusal(e)
+            await queue.put({"type": "error", "status": 403, "reason": refusal.reason,
+                             "detail": refusal.error})
         except RuntimeError as e:
             _logger.exception("level=error voice=converse_stream pipeline_failure=%r", str(e))
             await queue.put({"type": "error", "status": 503, "detail": str(e)})

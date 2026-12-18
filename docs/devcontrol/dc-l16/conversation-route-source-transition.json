@@ -1,0 +1,24 @@
+{
+  "schema": "kaliv-conversation-route-source-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "conversation-route-registration-only",
+  "purpose": "Unified U1-S1 (#2600): add the Conversations field to Deps and one call to registerConversationRoutes(); the routes stay unmounted unless KALIV_CONVERSATIONS_API=1, are behind authMW, and reach no worker",
+  "pull_request": 2600,
+  "implementation_choice": {
+    "feature_flag": "KALIV_CONVERSATIONS_API",
+    "default_off": true,
+    "bearer_authenticated": true,
+    "worker_reached": false,
+    "production_activation": false
+  },
+  "tracked_source_transition": {
+    "path": "backend/internal/httpapi/server.go",
+    "from_git_blob_sha": "0cd1fa1117aefdc8a63b1a0d84a5c4db987673fa",
+    "to_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e"
+  },
+  "authority_state": {
+    "production_activation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false
+  }
+}

@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .liveness import RuntimeLivenessWitness, runtime_liveness_witness_ref
 from .temporal import TemporalAnchor, TemporalContractError, relate_anchors
@@ -46,10 +47,10 @@ class SleepRecord(StrictModel):
     pending_review_refs: Annotated[list[NonEmptyRef],Field(max_length=64)]
     clean_shutdown: Literal[True]
     cognition_continues: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_self_state_binding(self) -> "SleepRecord":
@@ -88,10 +89,10 @@ class WakeReceipt(StrictModel):
     resume_goal_refs: Annotated[list[NonEmptyRef],Field(max_length=64)]
     resume_open_loop_refs: Annotated[list[NonEmptyRef],Field(max_length=64)]
     pending_review_refs: Annotated[list[NonEmptyRef],Field(max_length=64)]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    durable_memory_write_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_self_state_binding(self) -> "WakeReceipt":

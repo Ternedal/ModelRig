@@ -1,5 +1,8 @@
 package dk.ternedal.modelrig.logic
 
+import dk.ternedal.modelrig.net.ConversationGoneException
+import dk.ternedal.modelrig.net.ConversationTurnRefusedException
+import dk.ternedal.modelrig.net.RigRefusedException
 import okhttp3.Call
 
 /**
@@ -12,6 +15,11 @@ import okhttp3.Call
  * What reaches the cloud is unchanged: [dk.ternedal.modelrig.net.CloudClient] still sends
  * only the current user message (D5, `CloudCurrentMessageOnlyTest`). This policy only
  * decides WHETHER the fallback runs.
+ *
+ * A request the rig REFUSED is never sent to the cloud either (#2576), nor a recorded turn
+ * the rig would not run (U1-S2: [dk.ternedal.modelrig.net.ConversationTurnRefusedException]). The fallback
+ * answers a rig that is down. A refusal ([RigRefusedException]) is the rig deciding
+ * that the conversation stays on the machine, and it looked like any other failure.
  */
 object CloudFallbackPolicy {
 
@@ -19,11 +27,17 @@ object CloudFallbackPolicy {
      * The fallback may run only when all of these hold:
      * - the rig emitted nothing (a mid-stream failure is surfaced, never answered twice);
      * - the user did not stop the request;
+     * - the rig did not refuse the request;
      * - a cloud key exists;
      * - the user opted in.
      */
-    fun shouldFallback(emitted: Int, rigCallCancelled: Boolean, hasCloudKey: Boolean, optedIn: Boolean): Boolean =
-        emitted == 0 && !rigCallCancelled && hasCloudKey && optedIn
+    fun shouldFallback(
+        emitted: Int,
+        rigCallCancelled: Boolean,
+        rigRefused: Boolean,
+        hasCloudKey: Boolean,
+        optedIn: Boolean,
+    ): Boolean = emitted == 0 && !rigCallCancelled && !rigRefused && hasCloudKey && optedIn
 
     /**
      * Runs [rig] and, if it fails before emitting anything, [cloud], under [shouldFallback].
@@ -59,7 +73,12 @@ object CloudFallbackPolicy {
             // kotlinx.coroutines.CancellationException is this JVM type: a cancelled
             // coroutine is a stop too.
             val cancelled = e is java.util.concurrent.CancellationException || rigCall?.isCanceled() == true
-            if (!shouldFallback(emitted, cancelled, hasCloudKey, optedIn())) throw e
+            // A recorded turn the rig would not run (U1-S2) is the rig deciding too:
+            // already answered, already running, or its conversation unavailable or
+            // deleted. The cloud would answer it a second time, or outside the history.
+            val refused = e is RigRefusedException || e is ConversationTurnRefusedException ||
+                e is ConversationGoneException
+            if (!shouldFallback(emitted, cancelled, refused, hasCloudKey, optedIn())) throw e
         }
         cloud { call ->
             register(call)

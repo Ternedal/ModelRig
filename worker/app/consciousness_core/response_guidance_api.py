@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
+from ..strict_literals import StrictFalse
 
 from ..netguard import is_loopback
 from .response_guidance import response_guidance_ref
@@ -60,11 +61,11 @@ class ResponseGuidanceConsumeReceipt(StrictModel):
     consumed: Literal[True]
     model_calls: Literal[0]
     self_state_store_write_applied: Literal[False]
-    durable_memory_write_authority: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
     automatic_repeat: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def consciousness_guidance_enabled() -> bool:

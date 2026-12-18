@@ -258,6 +258,146 @@ def run_contract() -> None:
         assert transition["from_git_blob_sha"] == "150ae8bec0a45fc8f40a353e889a109e1482eb36"
         transitions.setdefault(transition["path"], []).append(transition)
 
+    # #2600: Unified U1-S1 conversation authority. Route registration only,
+    # default off, behind authMW, no worker. Extends the sealed server chain
+    # after the media gallery transition. Exact, never relaxed.
+    conv_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "conversation-route-source-transition.json"
+    if conv_transition_path.is_file():
+        conv = _load(conv_transition_path)
+        assert conv["schema"] == "kaliv-conversation-route-source-transition/v1"
+        assert conv["repository"] == "Ternedal/ModelRig"
+        assert conv["scope"] == "conversation-route-registration-only"
+        assert conv["implementation_choice"] == {
+            "feature_flag": "KALIV_CONVERSATIONS_API",
+            "default_off": True,
+            "bearer_authenticated": True,
+            "worker_reached": False,
+            "production_activation": False,
+        }
+        assert conv["authority_state"] == {
+            "production_activation_authorized": False,
+            "merge_authorized": False,
+            "release_authorized": False,
+        }
+        assert conv["tracked_source_transition"] == {
+            "path": "backend/internal/httpapi/server.go",
+            "from_git_blob_sha": "0cd1fa1117aefdc8a63b1a0d84a5c4db987673fa",
+            "to_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+        }
+        transitions.setdefault(conv["tracked_source_transition"]["path"], []).append(conv["tracked_source_transition"])
+
+    # #2623: Unified U1 O1 grant administration (Anders 17/12, #2541 comment
+    # 7800363179). Two NON-Bearer operator routes registered from
+    # registerConversationRoutes; the sealed server.go is unchanged (its blob stays
+    # the #2600 chain tail, checked below by the chain). Exact, never relaxed.
+    grant_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "conversation-grant-admin-route-transition.json"
+    conv_go = ROOT / "backend" / "internal" / "httpapi" / "conversations.go"
+    grant_handler_go = ROOT / "backend" / "internal" / "httpapi" / "conversations_grants_admin.go"
+    # The record is mandatory as soon as the grant administration exists in code.
+    if grant_handler_go.is_file() or "grants/conversations" in conv_go.read_text(encoding="utf-8"):
+        assert grant_path.is_file(), "O1 grant administration without its DC-L16 record"
+    if grant_path.is_file():
+        grant = _load(grant_path)
+        assert grant["schema"] == "kaliv-conversation-grant-admin-route-transition/v1"
+        assert grant["repository"] == "Ternedal/ModelRig"
+        assert grant["scope"] == "conversation-grant-admin-route-only"
+        assert grant["authorization"] == {
+            "issue": 2541,
+            "comment_id": 7800363179,
+            "authorized_by": "Ternedal",
+            "decision": "O1 grant administered like agent4:read; grant required by default once KALIV_CONVERSATIONS_API is on",
+        }
+        assert grant["registered_from"] == {
+            "path": "backend/internal/httpapi/conversations.go",
+            "function": "registerConversationRoutes",
+            "handler_path": "backend/internal/httpapi/conversations_grants_admin.go",
+        }
+        assert grant["routes"] == [
+            "PUT /api/v1/admin/devices/{id}/grants/conversations",
+            "DELETE /api/v1/admin/devices/{id}/grants/conversations",
+        ]
+        assert grant["implementation_choice"] == {
+            "feature_flag": "KALIV_CONVERSATIONS_GRANT_ADMIN",
+            "exact_opt_in_value": "1",
+            "default_off": True,
+            "bearer_authenticated": False,
+            "loopback_only": True,
+            "admin_key_env": "MODELRIG_ADMIN_KEY",
+            "admin_key_header": "X-Admin-Key",
+            "constant_time_key_compare": True,
+            "audited": True,
+            "fixed_grant": "conversations",
+            "independent_of_conversations_api": True,
+            "worker_reached": False,
+            "production_activation": False,
+        }
+        assert grant["sealed_server_go"] == {
+            "path": "backend/internal/httpapi/server.go",
+            "changed": False,
+            "git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+        }
+        assert _git_blob_sha(ROOT / "backend/internal/httpapi/server.go") == grant["sealed_server_go"]["git_blob_sha"]
+        assert grant["authority_state"] == {
+            "production_activation_authorized": False,
+            "merge_authorized": False,
+            "release_authorized": False,
+        }
+
+        # Bound to the exact source of the boundary, not to markers: the whole route
+        # registration, the handler, and the loopback / client-IP / key helpers it relies
+        # on. Any added route (Handle or HandleFunc, direct or delegated), a widened
+        # opt-in, or a weakened guard changes a hash and fails here.
+        pinned = grant["pinned_sources"]
+        assert pinned["normalization"].startswith("tests/support/source_code.py code_of")
+        # The hashes are those of the O1 authorization itself, fixed HERE and not read from
+        # the record: changing a guard and the record's hash together is still a failure;
+        # a new boundary needs a new, reviewed transition (review 6394605397).
+        expected_functions = [
+            ("backend/internal/httpapi/conversations.go", "func (s *server) registerConversationRoutes()",
+             "c7eddd22f2de37d037f8750f9f214d203d57b553b810350f5fd369d0d6b7aeab"),
+            ("backend/internal/httpapi/conversations_grants_admin.go", "func (s *server) handleConversationsGrantAdmin(",
+             "1ed13bee826a25a9b94c3ca9af1b6207a4dda66234f63e05b0312477b74b6a74"),
+            ("backend/internal/httpapi/handlers.go", "func isLoopbackRemote(",
+             "c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0"),
+            ("backend/internal/httpapi/handlers.go", "func clientIP(",
+             "266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567"),
+            ("backend/internal/httpapi/agent4_grants_admin.go", "func constantTimeSecretEqual(",
+             "54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81"),
+        ]
+        assert [(f["path"], f["signature"], f["sha256"]) for f in pinned["functions"]] == expected_functions
+        for f in pinned["functions"]:
+            source = code_of(ROOT / f["path"])
+            assert source.count(f["signature"]) == 1, f["signature"]
+            start = source.index(f["signature"])
+            body = source[start: source.index("\n}\n", start) + 2]
+            digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
+            assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        source = code_of(conv_go)
+        start = source.index("func (s *server) registerConversationRoutes()")
+        register_body = source[start: source.index("\n}\n", start) + 2]
+        conv_src = code_of(conv_go)
+        assert pinned["flag_constant"] == 'conversationsGrantAdmin = "KALIV_CONVERSATIONS_GRANT_ADMIN"'
+        assert " ".join(conv_src.split()).count(pinned["flag_constant"]) == 1
+        # The admin handler and its route paths exist only where the authorization says:
+        # every non-test httpapi file is read, the two that hold the O1 code included.
+        # Exactly one definition and exactly the two pinned registrations, both inside
+        # registerConversationRoutes; the path appears nowhere else (no delegated or
+        # second registration, no handler reached through another name).
+        httpapi = ROOT / "backend" / "internal" / "httpapi"
+        handler_refs = 0
+        path_refs = 0
+        for go_file in sorted(httpapi.glob("*.go")):
+            if go_file.name.endswith("_test.go"):
+                continue
+            text = code_of(go_file)
+            handler_refs += text.count("handleConversationsGrantAdmin")
+            path_refs += text.count("grants/conversations")
+        assert handler_refs == 3, f"handleConversationsGrantAdmin referenced {handler_refs} times (want 1 definition + 2 registrations)"
+        assert register_body.count("s.handleConversationsGrantAdmin") == 2
+        assert path_refs == 2 and register_body.count("grants/conversations") == 2, "grant admin path outside the pinned registration"
+        handler_src = code_of(grant_handler_go)
+        assert handler_src.count("func (s *server) handleConversationsGrantAdmin(") == 1
+
     # #1344: Anders' registered transition for the sealed Android Control Center
     # (presentation of the scheduler's raw last_error only). Exact, never relaxed.
     cc_transition_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "control-center-runtime-error-transition.json"
