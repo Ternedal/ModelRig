@@ -49,6 +49,8 @@ func newTurnRig(t *testing.T) *turnRig {
 	t.Helper()
 	t.Setenv(conversationsAPIFlag, "1")
 	t.Setenv(conversationsDirEnv, "")
+	t.Setenv(conversationsScopeEnv, "")
+	t.Setenv(conversationsGrantAdmin, "")
 	t.Setenv(consciousnessChatFlag, "0")
 	t.Setenv(memory4ChatFlag, "0")
 	t.Setenv(memory4ChatWriteFlag, "0")
@@ -58,8 +60,9 @@ func newTurnRig(t *testing.T) *turnRig {
 		t.Fatalf("store.Open: %v", err)
 	}
 	for _, d := range []store.Device{
-		{ID: convWinID, Name: "Windows", TokenHash: auth.Hash(convWinToken)},
-		{ID: convPhoneID, Name: "Pixel", TokenHash: auth.Hash(convPhoneToken)},
+		// O1: both hold the conversations grant (the default scope requires it).
+		{ID: convWinID, Name: "Windows", TokenHash: auth.Hash(convWinToken), Grants: []string{store.ConversationsGrant}},
+		{ID: convPhoneID, Name: "Pixel", TokenHash: auth.Hash(convPhoneToken), Grants: []string{store.ConversationsGrant}},
 	} {
 		d.CreatedAt, d.LastSeen = time.Now(), time.Now()
 		if err := st.AddDevice(d); err != nil {
