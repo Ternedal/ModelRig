@@ -378,8 +378,16 @@ jobs:
             if ($hf.capabilities.asr -ne $true -or $hf.capabilities.tts -ne $true) {
               throw "Release worker must include ASR and TTS: $($hf.capabilities | ConvertTo-Json -Compress)"
             }
+            # Timed like /health/full (#2632, review 6411137235): limits unchanged, the time is logged
+            # so a slow voice status is visible at the next release before it fails one.
+            $asrWatch = [System.Diagnostics.Stopwatch]::StartNew()
             $asr = Invoke-RestMethod http://127.0.0.1:8099/voice/asr/status -TimeoutSec 10
+            $asrWatch.Stop()
+            Write-Host "voice/asr/status answered in $($asrWatch.ElapsedMilliseconds) ms"
+            $ttsWatch = [System.Diagnostics.Stopwatch]::StartNew()
             $tts = Invoke-RestMethod http://127.0.0.1:8099/voice/tts/status -TimeoutSec 10
+            $ttsWatch.Stop()
+            Write-Host "voice/tts/status answered in $($ttsWatch.ElapsedMilliseconds) ms"
             if ($asr.available -ne $true -or $tts.available -ne $true) {
               throw "Frozen voice providers are unavailable"
             }
