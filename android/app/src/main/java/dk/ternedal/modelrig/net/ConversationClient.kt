@@ -165,6 +165,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 val o = arr.opt(i) as? JSONObject ?: throw ModelRigException("conversation list item is not an object")
                 val id = o.opt("id") as? String
                 if (id == null || !isUuid(id)) throw ModelRigException("conversation list item has no valid id")
+                // U1-S3c (P2.5 on #2629, rev. 4): one item per conversation on a page.
+                if (id in listed) throw ModelRigException("conversation list page names a conversation twice")
                 listed.add(id)
                 val unavailable = when (val u = o.opt("unavailable")) {
                     null, JSONObject.NULL -> false

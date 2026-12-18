@@ -242,6 +242,8 @@ class ConversationClientTest {
             """{"conversations":[1],"has_more":false}""", """{"conversations":[{"id":"x"}],"has_more":false}""",
             """{"conversations":[{}],"has_more":false}""", "not json", "",
             """{"conversations":[],"has_more":false,"next_cursor":"x"}""",
+            """{"conversations":[{"id":"$conv","last_seq":0},{"id":"$conv","unavailable":true}],"has_more":false,"next_cursor":""}""",
+            """{"conversations":[{"id":"$conv","last_seq":0},{"id":"$conv","last_seq":0}],"has_more":false,"next_cursor":""}""",
             """{"conversations":[{"id":"$conv","last_seq":"3"}],"has_more":false}""",
             """{"conversations":[{"id":"$conv","last_seq":1.5}],"has_more":false}""",
             """{"conversations":[{"id":"$conv"}],"has_more":false}""",

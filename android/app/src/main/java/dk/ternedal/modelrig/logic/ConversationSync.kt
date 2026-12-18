@@ -87,9 +87,13 @@ object ConversationSync {
         val seenCursors = HashSet<String>()
         val listed = HashSet<String>()
         var walkedToEnd = false
+        var inconsistent = false
         do {
             val page = client.list(cursor)
-            listed.addAll(page.listedIds)
+            // A conversation named again on a later page: the list moved under the walk, or is
+            // inconsistent. The pages are still applied, but the walk does not count as complete
+            // (P2.5 on #2629, rev. 4), so nothing missing is asked for this time.
+            for (id in page.listedIds) if (!listed.add(id)) inconsistent = true
             for (rc in page.items) {
                 listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
@@ -129,7 +133,7 @@ object ConversationSync {
         } while (page.hasMore && cursor != null && pages < maxListPages)
         // Only a list walked to its end says what the rig no longer lists; even then only
         // the rig's own 410 marks a conversation deleted.
-        if (walkedToEnd) {
+        if (walkedToEnd && !inconsistent) {
             for (ref in local.boundRefs(rigKey)) {
                 if (ref in listed) continue
                 // The authority's own read of it: only its 410 marks (P2.1 rev. 2); 404, an

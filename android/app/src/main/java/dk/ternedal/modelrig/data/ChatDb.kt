@@ -473,7 +473,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                 return true // already there
             }
         }
-        db.insert("message", null, ContentValues().apply {
+        val rowId = db.insert("message", null, ContentValues().apply {
             put("conv_id", convId)
             put("role", role)
             put("content", content)
@@ -482,6 +482,9 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             if (id != null) put("client_id", id)
             put("provisional", if (provisional) 1 else 0)
         })
+        // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
+        // only a stored row counts as the message being in the conversation.
+        if (rowId == -1L) return false
         db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
         return true
     }

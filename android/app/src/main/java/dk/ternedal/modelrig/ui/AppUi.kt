@@ -1687,32 +1687,47 @@ private fun ChatScreen(
         val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
         scope.launch {
             // persist: create conversation lazily, then the user message
-            val cid = withContext(Dispatchers.IO) {
-                // U1-S3c (P1.1 on #2629, rev. 3): a conversation deleted on the rig takes no turn.
-                if (convAtSend != null && db.isRigDeleted(convAtSend)) return@withContext null
-                val id = convAtSend ?: db.newConversation(
-                    source = if (useCloud) "cloud" else if (useRag) "rag" else "rig",
-                    model = if (useCloud) cModel else rigModel,
-                    title = t,
+            // U1-S3c (P1.1 on #2629, rev. 4): admitted against the database (TurnAdmission):
+            // the user message stored in its conversation, or nothing is sent.
+            val admission = withContext(Dispatchers.IO) {
+                dk.ternedal.modelrig.logic.TurnAdmission.admit(
+                    conversation = convAtSend,
+                    isRigDeleted = { db.isRigDeleted(it) },
+                    newConversation = {
+                        db.newConversation(
+                            source = if (useCloud) "cloud" else if (useRag) "rag" else "rig",
+                            model = if (useCloud) cModel else rigModel,
+                            title = t,
+                        )
+                    },
+                    store = { id -> db.addMessage(id, "user", t, clientId = userMessageId) },
                 )
-                if (db.addMessage(id, "user", t, clientId = userMessageId)) id else null
             }
-            if (cid == null) {
-                // Refused before anything was sent: the message was not taken, so a queued one
-                // stays queued; the bubble says why.
+            // A queued message leaves the queue exactly when its turn was admitted.
+            dk.ternedal.modelrig.logic.TurnAdmission.settleQueued(fromQueue, admission) { queued = queueStore.remove(it) }
+            if (admission !is dk.ternedal.modelrig.logic.TurnAdmission.Result.Admitted) {
+                // Refused before anything was sent: no message was taken. The two bubbles this
+                // send put up go again, the draft comes back, and one line says why.
                 if (voiceNavigationRevision == navAtSend && convId == convAtSend) {
-                    messages.getOrNull(idx)?.let {
-                        messages[idx] = it.copy(streaming = false, error = true, text = dk.ternedal.modelrig.net.ConversationGoneException.TEXT)
+                    if (messages.getOrNull(idx)?.streaming == true && messages.getOrNull(idx - 1)?.clientMessageId == userMessageId) {
+                        messages.removeAt(idx)
+                        messages.removeAt(idx - 1)
                     }
-                    rigDeleted = convAtSend != null
+                    val why = if (admission is dk.ternedal.modelrig.logic.TurnAdmission.Result.DeletedOnRig) {
+                        rigDeleted = true
+                        dk.ternedal.modelrig.net.ConversationGoneException.TEXT
+                    } else {
+                        "Beskeden kunne ikke gemmes på telefonen, så den blev ikke sendt."
+                    }
+                    messages.add(Msg("assistant", why, error = true))
+                    if (input.isEmpty()) input = t
                 }
                 activeCall = null
                 if (activeStop === turnStop) activeStop = null
                 busy = false
                 return@launch
             }
-            // Accepted: the message is in its conversation now, so it leaves the queue.
-            fromQueue?.let { queued = queueStore.remove(it) }
+            val cid = admission.conversation
             // #2475: the conversation's rig-facing id. A media job the turn queues records it,
             // so the job can be put back here if the app dies before its own save.
             val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
@@ -2767,9 +2782,12 @@ private fun ChatScreen(
                     // og vi sender kun den du valgte.
                     // U1-S3c (P1.1 on #2629, rev. 3): the item leaves the queue only when the
                     // turn is accepted for its conversation (onSend); a refusal keeps it.
-                    queueSendItem = item
-                    input = item.text
-                    onSend()
+                    // A turn that cannot start now leaves the queue and the draft untouched.
+                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)) {
+                        queueSendItem = item
+                        input = item.text
+                        onSend()
+                    }
                 },
                 onEdit = { item ->
                     queued = queueStore.remove(item)

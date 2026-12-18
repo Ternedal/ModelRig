@@ -514,4 +514,42 @@ class ConversationSyncTest {
             server.shutdown()
         }
     }
+
+    // U1-S3c (P2.5 on #2629, rev. 4): a page that names a conversation twice is not a page;
+    // a conversation named again on a later page leaves the walk incomplete. Neither asks for
+    // anything missing.
+    @Test
+    fun repeatedConversationsAskForNothing() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000014"
+        val twice = "aaaaaaaa-0000-4000-8000-000000000015"
+        fun item() = JSONObject().put("id", twice).put("title", "T").put("source", "rig").put("model", "q").put("last_seq", 0)
+        for (samePage in listOf(true, false)) {
+            val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val server = listRig { path ->
+                when {
+                    path.startsWith("/api/v1/conversations?") -> {
+                        val second = path.contains("cursor=p1")
+                        val o = if (samePage) JSONObject().put("conversations", JSONArray().put(item()).put(item())).put("has_more", false).put("next_cursor", "")
+                        else if (!second) JSONObject().put("conversations", JSONArray().put(item())).put("has_more", true).put("next_cursor", "p1")
+                        else JSONObject().put("conversations", JSONArray().put(item())).put("has_more", false).put("next_cursor", "")
+                        MockResponse().setBody(o.toString())
+                    }
+                    path.startsWith("/api/v1/conversations/$gone") -> {
+                        asked.add(path)
+                        MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    }
+                    else -> MockResponse().setBody("""{"messages":[],"has_more":false}""")
+                }
+            }
+            try {
+                val local = FakeLocal().apply { convs[gone] = rigA }
+                val r = runCatching { ConversationSync.pull(ConversationClient(server.url("/").toString(), "t"), local, rigA) }
+                assertTrue("samePage=$samePage asked $asked", asked.isEmpty())
+                assertTrue(local.deleted.isEmpty())
+                if (samePage) assertTrue("a page naming one twice is refused", r.isFailure)
+            } finally {
+                server.shutdown()
+            }
+        }
+    }
 }
