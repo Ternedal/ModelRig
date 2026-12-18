@@ -67,6 +67,15 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 	return &clone
 }
 
+// Timeout is the client's whole-request timeout (0: none). U1-S2b-2 bounds
+// how long a chosen tool confirmation can still be under way by it.
+func (c *Client) Timeout() time.Duration {
+	if c == nil || c.http == nil {
+		return 0
+	}
+	return c.http.Timeout
+}
+
 // WithAuthToken sets a bearer token forwarded on every upstream request. Empty
 // token is a no-op (local Ollama needs none; Ollama Cloud needs its API key).
 func (c *Client) WithAuthToken(t string) *Client {

@@ -34,7 +34,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"modelrig/internal/conversations"
@@ -267,7 +266,7 @@ type recordedTurnKind struct {
 	userText func(raw []byte) (string, error)
 	// blocked, when set, refuses the turn before the worker even though it is
 	// not answered yet (U1-S2b-2: a confirmation chain of it is under way).
-	blocked  func(st *conversations.Store, convID, clientID string) bool
+	blocked  func(st *conversations.Store, convID, clientID string, seen bool) bool
 	observer func(w http.ResponseWriter) turnObserver
 	run      func(w http.ResponseWriter, r *http.Request)
 }
@@ -402,7 +401,7 @@ func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, cl
 		userSeq = m.Seq
 	}
 
-	if kind.blocked != nil && kind.blocked(st, convID, clientID) {
+	if kind.blocked != nil && kind.blocked(st, convID, clientID, seen) {
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error":  "a confirmation of this turn is under way; finish it or wait for it to expire; nothing was sent",
 			"reason": toolConfirmChainActive,
@@ -414,33 +413,45 @@ func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, cl
 	w.Header().Set(conversationTurnUserSeqHeader, strconv.FormatInt(userSeq, 10))
 	obs := kind.observer(w)
 	kind.run(obs, r)
-	s.recordTurnOutcome(obs, st, convID, clientID, dv.ID)
+	s.recordTurnOutcome(obs, st, convID, clientID, dv.ID, false)
 }
 
 // recordTurnOutcome records what a turn ended in: the reply under the derived
 // id, or (a tool turn parked on a card) the binding that lets the confirmation
 // record the reply later. A refused, failed or cut-off turn records nothing:
 // the user message stays unanswered.
-func (s *server) recordTurnOutcome(obs turnObserver, st *conversations.Store, convID, clientID, deviceID string) {
+func (s *server) recordTurnOutcome(obs turnObserver, st *conversations.Store, convID, clientID, deviceID string, continuation bool) {
+	turn := toolTurnKey{store: st, convID: convID, clientID: clientID}
 	out, ok := obs.completed()
 	if !ok {
-		return // any card it showed stays held as retired (toolTurnObserver)
-	}
-	if out.confirmationID != "" {
-		if !toolConfirmations.bind(out.confirmationID, toolTurnKey{store: st, convID: convID, clientID: clientID},
-			deviceID, time.Now()) {
-			log.Printf("conversation turn: confirmation not bound (full)")
+		// Any card it showed stays held as retired (toolTurnObserver). A chosen
+		// confirmation that ended so leaves its write's fate unknown.
+		if continuation {
+			toolConfirmations.settleChain(turn, false, toolCardNow())
 		}
 		return
 	}
-	if _, _, _, err := st.Append(convID, conversations.AppendInput{
+	if out.confirmationID != "" {
+		if !toolConfirmations.bind(out.confirmationID, turn, deviceID, continuation, toolCardNow()) {
+			log.Printf("conversation turn: confirmation not bound (full)")
+			if continuation {
+				toolConfirmations.settleChain(turn, false, toolCardNow())
+			}
+		}
+		return
+	}
+	_, _, _, err := st.Append(convID, conversations.AppendInput{
 		ClientMessageID: conversationReplyClientID(clientID), Role: "assistant",
 		Content: out.content, MediaJobs: out.media,
-	}, deviceID); err != nil {
+	}, deviceID)
+	if err != nil {
 		// The reply has reached the client already; say only that it is not in
 		// the history and why, in a fixed word: no id from the request headers,
 		// no text and no error string (which can carry a path) reach the log.
 		log.Printf("conversation turn: reply not recorded (%s)", conversationErrKind(err))
+	}
+	if continuation {
+		toolConfirmations.settleChain(turn, err == nil, toolCardNow())
 	}
 	conversationTurnStep("after-reply-append")
 }

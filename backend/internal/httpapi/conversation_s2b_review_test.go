@@ -499,3 +499,223 @@ func TestChatFramesAreReadByExactKeys(t *testing.T) {
 		t.Fatalf("history = %v", h)
 	}
 }
+
+// ---- rev. 3 (review 6407022576) ----
+
+// fakeCardClock replaces the registry's clock for one test.
+func fakeCardClock(t *testing.T, start time.Time) *time.Time {
+	t.Helper()
+	now := start
+	var mu sync.Mutex
+	prev := toolCardNow
+	toolCardNow = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	t.Cleanup(func() { toolCardNow = prev })
+	return &now
+}
+
+// P1.1 rev. 3: a card file that parses but is not a whole, valid v1 file is
+// treated as unreadable: fenced across restarts; a valid empty v1 file and no
+// file are not.
+func TestASemanticallyMalformedCardFileFences(t *testing.T) {
+	future := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	rec := func(fields string) string {
+		return `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[` + fields + `],"chains":[]}`
+	}
+	good := `{"id":"` + cardID + `","conversation_id":"` + convTestID + `","client_message_id":"` + turnUserID +
+		`","device_id":"` + convWinID + `","expires":"` + future + `","retired":false}`
+	bad := map[string]string{
+		"v only":               `{"v":1}`,
+		"cards null":           `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":null,"chains":[]}`,
+		"chains missing":       `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[]}`,
+		"extra field":          `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[],"x":1}`,
+		"v as string":          `{"v":"1","fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`,
+		"fence null":           `{"v":1,"fence_until":null,"cards":[],"chains":[]}`,
+		"retired missing":      rec(strings.Replace(good, `,"retired":false`, ``, 1)),
+		"expires null":         rec(strings.Replace(good, `"expires":"`+future+`"`, `"expires":null`, 1)),
+		"ID case variant":      rec(strings.Replace(good, `"id":`, `"ID":`, 1)),
+		"duplicate id":         rec(good + "," + good),
+		"bound without turn":   rec(strings.Replace(good, `"conversation_id":"`+convTestID+`"`, `"conversation_id":""`, 1)),
+		"expiry far future":    rec(strings.Replace(good, future, "2999-01-01T00:00:00Z", 1)),
+		"chain without fields": `{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[{}]}`,
+	}
+	for name, content := range bad {
+		t.Run(name, func(t *testing.T) {
+			r := newTurnRig(t)
+			r.create()
+			r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+			file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+			if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for restart := 0; restart < 2; restart++ {
+				toolConfirmations = newToolConfirmRegistry(time.Time{})
+				for _, tok := range []string{convWinToken, convPhoneToken} {
+					rec := r.call("POST", toolsConfirm, tok, confirmBody(cardID, "approve"), nil)
+					if rec.Code != http.StatusServiceUnavailable || r.workerHits.Load() != 0 {
+						t.Fatalf("restart %d: %d %s", restart, rec.Code, rec.Body.String())
+					}
+				}
+			}
+		})
+	}
+	t.Run("valid empty v1 is not fenced", func(t *testing.T) {
+		r := newTurnRig(t)
+		r.create()
+		r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": answered("ok")}))
+		file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+		if err := os.WriteFile(file, []byte(`{"v":1,"fence_until":"0001-01-01T00:00:00Z","cards":[],"chains":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		toolConfirmations = newToolConfirmRegistry(time.Time{})
+		if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), nil); rec.Code != http.StatusOK {
+			t.Fatalf("valid empty = %d", rec.Code)
+		}
+	})
+	t.Run("a file the rig wrote reloads", func(t *testing.T) {
+		r := newTurnRig(t)
+		r.create()
+		r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID), "/tools/confirm/chat": answered("ok")}))
+		r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+		toolConfirmations = newToolConfirmRegistry(time.Time{})
+		if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+			t.Fatalf("own file = %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// P2.2 rev. 3: a chosen confirmation that takes longer than a card's life
+// keeps the turn blocked while it is under way and after its next card
+// arrives, also after a restart; the chain then finishes. A chain left
+// unused, or a confirmation that ended without an answer, is blocked for one
+// card life more and is then retryable.
+func TestASlowContinuationKeepsTheTurnBlocked(t *testing.T) {
+	// 3 minutes: longer than a card's life. 13 minutes: longer than the whole
+	// in-flight bound too -- the next card's lineage still renews the block.
+	for _, took := range []time.Duration{3 * time.Minute, 13 * time.Minute} {
+		t.Run(took.String(), func(t *testing.T) { slowContinuation(t, took) })
+	}
+}
+
+func slowContinuation(t *testing.T, took time.Duration) {
+	r := newTurnRig(t)
+	r.create()
+	clock := fakeCardClock(t, time.Now())
+	cardA2 := "0b6c4d1e-7f3a-4c2b-9d8e-1a2b3c4d5e71"
+	var during bool
+	r.setWorker(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/tools/chat":
+			_, _ = w.Write([]byte(parked(cardID)))
+		case "/tools/confirm/chat":
+			// The approved write and the model loop take 3 minutes: longer than
+			// a card's life. While it runs, the turn is blocked.
+			*clock = clock.Add(took)
+			during = took > 10*time.Minute || toolConfirmations.turnBlocked(toolTurnKey{store: r.conv, convID: convTestID, clientID: turnUserID}, true, *clock)
+			_, _ = w.Write([]byte(parked(cardA2)))
+		default:
+			_, _ = w.Write([]byte(parked(cardID2)))
+		}
+	})
+	r.call("POST", toolsPath, convWinToken, toolBody("to noter"), turnHeaders(convTestID, turnUserID))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("A = %d %s", rec.Code, rec.Body.String())
+	}
+	if !during {
+		t.Fatal("the turn was not blocked while its confirmation was under way")
+	}
+	for _, restart := range []bool{false, true} {
+		if restart {
+			r.restart()
+			toolConfirmations = newToolConfirmRegistry(time.Time{})
+		}
+		hits := r.workerHits.Load()
+		for _, path := range []string{toolsPath, toolsStreamPath} {
+			if rec := r.call("POST", path, convWinToken, toolBody("to noter"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusConflict {
+				t.Fatalf("restart=%v %s = %d %s", restart, path, rec.Code, rec.Body.String())
+			}
+		}
+		if r.workerHits.Load() != hits {
+			t.Fatal("a retry reached the worker")
+		}
+	}
+	r.setWorker(toolWorker(map[string]string{"/tools/confirm/chat": `{"status":"executed","answer":"Begge noter er skrevet."}`}))
+	if rec := r.call("POST", toolsConfirm, convWinToken, confirmBody(cardA2, "approve"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+		t.Fatalf("A2 = %d %s", rec.Code, rec.Body.String())
+	}
+	if h := r.history(); len(h) != 2 {
+		t.Fatalf("history = %v", h)
+	}
+}
+
+func TestAnAbandonedOrUncertainChainIsRetryableAfterOneCardLife(t *testing.T) {
+	for _, how := range []string{"unused next card", "cut confirmation"} {
+		t.Run(how, func(t *testing.T) {
+			r := newTurnRig(t)
+			r.create()
+			clock := fakeCardClock(t, time.Now())
+			confirmWorker := toolWorker(map[string]string{"/tools/confirm/chat": parked("0b6c4d1e-7f3a-4c2b-9d8e-1a2b3c4d5e71")})
+			if how == "cut confirmation" {
+				confirmWorker = cutWorker("application/json", answered("ok"))
+			}
+			r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID)}))
+			r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+			r.setWorker(confirmWorker)
+			r.call("POST", toolsConfirm, convWinToken, confirmBody(cardID, "approve"), turnHeaders(convTestID, turnUserID))
+			r.setWorker(toolWorker(map[string]string{"/tools/chat": answered("svar")}))
+			if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusConflict {
+				t.Fatalf("right after = %d", rec.Code)
+			}
+			*clock = clock.Add(toolConfirmTTL + time.Second)
+			if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusOK {
+				t.Fatalf("after one card life = %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// While a fence stands, a recorded unanswered tool turn is not run again (its
+// chain may be lost); a new turn is.
+func TestAFenceBlocksRetriesOfUnansweredTurns(t *testing.T) {
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": parked(cardID)}))
+	r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID))
+	file := toolCardsFile(filepath.Join(r.dir, "conversations"))
+	if err := os.WriteFile(file, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	toolConfirmations = newToolConfirmRegistry(time.Time{})
+	r.setWorker(toolWorker(map[string]string{"/tools/chat": answered("svar")}))
+	hits := r.workerHits.Load()
+	if rec := r.call("POST", toolsPath, convWinToken, toolBody("skriv"), turnHeaders(convTestID, turnUserID)); rec.Code != http.StatusConflict || r.workerHits.Load() != hits {
+		t.Fatalf("retry under a fence = %d", rec.Code)
+	}
+	if rec := r.call("POST", toolsPath, convWinToken, toolBody("ny"), turnHeaders(convTestID, turnUserID2)); rec.Code != http.StatusOK {
+		t.Fatalf("a new turn under a fence = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// P2.4 coverage: malformed UTF-8 on the stream and confirm routes too.
+func TestMalformedUTF8OnStreamAndConfirm(t *testing.T) {
+	bad := "\xff"
+	r := newTurnRig(t)
+	r.create()
+	r.setWorker(toolWorker(map[string]string{}))
+	for _, c := range []struct{ path, body string }{
+		{toolsStreamPath, `{"message":"a` + bad + `"}`},
+		{voiceStreamPath, `{"audio_base64":"UklG` + bad + `"}`},
+		{toolsConfirm, `{"confirmation_id":"` + cardID + `","decision":"a` + bad + `"}`},
+	} {
+		for _, hdr := range []map[string]string{turnHeaders(convTestID, turnUserID), nil} {
+			if c.path != toolsConfirm && hdr == nil {
+				continue
+			}
+			if rec := r.call("POST", c.path, convWinToken, c.body, hdr); rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s headers=%v = %d", c.path, hdr != nil, rec.Code)
+			}
+		}
+	}
+	if r.workerHits.Load() != 0 {
+		t.Fatal("the worker was reached")
+	}
+}

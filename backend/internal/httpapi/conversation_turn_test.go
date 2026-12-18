@@ -134,7 +134,7 @@ func (r *turnRig) restart() {
 	r.t.Cleanup(func() { _ = conv.Close() })
 	up := proxy.New(worker.URL, 2*time.Second)
 	r.h = New(Deps{Cfg: cfg, Store: r.devices, Ollama: proxy.New(localModelProofFront(r.t, ollama.URL), 2*time.Second),
-		Worker: up, WorkerSlow: up, Conversations: conv})
+		Worker: up, WorkerSlow: up.WithTimeout(10 * time.Minute), Conversations: conv})
 }
 
 func streamReply(parts ...string) func(w http.ResponseWriter) {

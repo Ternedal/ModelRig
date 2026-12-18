@@ -37,6 +37,12 @@ const (
 	// card this rig does not know is refused until the held ones can expire.
 	toolConfirmMax = 4096
 
+	// toolConfirmCallCap bounds how long a chosen confirmation is held as under
+	// way when the worker client has no timeout of its own.
+	toolConfirmCallCap = 30 * time.Minute
+	// toolCardFileMaxBytes bounds the card file read at start.
+	toolCardFileMaxBytes = 8 << 20
+
 	toolConfirmNotBound     = "confirmation_not_bound"
 	toolConfirmChainActive  = "confirmation_in_progress"
 	toolConfirmBoundToTurn  = "confirmation_bound_to_turn"
@@ -70,8 +76,8 @@ func (s *server) toolTurnKind(workerPath string, stream bool) recordedTurnKind {
 		// P2.2 on #2628 (rev. 2): once a card of this turn was chosen, the turn
 		// is not run again until its chain is over: a retry of the original
 		// request would otherwise start a second branch.
-		blocked: func(st *conversations.Store, convID, clientID string) bool {
-			return s.toolCards().chainActive(toolTurnKey{store: st, convID: convID, clientID: clientID}, time.Now())
+		blocked: func(st *conversations.Store, convID, clientID string, seen bool) bool {
+			return s.toolCards().turnBlocked(toolTurnKey{store: st, convID: convID, clientID: clientID}, seen, toolCardNow())
 		},
 		observer: func(w http.ResponseWriter) turnObserver { return newToolTurnObserver(w, stream) },
 		run: func(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +184,7 @@ func (o *toolTurnObserver) sniffCards(p []byte) error {
 			continue
 		}
 		if id := string(seen[j+1 : j+37]); conversations.ValidID(id) && !o.holds(id) {
-			if err := toolConfirmations.retire(id, time.Now()); err != nil {
+			if err := toolConfirmations.retire(id, toolCardNow()); err != nil {
 				return err
 			}
 			o.cards = append(o.cards, id)
@@ -372,10 +378,13 @@ func (s *server) toolCards() *toolConfirmRegistry {
 	loaded := c.loaded
 	c.mu.Unlock()
 	if !loaded {
-		c.load(toolCardsFile(ConversationsDir(s.Cfg)), s.Conversations, time.Now())
+		c.load(toolCardsFile(ConversationsDir(s.Cfg)), s.Conversations, toolCardNow())
 	}
 	return c
 }
+
+// toolCardNow is the clock of the card registry; tests replace it.
+var toolCardNow = time.Now
 
 // toolConfirmations holds every card that passed through a recorded tool turn.
 // The worker holds its cards for 60 s; the rig holds them for toolConfirmTTL,
@@ -395,9 +404,9 @@ func toolCardsFile(conversationsDir string) string {
 
 type toolCardRecord struct {
 	ID       string    `json:"id"`
-	ConvID   string    `json:"conversation_id,omitempty"`
-	ClientID string    `json:"client_message_id,omitempty"`
-	DeviceID string    `json:"device_id,omitempty"`
+	ConvID   string    `json:"conversation_id"`
+	ClientID string    `json:"client_message_id"`
+	DeviceID string    `json:"device_id"`
 	Expires  time.Time `json:"expires"`
 	Retired  bool      `json:"retired"`
 }
@@ -434,13 +443,7 @@ func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now tim
 	}
 	var f toolCardFile
 	if err == nil {
-		if _, serr := strictJSONObject(raw, "v", "fence_until", "cards", "chains"); serr != nil {
-			err = serr
-		} else if uerr := json.Unmarshal(raw, &f); uerr != nil {
-			err = uerr
-		} else if f.V != 1 {
-			err = errors.New("unknown card file version")
-		}
+		f, err = parseToolCardFile(raw, now)
 	}
 	if err != nil {
 		log.Printf("tool cards: earlier cards unreadable; unknown cards refused for a while")
@@ -456,8 +459,8 @@ func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now tim
 		c.fenceUntil = f.FenceUntil
 	}
 	for _, r := range f.Cards {
-		if !conversations.ValidID(r.ID) || !now.Before(r.Expires) {
-			continue
+		if !now.Before(r.Expires) {
+			continue // expired: validated, just over
 		}
 		c.held[r.ID] = &toolCard{
 			turn:     toolTurnKey{store: st, convID: r.ConvID, clientID: r.ClientID},
@@ -469,6 +472,106 @@ func (c *toolConfirmRegistry) load(path string, st *conversations.Store, now tim
 			c.chains[toolTurnKey{store: st, convID: r.ConvID, clientID: r.ClientID}] = r.Expires
 		}
 	}
+}
+
+// parseToolCardFile validates the whole file before any of it is used (P1.1
+// on #2628, rev. 3): exactly the four top-level fields, each present and of
+// its type (no null for the arrays); every record exactly its fields, each
+// present and of its type; ids valid and not repeated; a bound card with its
+// conversation, user message and device; expiries not past a bound; counts
+// within the registry's limit. Anything else is an error, and the caller
+// fences as for an unreadable file -- nothing of it is installed.
+func parseToolCardFile(raw []byte, now time.Time) (toolCardFile, error) {
+	var f toolCardFile
+	if len(raw) > toolCardFileMaxBytes {
+		return f, errors.New("card file too large")
+	}
+	top, err := strictJSONObject(raw, "v", "fence_until", "cards", "chains")
+	if err != nil {
+		return f, err
+	}
+	if len(top) != 4 {
+		return f, errors.New("card file fields")
+	}
+	for _, k := range []string{"v", "fence_until", "cards", "chains"} {
+		if _, ok := top[k]; !ok {
+			return f, errors.New("card file field missing")
+		}
+	}
+	if v, ok := jsonIntValue(top["v"]); !ok || v != 1 {
+		return f, errors.New("unknown card file version")
+	}
+	f.V = 1
+	maxExpiry := now.Add(toolConfirmCallCap + toolConfirmTTL + time.Hour)
+	readTime := func(raw json.RawMessage) (time.Time, bool) {
+		str, ok := jsonStringValue(raw)
+		if !ok {
+			return time.Time{}, false
+		}
+		t, err := time.Parse(time.RFC3339Nano, str)
+		return t, err == nil
+	}
+	var okFence bool
+	if f.FenceUntil, okFence = readTime(top["fence_until"]); !okFence || f.FenceUntil.After(maxExpiry) {
+		return f, errors.New("card file fence")
+	}
+	var cards, chains []json.RawMessage
+	if !jsonIsArray(top["cards"]) || json.Unmarshal(top["cards"], &cards) != nil || len(cards) > toolConfirmMax {
+		return f, errors.New("card file cards")
+	}
+	if !jsonIsArray(top["chains"]) || json.Unmarshal(top["chains"], &chains) != nil || len(chains) > toolConfirmMax {
+		return f, errors.New("card file chains")
+	}
+	seen := map[string]bool{}
+	for _, c := range cards {
+		rec, err := strictJSONObject(c, "id", "conversation_id", "client_message_id", "device_id", "expires", "retired")
+		if err != nil || len(rec) != 6 {
+			return f, errors.New("card record fields")
+		}
+		var r toolCardRecord
+		var ok [6]bool
+		r.ID, ok[0] = jsonStringValue(rec["id"])
+		r.ConvID, ok[1] = jsonStringValue(rec["conversation_id"])
+		r.ClientID, ok[2] = jsonStringValue(rec["client_message_id"])
+		r.DeviceID, ok[3] = jsonStringValue(rec["device_id"])
+		r.Expires, ok[4] = readTime(rec["expires"])
+		r.Retired, ok[5] = jsonBoolValue(rec["retired"])
+		for _, b := range ok {
+			if !b {
+				return f, errors.New("card record field type")
+			}
+		}
+		if !conversations.ValidID(r.ID) || seen[r.ID] || r.Expires.After(maxExpiry) {
+			return f, errors.New("card record id or expiry")
+		}
+		seen[r.ID] = true
+		if !r.Retired && (!conversations.ValidID(r.ConvID) || !conversations.ValidID(r.ClientID) || r.DeviceID == "") {
+			return f, errors.New("bound card without its turn")
+		}
+		f.Cards = append(f.Cards, r)
+	}
+	turns := map[string]bool{}
+	for _, c := range chains {
+		rec, err := strictJSONObject(c, "conversation_id", "client_message_id", "expires")
+		if err != nil || len(rec) != 3 {
+			return f, errors.New("chain record fields")
+		}
+		var r toolChainRecord
+		var ok1, ok2, ok3 bool
+		r.ConvID, ok1 = jsonStringValue(rec["conversation_id"])
+		r.ClientID, ok2 = jsonStringValue(rec["client_message_id"])
+		r.Expires, ok3 = readTime(rec["expires"])
+		if !ok1 || !ok2 || !ok3 || !conversations.ValidID(r.ConvID) || !conversations.ValidID(r.ClientID) || r.Expires.After(maxExpiry) {
+			return f, errors.New("chain record")
+		}
+		if key := r.ConvID + "/" + r.ClientID; turns[key] {
+			return f, errors.New("chain repeated")
+		} else {
+			turns[key] = true
+		}
+		f.Chains = append(f.Chains, r)
+	}
+	return f, nil
 }
 
 // persistLocked writes the held cards: a temporary file, synced, renamed over
@@ -545,13 +648,36 @@ func (c *toolConfirmRegistry) roomLocked(id string) bool {
 
 var errToolCardsFull = errors.New("tool card registry full")
 
-// chainActive reports whether a card of this turn was chosen and its chain is
-// not over.
-func (c *toolConfirmRegistry) chainActive(turn toolTurnKey, now time.Time) bool {
+// turnBlocked: a turn one of whose cards was chosen is not run again while its
+// chain stands (P2.2 on #2628). While a fence stands (the card file could not
+// be trusted, so chains may be lost), an already recorded, unanswered turn is
+// not run again either: whether a card of it was chosen is unknown.
+func (c *toolConfirmRegistry) turnBlocked(turn toolTurnKey, seen bool, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until, ok := c.chains[turn]
-	return ok && now.Before(until)
+	if until, ok := c.chains[turn]; ok && now.Before(until) {
+		return true
+	}
+	return seen && now.Before(c.fenceUntil)
+}
+
+// settleChain ends the chosen confirmation's call (P2.2 on #2628, rev. 3).
+// answered: the turn's reply is recorded, so the chain is over. Otherwise the
+// call ended without an answer or a next card the rig could bind (an error, a
+// cut body): whether the approved write ran is unknown, so the turn stays
+// blocked for toolConfirmTTL more and is then retryable. A next card binds
+// with bind(..., continuation) instead.
+func (c *toolConfirmRegistry) settleChain(turn toolTurnKey, answered bool, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if answered {
+		delete(c.chains, turn)
+	} else {
+		c.chains[turn] = now.Add(toolConfirmTTL)
+	}
+	if err := c.persistLocked(); err != nil {
+		log.Printf("tool cards: a chain's end could not be written")
+	}
 }
 
 // retire holds a card as refused everywhere (seen, not bound), durably: an
@@ -572,7 +698,7 @@ func (c *toolConfirmRegistry) retire(id string, now time.Time) error {
 }
 
 // bind binds a card to the turn that parked on it.
-func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string, now time.Time) bool {
+func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string, continuation bool, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruneLocked(now)
@@ -582,8 +708,11 @@ func (c *toolConfirmRegistry) bind(id string, turn toolTurnKey, deviceID string,
 	prev := c.held[id]
 	prevChain, hadChain := c.chains[turn]
 	c.held[id] = &toolCard{turn: turn, deviceID: deviceID, expires: now.Add(toolConfirmTTL)}
-	if hadChain {
-		c.chains[turn] = now.Add(toolConfirmTTL) // the chosen chain goes on: keep the turn fenced
+	if hadChain || continuation {
+		// The chosen chain goes on with this card (its lineage comes from the
+		// confirmation that returned it, not from whether the old entry is
+		// still there): the turn stays blocked while the card can be used.
+		c.chains[turn] = now.Add(toolConfirmTTL)
 	}
 	if err := c.persistLocked(); err != nil {
 		// Not durably bound: it stays held as it was (retired when the turn's
@@ -614,7 +743,7 @@ func (c *toolConfirmRegistry) matches(id string, turn toolTurnKey, deviceID stri
 // every other card bound to the same turn, so only one chain of cards per turn
 // can reach the worker (P2.2 on #2628). It reports false, changing nothing,
 // unless the card matches.
-func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string, now time.Time) bool {
+func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string, inFlight time.Duration, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.held[id]
@@ -626,7 +755,10 @@ func (c *toolConfirmRegistry) take(id string, turn toolTurnKey, deviceID string,
 			other.retired = true
 		}
 	}
-	c.chains[turn] = now.Add(toolConfirmTTL)
+	// Under way for as long as the confirmation call can take (the worker
+	// client's timeout) and the card's life after it: a slow continuation
+	// cannot outlive the turn's block (P2.2 on #2628, rev. 3).
+	c.chains[turn] = now.Add(inFlight + toolConfirmTTL)
 	if err := c.persistLocked(); err != nil {
 		// Retired in memory, so refused here; on disk they may still be bound,
 		// which after a restart refuses no less.
@@ -696,7 +828,7 @@ func (s *server) unrecordedToolConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id, isString := jsonStringValue(top["confirmation_id"]); isString {
-		if allowed, reason := s.toolCards().unrecordedAllowed(id, time.Now()); !allowed {
+		if allowed, reason := s.toolCards().unrecordedAllowed(id, toolCardNow()); !allowed {
 			msg := "this card belongs to a recorded turn; confirm it with the turn's headers; nothing was sent"
 			status := http.StatusConflict
 			if reason == toolConfirmUnverifiable {
@@ -769,7 +901,7 @@ func (s *server) recordedToolConfirm(w http.ResponseWriter, r *http.Request, con
 			"reason": toolConfirmNotBound,
 		})
 	}
-	if !s.toolCards().matches(confirmID, turn, dv.ID, time.Now()) {
+	if !s.toolCards().matches(confirmID, turn, dv.ID, toolCardNow()) {
 		notBound()
 		return
 	}
@@ -786,12 +918,16 @@ func (s *server) recordedToolConfirm(w http.ResponseWriter, r *http.Request, con
 		})
 		return
 	}
-	if !s.toolCards().take(confirmID, turn, dv.ID, time.Now()) {
+	inFlight := s.WorkerSlow.Timeout()
+	if inFlight <= 0 || inFlight > toolConfirmCallCap {
+		inFlight = toolConfirmCallCap
+	}
+	if !s.toolCards().take(confirmID, turn, dv.ID, inFlight, toolCardNow()) {
 		notBound()
 		return
 	}
 
 	obs := newToolTurnObserver(w, false)
 	s.forwardToolActor(obs, r, "/tools/confirm/chat")
-	s.recordTurnOutcome(obs, st, convID, clientID, dv.ID)
+	s.recordTurnOutcome(obs, st, convID, clientID, dv.ID, true)
 }
