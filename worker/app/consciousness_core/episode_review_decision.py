@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_experience_review import (
     EpisodeExperienceCandidateEvaluation,
@@ -60,12 +61,12 @@ class EpisodeReviewDecisionReceipt(StrictModel):
     semantic_review_applied: Literal[True]
     durable: Literal[False]
     memory4_called: Literal[False]
-    durable_memory_write_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
     model_calls: Literal[0]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeReviewDecisionReceipt":
@@ -87,7 +88,7 @@ class EpisodeReviewDecisionSnapshot(StrictModel):
     closed: bool
     durable: Literal[False]
     memory4_called: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 def _canonical_json(value: Any) -> bytes:

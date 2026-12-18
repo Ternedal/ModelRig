@@ -18,6 +18,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+from .strict_literals import StrictTrue
 
 from . import paths as _paths
 from . import tools as _tools
@@ -523,7 +524,7 @@ class SharingProposalReq(SharingReadReq):
 
 class PermissionDecisionReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 def _sharing_claim(runtime: HomeRigRuntime, req: SharingReadReq) -> HomeRigReadClaim:

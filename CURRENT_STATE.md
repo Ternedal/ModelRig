@@ -493,6 +493,8 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_scheduler_time.py`
 - `tests/worker_scheduler_time_store.py`
 - `tests/worker_staged_sink_conformance.py`
+- `tests/worker_strict_confirmation_routes.py`
+- `tests/worker_strict_literal_security_fields.py`
 - `tests/worker_t038_operator_read.py`
 - `tests/worker_timer_tool.py`
 - `tests/worker_tool_actor_binding.py`
@@ -587,6 +589,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_design_tokens.py`
 - `tests/workflow_desktop_agent3_termination_ui_contract.py`
 - `tests/workflow_desktop_shell_theme_tokens.py`
+- `tests/workflow_dev_appliance_runtime_dir.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_ed25519_runtime.py`

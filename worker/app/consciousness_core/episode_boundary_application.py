@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, Mapping, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .episode_boundary import (
     BoundaryDecision,
@@ -59,12 +60,12 @@ class EpisodeBoundaryApplicationReceipt(StrictModel):
     mutation_applied: bool
     closed_episode_contents_retained: Literal[False]
     model_calls: Literal[0]
-    durable_memory_write_authority: Literal[False]
+    durable_memory_write_authority: StrictFalse
     self_state_store_write_applied: Literal[False]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "EpisodeBoundaryApplicationReceipt":
@@ -111,7 +112,7 @@ class EpisodeBoundaryApplicationResult(StrictModel):
     active_episode: ExperienceEpisodeState | None
     receipt: EpisodeBoundaryApplicationReceipt
     closure_evidence: EpisodeClosureEvidence | None = None
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_active_shape(self) -> "EpisodeBoundaryApplicationResult":

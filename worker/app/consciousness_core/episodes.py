@@ -10,6 +10,7 @@ import json
 from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from ..strict_literals import StrictFalse
 
 from .temporal import TemporalAnchor
 
@@ -82,7 +83,7 @@ class EpisodeMoment(StrictModel):
     ]
     raw_text_persisted: Literal[False]
     raw_chain_of_thought_persisted: Literal[False]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def unique_refs(self) -> "EpisodeMoment":
@@ -120,13 +121,13 @@ class ExperienceEpisodeState(StrictModel):
     ]
     moment_count: Annotated[int, Field(ge=0, strict=True)]
     evicted_moment_count: Annotated[int, Field(ge=0, strict=True)]
-    durable_memory_authority: Literal[False]
+    durable_memory_authority: StrictFalse
     self_state_store_write_applied: Literal[False]
     model_calls: Literal[0]
-    execution_authority: Literal[False]
-    scheduling_authority: Literal[False]
-    timer_authority: Literal[False]
-    production_activation: Literal[False]
+    execution_authority: StrictFalse
+    scheduling_authority: StrictFalse
+    timer_authority: StrictFalse
+    production_activation: StrictFalse
 
     @model_validator(mode="after")
     def exact_shape(self) -> "ExperienceEpisodeState":

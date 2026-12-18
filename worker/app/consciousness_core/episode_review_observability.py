@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from ..strict_literals import StrictFalse
 
 
 MAX_OBSERVABILITY_COUNTER = 9_223_372_036_854_775_807
@@ -63,7 +64,7 @@ class EpisodeReviewObservabilitySnapshot(StrictModel):
     durable: Literal[False]
     memory4_called: Literal[False]
     model_calls: Literal[0]
-    production_activation: Literal[False]
+    production_activation: StrictFalse
 
 
 class EpisodeReviewObservability:
