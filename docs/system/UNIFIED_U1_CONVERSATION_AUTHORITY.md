@@ -290,3 +290,34 @@ Evidence: `TurnAdmissionTest` (real SQLite under Robolectric: an INSERT trigger 
 Not covered: a refusal that arrives after the user navigated away does not restore the draft into the other screen (a direct send's text is then lost on that screen; a queued message is still queued). No Compose UI test; the composer's use of `take`/`restore` is a source check.
 
 Evidence: `TurnAdmissionDraftTest` (queue send keeps draft A and its picture on admission and refusal; a refused draft send gets text and picture back, with later typing and a later picture kept), `TurnAdmissionTest.aStorageErrorIsARefusal` (exceptions from store, read-only check and new conversation → `NotStored`, queue kept; cancellation rethrown), `aStoredRowStaysTakenWhenTheListUpdateFails` (UPDATE trigger aborts → admitted, one row), the composer source check (no `input = item.text`; `take` before admission; restored draft and picture assigned before dispatch), `ConversationSyncTest.repeatedConversationsAskForNothing` (across pages: success required). Mutation check, each caught: queue send overwrites the draft, take consumes the draft's picture, no picture restore, restore not applied in the composer, exceptions escape admit, the list-update failure escapes, a cross-page repeat fails the pull.
+
+## 18. Slice 3d: Android records document (RAG) turns
+
+**Depends on** #2628 (the rig records `POST /api/v1/rag/chat`, section 13) and #2629 (this branch starts from it). It must not land before #2628: a rig without it ignores the headers, so the phone would create the conversation on the rig but the document turn would not be recorded there.
+
+**The turn.** `RecordedRigTurn.rag` gives a document turn what a chat turn has:
+- the binding, checked before and after the preflight (another rig's conversation, or one deleted on the rig, sends nothing);
+- the preflight (O6: only while the rig keeps conversations; the conversation is bound to this rig and created there, as source `rag`);
+- the sticky Stop.
+
+`ModelRigClient.ragChatStream(record = …)` sends the two U1-S2 headers. The body is unchanged byte for byte, so the rig records what the worker reads. The phone saves the reply under the derived reply id, as for chat, so the next sync finds it under the same id. Send and retry both go through it; a retry sends the message's own id.
+
+**Answers.** They are typed as on the chat route:
+- The rig's refusals keep their reason (`turn_already_recorded`, `turn_in_progress`, `unrecordable_turn`, a store that cannot answer).
+- Only the authority's own 410 is a deletion.
+- Any other non-2xx, an `{"error"}` line, or a stream that ends before any answer is `conversation_uncertain`. The worker's `phase` and `sources` lines are not an answer.
+- A document turn has no cloud route, so no refusal and no failure leads to the cloud. An unrecorded document turn fails as before.
+
+**Evidence.**
+- `RecordedRagTurnTest` (MockWebServer):
+  - the headers and the `rag` create;
+  - the same body with and without the record;
+  - eight typed answers, among them a stream that ended after only phase and sources lines, and an error line;
+  - the authority's 410;
+  - the unrecorded turn unchanged;
+  - deleted on the rig and another rig's conversation send nothing, and the same holds when the binding changes during the preflight;
+  - Stop;
+  - the screen sends document turns only through the recorded turn (a source check).
+- Mutation check, each caught: no headers, any 410 taken as a deletion, no `uncertain`, a sources line counted as an answer, no second binding check, the wrong source, the screen sending without the record.
+
+**Not covered.** The desktop's document turns (the same step there). Tool and voice turns from the clients (#2628 sections 14 and 15). No phone and no rig run.

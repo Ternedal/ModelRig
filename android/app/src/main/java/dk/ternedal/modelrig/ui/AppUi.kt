@@ -1886,9 +1886,17 @@ private fun ChatScreen(
                         // full conversation — that's how the worker's /rag/chat is built
                         // (one query in, sources + answer out). History still shows and
                         // persists locally; it isn't replayed as context to the model.
-                        useRag -> rigTarget.client()
-                            .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
-                                onDelta = onDelta, onPhase = onPhase)
+                        // U1-S3d: the rig records the document turn (O6), as a chat turn.
+                        useRag -> dk.ternedal.modelrig.logic.RecordedRigTurn.rag(
+                            target = rigTarget,
+                            conversationRef = convRef, userMessageId = userMessageId, userText = t, model = rigModel,
+                            binding = { db.bindingOf(cid) },
+                            bind = { rigKey != null && db.bindRig(cid, rigKey) },
+                            stop = turnStop,
+                        ) { rigClient, recorded, _ ->
+                            rigClient.ragChatStream(t, rigModel, srcFilter, registerCall = hook, record = recorded,
+                                onSources = onSources, onDelta = onDelta, onPhase = onPhase)
+                        }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
                             CloudClient(key).chatStream(cModel, history, registerCall = hook, imageB64 = imageB64, onDelta = onDelta)
@@ -2142,9 +2150,17 @@ private fun ChatScreen(
                                 onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
                             }
                         }
-                        useRag -> rigTarget.client()
-                            .ragChatStream(t, rigModel, srcFilter, registerCall = hook, onSources = onSources,
-                                onDelta = onDelta, onPhase = onPhase)
+                        // U1-S3d: the same message again for the rig (the saved id), recorded.
+                        useRag -> dk.ternedal.modelrig.logic.RecordedRigTurn.rag(
+                            target = rigTarget,
+                            conversationRef = convRef, userMessageId = userMessageId, userText = t, model = rigModel,
+                            binding = { db.bindingOf(cidNow) },
+                            bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
+                            stop = turnStop,
+                        ) { rigClient, recorded, _ ->
+                            rigClient.ragChatStream(t, rigModel, srcFilter, registerCall = hook, record = recorded,
+                                onSources = onSources, onDelta = onDelta, onPhase = onPhase)
+                        }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
                             CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = onDelta)
