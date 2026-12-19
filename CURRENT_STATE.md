@@ -434,6 +434,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_work_area.py`
 - `tests/worker_migrate.py`
 - `tests/worker_netguard.py`
+- `tests/worker_nexus_capability_catalog.py`
 - `tests/worker_occurrence_ledger.py`
 - `tests/worker_ollama_egress_lock.py`
 - `tests/worker_paths.py`
