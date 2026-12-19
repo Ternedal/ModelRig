@@ -67,6 +67,15 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 	return &clone
 }
 
+// Timeout is the client's whole-request timeout (0: none). U1-S2b-2 bounds
+// how long a chosen tool confirmation can still be under way by it.
+func (c *Client) Timeout() time.Duration {
+	if c == nil || c.http == nil {
+		return 0
+	}
+	return c.http.Timeout
+}
+
 // WithAuthToken sets a bearer token forwarded on every upstream request. Empty
 // token is a no-op (local Ollama needs none; Ollama Cloud needs its API key).
 func (c *Client) WithAuthToken(t string) *Client {
@@ -188,11 +197,15 @@ func (c *Client) forward(
 	w.WriteHeader(resp.StatusCode)
 
 	flusher, _ := w.(http.Flusher)
+	ended, _ := w.(TransportObserver)
 	buf := make([]byte, 4096)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
+				if ended != nil {
+					ended.TransportEnded(werr)
+				}
 				return
 			}
 			if flusher != nil {
@@ -200,9 +213,23 @@ func (c *Client) forward(
 			}
 		}
 		if rerr != nil {
+			if ended != nil {
+				ended.TransportEnded(rerr)
+			}
 			return
 		}
 	}
+}
+
+// TransportObserver is implemented by a ResponseWriter that must know how the
+// relayed body ended (U1-S2b: a turn is recorded only when the upstream body
+// ended cleanly). TransportEnded is called once after the status was written:
+// with io.EOF when the upstream body ended normally, with any other error when
+// reading it or writing to the client failed. A writer that never hears it
+// (the upstream was not reached, or answered before the body) must treat the
+// body as not complete.
+type TransportObserver interface {
+	TransportEnded(err error)
 }
 
 // Reachable does a short GET against HealthPath to check upstream availability.

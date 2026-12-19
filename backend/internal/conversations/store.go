@@ -241,15 +241,34 @@ func (s *Store) lookup(id string) (*conv, error) {
 // rejects never reaches disk, a write over budget is refused, and state
 // changes only after fsync. Callers hold s.mu.
 func (s *Store) writeEvent(c *conv, ev event, create bool) error {
-	if err := c.check(ev); err != nil {
-		return err
+	return s.writeEvents(c, []event{ev}, create)
+}
+
+// writeEvents writes events that follow one another as one write and one
+// sync: every event is checked in order before anything is written, the
+// budgets are checked for all of them together, and the conversation commits
+// all of them or none (U1-S2b-3: a voice turn's transcript and reply). A
+// crash inside the write itself can still leave a valid prefix, as for any
+// append; replay keeps it and cuts only a torn tail.
+func (s *Store) writeEvents(c *conv, evs []event, create bool) error {
+	probe := &conv{meta: c.meta, byClient: make(map[string]int, len(c.byClient)+len(evs))}
+	for k, v := range c.byClient {
+		probe.byClient[k] = v
+	}
+	var line []byte
+	for _, ev := range evs {
+		if err := probe.check(ev); err != nil {
+			return err
+		}
+		probe.commitMeta(ev)
+		b, err := encodeLine(ev)
+		if err != nil {
+			return err
+		}
+		line = append(line, b...)
 	}
 	if s.untrusted && !s.reconcile() {
 		return ErrUnavailable
-	}
-	line, err := encodeLine(ev)
-	if err != nil {
-		return err
 	}
 	n := int64(len(line))
 	if c.size+n > s.maxConvBytes {
@@ -270,7 +289,9 @@ func (s *Store) writeEvent(c *conv, ev event, create bool) error {
 		}
 		return err
 	}
-	c.commit(ev)
+	for _, ev := range evs {
+		c.commit(ev)
+	}
 	c.size += n
 	s.total += n
 	return nil
@@ -523,6 +544,65 @@ func (s *Store) Append(id string, in AppendInput, device string) (Message, Conve
 	m := c.msgs[len(c.msgs)-1]
 	m.MediaJobs = cloneJobs(m.MediaJobs)
 	return m, c.meta, false, nil
+}
+
+// AppendPair appends two messages as one write: both are recorded or neither
+// is (U1-S2b-3). Each is idempotent on its client id as in Append: when both
+// are already there unchanged they are returned; when only the first is there
+// unchanged, the second is appended alone; any other mismatch is
+// ErrIdempotencyConflict and writes nothing.
+func (s *Store) AppendPair(id string, first, second AppendInput, device string) (Message, Message, error) {
+	if !ValidID(id) {
+		return Message{}, Message{}, ErrNotFound
+	}
+	if err := checkDevice(device); err != nil {
+		return Message{}, Message{}, err
+	}
+	for _, in := range []*AppendInput{&first, &second} {
+		if in.MediaJobs == nil {
+			in.MediaJobs = []MediaJob{}
+		}
+		if err := validateAppend(*in); err != nil {
+			return Message{}, Message{}, err
+		}
+	}
+	if first.ClientMessageID == second.ClientMessageID {
+		return Message{}, Message{}, invalid("client_message_id", "the two messages need different ids")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.lookup(id)
+	if err != nil {
+		return Message{}, Message{}, err
+	}
+	i1, has1 := c.byClient[first.ClientMessageID]
+	i2, has2 := c.byClient[second.ClientMessageID]
+	if (has1 && !sameMessage(c.msgs[i1], first)) || (has2 && !sameMessage(c.msgs[i2], second)) || (has2 && !has1) {
+		return Message{}, Message{}, ErrIdempotencyConflict
+	}
+	pick := func(i int) Message { m := c.msgs[i]; m.MediaJobs = cloneJobs(m.MediaJobs); return m }
+	if has1 && has2 {
+		return pick(i1), pick(i2), nil
+	}
+	ins := []AppendInput{first, second}
+	if has1 {
+		ins = ins[1:]
+	}
+	if len(c.msgs)+len(ins) > MaxMessagesPerConversation {
+		return Message{}, Message{}, ErrLimit
+	}
+	at := s.clock()
+	evs := make([]event, 0, len(ins))
+	for i, in := range ins {
+		content := in.Content
+		evs = append(evs, event{V: logVersion, Rev: c.meta.Revision + 1 + int64(i), Type: "message", At: at, Device: device,
+			Seq: c.meta.LastSeq + 1 + int64(i), ClientMessageID: in.ClientMessageID, Role: in.Role,
+			Content: &content, MediaJobs: cloneJobs(in.MediaJobs)})
+	}
+	if err := s.writeEvents(c, evs, false); err != nil {
+		return Message{}, Message{}, err
+	}
+	return pick(c.byClient[first.ClientMessageID]), pick(c.byClient[second.ClientMessageID]), nil
 }
 
 // SetTitle renames a conversation if baseRevision is its current revision;

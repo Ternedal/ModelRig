@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -43,10 +44,15 @@ type turnRig struct {
 	modelBody  []string
 	modelHdrs  []http.Header
 	workerHits atomic.Int64
+	// worker, when set, answers worker requests (U1-S2b); nil means the
+	// worker must not be reached and answers 418.
+	worker     func(w http.ResponseWriter, req *http.Request)
+	workerBody []string
 }
 
 func newTurnRig(t *testing.T) *turnRig {
 	t.Helper()
+	toolConfirmations = newToolConfirmRegistry(time.Now().Add(-time.Hour)) // no cards from another test
 	t.Setenv(conversationsAPIFlag, "1")
 	t.Setenv(conversationsDirEnv, "")
 	t.Setenv(conversationsScopeEnv, "")
@@ -100,9 +106,20 @@ func (r *turnRig) restart() {
 		reply(w)
 	}))
 	r.t.Cleanup(ollama.Close)
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.workerHits.Add(1)
-		w.WriteHeader(http.StatusTeapot)
+		r.mu.Lock()
+		answer := r.worker
+		if answer != nil {
+			b, _ := io.ReadAll(req.Body)
+			r.workerBody = append(r.workerBody, req.URL.Path+" "+string(b))
+		}
+		r.mu.Unlock()
+		if answer == nil {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		answer(w, req)
 	}))
 	r.t.Cleanup(worker.Close)
 	cfg := config.Config{ClaimMax: 5, RequestTimeout: 2 * time.Second, DataPath: filepath.Join(r.dir, "state.json")}
@@ -117,7 +134,7 @@ func (r *turnRig) restart() {
 	r.t.Cleanup(func() { _ = conv.Close() })
 	up := proxy.New(worker.URL, 2*time.Second)
 	r.h = New(Deps{Cfg: cfg, Store: r.devices, Ollama: proxy.New(localModelProofFront(r.t, ollama.URL), 2*time.Second),
-		Worker: up, WorkerSlow: up, Conversations: conv})
+		Worker: up, WorkerSlow: up.WithTimeout(10 * time.Minute), Conversations: conv})
 }
 
 func streamReply(parts ...string) func(w http.ResponseWriter) {
