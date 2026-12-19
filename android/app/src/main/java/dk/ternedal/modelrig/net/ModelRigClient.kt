@@ -452,6 +452,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         model: String?,
         sourceFilter: String?,
         registerCall: ((okhttp3.Call) -> Unit)? = null,
+        // U1-S3d: the rig records this document turn (#2628, design doc section 13). Null:
+        // unrecorded, exactly as before.
+        record: RecordedTurn? = null,
         onSources: (List<String>) -> Unit,
         onDelta: (String) -> Unit,
         onPhase: (String) -> Unit = {},
@@ -468,14 +471,33 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
 
         val builder = Request.Builder().url("$base/api/v1/rag/chat").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
+        // The headers only name the turn; the body is the same either way (as chatStream).
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
 
         val call = http.newCall(builder.build())
         registerCall?.invoke(call)
+        var emitted = false
+        try {
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errorBody = boundedErrorText(resp)
                 RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                if (record != null) {
+                    // As chatStream: only the authority's own 410 is a deletion; every other
+                    // answer to a recorded turn is typed and fails closed.
+                    if (resp.code == 410 && ConversationClient.isAuthorityGone(resp, errorBody)) throw ConversationGoneException()
+                    throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
+                }
                 throw ModelRigException("rag chat failed (${resp.code})")
+            }
+            // U1-S3d (review P2.1): a rig that records the turn says so before it runs it
+            // (#2628). A rig without that answers the document turn unrecorded; its answer is
+            // not shown, so the phone and the rig cannot part ways over it.
+            if (record != null && resp.header(ConversationTurnRefusedException.USER_SEQ_HEADER)?.toLongOrNull()?.let { it > 0 } != true) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.NOT_RECORDED)
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
             // The sources header is now recognised by SHAPE, not by position --
@@ -491,9 +513,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     // en stroem der kun naaede at annoncere en fase rapporteres
                     // som "aldrig startet", ikke som "afbrudt undervejs".
                     is StreamEvent.Phase -> onPhase(ev.name)
-                    is StreamEvent.Delta -> { sawContent = true; onDelta(ev.text) }
+                    is StreamEvent.Delta -> { sawContent = true; emitted = true; onDelta(ev.text) }
                     is StreamEvent.Done -> {
-                        if (ev.trailingDelta.isNotEmpty()) { sawContent = true; onDelta(ev.trailingDelta) }
+                        if (ev.trailingDelta.isNotEmpty()) { sawContent = true; emitted = true; onDelta(ev.trailingDelta) }
                         sawDone = true
                     }
                     is StreamEvent.Failure -> {
@@ -505,6 +527,19 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 }
             }
             StreamContract.terminalFailure(sawDone, sawContent)?.let { throw ModelRigException(it) }
+        }
+        } catch (e: Exception) {
+            // As chatStream (P2.4): a recorded turn that ends before any answer, for a reason
+            // that is not the rig's typed decision, has an unknown fate there (it may still run,
+            // or be recorded already). The sources and phase lines are not an answer. Stop, the
+            // egress refusal and the authority's own answers keep their type.
+            if (record != null && !emitted && !call.isCanceled() &&
+                e !is RigRefusedException && e !is ConversationTurnRefusedException &&
+                e !is ConversationGoneException && e !is java.util.concurrent.CancellationException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
         }
     }
 
