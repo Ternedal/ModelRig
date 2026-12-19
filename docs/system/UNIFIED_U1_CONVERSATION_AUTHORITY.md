@@ -457,3 +457,39 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
   - `stopDuringThePreflightSendsNoDocumentTurn` and `stopAfterThePreflightSendsNoDocumentTurn`.
   - A source check that send and retry save the reply under the derived reply id.
 - **Mutation check, each caught:** no capability check, a header that is only present (any value), a body changed when recorded, the document call not registered with Stop.
+
+## 20. Slice 3e: Android records voice turns
+
+**Builds on** #2628 (the rig records `POST /api/v1/voice/converse/stream`, section 15) and section 16.
+
+**The turn.**
+- **The conversation exists before the turn,** so the rig can record it. A voice turn without one makes it first, titled "tale" as before. This mirrors how a text turn's admission makes its conversation. If the turn saves nothing, an empty conversation made for it is deleted again. If the turn saves a transcript, the conversation takes the transcript as its title, as before.
+- **The preflight.** `RecordedRigTurn.prepareVoice` checks the binding before and after the preflight. Another rig's conversation, or one deleted on the rig, sends no audio. The preflight then runs O6: the rig must keep conversations, and the conversation is bound to this rig and created there, as source `rig` (what a voice conversation is locally). The voice turn's own Stop reaches the probe and the create.
+- **The request.** `ModelRigClient.voiceConverseStream(record = …)` sends the two U1-S2 headers. The body (audio, history, the client's cloud fields) is unchanged byte for byte.
+- **Saving.** The finished pair is saved under the turn's ids: the transcript under the message id, the reply under the derived id. The next sync therefore finds both under the same ids. A message the sync already brought is kept.
+
+**Answers.**
+- The rig's checks before the worker keep their reason: `turn_already_recorded`, `turn_in_progress`, `unrecordable_turn`, a store that cannot answer.
+- Only the authority's own 410 is a deletion. Any other non-2xx is `conversation_uncertain`.
+- The rig records a voice turn both or none, and only when its stream ends complete. A stream that ends here without `done`, for a reason that is not the rig's typed answer or Stop, may still have been recorded there. That ending is `conversation_uncertain`, and nothing is saved on the phone; the sync brings what the rig has. The phone already saved no partial voice turn before this slice.
+- An `error` line is the rig's own failure, with nothing recorded, and is reported as before.
+- An unrecorded voice turn fails exactly as before.
+
+**Evidence.**
+- `RecordedVoiceTurnTest` (MockWebServer) covers:
+  - the headers, and the create as source `rig` titled "tale";
+  - the same body without the record, and no create while O6 is off;
+  - six typed checks and the authority's 410;
+  - three endings without `done` (uncertain), and an error line (reported);
+  - the unrecorded turn unchanged;
+  - deleted on the rig, another rig, a bind that does not take, and a binding changed during the preflight, all sending no audio;
+  - Stop before and during the create;
+  - the screen's wiring, as a source check.
+- `VoiceTurnIdsTest` (real SQLite) covers: both ids saved, a message the sync brought kept, and the unrecorded save unchanged.
+- Mutation check, each caught (9): no headers, any 410 taken as a deletion, no `uncertain`, no second binding check, the wrong source, a sync duplicate that throws, no ids, the screen sending without the record, the screen saving without the ids.
+
+**Not covered.**
+- The rig's retry rule for voice (a retry that hears other words records nothing, section 15): the phone has no voice retry; each recording is a new turn.
+- The desktop's voice turns.
+- The clients' tool turns.
+- No phone and no rig run.

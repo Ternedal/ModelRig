@@ -1295,11 +1295,44 @@ private fun ChatScreen(
                 }
             }
 
+            // U1-S3e: the turn's message id (the transcript's, as the rig records it) and its
+            // conversation, which exists before the turn so the rig can record it (section 15).
+            // A new conversation is made here, as a text turn's admission does; if the turn
+            // saves nothing, an empty one made for it goes again (finally below).
+            val voiceUserId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
+            var voiceConv = conversationAtVoiceStart
+            var madeForTurn: Long? = null
+            var savedTurn = false
             try {
+                if (voiceConv == null) {
+                    val made = withContext(Dispatchers.IO) {
+                        db.newConversation("rig", modelAtVoiceStart, dk.ternedal.modelrig.logic.RecordedRigTurn.VOICE_PLACEHOLDER)
+                    }
+                    madeForTurn = made
+                    if (!mayPersistCompletedVoiceTurn(
+                            null, convId, navigationRevisionAtVoiceStart, voiceNavigationRevision, playbackStop.get()
+                        )) return@launch
+                    voiceConv = made
+                    convId = made
+                    onConvChanged(made)
+                }
+                val turnConv = voiceConv ?: return@launch
                 withContext(Dispatchers.IO) {
                     // U1-S3c (P1.1 on #2629): no audio or history leaves the phone for a
                     // conversation deleted on the rig, whatever the screen shows.
-                    dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, conversationAtVoiceStart)
+                    dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, turnConv)
+                    // U1-S3e: the rig records the voice turn (O6), as a chat turn.
+                    val voiceTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(voiceBaseAtStart, voiceTokenAtStart)
+                    val voiceRecord = dk.ternedal.modelrig.logic.RecordedRigTurn.prepareVoice(
+                        target = voiceTarget,
+                        conversationRef = db.conversationRef(turnConv),
+                        userMessageId = voiceUserId,
+                        model = modelAtVoiceStart,
+                        binding = { db.bindingOf(turnConv) },
+                        bind = { voiceTarget.key != null && db.bindRig(turnConv, voiceTarget.key) },
+                        register = { c -> cancellation.register(c) },
+                        stopped = { playbackStop.get() },
+                    )
                     val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
                     val key = voiceKeyAtStart
                     // Snapshot taken at the turn's start, before ASR appends the current turn; error
@@ -1316,6 +1349,7 @@ private fun ChatScreen(
                         // activeCall: Stop must close THIS stream, and the
                         // turn's cleanup must not clear a text call's handle.
                         registerCall = { c -> cancellation.register(c) },
+                        record = voiceRecord,
                         // After Stop or barge-in nothing from this turn may
                         // touch the message list: by then it may belong to a
                         // new conversation ("Ny samtale" clears it in place).
@@ -1390,25 +1424,18 @@ private fun ChatScreen(
                 // Preserve the original conversation target and do not save a
                 // stopped turn (including when the user navigated away).
                 if (!mayPersistCompletedVoiceTurn(
-                        conversationAtVoiceStart, convId, navigationRevisionAtVoiceStart,
+                        turnConv, convId, navigationRevisionAtVoiceStart,
                         voiceNavigationRevision, playbackStop.get()
                     )) return@launch
-                val cid = conversationAtVoiceStart ?: withContext(Dispatchers.IO) {
-                    db.newConversation("rig", modelAtVoiceStart, transcriptText.ifBlank { "tale" }.take(40))
-                }
-                if (!mayPersistCompletedVoiceTurn(
-                        conversationAtVoiceStart, convId, navigationRevisionAtVoiceStart,
-                        voiceNavigationRevision, playbackStop.get()
-                    )) return@launch
-                if (conversationAtVoiceStart == null) {
-                    convId = cid
-                    onConvChanged(cid)
-                }
-                // Both messages are one durable SQLite transaction. Do not
-                // read/write Compose navigation state from an IO dispatcher.
+                // Both messages are one durable SQLite transaction, under the turn's ids. Do
+                // not read/write Compose navigation state from an IO dispatcher.
                 withContext(Dispatchers.IO) {
-                    db.addCompletedVoiceTurn(cid, transcriptText, finalReply)
+                    if (madeForTurn == turnConv && transcriptText.isNotBlank()) {
+                        db.renameConversation(turnConv, transcriptText.take(40))
+                    }
+                    db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId)
                 }
+                savedTurn = true
             } catch (e: CancellationException) {
                 wasInterrupted = true
                 cancellation.stop()
@@ -1420,6 +1447,12 @@ private fun ChatScreen(
                 if (!playbackStop.get()) voiceError = safeErrorText(e, "stemme-fejl")
                 audioChan.close()
             } finally {
+                // U1-S3e: a conversation made for this turn that took nothing goes again.
+                madeForTurn?.let { made ->
+                    if (!savedTurn) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { if (db.loadMessages(made).isEmpty()) db.deleteConversation(made) }
+                    }
+                }
                 cancellation.clear()
                 // A stopped stream may have added an assistant bubble before its
                 // final onDone. Never leave it marked as streaming: it would spin

@@ -244,6 +244,9 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         cloudKey: String? = null,
         history: List<Pair<String, String>> = emptyList(),
         registerCall: ((okhttp3.Call) -> Unit)? = null,
+        // U1-S3e: the rig records this voice turn (#2628, design doc section 15). Null:
+        // unrecorded, exactly as before.
+        record: RecordedTurn? = null,
         onTranscript: (String) -> Unit,
         onChunk: (index: Int, text: String, audioB64: String, utteranceId: String?) -> Unit,
         onDone: (reply: String, model: String?, viaCloud: Boolean) -> Unit,
@@ -269,12 +272,24 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         val body = payload.toString().toRequestBody(jsonType)
         val builder = Request.Builder().url("$base/api/v1/voice/converse/stream").post(body)
         token?.let { builder.header("Authorization", "Bearer $it") }
+        // The headers only name the turn; the body is the same either way.
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
         val call = voiceHttp.newCall(builder.build())
         registerCall?.invoke(call)
+        try {
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errorBody = boundedErrorText(resp)
                 RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                if (record != null) {
+                    // As the recorded chat turn: only the authority's own 410 is a deletion; the
+                    // rig's checks before the worker are typed and fail closed.
+                    if (resp.code == 410 && ConversationClient.isAuthorityGone(resp, errorBody)) throw ConversationGoneException()
+                    throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
+                }
                 throw ModelRigException("voice stream failed (${resp.code})")
             }
             val source = resp.body?.source() ?: throw ModelRigException("empty response body")
@@ -306,6 +321,20 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             throw ModelRigException(
                 "stemmesvaret blev afbrudt — forbindelsen lukkede før riggen var færdig; prøv igen"
             )
+        }
+        } catch (e: Exception) {
+            // U1-S3e: a recorded voice turn is recorded both-or-none when its stream ends
+            // complete on the rig (section 15). One that ends here without `done`, for a reason
+            // that is not the rig's typed answer or Stop, may still have been recorded there:
+            // its fate is unknown, and nothing is saved here (the next sync brings what the rig
+            // has). An error line is the rig's own failure: nothing recorded (onError above).
+            if (record != null && !call.isCanceled() && e !is RigRefusedException &&
+                e !is ConversationTurnRefusedException && e !is ConversationGoneException &&
+                e !is java.util.concurrent.CancellationException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
         }
     }
 

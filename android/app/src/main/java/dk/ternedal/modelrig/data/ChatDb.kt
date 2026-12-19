@@ -513,7 +513,12 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * A failed second insert rolls back the first; a removed conversation gets
      * no orphan records. Empty turns do not update conversation recency.
      */
-    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String): Unit = synchronized(persistLock) {
+    /**
+     * U1-S3e: [userMessageId] names the transcript as the rig records it (the client's id) and
+     * the reply under its derived id, so the next sync finds both under the same ids. Null:
+     * unrecorded, as before.
+     */
+    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String, userMessageId: String? = null): Unit = synchronized(persistLock) {
         if (transcript.isBlank() && reply.isBlank()) return
         val db = writableDatabase
         db.beginTransaction()
@@ -527,13 +532,21 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             }
             val now = System.currentTimeMillis()
             var inserted = 0
+            val ids = userMessageId?.let { it to dk.ternedal.modelrig.net.ConversationClient.replyMessageId(it) }
             for ((role, content) in listOf("user" to transcript, "assistant" to reply)) {
                 if (content.isBlank()) continue
+                val clientId = ids?.let { if (role == "user") it.first else it.second }
+                // A sync that already brought this message from the rig keeps it (same id).
+                if (clientId != null && db.rawQuery(
+                        "SELECT 1 FROM message WHERE conv_id=? AND client_id=?", arrayOf(convId.toString(), clientId),
+                    ).use { it.moveToFirst() }
+                ) continue
                 db.insertOrThrow("message", null, ContentValues().apply {
                     put("conv_id", convId)
                     put("role", role)
                     put("content", content)
                     put("created_at", now)
+                    if (clientId != null) put("client_id", clientId)
                 })
                 inserted++
             }
