@@ -458,7 +458,7 @@ $RegistryWriteRights = [Security.AccessControl.RegistryRights]'SetValue, CreateS
 function Open-HklmKey([string]$path) {
     $sub = $path -replace '^HKLM:\\', ''
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-    $key = $base.OpenSubKey($sub, $false)
+    try { $key = $base.OpenSubKey($sub, $false) } finally { $base.Dispose() }
     if (-not $key) { throw "registry key not found: $path" }
     $key
 }
@@ -591,9 +591,10 @@ function Get-WatchArguments([string]$envPath, [string]$ollamaPath) {
     "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptCopy`" -Mode Watch -EnvFile `"$envPath`" -OllamaDir `"$ollamaPath`" -Group `"$Group`" -WatchDir `"$WatchDir`" -TaskName `"$TaskName`""
 }
 
-# The task's own security descriptor (#2584): who may change the task. Only SYSTEM and
-# Administrators may hold a right that changes it; InstallWatch sets exactly that.
-$TaskSddl = 'D:P(A;;FA;;;SY)(A;;FA;;;BA)'
+# The task's own security descriptor (#2584): who may change the task. Owned by
+# Administrators, and only SYSTEM and Administrators may hold a right that changes it;
+# InstallWatch sets exactly that (the owner can rewrite the DACL, so it is part of it).
+$TaskSddl = 'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)'
 $TaskWriteMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
 function Get-TaskComObject {
     $svc = New-Object -ComObject Schedule.Service
@@ -601,11 +602,21 @@ function Get-TaskComObject {
     $svc.GetFolder('\').GetTask($TaskName)
 }
 function Get-TaskSecurityProblem {
-    try { $sddl = (Get-TaskComObject).GetSecurityDescriptor(4) } catch { return "the task's security descriptor is unreadable: $_" }
+    # Owner and DACL (OWNER_SECURITY_INFORMATION 1 | DACL_SECURITY_INFORMATION 4): the owner
+    # may rewrite the DACL without any ACE, so an untrusted owner is a problem by itself
+    # (review 6422318164, P1.2).
+    try { $sddl = (Get-TaskComObject).GetSecurityDescriptor(5) } catch { return "the task's security descriptor is unreadable: $_" }
     try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($sddl) } catch { return "the task's security descriptor does not parse: $sddl" }
+    if (-not $sd.Owner) { return "the task's security descriptor has no owner: $sddl" }
+    if ($TrustedSids -notcontains $sd.Owner.Value) { return "the watchdog task is owned by $($sd.Owner.Value), who may rewrite its DACL ($sddl)" }
     if (-not $sd.DiscretionaryAcl) { return "the task has no DACL (anyone may change it): $sddl" }
     foreach ($ace in $sd.DiscretionaryAcl) {
-        if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed) { continue }
+        # Deny ACEs only take rights away. Every other ACE must be a plain allow (object and
+        # callback allows included, via AceQualifier) and is judged by its mask; anything
+        # not recognisable is refused rather than guessed at.
+        if ($ace -isnot [Security.AccessControl.KnownAce]) { return "an unrecognised ACE in the task's DACL ($sddl)" }
+        if ($ace.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied) { continue }
+        if ($ace.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessAllowed) { return "an unexpected $($ace.AceQualifier) ACE in the task's DACL ($sddl)" }
         $sid = $ace.SecurityIdentifier.Value
         if ($TrustedSids -contains $sid) { continue }
         if ($ace.AccessMask -band $TaskWriteMask) { return "$sid may change the watchdog task ($sddl)" }
@@ -767,12 +778,11 @@ switch ($Mode) {
         try { $watchEnv = (Resolve-Path -LiteralPath $EnvFile -ErrorAction Stop).Path } catch { $chain += "env file unresolvable: $EnvFile" }
         if ($watchEnv) { $chain += @(Get-WatchTaskProblems $watchEnv (Get-LongPath $OllamaDir)) }
         if ($chain.Count -gt 0) {
-            # Nothing written here could be trusted. The last attestation is withdrawn so
-            # Kaliv refuses at once instead of until it goes stale (#2584); if even that
-            # fails, Kaliv still refuses it once it is stale.
-            $withdrawn = $false
-            try { Remove-Item -LiteralPath (Join-Path $WatchDir 'attestation.json') -Force -ErrorAction Stop; $withdrawn = $true } catch { }
-            Write-Result @{ ok = $false; state = 'watchdog-chain-unprotected'; errors = [object[]]$chain; attestation_withdrawn = $withdrawn } 1
+            # Nothing written here could be trusted, and nothing is written or removed: a
+            # privileged write or delete through a path whose protection just failed could
+            # land somewhere else (review 6422318164, P1.1). The pass exits 1 without
+            # renewing the attestation, so Kaliv refuses it once it is stale (150 s).
+            Write-Result @{ ok = $false; state = 'watchdog-chain-unprotected'; errors = [object[]]$chain } 1
         }
         $errors = @()
         # A maintenance window (#2555): attest "maintenance" (Kaliv refuses) and do NOT
