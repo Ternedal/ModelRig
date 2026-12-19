@@ -471,9 +471,18 @@ class StoreTests(unittest.TestCase):
         # Review N4: pause the first import after it has read the state and before
         # it writes. The second import (an older generation) must wait at BEGIN
         # IMMEDIATE, then see the first import's result and be refused.
-        paused, release = threading.Event(), threading.Event()
+        paused, release, second_attempt = threading.Event(), threading.Event(), threading.Event()
+        # Review N6: both stores are created (their constructors' own write
+        # transactions done) before the first import starts.
         first_store = CatalogStore(self.path, busy_timeout=10)
+        second_store = CatalogStore(self.path, busy_timeout=10)
         real_connect = first_store._connect
+        second_connect = second_store._connect
+
+        def signalling_connect():
+            connection = second_connect()
+            second_attempt.set()  # the next call is BEGIN IMMEDIATE in import_snapshot
+            return connection
 
         class PausingConnection:
             def __init__(self, inner):
@@ -497,7 +506,8 @@ class StoreTests(unittest.TestCase):
 
         def second():
             try:
-                CatalogStore(self.path, busy_timeout=10).import_snapshot(variant(generation=2))
+                with mock.patch.object(second_store, "_connect", signalling_connect):
+                    second_store.import_snapshot(variant(generation=2))
                 outcome["second"] = "imported"
             except CatalogError as exc:
                 outcome["second"] = str(exc)
@@ -507,8 +517,10 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(paused.wait(10))
         t2 = threading.Thread(target=second)
         t2.start()
+        self.assertTrue(second_attempt.wait(10), "the second import must reach its transaction")
         t2.join(0.3)
-        self.assertTrue(t2.is_alive(), "the second import must wait while the first holds the write lock")
+        self.assertTrue(t2.is_alive(), "the second import must wait at BEGIN IMMEDIATE while the first holds the lock")
+        self.assertNotIn("second", outcome)
         release.set()
         t1.join(10)
         t2.join(10)
@@ -591,18 +603,30 @@ class ProjectionTests(unittest.TestCase):
             db.execute("UPDATE catalog_state SET snapshot_json=?, generation=1, snapshot_sha256=?",
                        (FIXTURE_BYTES.decode("utf-8"), FIXTURE["snapshot_sha256"]))
         self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
+
+    def test_a_missing_mark_alone_hides_the_catalog(self):
+        # Review N7: a fresh, otherwise consistent database; only the mark is gone.
+        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
+        self.assertEqual(build_control_center_nexus_catalog(self.path)["state"], "imported")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM source_marks")
         self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
 
     def test_state_metadata_must_match_the_stored_snapshot(self):
         CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
+        # Review N7: each case changes exactly one binding; the mark stays found and
+        # equal to the generation, so only the named comparison can hide the catalog.
         for column, value in (("source_id", OTHER_SOURCE), ("snapshot_sha256", "0" * 64), ("generated_at", "2026-12-19T00:00:00Z")):
             with self.subTest(column=column):
                 tmp_path = str(Path(self.tmp.name) / f"{column}.db")
                 CatalogStore(tmp_path).import_snapshot(FIXTURE_BYTES)
                 with closing(sqlite3.connect(tmp_path)) as db, db:
                     db.execute(f"UPDATE catalog_state SET {column}=?", (value,))
+                    if column == "source_id":
+                        db.execute("UPDATE source_marks SET source_id=?", (value,))
+                    row = db.execute("SELECT s.generation, m.high_water FROM catalog_state s "
+                                     "JOIN source_marks m ON m.source_id = s.source_id").fetchone()
+                    self.assertEqual(row, (1, 1))  # the mark is still found and still matches
                 self.assertEqual(build_control_center_nexus_catalog(tmp_path)["reason"], "stored_state_inconsistent")
 
     def test_projection_never_writes(self):
