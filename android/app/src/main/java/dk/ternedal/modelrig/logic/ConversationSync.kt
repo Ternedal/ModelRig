@@ -189,7 +189,8 @@ object ConversationSync {
             // Rev. 7 (P2.4g): a page with a gap (or whose next_after_seq disagrees) gives its
             // rows but never moves the stored read position past rows it lacks; the read stops
             // there and the next one starts from the last trusted position.
-            val position = if (msgs.ordered) msgs.items.last().seq else after
+            // Rev. 8 (P2.4h): never past a row this phone could not process in full.
+            val position = msgs.trustedThrough ?: if (msgs.ordered) msgs.items.last().seq else after
             val applied = local.applyFromRig(rc, rigKey, items, position)
             if (!applied.accepted) break
             if (applied.created) created++

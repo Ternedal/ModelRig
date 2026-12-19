@@ -139,6 +139,8 @@ class ConversationClient(baseUrl: String, private val token: String?) {
      * [ordered] (rev. 7, P2.4g): the page's rows run on from the asked position with no gap
      * (the rig's seq is contiguous from 1) and its `next_after_seq`, if given, agrees. Only an
      * ordered page may move the stored read position; [wellFormed] implies [ordered].
+     * [trustedThrough] (rev. 8, P2.4h): the seq through which every row was processed in full,
+     * from the asked position; the stored read position never moves past it.
      */
     data class Page<T>(
         val items: List<T>,
@@ -147,6 +149,7 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val listedIds: List<String> = emptyList(),
         val wellFormed: Boolean = true,
         val ordered: Boolean = true,
+        val trustedThrough: Long? = null,
     )
 
     /** One page of the rig's conversations, newest first. */
@@ -228,50 +231,55 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             // UUID client id, a user or assistant role, string content, and `media_jobs` an
             // array or absent/null (older entries). Anything else is noted, not refused.
             var wellFormed = root.opt("messages") is JSONArray && root.opt("has_more") is Boolean
-            // Rev. 7 (P2.4g): contiguous from afterSeq + 1, as the rig's journal is.
-            var ordered = true
-            var prevSeq = afterSeq
+            // Rev. 8 (P2.4h): one invariant for the read position. It advances only through the
+            // unbroken run of rows, from afterSeq + 1, that this phone processed in full: each row
+            // an object with the next seq, string content, a valid role and client id, and every
+            // media job readable. The first row that is not stops the run; rows after it are
+            // still given (deduplicated by client id) but never move the position past it.
+            var trustedThrough = afterSeq
+            var runIntact = true
+            var lastSeq = afterSeq
             val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
                 val o = arr!!.optJSONObject(i)
-                if (o == null) { wellFormed = false; return@mapNotNull null }
+                if (o == null) { wellFormed = false; runIntact = false; return@mapNotNull null }
                 val seq = when (val raw = o.opt("seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
-                if (seq == null || seq != prevSeq + 1) {
-                    wellFormed = false
-                    ordered = false
-                }
-                if (seq != null) prevSeq = maxOf(prevSeq, seq)
-                if (o.opt("content") !is String) wellFormed = false
+                var rowOk = seq != null && seq == lastSeq + 1
+                if (seq != null) lastSeq = maxOf(lastSeq, seq)
+                if (o.opt("content") !is String) rowOk = false
                 val rawJobs = o.opt("media_jobs")
-                if (rawJobs != null && rawJobs != JSONObject.NULL && rawJobs !is org.json.JSONArray) wellFormed = false
+                if (rawJobs != null && rawJobs != JSONObject.NULL && rawJobs !is JSONArray) rowOk = false
                 val role = o.optString("role")
-                if (role != "user" && role != "assistant") { wellFormed = false; return@mapNotNull null }
                 val cid = o.optString("client_message_id")
-                if (!isUuid(cid)) { wellFormed = false; return@mapNotNull null }
                 // The rig keeps media-only messages too (a picture or a clip without words):
                 // they are taken, with their job references, so no valid row is skipped.
-                val jobsArr = o.optJSONArray("media_jobs")
+                val jobsArr = rawJobs as? JSONArray
                 val jobs = (0 until (jobsArr?.length() ?: 0)).mapNotNull { j ->
-                    val jo = jobsArr!!.optJSONObject(j) ?: run { wellFormed = false; return@mapNotNull null }
+                    val jo = jobsArr!!.optJSONObject(j) ?: run { rowOk = false; return@mapNotNull null }
                     // N6: string fields as strings, not coerced.
-                    val kind = (jo.opt("kind") as? String)?.let { MediaJobRef.Kind.parse(it) } ?: run { wellFormed = false; return@mapNotNull null }
-                    val jobId = (jo.opt("job_id") as? String)?.takeIf { it.isNotBlank() } ?: run { wellFormed = false; return@mapNotNull null }
+                    val kind = (jo.opt("kind") as? String)?.let { MediaJobRef.Kind.parse(it) } ?: run { rowOk = false; return@mapNotNull null }
+                    val jobId = (jo.opt("job_id") as? String)?.takeIf { it.isNotBlank() } ?: run { rowOk = false; return@mapNotNull null }
                     MediaJobRef(jobId, kind)
                 }
+                val usable = (role == "user" || role == "assistant") && isUuid(cid)
+                if (!usable) rowOk = false
+                if (!rowOk) { wellFormed = false; runIntact = false }
+                if (runIntact) trustedThrough = seq!!
+                if (!usable) return@mapNotNull null
                 RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid, jobs)
             }
             // Rev. 7 (P2.4g): next_after_seq is the last row's seq, or afterSeq on an empty page.
-            // Absent, it cannot confirm the page (not well-formed) but does not contradict it.
-            // prevSeq is the last row's seq, and afterSeq when the page is empty.
-            val lastSeq = prevSeq
+            // Absent, it cannot confirm the page (not well-formed) but does not contradict it;
+            // present and different, the page is inconsistent and nothing on it is trusted.
             val next = when (val raw = root.opt("next_after_seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
             if (next == null) wellFormed = false
             if (root.has("next_after_seq") && next != lastSeq) {
                 wellFormed = false
-                ordered = false
+                runIntact = false
+                trustedThrough = afterSeq
             }
             return Page(
                 items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"),
-                wellFormed = wellFormed, ordered = ordered,
+                wellFormed = wellFormed, ordered = runIntact, trustedThrough = trustedThrough,
             )
         }
     }

@@ -239,6 +239,31 @@ class ConversationSyncTest {
             single.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) = MockResponse().setBody(body)
             }
+            // Rev. 8 (P2.4h): rows the phone cannot process, before a valid one, on a page whose
+            // seq is contiguous: the valid row is taken, the position stays before them.
+            for (bad in listOf(row(1, cid = "nope"), row(1, role = "system"), row(1, content = null),
+                row(1, jobs = ",\"media_jobs\":[{\"job_id\":\"j\",\"kind\":\"hologram\"}]"))) {
+                body = page(bad, row(2, cid = v))
+                val held = FakeLocal().apply { convs[convA] = rigA }
+                val first = ConversationSync.pullOne(c, held, rigA, conv)
+                org.junit.Assert.assertFalse(bad, first.complete)
+                assertEquals(bad, 0L, held.seqs[convA] ?: 0L)
+                assertTrue(bad, held.rows[convA].orEmpty().containsKey(v))
+                // The next read, of the same journal now readable, starts at 0 and completes.
+                body = page(row(1), row(2, cid = v))
+                assertTrue(ConversationSync.pullOne(c, held, rigA, conv).complete)
+                assertEquals(2L, held.seqs[convA])
+            }
+            // A row that is not an object at all, ahead of a valid one: the position stays.
+            body = page("7", row(1, cid = v))
+            val notObject = FakeLocal().apply { convs[convA] = rigA }
+            ConversationSync.pullOne(c, notObject, rigA, conv)
+            assertEquals(0L, notObject.seqs[convA] ?: 0L)
+            // A valid run, then a row it cannot process: the position stops at the run's end.
+            body = page(row(1), row(2, cid = v, role = "system"), row(3, cid = "dddddddd-0000-4000-8000-000000000003"))
+            val run = FakeLocal().apply { convs[convA] = rigA }
+            ConversationSync.pullOne(c, run, rigA, conv)
+            assertEquals(1L, run.seqs[convA])
             // A wrong next_after_seq does not move it either.
             body = page(row(1)).replace("\"next_after_seq\":1", "\"next_after_seq\":9")
             val wrongNext = FakeLocal().apply { convs[convA] = rigA }
