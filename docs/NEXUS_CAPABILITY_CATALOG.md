@@ -1,9 +1,9 @@
 # Nexus capability catalog in the Control Center (X-A05b1)
 
-Status: **X-A05b1 (worker) is PR #2644**, opened as a WIP exception on Anders'
-go (2026-12-19, #2275). The Go backend route and the desktop Control Center
-section are slice X-A05b2, on a branch until it has a slot. Not released, not
-run on the rig, not activated.
+Status: **X-A05b1 (worker) is merged** (#2644, 2026-12-19). X-A05b2, the Go
+backend route and the desktop Control Center section, is on
+`claude3/x-a05b2-control-center-catalog` until it has a slot. Not released, not
+run on the rig, not activated. Android shows nothing (decision: desktop first).
 
 Decided by Anders on 2026-12-19 (ModelRig #2541; KalivNexus
 `docs/PROPOSAL_CAPABILITY_SNAPSHOT.md`, option A): capabilities approved in
@@ -45,3 +45,18 @@ The catalog lives in `nexus-capability-catalog.db` under the worker data root
 | Invariant 6 | Higher generation replaces; same generation and hash is a no-op; lower, or same with another hash, is refused. Another source needs `reset`. Reset keeps every source's high-water mark. |
 | Invariant 7 | Catalog, active source, generation, hash and marks change in one `BEGIN IMMEDIATE` transaction, `synchronous=FULL`, rollback journal. Concurrent imports take turns. |
 | Projection | `GET /control-center/nexus-catalog` (loopback). Read-only, never creates the database, and reads state, stored snapshot and high-water mark in one statement. It shows the catalog only if the stored copy verifies and its source, generation, hash and `generated_at` match the state and the mark (so an older valid snapshot put back is not shown). It removes control and bidi characters, never returns `secret_ref` or the schemas, and marks every entry `active: false`. |
+
+## Remote boundary and desktop (X-A05b2)
+
+- `GET /api/v1/control-center/nexus-catalog` (Bearer, read-only) forwards the
+  worker projection only if it keeps the contract: right schema, a known
+  state, `execution == "none"`, `signed == false`, `production_activation ==
+  false`, every entry `active == false` and no `secret_ref`. Anything else is a
+  generic 502. Limit 4 MiB (a full catalog can exceed the 1 MiB status limit).
+- The desktop client parses strictly (unknown fields refused, the same contract
+  again, state/metadata consistency, sorted unique IDs) and removes control and
+  format characters from manifest text, including those outside the BMP.
+- The desktop section "Godkendt i KalivNexus" shows the catalog with its
+  generation, age and import time, says that it shows approval at export time
+  and is not signed, and has **no buttons** on the entries. Hosts are plain
+  text, never links.
