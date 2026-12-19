@@ -116,9 +116,12 @@ def _strict_loads(text: str) -> Any:
 # --------------------------------------------------------------------------
 # Mirrors KalivNexus schemas/capability-manifest-v0.1.schema.json and the extra
 # host checks in scripts/validate_manifest.py. Deliberate differences, both on
-# the fail-closed side: patterns must match the whole string (a trailing newline
-# is refused), and input_schema/output_schema are only checked to be objects,
-# because the catalog never renders or uses them.
+# the fail-closed side (everything accepted here is also accepted by Nexus):
+# patterns must match the whole string (a trailing newline is refused), and
+# input_schema/output_schema must be valid JSON Schema (Draft 2020-12) built
+# from a small allowlist of keywords, each checked against the metaschema rules.
+# A schema Nexus accepts that uses another keyword ($ref, pattern, oneOf, ...)
+# is refused here. That trades completeness for no new worker dependency.
 
 _CAPABILITY_ID = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+")
 _PROVIDER_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
@@ -177,6 +180,64 @@ def _check_host(host: Any) -> None:
     _require(not host.endswith(_NON_PUBLIC_SUFFIXES), "network host has a non-public suffix")
 
 
+_SIMPLE_TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
+_SCHEMA_DEPTH = 32
+_NON_NEGATIVE_INT_KEYWORDS = {"minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"}
+_NUMBER_KEYWORDS = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+_STRING_KEYWORDS = {"title", "description", "format"}
+_ANY_KEYWORDS = {"const", "default"}
+_SCHEMA_KEYWORDS = (
+    {"type", "enum", "properties", "required", "additionalProperties", "items", "uniqueItems",
+     "multipleOf", "examples"}
+    | _NON_NEGATIVE_INT_KEYWORDS | _NUMBER_KEYWORDS | _STRING_KEYWORDS | _ANY_KEYWORDS
+)
+
+
+def _check_subschema(schema: Any, where: str, depth: int = 0) -> None:
+    """Fail-closed subset of a JSON Schema Draft 2020-12 metaschema check.
+
+    Every keyword allowed here has its value checked against the metaschema, so
+    an accepted schema also passes Draft202012Validator.check_schema. Unknown
+    keywords are refused rather than trusted.
+    """
+    _require(depth <= _SCHEMA_DEPTH, f"{where} is nested too deeply")
+    if isinstance(schema, bool):
+        return
+    _require(isinstance(schema, dict), f"{where} must be a schema object or boolean")
+    unknown = set(schema) - _SCHEMA_KEYWORDS
+    _require(not unknown, f"{where} uses unsupported JSON Schema keywords {sorted(unknown)}")
+    for key, value in schema.items():
+        here = f"{where}.{key}"
+        if key == "type":
+            if isinstance(value, str):
+                _require(value in _SIMPLE_TYPES, f"{here} is not a JSON Schema type")
+            else:
+                _require(isinstance(value, list) and value and all(isinstance(v, str) and v in _SIMPLE_TYPES for v in value)
+                         and len(set(value)) == len(value), f"{here} must be a type or a non-empty list of unique types")
+        elif key in ("enum", "examples"):
+            _require(isinstance(value, list), f"{here} must be an array")
+        elif key == "properties":
+            _require(isinstance(value, dict), f"{here} must be an object")
+            for name, sub in value.items():
+                _check_subschema(sub, f"{here}.{name}", depth + 1)
+        elif key == "required":
+            _require(isinstance(value, list) and all(isinstance(v, str) for v in value)
+                     and len(set(value)) == len(value), f"{here} must be an array of unique strings")
+        elif key in ("additionalProperties", "items"):
+            _check_subschema(value, here, depth + 1)
+        elif key == "uniqueItems":
+            _require(type(value) is bool, f"{here} must be a boolean")
+        elif key == "multipleOf":
+            _require(_is_number(value) and value > 0, f"{here} must be a number > 0")
+        elif key in _NON_NEGATIVE_INT_KEYWORDS:
+            _require(_is_integer(value) and value >= 0, f"{here} must be a non-negative integer")
+        elif key in _NUMBER_KEYWORDS:
+            _require(_is_number(value), f"{here} must be a number")
+        elif key in _STRING_KEYWORDS:
+            _require(isinstance(value, str), f"{here} must be a string")
+        # _ANY_KEYWORDS ("const", "default") accept any JSON value.
+
+
 def validate_manifest_v0_1(manifest: Any) -> None:
     """Raise CatalogError unless ``manifest`` is a valid v0.1 manifest envelope."""
     m = _object(manifest, _MANIFEST_KEYS, "manifest")
@@ -224,8 +285,9 @@ def validate_manifest_v0_1(manifest: Any) -> None:
     _int_range(retry["backoff_ms"], "retry.backoff_ms", 0, 30000)
     _require(type(retry["idempotent"]) is bool, "retry.idempotent must be a boolean")
 
-    _require(isinstance(m["input_schema"], dict), "input_schema must be an object")
-    _require(isinstance(m["output_schema"], dict), "output_schema must be an object")
+    for field in ("input_schema", "output_schema"):
+        _require(isinstance(m[field], dict), f"{field} must be an object")
+        _check_subschema(m[field], field)
 
 
 # --------------------------------------------------------------------------
@@ -237,8 +299,13 @@ def _exact_keys(obj: Any, keys: set[str], what: str) -> None:
         raise CatalogError(f"{what} must be an object with exactly the keys {sorted(keys)}")
 
 
+_SQLITE_MAX_INT = 2**63 - 1
+
+
 def _positive_int(value: Any) -> bool:
-    return type(value) is int and value >= 1  # bool is a subclass of int; refuse it
+    # bool is a subclass of int; refuse it. The ceiling keeps the value storable
+    # as a SQLite INTEGER (stricter than Nexus, which never gets near it).
+    return type(value) is int and 1 <= value <= _SQLITE_MAX_INT
 
 
 def _check_generated_at(value: Any) -> None:
@@ -527,8 +594,11 @@ def build_control_center_nexus_catalog(path: str | None = None, *, clock=time.ti
     try:
         connection = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
         try:
+            # One statement, so state, snapshot and mark come from one consistent read.
             row = connection.execute(
-                "SELECT generated_at, imported_at, snapshot_json FROM catalog_state"
+                "SELECT s.source_id, s.generation, s.snapshot_sha256, s.generated_at, s.imported_at, "
+                "s.snapshot_json, m.high_water FROM catalog_state AS s "
+                "LEFT JOIN source_marks AS m ON m.source_id = s.source_id"
             ).fetchone()
         finally:
             connection.close()
@@ -536,17 +606,24 @@ def build_control_center_nexus_catalog(path: str | None = None, *, clock=time.ti
         return _empty_projection("unavailable", f"store_error:{type(exc).__name__}")
     if row is None:
         return _empty_projection("empty", "catalog_reset_or_empty")
+    source_id, generation, digest, generated_at, imported_at, snapshot_json, high_water = row
     try:
-        snapshot = verify_snapshot(row[2].encode("utf-8"))  # re-verify our own stored copy
+        snapshot = verify_snapshot(snapshot_json.encode("utf-8"))  # re-verify our own stored copy
     except CatalogError:
         return _empty_projection("unavailable", "stored_snapshot_invalid")
+    # A stored copy that is internally valid but is not the snapshot the state and
+    # the high-water mark record (for example an older generation put back in the
+    # database) is not shown.
+    if (snapshot["source_id"], snapshot["generation"], snapshot["snapshot_sha256"], snapshot["generated_at"]) \
+            != (source_id, generation, digest, generated_at) or high_water != generation:
+        return _empty_projection("unavailable", "stored_state_inconsistent")
     generated = datetime.strptime(snapshot["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     projection = _empty_projection("imported")
     projection.update({
         "source_id": snapshot["source_id"],
         "generation": snapshot["generation"],
         "generated_at": snapshot["generated_at"],
-        "imported_at": row[1],
+        "imported_at": imported_at,
         "age_seconds": max(0, int(clock() - generated.timestamp())),
         "total": len(snapshot["capabilities"]),
         "capabilities": [_project_entry(entry) for entry in snapshot["capabilities"]],
@@ -589,6 +666,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except OSError as exc:
         print(f"Cannot read snapshot: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as exc:
+        print(f"REFUSED: catalog store error ({type(exc).__name__}); nothing was changed", file=sys.stderr)
         return 1
     return 0
 

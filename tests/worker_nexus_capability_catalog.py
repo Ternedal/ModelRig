@@ -96,6 +96,57 @@ class ManifestValidatorTests(unittest.TestCase):
         m["network"]["timeout_ms"] = 5000.0
         validate_manifest_v0_1(m)
 
+    def test_input_and_output_schemas_must_be_valid_json_schema(self):
+        # Review P2.1: Nexus runs Draft202012Validator.check_schema on both. Each of
+        # these is refused there too (verified against jsonschema 4.26 offline).
+        invalid = [
+            {"type": "not-a-valid-json-schema-type"},
+            {"type": ["string", "string"]},
+            {"type": []},
+            {"required": ["a", "a"]},
+            {"required": "a"},
+            {"minLength": -1},
+            {"maxItems": 1.5},
+            {"multipleOf": 0},
+            {"minimum": "1"},
+            {"uniqueItems": 1},
+            {"properties": []},
+            {"properties": {"a": {"type": "bogus"}}},
+            {"items": {"type": 5}},
+            {"additionalProperties": "no"},
+            {"enum": "a"},
+            {"title": 3},
+        ]
+        for field in ("input_schema", "output_schema"):
+            for schema in invalid:
+                with self.subTest(field=field, schema=schema):
+                    self.refuse(lambda m, f=field, sch=schema: m.update({f: sch}))
+
+    def test_schema_keywords_outside_the_allowlist_are_refused(self):
+        # Valid in Nexus, but outside the checked subset: fail closed.
+        for schema in ({"$ref": "#/x"}, {"pattern": "^a$"}, {"oneOf": [{}]}, {"$schema": "http://x"}):
+            with self.subTest(schema=schema):
+                self.refuse(lambda m, sch=schema: m.update(input_schema=sch), "unsupported JSON Schema keywords")
+
+    def test_deeply_nested_schemas_are_refused(self):
+        schema = {"type": "object"}
+        for _ in range(40):
+            schema = {"type": "object", "properties": {"x": schema}}
+        self.refuse(lambda m: m.update(input_schema=schema), "nested too deeply")
+
+    def test_valid_schema_subset_is_accepted(self):
+        m = manifest()
+        m["input_schema"] = {
+            "type": "object", "title": "Spørgsmål", "required": ["q"], "additionalProperties": False,
+            "properties": {
+                "q": {"type": "string", "minLength": 1.0, "maxLength": 200, "description": "tekst"},
+                "n": {"type": ["integer", "null"], "minimum": 0, "multipleOf": 0.5, "default": 1},
+                "tags": {"type": "array", "items": {"enum": ["a", "b"]}, "uniqueItems": True, "maxItems": 5},
+                "anything": True,
+            },
+        }
+        validate_manifest_v0_1(m)
+
     def test_refusals(self):
         def setp(path, value):
             def f(m):
@@ -223,6 +274,21 @@ class VerifyTests(unittest.TestCase):
         s = self.fresh()
         s["capabilities"][1] = copy.deepcopy(s["capabilities"][0])
         self.refuse(s, "unique and sorted")
+
+    def test_snapshot_with_an_invalid_schema_is_refused_even_with_recomputed_hashes(self):
+        s = self.fresh()
+        entry = s["capabilities"][1]
+        entry["manifest"]["input_schema"] = {"type": "not-a-valid-json-schema-type"}
+        entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+        self.refuse(s, "not a JSON Schema type")
+
+    def test_generation_must_fit_a_sqlite_integer(self):
+        s = self.fresh()
+        s["generation"] = 2**63
+        self.refuse(s, "generation")
+        s = self.fresh()
+        s["generation"] = 2**63 - 1
+        verify_snapshot(as_bytes(rehash(s)))
 
     def test_strict_json(self):
         data = FIXTURE_BYTES
@@ -401,6 +467,55 @@ class StoreTests(unittest.TestCase):
         imported = [o for o in outcomes if o != "refused"]
         self.assertEqual(imported, sorted(imported))  # each accepted import was newer than the last
 
+    def test_a_second_import_waits_for_the_first_inside_its_transaction(self):
+        # Review N4: pause the first import after it has read the state and before
+        # it writes. The second import (an older generation) must wait at BEGIN
+        # IMMEDIATE, then see the first import's result and be refused.
+        paused, release = threading.Event(), threading.Event()
+        first_store = CatalogStore(self.path, busy_timeout=10)
+        real_connect = first_store._connect
+
+        class PausingConnection:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def execute(self, sql, *args):
+                result = self.inner.execute(sql, *args)
+                if sql.startswith("SELECT high_water"):
+                    paused.set()
+                    release.wait(10)
+                return result
+
+            def close(self):
+                self.inner.close()
+
+        outcome = {}
+
+        def first():
+            with mock.patch.object(first_store, "_connect", lambda: PausingConnection(real_connect())):
+                outcome["first"] = first_store.import_snapshot(variant(generation=3))["generation"]
+
+        def second():
+            try:
+                CatalogStore(self.path, busy_timeout=10).import_snapshot(variant(generation=2))
+                outcome["second"] = "imported"
+            except CatalogError as exc:
+                outcome["second"] = str(exc)
+
+        t1 = threading.Thread(target=first)
+        t1.start()
+        self.assertTrue(paused.wait(10))
+        t2 = threading.Thread(target=second)
+        t2.start()
+        t2.join(0.3)
+        self.assertTrue(t2.is_alive(), "the second import must wait while the first holds the write lock")
+        release.set()
+        t1.join(10)
+        t2.join(10)
+        self.assertEqual(outcome["first"], 3)
+        self.assertIn("older", outcome["second"])
+        self.assertEqual(self.state()[0][1], 3)
+
     def test_busy_database_is_refused_cleanly(self):
         with closing(sqlite3.connect(self.path, isolation_level=None)) as holder:
             holder.execute("BEGIN IMMEDIATE")
@@ -454,6 +569,42 @@ class ProjectionTests(unittest.TestCase):
         p = build_control_center_nexus_catalog(self.path)
         self.assertEqual((p["state"], p["reason"], p["capabilities"]), ("unavailable", "stored_snapshot_invalid", []))
 
+    def test_older_valid_snapshot_put_back_is_not_shown(self):
+        # Review P2.2: generation 1 lists both capabilities; generation 2 drops one
+        # (revoked in Nexus). Putting the internally valid generation 1 back into
+        # snapshot_json must not bring the revoked one back.
+        store = CatalogStore(self.path)
+        store.import_snapshot(FIXTURE_BYTES)
+        store.import_snapshot(variant(generation=2, drop_first=True))
+        self.assertEqual(build_control_center_nexus_catalog(self.path)["total"], 1)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE catalog_state SET snapshot_json=?", (FIXTURE_BYTES.decode("utf-8"),))
+        p = build_control_center_nexus_catalog(self.path)
+        self.assertEqual((p["state"], p["reason"], p["capabilities"]), ("unavailable", "stored_state_inconsistent", []))
+
+    def test_state_that_disagrees_with_the_high_water_mark_is_not_shown(self):
+        store = CatalogStore(self.path)
+        store.import_snapshot(FIXTURE_BYTES)
+        store.import_snapshot(variant(generation=2, drop_first=True))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            # State and snapshot rolled back together, but the mark still says 2.
+            db.execute("UPDATE catalog_state SET snapshot_json=?, generation=1, snapshot_sha256=?",
+                       (FIXTURE_BYTES.decode("utf-8"), FIXTURE["snapshot_sha256"]))
+        self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM source_marks")
+        self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
+
+    def test_state_metadata_must_match_the_stored_snapshot(self):
+        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
+        for column, value in (("source_id", OTHER_SOURCE), ("snapshot_sha256", "0" * 64), ("generated_at", "2026-12-19T00:00:00Z")):
+            with self.subTest(column=column):
+                tmp_path = str(Path(self.tmp.name) / f"{column}.db")
+                CatalogStore(tmp_path).import_snapshot(FIXTURE_BYTES)
+                with closing(sqlite3.connect(tmp_path)) as db, db:
+                    db.execute(f"UPDATE catalog_state SET {column}=?", (value,))
+                self.assertEqual(build_control_center_nexus_catalog(tmp_path)["reason"], "stored_state_inconsistent")
+
     def test_projection_never_writes(self):
         CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
         before = Path(self.path).read_bytes()
@@ -498,6 +649,15 @@ class CliTests(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = cat.main(argv)
         return code, out.getvalue(), err.getvalue()
+
+    def test_store_errors_are_refused_without_a_traceback(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        snap = Path(tmp.name) / "s.json"
+        snap.write_bytes(FIXTURE_BYTES)
+        code, _, err = self.run_cli(["--db", tmp.name, "import", str(snap)])  # a directory, not a database
+        self.assertEqual(code, 1)
+        self.assertIn("REFUSED: catalog store error", err)
 
     def test_import_show_reset(self):
         tmp = tempfile.TemporaryDirectory()
