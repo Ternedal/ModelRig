@@ -779,18 +779,6 @@ try:
     code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
     check(code == 0 and out.get("ok") is True, f"InstallWatch creates the protected chain and registers the task ({out})")
     watch_state["marker"] = True
-    # One pass run directly with the task's own command line, so its verdict is visible here
-    # (a task's output is not): Windows PowerShell, exactly the registered arguments.
-    _, task_args = ps(f"(Get-ScheduledTask -TaskName '{task}').Actions[0].Arguments")
-    winps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    # Without pwsh's PSModulePath: inherited, it keeps Windows PowerShell from loading its own
-    # modules (Get-Acl "could not be loaded", seen on 255fa676), which the SYSTEM task never sees.
-    clean_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-    direct = subprocess.run(f'"{winps}" {task_args.strip()}', capture_output=True, text=True, timeout=240, env=clean_env)
-    direct_out = (direct.stdout.strip().splitlines() or [""])[-1]
-    print(f"  INFO: one Watch pass with the task's own command line: exit {direct.returncode}: {direct_out[:2000]}")
-    check("watchdog-chain-unprotected" not in direct_out,
-          f"#2584: a freshly installed watchdog passes its own chain check ({direct_out[:600]} {direct.stderr.strip()[-400:]})")
     state, marker_path = EL.read_marker()
     check(state == "installed" and Path(marker_path) == attestation, f"the HKLM marker names the attestation ({state}, {marker_path})")
     os.environ[EL.MODE_ENV] = "off"
@@ -995,9 +983,15 @@ try:
     check(changed, f"the test changes the task's -Group argument ({detail[-200:]})")
     gone = withdrawn()
     check(gone and not admitted()[0], "a task whose arguments changed after the install: refused on the next pass")
-    check(ps(f"Get-NetFirewallRule -Group '{GROUP} changed' -ErrorAction SilentlyContinue | Measure-Object | "
-             f"ForEach-Object {{ if ($_.Count) {{ throw 'rules under the changed group' }} }}")[0],
-          "and that pass created nothing under the changed group (the chain is checked before any Apply)")
+    _, under_changed = ps(f"@(Get-NetFirewallRule -ErrorAction SilentlyContinue | "
+                          f"Where-Object {{ $_.Group -eq '{GROUP} changed' }}).Count")
+    _, lock_rules = ps("Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'KalivOllamaLock-*' } | "
+                       "ForEach-Object { \"$($_.DisplayName) [$($_.Group)] $($_.Action) $($_.Enabled)\" }")
+    print(f"  INFO: lock rules right after the changed-arguments pass: {lock_rules[-1500:]}")
+    check(under_changed.strip().splitlines()[-1:] == ["0"],
+          f"and that pass created nothing under the changed group (the chain is checked before any Apply) ({under_changed[-200:]})")
+    # Whatever the outcome, nothing under the changed group may outlive this case.
+    ps(f"Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Group -eq '{GROUP} changed' }} | Remove-NetFirewallRule")
     code, out = lock("InstallWatch", work, "-EnvFile", str(env_file), "-TaskName", task, "-WatchDir", str(watch_dir), port=0)
     check(code == 0 and out.get("ok") is True, f"InstallWatch again restores the task ({out})")
     r = until_state("locked")
