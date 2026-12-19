@@ -64,6 +64,7 @@ class RecordedRagDesktopTest {
         rig: Rig,
         binding: () -> Binding = { Binding.Unbound },
         stillWritable: () -> Boolean = { true },
+        bind: () -> Boolean = { true },
         out: StringBuilder = StringBuilder(),
     ): String {
         DesktopRagTurn.run(
@@ -71,7 +72,7 @@ class RecordedRagDesktopTest {
             stillWritable = stillWritable, onSources = {}, onPhase = {},
             conversations = ConversationClient(rig.base, "t"), localIsRig = true,
             conversationRef = conv, userMessageId = idA, rigKey = keyA,
-            binding = binding, bind = { true },
+            binding = binding, bind = bind,
         ) { out.append(it) }
         return out.toString()
     }
@@ -171,6 +172,16 @@ class RecordedRagDesktopTest {
         assertEquals("Svar", turn(rig, binding = { Binding.Bound(keyA) }))
     }
 
+    // Review nit (comment 7846707101): a bind that does not take sends no document turn and
+    // creates nothing on the rig.
+    @Test
+    fun aBindThatDoesNotTakeSendsNoDocumentTurn() = Rig(rag = { Triple(200, answer("Svar"), "1") }).use { rig ->
+        val e = assertFailsWith<ConversationTurnRefusedException> { turn(rig, bind = { false }) }
+        assertEquals(ConversationTurnRefusedException.OTHER_RIG, e.reason)
+        assertTrue(rig.rags().isEmpty(), "${rig.seen.map { it.path }}")
+        assertTrue(rig.seen.none { it.method == "PUT" }, "no create: ${rig.seen.map { it.method + " " + it.path }}")
+    }
+
     @Test
     fun theChatScreenSendsDocumentTurnsRecorded() {
         val ui = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
@@ -178,6 +189,7 @@ class RecordedRagDesktopTest {
         assertTrue(rag.contains("conversations = rigConversations, localIsRig = localIsRig,"))
         assertTrue(rag.contains("conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,"))
         assertTrue(rag.contains("binding = { db.bindingOf(cid) },"))
+        assertTrue(rag.contains("bind = { rigKey != null && db.bindRig(cid, rigKey) },"), "the screen binds for real")
         assertEquals(1, Regex("""DesktopRagTurn\.run\(""").findAll(ui).count())
         assertTrue(ui.contains("clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),"))
     }

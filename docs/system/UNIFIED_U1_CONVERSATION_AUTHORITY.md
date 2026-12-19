@@ -280,7 +280,7 @@ It then reads the mark once more and sends the document turn with the record. `R
 - Only the authority's own 410 is a deletion.
 - `conversation_uncertain` covers every other non-2xx, an error line before any word, a stream that ends before any word, and a `done` that comes without a reply. The `phase` and `sources` lines are not an answer.
 - After the first words, a failure is the stream's own error, and the words shown stay as a provisional reply.
-- A 2xx without a positive `X-Kaliv-Conversation-User-Seq` comes from a rig without #2628, and is refused as `turn_not_recorded` before any word is shown.
+- A 2xx without a positive `X-Kaliv-Conversation-User-Seq` comes from a rig without #2628, and is refused as `turn_not_recorded` before any word is shown. The header says the rig took the user's message before running the turn, not that the answer will be stored (section 13; a partial answer follows the provisional rule).
 
 **Evidence.**
 - `RecordedRagDesktopTest`, a local HTTP rig:
@@ -305,3 +305,6 @@ It then reads the mark once more and sends the document turn with the record. `R
   - the screen sending without the record.
 
 **Not covered.** No Stop for a desktop turn exists to carry over: the desktop chat turn has none either. Tool and voice turns from the clients. No Windows rig run.
+
+**After ChatGPT's ACCEPT of `9a6c5309` (comment 7846707101), its two nits.** `aBindThatDoesNotTakeSendsNoDocumentTurn`: a bind that does not take is refused as `conversation_other_rig`, with no create and no document request. The source check now pins the screen's real `bind` (`db.bindRig`). The `bind = { true }` mutant on the screen is caught. The header's meaning is stated as on Android.
+
