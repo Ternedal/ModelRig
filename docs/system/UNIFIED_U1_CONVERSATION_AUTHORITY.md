@@ -457,3 +457,51 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
   - `stopDuringThePreflightSendsNoDocumentTurn` and `stopAfterThePreflightSendsNoDocumentTurn`.
   - A source check that send and retry save the reply under the derived reply id.
 - **Mutation check, each caught:** no capability check, a header that is only present (any value), a body changed when recorded, the document call not registered with Stop.
+
+## 21. Slice 3f: Android records tool turns
+
+**What changes.** The phone's tool turns (`/api/v1/tools/chat/stream`, on the rig's model or a cloud model through the rig) now carry the two U1-S2 headers, so the rig records them (section 14). Their cards are confirmed with the same headers (`/api/v1/tools/confirm`).
+- **Preflight.** `RecordedRigTurn.tools` runs the chat turn's preflight in this order: the binding; in cloud mode, the reachability probe (so an unreachable rig still gives its own message); O6 (the conversation bound to this rig and created there, source `tools`); and the binding again. A turn whose rig keeps no conversations is unrecorded, exactly as before. Send and retry use the same message id, so a retry is recorded once.
+- **The stream.** As with the document turn, a rig that records the turn says so before it runs it (`X-Kaliv-Conversation-User-Seq`). A 2xx without that header is `turn_not_recorded`, and its answer is not shown. A non-2xx is typed. Only the authority's own 410 is a deletion; `confirmation_in_progress` (a confirmation of this turn is under way) is a type of its own. A stream that ends without its result, for a reason that is neither the rig's typed decision nor Stop, is `conversation_uncertain`. An error line is the worker's own failure, which the rig records nothing for, so it keeps its own text. The body is unchanged.
+- **The card.** `CardOwner` keeps the record the turn ran with, and `toolsConfirm` sends it as the two headers. The rig's own refusals before the worker (nothing was sent) are typed by `ofConfirm`, and `ToolConfirmationPolicy` maps them:
+  - `confirmation_not_bound` (expired, used or never bound), `confirmation_bound_to_turn` and `unrecordable_turn`: the card is no longer active.
+  - `turn_in_progress`, `confirmation_in_progress`, `confirmation_capacity`/`confirmation_unverifiable` (503) and a store 503: the card stays for a retry (the binding is not used up).
+  - `turn_already_recorded`: the card is resolved with a note, and the answer comes with the next sync.
+  - The authority's 410: the conversation is deleted.
+
+  The worker's own answers (410 expired, 409 no longer active) keep their status and their earlier meaning.
+- **The answer to a card.** For a recorded turn, the confirmation's final answer is saved under the reply's client id, the id the rig records it under, so the two copies are one message. Outcome lines (expired, no longer active, answered elsewhere, deleted), this device's notices, and media carried to a next card stay this device's own notes, without an id.
+
+**What does not change.** The tool request, the gate, the cloud rules and the card's UX. The turn itself is saved as chat and document turns are: the user message and the reply under their ids, a stopped reply as provisional, and the rig's words winning on the next sync.
+
+**Known limits.**
+- **Phone rows the rig never journaled.** A reply the phone saved under the reply id may never have been journaled by the rig, for example a stopped turn, or one whose result the rig's observer refused. Chat and document turns share this class (#2641). Voice closed it with the journal receipt (section 20); a follow-up slice can do the same for all recorded turn types.
+- **Not marked deleted locally.** The authority's 410 on a confirmation resolves the card, but the conversation is not marked deleted there; the next sync marks it.
+- **Desktop.** Desktop tool turns are a separate slice. The desktop has no voice, so section 20 has no desktop counterpart.
+
+**Evidence (JVM, not physical).**
+- `RecordedToolTurnTest`:
+  - the headers, with a body identical to the unrecorded one;
+  - `turn_not_recorded` (no seq, 0, -1, not a number);
+  - eight typed answers plus the authority's 410;
+  - three cut streams `conversation_uncertain`, and an error line keeps its text;
+  - an unrecorded turn as before;
+  - the binding before and after the preflight, bind refused, and Stop during the preflight;
+  - a parked turn's card confirmed with the turn's headers;
+  - eight typed card refusals, the authority's 410, and the worker's 410/409 with their status;
+  - the screen's wiring (both routes, both cards, the confirmation, the reply id, and no unrecorded call left).
+- `ToolConfirmationPolicyTest` covers the classification by reason, and that only a recorded turn's answer is saved under the reply id, with outcome lines, notices and carried media without it. The existing route tests (`RecordedRigTurnTest`) pass with no conversation reference.
+- **Mutation check.** Each of these is caught:
+  - the stream's headers dropped;
+  - no seq check;
+  - an error line read as uncertain;
+  - no uncertain at all;
+  - the confirmation's headers dropped;
+  - `confirmation_not_bound`, `confirmation_unverifiable` or `confirmation_in_progress` untyped;
+  - answered read as no longer active;
+  - unavailable not retried;
+  - an outcome line saved under the reply id;
+  - the deletion unclassified;
+  - the second binding check dropped;
+  - the wrong source;
+  - the screen's confirmation without the record.
