@@ -240,6 +240,16 @@ func (c *conv) commit(ev event) {
 	c.meta.UpdatedAt = ev.At
 }
 
+// commitMeta advances only what check reads (revision, last seq, client ids),
+// so a later event of the same write can be checked before anything commits.
+func (c *conv) commitMeta(ev event) {
+	if ev.Type == "message" {
+		c.byClient[ev.ClientMessageID] = -1
+		c.meta.LastSeq = ev.Seq
+	}
+	c.meta.Revision = ev.Rev
+}
+
 // apply is check followed by commit; replay uses it.
 func (c *conv) apply(ev event) error {
 	if err := c.check(ev); err != nil {

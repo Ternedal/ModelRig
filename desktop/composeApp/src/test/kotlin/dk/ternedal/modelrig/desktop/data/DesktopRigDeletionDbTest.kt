@@ -137,6 +137,37 @@ class DesktopRigDeletionDbTest {
         }
     }
 
+    /**
+     * Review recommendation (non-blocking, rev. 3): a real database failure while reading the
+     * mark refuses the RAG turn -- the screen's own check fails closed -- and the rig gets no
+     * request.
+     */
+    @Test
+    fun aDatabaseFailureReadingTheMarkRefusesTheRagTurn() = withDatabase { db ->
+        val id = bound(db)
+        sql { it.createStatement().use { st -> st.execute("ALTER TABLE conversation RENAME TO conversation_gone") } }
+        assertTrue(runCatching { db.isRigDeleted(id) }.isFailure, "the read itself fails")
+        val hits = java.util.concurrent.atomic.AtomicInteger()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { ex -> hits.incrementAndGet(); ex.sendResponseHeaders(200, -1); ex.close() }
+            start()
+        }
+        try {
+            val e = runCatching {
+                dk.ternedal.modelrig.desktop.DesktopRagTurn.run(
+                    dk.ternedal.modelrig.desktop.net.RagClient("http://127.0.0.1:${server.address.port}", "t"),
+                    "hej", "q", null,
+                    stillWritable = { runCatching { !db.isRigDeleted(id) }.getOrDefault(false) },
+                    onSources = {}, onPhase = {},
+                ) {}
+            }.exceptionOrNull()
+            assertTrue(e is dk.ternedal.modelrig.desktop.net.ConversationGoneException && !e.fromRig, "$e")
+            assertEquals(0, hits.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun aTurnMarkMatchesItsRigOnly() = withDatabase { db ->
         val id = bound(db)

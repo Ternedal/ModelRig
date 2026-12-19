@@ -55,6 +55,8 @@ object RecordedRigTurn {
     /** A conversation's local binding to a rig (`conversation.rig_key`). */
     sealed interface Binding {
         data object Gone : Binding
+        /** U1-S3c: the rig reported the conversation deleted; it is read-only here. */
+        data object DeletedOnRig : Binding
         data object Unbound : Binding
         data class Bound(val rigKey: String) : Binding
     }
@@ -66,6 +68,7 @@ object RecordedRigTurn {
     fun checkBinding(binding: Binding, rigKey: String?) {
         when (binding) {
             Binding.Gone -> throw ConversationTurnRefusedException(ConversationTurnRefusedException.REFUSED)
+            Binding.DeletedOnRig -> throw dk.ternedal.modelrig.net.ConversationGoneException(fromRig = false)
             Binding.Unbound -> Unit
             is Binding.Bound -> if (binding.rigKey != rigKey) {
                 throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
@@ -97,6 +100,42 @@ object RecordedRigTurn {
         stop.check()
         checkBinding(binding(), target.key)
         return call(client)
+    }
+
+    /**
+     * U1-S3d: a document (RAG) turn on the rig. The same binding, preflight (O6: the rig keeps
+     * conversations, the conversation is bound to it and exists there) and sticky Stop as the
+     * chat turn, recorded as source "rag". There is no cloud route: document chat runs on the
+     * rig only, so nothing here can reach the cloud. [call] sends the document turn with the
+     * record it is given (null: the rig does not keep conversations now; unrecorded).
+     */
+    fun rag(
+        target: Target,
+        conversationRef: String?,
+        userMessageId: String,
+        userText: String,
+        model: String,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+        stop: Stop,
+        call: (
+            client: dk.ternedal.modelrig.net.ModelRigClient,
+            record: dk.ternedal.modelrig.net.RecordedTurn?,
+            register: (Call) -> Unit,
+        ) -> Unit,
+    ) {
+        stop.check()
+        checkBinding(binding(), target.key)
+        val recorded = ConversationRecording.forRigTurn(
+            target.conversations(), conversationRef, userMessageId, userText, title = userText, source = "rag", model = model,
+            boundToThisRig = { target.key != null && bind() },
+            register = stop::register,
+            stopped = { stop.stopped },
+        )
+        stop.check()
+        // The binding again after the preflight: a sync may have bound or marked it meanwhile.
+        checkBinding(binding(), target.key)
+        call(target.client(), recorded, stop::register)
     }
 
     /**
@@ -141,7 +180,13 @@ object RecordedRigTurn {
             optedIn = optedIn,
             register = stop::register,
             rig = { register, onEmit -> chat(target.client(), recorded, register, onEmit) },
-            cloud = { register -> cloud!!.invoke(register) },
+            // U1-S3c (P1.1 on #2629, rev. 2): the binding once more just before the fallback
+            // -- a sync may have marked the conversation deleted while the rig was asked.
+            cloud = { register ->
+                stop.check()
+                checkBinding(binding(), target.key)
+                cloud!!.invoke(register)
+            },
         )
     }
 }

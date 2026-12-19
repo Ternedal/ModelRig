@@ -49,6 +49,8 @@ data class ConvRowUi(
     val timeLabel: String,
     val cloud: Boolean,
     val active: Boolean,
+    // U1-S3c: deleted on the rig, kept here read-only.
+    val rigDeleted: Boolean = false,
 )
 
 @Composable
@@ -197,7 +199,16 @@ private fun ConvRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (r.preview.isNotEmpty()) {
+                if (r.rigDeleted) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        dk.ternedal.modelrig.logic.RigDeletedText.ROW,
+                        style = TextStyle(fontFamily = KalivType.Inter, fontSize = 14.sp),
+                        color = KalivTheme.colors.danger,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (r.preview.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         r.preview,
