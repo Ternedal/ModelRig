@@ -103,6 +103,42 @@ object RecordedRigTurn {
     }
 
     /**
+     * U1-S3d: a document (RAG) turn on the rig. The same binding, preflight (O6: the rig keeps
+     * conversations, the conversation is bound to it and exists there) and sticky Stop as the
+     * chat turn, recorded as source "rag". There is no cloud route: document chat runs on the
+     * rig only, so nothing here can reach the cloud. [call] sends the document turn with the
+     * record it is given (null: the rig does not keep conversations now; unrecorded).
+     */
+    fun rag(
+        target: Target,
+        conversationRef: String?,
+        userMessageId: String,
+        userText: String,
+        model: String,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+        stop: Stop,
+        call: (
+            client: dk.ternedal.modelrig.net.ModelRigClient,
+            record: dk.ternedal.modelrig.net.RecordedTurn?,
+            register: (Call) -> Unit,
+        ) -> Unit,
+    ) {
+        stop.check()
+        checkBinding(binding(), target.key)
+        val recorded = ConversationRecording.forRigTurn(
+            target.conversations(), conversationRef, userMessageId, userText, title = userText, source = "rag", model = model,
+            boundToThisRig = { target.key != null && bind() },
+            register = stop::register,
+            stopped = { stop.stopped },
+        )
+        stop.check()
+        // The binding again after the preflight: a sync may have bound or marked it meanwhile.
+        checkBinding(binding(), target.key)
+        call(target.client(), recorded, stop::register)
+    }
+
+    /**
      * Runs the turn. Returns true when the cloud answered (the fallback). [chat] sends the rig
      * chat with the record it is given (null: unrecorded); [cloud] is the fallback, or null
      * without a cloud key.

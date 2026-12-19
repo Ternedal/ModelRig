@@ -343,6 +343,10 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val REFUSED = "conversation_refused"
         const val UNCERTAIN = "conversation_uncertain"
         const val OTHER_RIG = "conversation_other_rig"
+        /** U1-S3d: the rig answered a recorded document turn without recording it (a rig without #2628). */
+        const val NOT_RECORDED = "turn_not_recorded"
+        /** The response header a rig that records the turn sets before it runs it (#2628). */
+        const val USER_SEQ_HEADER = "X-Kaliv-Conversation-User-Seq"
 
         /** The app's own sentence for a reason. Anything unknown gets the generic one. */
         fun textFor(reason: String): String = when (reason) {
@@ -352,6 +356,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             CONFLICT -> "Rig'en har allerede en anden besked under samme id, så denne blev ikke sendt."
             LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
             UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
+            NOT_RECORDED -> "Rig'en gemmer ikke dokumentsvar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
             OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
             STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
             else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
