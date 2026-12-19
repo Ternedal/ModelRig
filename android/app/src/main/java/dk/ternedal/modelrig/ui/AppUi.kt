@@ -1846,14 +1846,10 @@ private fun ChatScreen(
                             val prior = history.dropLast(1).filter { it.first != "system" }
                             // U1-S3 (P2.5a.1/P2.5b): the pinned rig, the binding and the sticky Stop
                             // of the turn, the cloud+tools reachability probe included.
-                            // U1-S3f: the rig records the tool turn (O6), as a chat turn.
-                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
-                                rigTarget,
-                                conversationRef = convRef, userMessageId = userMessageId, userText = t,
-                                model = if (viaCloud) cModel else rigModel,
-                                binding = { db.bindingOf(cid) },
-                                bind = { rigKey != null && db.bindRig(cid, rigKey) },
-                                stop = turnStop, viaCloud = viaCloud,
+                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools( // U1-S3f: recorded (O6)
+                                rigTarget, conversationRef = convRef, userMessageId = userMessageId, userText = t,
+                                model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cid) },
+                                bind = { rigKey != null && db.bindRig(cid, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
@@ -1870,8 +1866,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
-                                    conversationId = convRef,
-                                    record = recorded,
+                                    conversationId = convRef, record = recorded,
                                 )
                             }
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
@@ -2123,14 +2118,10 @@ private fun ChatScreen(
                         useTools -> {
                             val viaCloud = mode == "cloud"
                             val prior = history.dropLast(1).filter { it.first != "system" }
-                            // U1-S3f: the same message again, recorded once (the same client id).
-                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
-                                rigTarget,
-                                conversationRef = convRef, userMessageId = userMessageId, userText = t,
-                                model = if (viaCloud) cModel else rigModel,
-                                binding = { db.bindingOf(cidNow) },
-                                bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
-                                stop = turnStop, viaCloud = viaCloud,
+                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools( // U1-S3f: recorded once (same id)
+                                rigTarget, conversationRef = convRef, userMessageId = userMessageId, userText = t,
+                                model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cidNow) },
+                                bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
@@ -2147,8 +2138,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
-                                    conversationId = convRef,
-                                    record = recorded,
+                                    conversationId = convRef, record = recorded,
                                 )
                             }
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)

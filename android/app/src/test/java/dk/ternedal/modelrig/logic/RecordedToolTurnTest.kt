@@ -281,7 +281,7 @@ class RecordedToolTurnTest {
     @Test
     fun theChatScreenRecordsToolTurnsAndTheirCards() {
         val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
-        assertEquals("send and retry", 2, Regex("""RecordedRigTurn\.tools\(\s*rigTarget,\s*conversationRef = convRef, userMessageId = userMessageId, userText = t,""").findAll(ui).count())
+        assertEquals("send and retry", 2, Regex("""RecordedRigTurn\.tools\((?:\s*//[^\n]*)?\s*rigTarget,\s*conversationRef = convRef, userMessageId = userMessageId, userText = t,""").findAll(ui).count())
         assertEquals("both streams carry the record", 2, Regex("""\{ rigClient, recorded -> toolRecord = recorded; rigClient\s*\.toolsChatStream\(""").findAll(ui).count())
         assertEquals(2, Regex("""conversationId = convRef,\s*record = recorded,""").findAll(ui).count())
         assertEquals("both cards keep it", 2, Regex("""CardOwner\([^)]*record = toolRecord\)""").findAll(ui).count())
