@@ -70,8 +70,8 @@ class RecordedVoiceTurnTest {
         binding: () -> RecordedRigTurn.Binding = { RecordedRigTurn.Binding.Unbound },
         stopped: () -> Boolean = { false },
         bind: () -> Boolean = { true },
+        out: Outcome = Outcome(),
     ): Outcome {
-        val out = Outcome()
         val target = RecordedRigTurn.Target(rig.url("/").toString(), "t")
         val record = RecordedRigTurn.prepareVoice(
             target, conv, idA, "m", binding = binding, bind = bind, register = {}, stopped = stopped,
@@ -149,6 +149,53 @@ class RecordedVoiceTurnTest {
         }
         voice = { MockResponse().setBody("""{"type":"transcript","text":"Hej"}""" + "\n" + """{"type":"error","status":502,"detail":"x"}""" + "\n") }
         assertEquals(listOf("t:Hej", "e:502"), turn().events)
+    }
+
+    /** Rev. 3 (P2.4a): only a stream the rig's journal sees as complete gives `done`. */
+    @Test
+    fun aRecordedTurnIsCompleteOnlyAsTheRigSeesIt() {
+        val transcript = """{"type":"transcript","text":"Hej"}""" + "\n"
+        val after = listOf(
+            """{"type":"chunk","index":1,"text":"mere","audio_base64":""}""" + "\n", // a line after done
+            "x\n", // an invalid line after done
+            """{"type":"error","status":502,"detail":"x"}""" + "\n", // an error after done
+        )
+        for (extra in after) {
+            voice = { MockResponse().setBody(complete + extra) }
+            val out = Outcome()
+            refused(ConversationTurnRefusedException.UNCERTAIN) { turn(out = out) }
+            assertTrue("no done for $extra", out.events.none { it.startsWith("d:") })
+        }
+        // A broken stream after done: the rig's fate is unknown, nothing is done here.
+        val padding = "\n".repeat(complete.length * 2)
+        voice = { MockResponse().setBody(complete + padding).setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY) }
+        val cut = Outcome()
+        refused(ConversationTurnRefusedException.UNCERTAIN) { turn(out = cut) }
+        assertTrue(cut.events.none { it.startsWith("d:") })
+        // A done the rig does not record: no words heard, a blank reply, two transcripts.
+        for (body in listOf(
+            """{"type":"done","reply":"Goddag!","model":"m","via_cloud":false}""" + "\n",
+            """{"type":"transcript","text":"  "}""" + "\n" + """{"type":"done","reply":"Goddag!"}""" + "\n",
+            transcript + """{"type":"done","reply":"  ","model":"m","via_cloud":false}""" + "\n",
+            transcript + transcript + """{"type":"done","reply":"Goddag!"}""" + "\n",
+        )) {
+            voice = { MockResponse().setBody(body) }
+            val out = Outcome()
+            refused(ConversationTurnRefusedException.UNCERTAIN) { turn(out = out) }
+            assertTrue(out.events.none { it.startsWith("d:") })
+        }
+        // Blank lines and a clean end after done: complete, done comes at the end.
+        voice = { MockResponse().setBody(complete + padding) }
+        assertEquals(listOf("t:Hej", "c:Goddag!", "d:Goddag!"), turn().events)
+    }
+
+    @Test
+    fun anUnrecordedTurnStillEndsAtDone() {
+        probe = MockResponse().setResponseCode(404)
+        voice = { MockResponse().setBody(complete + "x\n" + """{"type":"chunk","index":1,"text":"mere","audio_base64":""}""" + "\n") }
+        assertEquals(listOf("t:Hej", "c:Goddag!", "d:Goddag!"), turn().events)
+        voice = { MockResponse().setBody("""{"type":"done","reply":"  "}""" + "\n") }
+        assertEquals(listOf("d:  "), turn().events)
     }
 
     @Test
@@ -229,7 +276,6 @@ class RecordedVoiceTurnTest {
         val made = ui.indexOf("madeForTurn = made")
         assertTrue(made in 0 until prepare && prepare < send)
         assertTrue(ui.contains("record = voiceRecord,"))
-        assertTrue(ui.contains("runCatching { db.deleteConversationIfEmpty(made) }"))
         // Rev. 1: the turn counts as saved only by what the save did.
         assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId) !="))
         assertEquals("one assignment besides the declaration", 1, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
@@ -239,7 +285,10 @@ class RecordedVoiceTurnTest {
         assertTrue(ui.contains("val finalReply = dk.ternedal.modelrig.logic.voiceReplyToSave(turnRecorded, doneReply, replyBuilder.toString())"))
         assertTrue(ui.contains("turnRecorded = voiceRecord != null"))
         assertTrue(ui.contains("doneReply = reply"))
-        val removal = ui.indexOf("runCatching { db.deleteConversationIfEmpty(made) }.getOrDefault(false)")
+        // Rev. 3 (P2.3a): removal and release run inside removeEmptyVoiceConversation.
+        val removal = ui.indexOf("dk.ternedal.modelrig.logic.removeEmptyVoiceConversation(")
+        assertTrue(ui.substring(removal, removal + 200).contains("Dispatchers.IO, { db.deleteConversationIfEmpty(made) },"))
+        assertFalse("no unshielded removal is left", ui.contains("runCatching { db.deleteConversationIfEmpty(made) }"))
         val release = ui.indexOf("releaseRemovedVoiceConversation(", removal)
         assertTrue(removal >= 0 && release > removal)
         assertTrue(ui.substring(release, release + 400).contains("messages.clear(); convId = null; onConvChanged(null)"))

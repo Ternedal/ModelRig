@@ -1456,15 +1456,17 @@ private fun ChatScreen(
                 // U1-S3e: a conversation made for this turn that took nothing goes again.
                 madeForTurn?.let { made ->
                     if (!savedTurn) {
-                        val removed = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                            runCatching { db.deleteConversationIfEmpty(made) }.getOrDefault(false)
-                        }
                         // Rev. 2 (P2.3): a screen still on the removed conversation lets go of it.
-                        if (dk.ternedal.modelrig.logic.releaseRemovedVoiceConversation(
-                                made, removed, convId, navigationRevisionAtVoiceStart, voiceNavigationRevision,
-                            )
-                        ) {
-                            messages.clear(); convId = null; onConvChanged(null)
+                        // Rev. 3 (P2.3a): removal and decision both survive a Stop.
+                        dk.ternedal.modelrig.logic.removeEmptyVoiceConversation(
+                            Dispatchers.IO, { db.deleteConversationIfEmpty(made) },
+                        ) { removed ->
+                            if (dk.ternedal.modelrig.logic.releaseRemovedVoiceConversation(
+                                    made, removed, convId, navigationRevisionAtVoiceStart, voiceNavigationRevision,
+                                )
+                            ) {
+                                messages.clear(); convId = null; onConvChanged(null)
+                            }
                         }
                     }
                 }

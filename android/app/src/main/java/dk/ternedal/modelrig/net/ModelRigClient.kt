@@ -297,15 +297,38 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             // when a proxy keeps HTTP open. use{} closes the OkHttp response.
             // A chunk is part of the reply (text and audio); the transcript is the user's own words.
             var sawReply = false
+            // U1-S3e rev. 3 (P2.4a on #2643): a recorded turn is complete only as the rig's
+            // journal sees it (section 15): one transcript, then `done`, then nothing but a clean
+            // end of the stream, with words in both. Anything else after `done` means the rig
+            // did not record it, and a broken stream after `done` leaves it unknown: either way
+            // nothing is saved here (UNCERTAIN) and the next sync brings what the rig has.
+            var heard: String? = null
+            var recordedDone: StreamEvent.Done? = null
             while (true) {
                 val line = source.readUtf8Line() ?: break
+                if (recordedDone != null) {
+                    if (line.isNotBlank()) throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+                    continue
+                }
                 when (val ev = StreamContract.parse(line)) {
                     is StreamEvent.Phase -> Unit
-                    is StreamEvent.Transcript -> onTranscript(ev.text)
+                    is StreamEvent.Transcript -> {
+                        if (record != null && heard != null) {
+                            throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+                        }
+                        heard = ev.text
+                        onTranscript(ev.text)
+                    }
                     is StreamEvent.Chunk -> { sawReply = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
                     is StreamEvent.Done -> {
-                        onDone(ev.reply, ev.model, ev.viaCloud)
-                        return@use
+                        if (record == null) {
+                            onDone(ev.reply, ev.model, ev.viaCloud)
+                            return@use
+                        }
+                        if (heard.isNullOrBlank() || ev.reply.isBlank()) {
+                            throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+                        }
+                        recordedDone = ev
                     }
                     is StreamEvent.Failure -> {
                         // The rig refused the turn (the egress lock): a decision, not a pipeline
@@ -316,6 +339,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     }
                     else -> {}
                 }
+            }
+            recordedDone?.let { done ->
+                onDone(done.reply, done.model, done.viaCloud)
+                return@use
             }
             // HTTP 200 with EOF but without a terminal event is truncated.
             throw ModelRigException(

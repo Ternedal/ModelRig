@@ -39,3 +39,19 @@ internal fun releaseRemovedVoiceConversation(
  */
 internal fun voiceReplyToSave(recorded: Boolean, doneReply: String?, chunks: String): String =
     if (recorded && doneReply != null) doneReply.trim() else chunks.trim()
+
+/**
+ * U1-S3e rev. 3 (review P2.3a on #2643): removes the empty conversation a voice turn made, and
+ * then decides about the screen, both shielded from cancellation. The removal runs on [io];
+ * [afterRemoval] runs back in the caller's context (the screen's), with the removal's result.
+ * A Stop (an already cancelled coroutine) therefore still lets the screen go, and the rest of
+ * the caller's `finally` still runs.
+ */
+internal suspend fun removeEmptyVoiceConversation(
+    io: kotlin.coroutines.CoroutineContext,
+    remove: () -> Boolean,
+    afterRemoval: (removed: Boolean) -> Unit,
+) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+    val removed = kotlinx.coroutines.withContext(io) { runCatching { remove() }.getOrDefault(false) }
+    afterRemoval(removed)
+}
