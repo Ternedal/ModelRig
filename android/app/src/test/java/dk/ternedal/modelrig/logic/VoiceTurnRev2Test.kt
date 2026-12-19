@@ -21,15 +21,17 @@ class VoiceTurnRev2Test {
         assertFalse(releaseRemovedVoiceConversation(7, removed = true, selectedConversationId = 7, originalNavigationRevision = 3, currentNavigationRevision = 4))
     }
 
+    /** Rev. 4: the rig's journal decides what a recorded voice turn stores. */
     @Test
-    fun aRecordedTurnSavesTheRigsFinalReply() {
-        assertEquals("Goddag, hvordan går det?", voiceReplyToSave(true, " Goddag, hvordan går det? ", "Goddag"))
-        // A complete turn without chunks still saves its reply.
-        assertEquals("Goddag!", voiceReplyToSave(true, "Goddag!", ""))
-        // Unrecorded: the earlier contract (the spoken chunks).
-        assertEquals("Goddag", voiceReplyToSave(false, "Goddag, hvordan går det?", " Goddag "))
-        // No done (not a finished turn): the chunks, as before.
-        assertEquals("Go", voiceReplyToSave(true, null, "Go"))
+    fun theReceiptSaysWhatTheRigHolds() {
+        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt(pull = {}, present = { true }))
+        assertEquals(VoiceReceipt.MISSING, readVoiceReceipt(pull = {}, present = { false }))
+        assertEquals(VoiceReceipt.UNREAD, readVoiceReceipt(pull = { error("rig away") }, present = { false }))
+        // A failed read after the turn had already come (an earlier sync): saved.
+        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt(pull = { error("rig away") }, present = { true }))
+        // The check is made after the pull.
+        var pulled = false
+        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt(pull = { pulled = true }, present = { pulled }))
     }
 
     /** Rev. 3 (P2.3a): a Stop (an already cancelled coroutine) still removes, decides and goes on. */

@@ -32,13 +32,27 @@ internal fun releaseRemovedVoiceConversation(
 ): Boolean = removed && selectedConversationId == made && originalNavigationRevision == currentNavigationRevision
 
 /**
- * U1-S3e rev. 2 (review P2.4 on #2643): the reply a finished voice turn saves. A recorded
- * turn saves the rig's final `done.reply`, which is what the rig records under the derived id
- * (section 15), with or without chunks. An unrecorded turn keeps the earlier contract: the
- * spoken chunks.
+ * U1-S3e rev. 4 (review P2.4b/P2.4c on #2643): what the rig's journal says about a recorded
+ * voice turn, read after its stream ended. The phone keeps only what the rig recorded, so the
+ * phone's reading of the stream never decides what is stored under the turn's ids.
  */
-internal fun voiceReplyToSave(recorded: Boolean, doneReply: String?, chunks: String): String =
-    if (recorded && doneReply != null) doneReply.trim() else chunks.trim()
+enum class VoiceReceipt {
+    /** The turn's message is in the conversation (the rig recorded it, the pull brought it). */
+    SAVED,
+    /** The rig was read and does not hold the turn: nothing is stored here. */
+    MISSING,
+    /** The rig could not be read: the conversation is kept, the next sync brings the turn. */
+    UNREAD,
+}
+
+internal fun readVoiceReceipt(pull: () -> Unit, present: () -> Boolean): VoiceReceipt {
+    val read = runCatching { pull() }.isSuccess
+    return when {
+        present() -> VoiceReceipt.SAVED
+        read -> VoiceReceipt.MISSING
+        else -> VoiceReceipt.UNREAD
+    }
+}
 
 /**
  * U1-S3e rev. 3 (review P2.3a on #2643): removes the empty conversation a voice turn made, and

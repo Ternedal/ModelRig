@@ -585,6 +585,12 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * statement under the lock every write takes, so a sync that brings the rig's messages
      * cannot land between the check and the delete. True if it was removed.
      */
+    /** U1-S3e rev. 4: whether [convId] holds a message with [clientId] (a receipt's check). */
+    fun hasClientMessage(convId: Long, clientId: String): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM message WHERE conv_id=? AND client_id=? LIMIT 1", arrayOf(convId.toString(), clientId),
+        ).use { it.moveToFirst() }
+
     fun deleteConversationIfEmpty(convId: Long): Boolean = synchronized(persistLock) {
         writableDatabase.compileStatement(
             "DELETE FROM conversation WHERE id=? AND NOT EXISTS (SELECT 1 FROM message WHERE conv_id=?)",

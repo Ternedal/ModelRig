@@ -124,6 +124,32 @@ class ConversationSyncTest {
     private fun client() = ConversationClient(server.url("/").toString(), "t")
     private fun pull(local: FakeLocal) = ConversationSync.pull(client(), local, rigA)
 
+    /** U1-S3e rev. 4: the receipt's read of one conversation, after a recorded voice turn. */
+    @Test
+    fun pullOneTakesOnlyThatConversationsNewMessages() {
+        msg(convA, "user", "a1"); msg(convA, "assistant", "a2"); msg(convA, "user", "a3")
+        msg(convB, "user", "b1")
+        val local = FakeLocal()
+        local.hold(convA, "x", "a1", rigKey = rigA)
+        local.seqs[convA] = 1
+        val conv = RemoteConversation(convA, "T", "rig", "m", 0)
+        assertEquals(ConversationSync.Result(0, 2, 0), ConversationSync.pullOne(client(), local, rigA, conv))
+        assertEquals(listOf("a1", "a2", "a3"), local.texts(convA))
+        assertTrue("another conversation is not touched", local.texts(convB).isEmpty())
+        // Another rig's conversation: nothing is taken.
+        val other = FakeLocal().apply { hold(convA, "x", "mine", rigKey = "rig-b") }
+        assertEquals(ConversationSync.Result(0, 0), ConversationSync.pullOne(client(), other, rigA, conv))
+        assertEquals(listOf("mine"), other.texts(convA))
+        // A rig that cannot be read throws; the caller keeps what it has.
+        available = false
+        val fresh = FakeLocal().apply { hold(convA, "x", "a1", rigKey = rigA) }
+        try {
+            ConversationSync.pullOne(client(), fresh, rigA, conv); org.junit.Assert.fail("expected a failed read")
+        } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
+        }
+        assertEquals(listOf("a1"), fresh.texts(convA))
+    }
+
     @Test
     fun aConversationFromAnotherDeviceAppearsOnce() {
         msg(convA, "user", "Hvor skal vi hen?")

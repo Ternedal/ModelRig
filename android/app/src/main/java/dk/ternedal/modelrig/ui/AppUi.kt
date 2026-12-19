@@ -1304,7 +1304,6 @@ private fun ChatScreen(
             var madeForTurn: Long? = null
             var savedTurn = false
             var turnRecorded = false
-            var doneReply: String? = null
             try {
                 if (voiceConv == null) {
                     val made = withContext(Dispatchers.IO) {
@@ -1389,7 +1388,6 @@ private fun ChatScreen(
                         onDone = { reply, m, cloud ->
                             if (playbackStop.get()) return@voiceConverseStream
                             usedModel = m; usedCloud = cloud
-                            doneReply = reply
                             val finalText = stripEmojis(reply.trim().ifEmpty { replyBuilder.toString() })
                             updateOwnReply {
                                 it.copy(
@@ -1423,8 +1421,7 @@ private fun ChatScreen(
                 // list). If the reply is empty (e.g. all-markup), still persist
                 // the user turn but skip an empty assistant row, and drop the
                 // empty bubble from the UI.
-                // Rev. 2 (P2.4): a recorded turn saves the rig's done.reply, what the rig records.
-                val finalReply = dk.ternedal.modelrig.logic.voiceReplyToSave(turnRecorded, doneReply, replyBuilder.toString())
+                val finalReply = replyBuilder.toString().trim()
                 if (finalReply.isEmpty()) updateOwnReply { if (it.text.isBlank()) null else it }
                 // Preserve the original conversation target and do not save a
                 // stopped turn (including when the user navigated away).
@@ -1434,13 +1431,43 @@ private fun ChatScreen(
                     )) return@launch
                 // Both messages are one durable SQLite transaction, under the turn's ids. Do
                 // not read/write Compose navigation state from an IO dispatcher.
-                withContext(Dispatchers.IO) {
-                    if (madeForTurn == turnConv && transcriptText.isNotBlank()) {
+                val receipt = withContext(Dispatchers.IO) {
+                    val saved = if (turnRecorded) {
+                        // Rev. 4 (P2.4b/P2.4c): a recorded turn is stored as the rig's journal holds
+                        // it, read now that its stream has ended (the rig ends it after its write).
+                        val r = dk.ternedal.modelrig.logic.readVoiceReceipt(
+                            pull = {
+                                val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(voiceTokenAtStart)
+                                val ref = db.conversationRef(turnConv)
+                                if (rigKey != null && ref != null) {
+                                    dk.ternedal.modelrig.logic.ConversationSync.pullOne(
+                                        dk.ternedal.modelrig.net.ConversationClient(voiceBaseAtStart, voiceTokenAtStart),
+                                        db.syncLocal(), rigKey,
+                                        dk.ternedal.modelrig.net.ConversationClient.RemoteConversation(
+                                            ref, transcriptText.take(40), "rig", modelAtVoiceStart, 0L,
+                                        ),
+                                        normalize = ::stripEmojis,
+                                    )
+                                }
+                            },
+                            present = { db.hasClientMessage(turnConv, voiceUserId) },
+                        )
+                        // Kept unless the rig was read and lacks the turn.
+                        savedTurn = r != dk.ternedal.modelrig.logic.VoiceReceipt.MISSING
+                        r
+                    } else {
+                        // Unrecorded: saved as before, without the turn's ids.
+                        savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply) !=
+                            ChatDb.VoiceSave.NOT_SAVED
+                        null
+                    }
+                    if (savedTurn && madeForTurn == turnConv && transcriptText.isNotBlank()) {
                         db.renameConversation(turnConv, transcriptText.take(40))
                     }
-                    // Saved only when the turn's messages are in the conversation now (rev. 1).
-                    savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId) !=
-                        ChatDb.VoiceSave.NOT_SAVED
+                    saved
+                }
+                if (receipt == dk.ternedal.modelrig.logic.VoiceReceipt.MISSING) {
+                    voiceError = "Rig'en gemte ikke stemmeturen i samtalen. Prøv igen."
                 }
             } catch (e: CancellationException) {
                 wasInterrupted = true

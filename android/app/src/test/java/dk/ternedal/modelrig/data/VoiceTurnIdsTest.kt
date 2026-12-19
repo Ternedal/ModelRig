@@ -87,6 +87,19 @@ class VoiceTurnIdsTest {
         assertEquals(1, ids(used).size)
     }
 
+    // Rev. 4: the receipt's check, by conversation and client id.
+    @Test
+    fun theReceiptFindsTheTurnOnlyInItsConversation() {
+        val conv = db.newConversation("rig", "m", "tale")
+        val other = db.newConversation("rig", "m", "tale")
+        org.junit.Assert.assertFalse(db.hasClientMessage(conv, u))
+        db.addMessage(other, "user", "Hej", clientId = u)
+        org.junit.Assert.assertFalse("another conversation's message", db.hasClientMessage(conv, u))
+        db.addMessage(conv, "user", "Hej", clientId = u)
+        org.junit.Assert.assertTrue(db.hasClientMessage(conv, u))
+        org.junit.Assert.assertFalse(db.hasClientMessage(conv, "99999999-2222-4333-8444-555555555555"))
+    }
+
     // Rev. 1 (review P2.1): a sync that holds its transaction while bringing the rig's voice
     // turn into the conversation finishes first; the removal then sees it and keeps it.
     @Test

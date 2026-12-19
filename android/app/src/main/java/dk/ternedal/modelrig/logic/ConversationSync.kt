@@ -98,32 +98,11 @@ object ConversationSync {
                 listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
-                var after = have
-                var msgPages = 0
-                while (msgPages < maxPages) {
-                    val msgs = try {
-                        client.messages(rc.id, after)
-                    } catch (_: ConversationGoneException) {
-                        // Deleted between list and read: marked only when the authority's own
-                        // read of it says so (U1-S3c P2.1 rev. 2).
-                        if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
-                        break
-                    }
-                    if (msgs.items.isEmpty()) break
-                    val items = msgs.items
-                        .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
-                        // P2.1b: only the reply is shown cleaned (as the chat shows it); the
-                        // user's own words stay exactly as the rig holds them.
-                        .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
-                    val applied = local.applyFromRig(rc, rigKey, items, msgs.items.last().seq)
-                    if (!applied.accepted) break
-                    if (applied.created) created++
-                    added += applied.added
-                    replaced += applied.replaced
-                    after = msgs.items.last().seq
-                    msgPages++
-                    if (!msgs.hasMore) break
-                }
+                val r = takeMessages(client, local, rigKey, rc, have, normalize, maxPages)
+                created += r.conversationsCreated
+                added += r.messagesAdded
+                replaced += r.messagesReplaced
+                marked += r.markedDeleted
             }
             val next = page.next
             if (next != null && !seenCursors.add(next)) break // a repeated cursor: not walked to the end
@@ -142,6 +121,68 @@ object ConversationSync {
             }
         }
         Result(created, added, replaced, marked)
+    }
+
+    /**
+     * U1-S3e rev. 4 (P2.4b/P2.4c on #2643): takes the rig's journal of one conversation, the
+     * one a recorded voice turn just ran in. Its stream has ended, and the rig ends it only
+     * after its journal write, so what the rig recorded is readable now. [conv] must be a
+     * conversation the phone holds: its own fields are used only if the row is gone meanwhile.
+     * Throws when the rig cannot be read (the caller keeps what it has; the next sync retries).
+     */
+    fun pullOne(
+        client: ConversationClient,
+        local: Local,
+        rigKey: String,
+        conv: ConversationClient.RemoteConversation,
+        normalize: (String) -> String = { it },
+        maxPages: Int = 50,
+    ): Result = synchronized(single) {
+        val have = local.rigSeq(conv.id, rigKey) ?: return@synchronized Result(0, 0)
+        takeMessages(client, local, rigKey, conv, have, normalize, maxPages)
+    }
+
+    /** One conversation's messages after [have], page by page (the sync's inner loop). */
+    private fun takeMessages(
+        client: ConversationClient,
+        local: Local,
+        rigKey: String,
+        rc: ConversationClient.RemoteConversation,
+        have: Long,
+        normalize: (String) -> String,
+        maxPages: Int,
+    ): Result {
+        var created = 0
+        var added = 0
+        var replaced = 0
+        var marked = 0
+        var after = have
+        var msgPages = 0
+        while (msgPages < maxPages) {
+            val msgs = try {
+                client.messages(rc.id, after)
+            } catch (_: ConversationGoneException) {
+                // Deleted between list and read: marked only when the authority's own
+                // read of it says so (U1-S3c P2.1 rev. 2).
+                if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
+                break
+            }
+            if (msgs.items.isEmpty()) break
+            val items = msgs.items
+                .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
+                // P2.1b: only the reply is shown cleaned (as the chat shows it); the
+                // user's own words stay exactly as the rig holds them.
+                .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
+            val applied = local.applyFromRig(rc, rigKey, items, msgs.items.last().seq)
+            if (!applied.accepted) break
+            if (applied.created) created++
+            added += applied.added
+            replaced += applied.replaced
+            after = msgs.items.last().seq
+            msgPages++
+            if (!msgs.hasMore) break
+        }
+        return Result(created, added, replaced, marked)
     }
 
     /**

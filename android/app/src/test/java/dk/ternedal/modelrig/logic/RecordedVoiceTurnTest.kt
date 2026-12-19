@@ -41,6 +41,8 @@ class RecordedVoiceTurnTest {
         """{"type":"chunk","index":0,"text":"Goddag!","audio_base64":"UklGRg=="}""" + "\n" +
         """{"type":"done","reply":"Goddag!","model":"m","via_cloud":false}""" + "\n"
     private var voice: () -> MockResponse = { MockResponse().setBody(complete) }
+    // Rev. 4: the rig's journal of the conversation, as its messages endpoint serves it.
+    private var journal: () -> MockResponse = { MockResponse().setBody("""{"messages":[],"has_more":false}""") }
 
     @Before
     fun setUp() {
@@ -51,6 +53,7 @@ class RecordedVoiceTurnTest {
                     seen.add("${request.method} ${path.substringBefore('?')}")
                     return when {
                         request.method == "GET" && path.startsWith("/api/v1/conversations?") -> probe
+                        request.method == "GET" && path.startsWith("/api/v1/conversations/$conv/messages") -> journal()
                         request.method == "PUT" -> { creates.add(request.body.readUtf8()); onCreate(); MockResponse().setResponseCode(201).setBody("{}") }
                         path == "/api/v1/voice/converse/stream" -> { voiceRequests.add(request); voice() }
                         else -> MockResponse().setResponseCode(404)
@@ -189,6 +192,77 @@ class RecordedVoiceTurnTest {
         assertEquals(listOf("t:Hej", "c:Goddag!", "d:Goddag!"), turn().events)
     }
 
+    /** A phone-side database for the receipt: what the rig's journal brought, by client id. */
+    private class Held : ConversationSync.Local {
+        val rows = linkedMapOf<String, String>()
+        override fun rigSeq(ref: String, rigKey: String): Long? = 0L
+        override fun boundRefs(rigKey: String): List<String> = emptyList()
+        override fun markRigDeleted(ref: String, rigKey: String): Boolean = false
+        override fun applyFromRig(
+            conv: ConversationClient.RemoteConversation, rigKey: String,
+            messages: List<ConversationClient.RemoteMessage>, lastSeq: Long,
+        ): ConversationSync.Applied {
+            messages.forEach { rows[it.clientMessageId] = it.content }
+            return ConversationSync.Applied(true, false, messages.size, 0)
+        }
+    }
+
+    private fun recorded(reply: String) = """{"messages":[""" +
+        """{"seq":1,"role":"user","content":"Hej","device_id":"phone","client_message_id":"$idA"},""" +
+        """{"seq":2,"role":"assistant","content":"$reply","device_id":"phone","client_message_id":"${ConversationClient.replyMessageId(idA)}"}""" +
+        """],"has_more":false}"""
+
+    /** The turn as the screen runs it: the stream, then the receipt from the rig's journal. */
+    private fun storedTurn(): Pair<VoiceReceipt, Map<String, String>> {
+        val held = Held()
+        turn()
+        val receipt = readVoiceReceipt(
+            pull = {
+                ConversationSync.pullOne(
+                    ConversationClient(rig.url("/").toString(), "t"), held, rigA,
+                    ConversationClient.RemoteConversation(conv, "Hej", "rig", "m", 0),
+                )
+            },
+            present = { idA in held.rows },
+        )
+        return receipt to held.rows
+    }
+
+    /**
+     * Rev. 4 (P2.4b/P2.4c): streams the phone reads as complete but the rig's journal does not
+     * record store nothing; a recorded one is stored as the rig holds it.
+     */
+    @Test
+    fun aRecordedTurnStoresWhatTheRigsJournalHolds() {
+        val heard = """{"type":"transcript","text":"Hej"}""" + "\n"
+        val done = """{"type":"done","reply":"Goddag!","model":"m","via_cloud":false}""" + "\n"
+        for (stream in listOf(
+            heard + """{"type":"phase","phase":"thinking"}""" + "\n" + done, // a phase line
+            """{"type":"chunk","index":0,"text":"Go","audio_base64":""}""" + "\n" + heard + done, // chunk first
+            heard + """{"type":"done","reply":"\u0085","model":"m","via_cloud":false}""" + "\n", // blank to Go only
+        )) {
+            voice = { MockResponse().setBody(stream) }
+            val (receipt, rows) = storedTurn()
+            assertEquals("not recorded: $stream", VoiceReceipt.MISSING, receipt)
+            assertTrue(rows.isEmpty())
+        }
+        // Recorded: stored as the rig holds it, its words over the stream's.
+        voice = { MockResponse().setBody(complete) }
+        journal = { MockResponse().setBody(recorded("Goddag, Anders!")) }
+        val (receipt, rows) = storedTurn()
+        assertEquals(VoiceReceipt.SAVED, receipt)
+        assertEquals(listOf("Hej", "Goddag, Anders!"), rows.values.toList())
+        // The rig cannot be read after the turn: nothing stored, the conversation kept (UNREAD).
+        journal = { MockResponse().setResponseCode(503) }
+        val (unread, none) = storedTurn()
+        assertEquals(VoiceReceipt.UNREAD, unread)
+        assertTrue(none.isEmpty())
+        // Blank to Kotlin only (U+001C): the phone refuses the stream; nothing is stored, the
+        // next sync brings what the rig recorded.
+        voice = { MockResponse().setBody(heard + """{"type":"done","reply":"\u001c","model":"m","via_cloud":false}""" + "\n") }
+        refused(ConversationTurnRefusedException.UNCERTAIN) { turn() }
+    }
+
     @Test
     fun anUnrecordedTurnStillEndsAtDone() {
         probe = MockResponse().setResponseCode(404)
@@ -276,15 +350,19 @@ class RecordedVoiceTurnTest {
         val made = ui.indexOf("madeForTurn = made")
         assertTrue(made in 0 until prepare && prepare < send)
         assertTrue(ui.contains("record = voiceRecord,"))
-        // Rev. 1: the turn counts as saved only by what the save did.
-        assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId) !="))
-        assertEquals("one assignment besides the declaration", 1, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
+        // Rev. 4: a recorded turn is saved by the rig's receipt; an unrecorded one by its own
+        // save, without the turn's ids. No path stores the turn's ids from the phone's stream.
+        assertTrue(ui.contains("savedTurn = r != dk.ternedal.modelrig.logic.VoiceReceipt.MISSING"))
+        assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply) !="))
+        assertFalse(ui.contains("userMessageId = voiceUserId)"))
+        assertEquals("two assignments besides the declaration", 2, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
+        val receipt = ui.indexOf("dk.ternedal.modelrig.logic.readVoiceReceipt(")
+        assertTrue(receipt > ui.indexOf("val saved = if (turnRecorded) {"))
+        assertTrue(ui.substring(receipt, receipt + 900).contains("ConversationSync.pullOne("))
+        assertTrue(ui.substring(receipt, receipt + 1400).contains("present = { db.hasClientMessage(turnConv, voiceUserId) }"))
         assertEquals("one voice call", 1, Regex("""\.voiceConverseStream\(""").findAll(ui).count())
-        // Rev. 2 (P2.4): the saved reply is chosen by voiceReplyToSave from the turn's record
-        // and done.reply; (P2.3) the screen lets go of a removed conversation it still shows.
-        assertTrue(ui.contains("val finalReply = dk.ternedal.modelrig.logic.voiceReplyToSave(turnRecorded, doneReply, replyBuilder.toString())"))
+        // (P2.3) the screen lets go of a removed conversation it still shows.
         assertTrue(ui.contains("turnRecorded = voiceRecord != null"))
-        assertTrue(ui.contains("doneReply = reply"))
         // Rev. 3 (P2.3a): removal and release run inside removeEmptyVoiceConversation.
         val removal = ui.indexOf("dk.ternedal.modelrig.logic.removeEmptyVoiceConversation(")
         assertTrue(ui.substring(removal, removal + 200).contains("Dispatchers.IO, { db.deleteConversationIfEmpty(made) },"))
