@@ -191,6 +191,16 @@ class RecordedVoiceTurnTest {
         assertEquals(3, turn(binding = { RecordedRigTurn.Binding.Bound(rigA) }).events.size)
     }
 
+    // Review mutation: the preflight's calls are handed to the voice turn's Stop.
+    @Test
+    fun thePreflightsCallsReachTheVoiceTurnsStop() {
+        val registered = mutableListOf<okhttp3.Call>()
+        val target = RecordedRigTurn.Target(rig.url("/").toString(), "t")
+        RecordedRigTurn.prepareVoice(target, conv, idA, "m", { RecordedRigTurn.Binding.Unbound }, { true },
+            register = { registered.add(it) }, stopped = { false })
+        assertEquals("the probe and the create", 2, registered.size)
+    }
+
     @Test
     fun stopBeforeOrDuringThePreflightSendsNoAudio() {
         try {
@@ -219,8 +229,10 @@ class RecordedVoiceTurnTest {
         val made = ui.indexOf("madeForTurn = made")
         assertTrue(made in 0 until prepare && prepare < send)
         assertTrue(ui.contains("record = voiceRecord,"))
-        assertTrue(ui.contains("db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId)"))
-        assertTrue(ui.contains("if (db.loadMessages(made).isEmpty()) db.deleteConversation(made)"))
+        assertTrue(ui.contains("runCatching { db.deleteConversationIfEmpty(made) }"))
+        // Rev. 1: the turn counts as saved only by what the save did.
+        assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId) !="))
+        assertEquals("one assignment besides the declaration", 1, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
         assertEquals("one voice call", 1, Regex("""\.voiceConverseStream\(""").findAll(ui).count())
     }
 }

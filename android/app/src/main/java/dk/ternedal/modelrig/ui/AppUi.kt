@@ -1433,9 +1433,10 @@ private fun ChatScreen(
                     if (madeForTurn == turnConv && transcriptText.isNotBlank()) {
                         db.renameConversation(turnConv, transcriptText.take(40))
                     }
-                    db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId)
+                    // Saved only when the turn's messages are in the conversation now (rev. 1).
+                    savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId) !=
+                        ChatDb.VoiceSave.NOT_SAVED
                 }
-                savedTurn = true
             } catch (e: CancellationException) {
                 wasInterrupted = true
                 cancellation.stop()
@@ -1450,7 +1451,7 @@ private fun ChatScreen(
                 // U1-S3e: a conversation made for this turn that took nothing goes again.
                 madeForTurn?.let { made ->
                     if (!savedTurn) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        runCatching { if (db.loadMessages(made).isEmpty()) db.deleteConversation(made) }
+                        runCatching { db.deleteConversationIfEmpty(made) }
                     }
                 }
                 cancellation.clear()

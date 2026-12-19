@@ -493,3 +493,10 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
 - The desktop's voice turns.
 - The clients' tool turns.
 - No phone and no rig run.
+
+**Rev. 1 after ChatGPT's review of #2643 (P2.1, P2.2).**
+- **P2.1, the removal of an empty conversation.** It is now one statement: `DELETE … WHERE id=? AND NOT EXISTS (SELECT 1 FROM message WHERE conv_id=?)`, in `deleteConversationIfEmpty`, run under the lock every write takes. A sync that brings the rig's recorded voice turn (the `conversation_uncertain` case) therefore cannot land between a check and a delete. If the sync gets there first, the conversation is kept.
+- **P2.2, what the save did.** `addCompletedVoiceTurn` now returns `SAVED`, `ALREADY_THERE` (a sync brought every message) or `NOT_SAVED` (nothing to save; the conversation is gone or deleted on the rig). The screen counts the turn as saved only when the result is not `NOT_SAVED`, so an empty conversation made for a turn that saved nothing is removed.
+- **The review's mutation candidates.** `theRigsWordsWinOverTheLocalOnes`: a message the sync brought keeps the rig's text. `thePreflightsCallsReachTheVoiceTurnsStop`: the probe and the create are both handed to the voice turn's Stop.
+- **Evidence.** The saves were already covered: `theSaveSaysWhatItDid` (saved, already there, blank, gone, deleted on the rig) and `onlyAnEmptyConversationIsRemoved`. The new test is `aSyncThatLandsDuringTheRemovalKeepsTheConversation`. In it a sync page holds its transaction through a test hook (`syncWriteHook`, as on the desktop). The removal waits, then finds the conversation filled and keeps it. The source check pins the one save-result assignment.
+- **Mutation check.** Each of these is caught: a turn saved unconditionally, an unconditional delete, `ALREADY_THERE` read as not saved, a synced message overwritten, the preflight's calls not handed to Stop. One mutant is equivalent: removing the lock around the removal. The statement is single, and Android's SQLite gives the write connection to one transaction at a time, so the removal waits for the sync's transaction anyway. The lock stays as a second layer.
