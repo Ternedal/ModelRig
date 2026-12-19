@@ -17,6 +17,9 @@ import androidx.compose.ui.window.Popup
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -38,8 +41,13 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
     val ringing by timers.ringing.collectAsState()
     val missed by timers.missed.collectAsState()
     val active by timers.active.collectAsState()
-    if (active.isNotEmpty()) {
-        // Running timers with their time left and a cancel each: the desktop's list, bottom right.
+    val unarmed by timers.unarmed.collectAsState()
+    // The list bottom right holds every timer that still counts against the limit: running ones and
+    // ones the scheduler refused at start (unarmed). The one-time dialog below can be closed; the
+    // unarmed timers stay here with their Annullér (review 6408252786: closing the dialog used to
+    // leave them saved, counted and unreachable).
+    val rows = timerListRows(active, unarmed)
+    if (rows.isNotEmpty()) {
         var tick by remember { mutableLongStateOf(0L) }
         var cancelError by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(active) {
@@ -48,13 +56,21 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
         Popup(alignment = Alignment.BottomEnd) {
             Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 4.dp, shadowElevation = 4.dp,
                 modifier = Modifier.padding(16.dp)) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    active.forEach { t ->
+                // Up to MAX_ACTIVE (20) rows: scroll instead of growing past the window.
+                Column(Modifier.padding(10.dp).heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    rows.forEach { row ->
+                        val t = row.timer
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val left = remember(tick, t) { remaining(timers.remainingMs(t)) } // re-read every second
-                            Text("⏱ " + DesktopTimers.title(t) + " · " + left)
+                            if (row.unarmed) {
+                                Text("⏸ " + DesktopTimers.title(t) + " · genoptages ved næste start")
+                            } else {
+                                val left = remember(tick, t) { remaining(timers.remainingMs(t)) } // re-read every second
+                                Text("⏱ " + DesktopTimers.title(t) + " · " + left)
+                            }
                             TextButton(onClick = {
                                 cancelError = if (timers.cancel(t.id)) null
+                                else if (row.unarmed) "Kunne ikke annulleres (kunne ikke gemmes) — den prøves stadig igen."
                                 else "Kunne ikke annulleres (kunne ikke gemmes) — den kører stadig."
                             }) { Text("Annullér") }
                         }
@@ -64,7 +80,6 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
             }
         }
     }
-    val unarmed by timers.unarmed.collectAsState()
     var unarmedSeen by remember { mutableStateOf(false) }
     val first = ringing.firstOrNull()
     if (first != null) {
@@ -79,10 +94,20 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
             onDismissRequest = { },
             title = { Text("Timer kunne ikke genoptages", fontWeight = FontWeight.SemiBold) },
             text = {
+                var unarmedError by remember { mutableStateOf<String?>(null) }
                 Column {
-                    unarmed.forEach { Text(DesktopTimers.title(it)) }
+                    unarmed.forEach { t ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(DesktopTimers.title(t))
+                            TextButton(onClick = {
+                                unarmedError = if (timers.cancel(t.id)) null
+                                else "Kunne ikke annulleres (kunne ikke gemmes) — den prøves stadig igen."
+                            }) { Text("Annullér") }
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
-                    Text("Den ringer ikke nu. Den er gemt og prøves igen, næste gang Kaliv starter.")
+                    Text("Den ringer ikke nu. Den er gemt og prøves igen, næste gang Kaliv starter. Den står også i listen nederst til højre, hvor den kan annulleres.")
+                    unarmedError?.let { Text(it) }
                 }
             },
             confirmButton = { Button(onClick = { unarmedSeen = true }) { Text("OK") } },
@@ -102,6 +127,13 @@ fun KalivTimerOverlay(timers: DesktopTimers) {
         )
     }
 }
+
+/** One row of the timer list: a running timer, or one the scheduler refused at start. */
+data class TimerRow(val timer: DesktopTimers.Timer, val unarmed: Boolean)
+
+/** Every timer that counts against MAX_ACTIVE, running ones first: what the list shows, each cancellable. */
+fun timerListRows(active: List<DesktopTimers.Timer>, unarmed: List<DesktopTimers.Timer>): List<TimerRow> =
+    active.map { TimerRow(it, unarmed = false) } + unarmed.map { TimerRow(it, unarmed = true) }
 
 /** "4:59" / "1:02:03" left; never negative. */
 fun remaining(ms: Long): String {

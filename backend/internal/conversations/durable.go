@@ -36,6 +36,11 @@ const maxTombstoneLineBytes = 512
 var errPoisoned = errors.New("log could not be restored after a failed write")
 
 // syncDirectory fsyncs dir where the OS allows it (see the file comment).
+// SyncDirectory makes a rename or create in dir durable, as the store does
+// for its own files (a no-op on Windows, where the store relies on the file's
+// own sync). Used by the rig's held tool cards (U1-S2b-2).
+func SyncDirectory(dir string) error { return syncDirectory(dir) }
+
 func syncDirectory(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
