@@ -706,8 +706,8 @@ private data class Msg(
     val text: String,
     val streaming: Boolean = false,
     // U1-S3a: a user message's client id in the rig's conversation authority. A retry
-    // reuses it, so the rig sees the same message again, not a second one. Not saved:
-    // a reopened conversation's old messages have none, and a retry of those gets a new one.
+    // reuses it, so the rig sees the same message again, not a second one. U1-S3c-3: saved
+    // with the message and restored when the conversation is reopened.
     val clientMessageId: String? = null,
     // Designguiden afsnit 08: "Loading: Kaliv thinking-animation + kort status."
     // Stemplet naar pladsholderen oprettes, hvor turens plan er kendt.
@@ -1590,9 +1590,9 @@ private fun ChatScreen(
         convId = openConvId
         if (openConvId != null) {
             val loaded = withContext(Dispatchers.IO) {
-                db.conversationMeta(openConvId) to db.loadMessagesWithMedia(openConvId)
+                Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))
             }
-            val (meta, msgs) = loaded
+            val (meta, msgs, deletedOnRig) = loaded
             // Strip emojis from OLD assistant replies on load too. The finalize-time
             // strip only cleans new replies; without this, opening a conversation
             // made before the persona/strip landed still shows the old 🌟✨ filler.
@@ -1602,8 +1602,15 @@ private fun ChatScreen(
                     Msg(
                         m.role, if (m.role == "assistant") stripEmojis(m.content) else m.content,
                         at = null, mediaJobs = m.mediaJobs,
+                        // U1-S3c-3: the saved id comes back, so a retry names the same message.
+                        clientMessageId = if (m.role == "user") m.clientId else null,
                     ),
                 )
+            }
+            // U1-S3c-3 (owner decision 19/12): an unanswered last message offers "Prøv igen"
+            // (an error bubble, shown only, never saved or sent as history).
+            if (dk.ternedal.modelrig.logic.ReopenRetry.offers(msgs.map { it.role }, busy, deletedOnRig)) {
+                messages.add(Msg("assistant", dk.ternedal.modelrig.logic.ReopenRetry.TEXT, error = true, at = null))
             }
             if (meta != null) {
                 // NB: for cloud we deliberately do NOT restore the model from

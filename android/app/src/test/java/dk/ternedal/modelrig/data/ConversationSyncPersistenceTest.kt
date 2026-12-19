@@ -338,4 +338,16 @@ class ConversationSyncPersistenceTest {
         assertTrue(local.markRigDeleted(ref, rigA))
         assertFalse(chatDb.bindRig(id, rigA))
     }
+
+    /** U1-S3c-3: a reopened conversation's messages carry their saved client ids. */
+    @Test
+    fun loadedMessagesCarryTheirClientIds() {
+        val id = chatDb.newConversation("rig", "m", "t")
+        chatDb.addMessage(id, "user", "Hej", clientId = u)
+        chatDb.addMessage(id, "assistant", "Goddag", clientId = a)
+        chatDb.addMessage(id, "user", "Uden id")
+        val loaded = chatDb.loadMessagesWithMedia(id)
+        assertEquals(listOf(u, a, null), loaded.map { it.clientId })
+        assertEquals(listOf("Hej", "Goddag", "Uden id"), loaded.map { it.content })
+    }
 }

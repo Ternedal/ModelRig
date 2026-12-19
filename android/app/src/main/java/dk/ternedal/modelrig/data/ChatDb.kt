@@ -495,15 +495,19 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     }
 
     /** One stored message with what the bubble needs; [loadMessages] is the text-only view of the same rows. */
-    data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>)
+    // U1-S3c-3: [clientId] is the message's id in the rig's conversation authority, if it has
+    // one; a retry after a reopen sends the message under it again.
+    data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>, val clientId: String? = null)
 
     fun loadMessagesWithMedia(convId: Long): List<StoredMessage> {
         val out = mutableListOf<StoredMessage>()
         readableDatabase.rawQuery(
-            "SELECT role, content, media_jobs FROM message WHERE conv_id=? ORDER BY id ASC",
+            "SELECT role, content, media_jobs, client_id FROM message WHERE conv_id=? ORDER BY id ASC",
             arrayOf(convId.toString()),
         ).use { c ->
-            while (c.moveToNext()) out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2))))
+            while (c.moveToNext()) {
+                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3)))
+            }
         }
         return out
     }

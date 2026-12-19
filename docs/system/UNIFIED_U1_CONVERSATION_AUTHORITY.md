@@ -457,3 +457,24 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
   - `stopDuringThePreflightSendsNoDocumentTurn` and `stopAfterThePreflightSendsNoDocumentTurn`.
   - A source check that send and retry save the reply under the derived reply id.
 - **Mutation check, each caught:** no capability check, a header that is only present (any value), a body changed when recorded, the document call not registered with Stop.
+
+## 22. Slice 3c-3: Android offers a retry for an unanswered message after a reopen
+
+**Owner decision.** Anders, 19/12 (#2541 comment 7876084291): show "Prøv igen". Until now (section 9, "Retry"), a message's client id was saved but not restored onto the screen, and error bubbles are not saved. So after a reopen or restart, an unanswered last message offered no retry, and writing it again became a second user message on the rig.
+
+**What changes.**
+- `ChatDb.loadMessagesWithMedia` returns each message's `client_id`, and the chat screen puts it back on user messages when it opens a conversation.
+- If the conversation then ends in a user message (`ReopenRetry.offers`), the screen adds an error bubble ("Beskeden blev ikke besvaret …"). Like every error bubble, it is shown only: never saved, never sent as history. Its retry is the existing one, so it sends the message under its saved id with the history before it (`TurnHistory.forRetry`), on the current route. The rig therefore records the message once.
+- An answer the rig already holds is refused before the model (`turn_already_recorded`, the app's own sentence), and the sync brings it.
+- No bubble is offered while a turn is running (it may still answer the message), or for a conversation deleted on the rig.
+
+**Not changed.** The retry itself, the routes and their checks; a message saved without an id (an older one) gets a new id on retry, as before.
+
+**Evidence (JVM; the database test runs on Robolectric).**
+- `ReopenRetryTest`: only an unanswered last message is offered (answered, empty, while busy, and deleted on the rig are not). The screen's wiring is pinned: ids restored for user rows only; the bubble only from the rule, once, as an error bubble; the retry's reuse of the id; the deletion mark read in the load on IO.
+- `ConversationSyncPersistenceTest.loadedMessagesCarryTheirClientIds`: the ids, with null for a message saved without one.
+- The retry under a saved id is covered by `RecordedRigTurnTest` (a retry of an older message sends it under its client id).
+
+**Mutation check.** Each of these is caught: the busy check dropped, the deletion check dropped, any last message offered, the id not read, the id not restored.
+
+**Limits.** A desktop slice follows. The bubble is not a check with the rig: an answer another device recorded meanwhile appears only after the next sync, and a retry before that is refused as already answered.
