@@ -155,6 +155,11 @@ func conversationTurnUserText(raw []byte) (string, error) {
 // strictJSONObject decodes one JSON object, refusing duplicate keys, a key that
 // matches one of canonical only case-insensitively, and trailing data.
 func strictJSONObject(raw []byte, canonical ...string) (map[string]json.RawMessage, error) {
+	// encoding/json would read malformed UTF-8 as U+FFFD: the text recorded
+	// would then differ from the bytes forwarded (P2.4 on #2628).
+	if !utf8.Valid(raw) {
+		return nil, errors.New("not valid UTF-8")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, errors.New("not a JSON object")
@@ -192,6 +197,54 @@ func strictJSONObject(raw []byte, canonical ...string) (map[string]json.RawMessa
 	return out, nil
 }
 
+// jsonStringValue reads a JSON string exactly: null, a number or anything
+// else is not one (encoding/json would turn null into "" silently).
+func jsonStringValue(raw json.RawMessage) (string, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] != '"' {
+		return "", false
+	}
+	var v string
+	if json.Unmarshal(t, &v) != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// jsonIntValue reads a JSON integer exactly (no null, string, or fraction).
+func jsonIntValue(raw json.RawMessage) (int64, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || (t[0] != '-' && (t[0] < '0' || t[0] > '9')) {
+		return 0, false
+	}
+	var v int64
+	if json.Unmarshal(t, &v) != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// jsonBoolValue reads exactly true or false.
+func jsonBoolValue(raw json.RawMessage) (bool, bool) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}
+
+func jsonIsArray(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '[' && json.Valid(t)
+}
+
+func jsonIsObject(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '{' && json.Valid(t)
+}
+
 // handleConsciousnessChat is the /api/v1/chat entry: a turn without the
 // recording headers takes the existing path unchanged.
 func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +256,50 @@ func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request)
 	s.recordedChatTurn(w, r, convID, clientID, problem)
 }
 
+// recordedTurnKind is what differs between the routes a turn can be recorded on
+// (U1-S2 chat, U1-S2b document chat): how the request body names the user's
+// text, how big it may be, which reply stream comes back, and the unchanged
+// handler that runs the turn. Everything else -- grant, store, claim, user
+// message first, reply only when complete -- is the same recordedTurn.
+type recordedTurnKind struct {
+	maxBody  int64
+	userText func(raw []byte) (string, error)
+	// blocked, when set, refuses the turn before the worker even though it is
+	// not answered yet (U1-S2b-2: a confirmation chain of it is under way).
+	blocked  func(st *conversations.Store, convID, clientID string, seen bool) bool
+	observer func(w http.ResponseWriter) turnObserver
+	run      func(w http.ResponseWriter, r *http.Request)
+}
+
+// turnObserver passes the response through unchanged and says afterwards what
+// the turn ended in: a complete reply to record, a parked tool confirmation
+// (U1-S2b-2), or nothing (refused, failed, cut off, not understood).
+type turnObserver interface {
+	http.ResponseWriter
+	http.Flusher
+	completed() (turnOutcome, bool)
+}
+
+type turnOutcome struct {
+	content        string
+	media          []conversations.MediaJob
+	confirmationID string // set: the turn is parked on a confirmation card
+}
+
+func (s *server) chatTurnKind() recordedTurnKind {
+	return recordedTurnKind{
+		maxBody:  chatGuardMaxBody,
+		userText: conversationTurnUserText,
+		observer: func(w http.ResponseWriter) turnObserver { return newConversationReplyObserver(w) },
+		run:      s.consciousnessChatTurn,
+	}
+}
+
 func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID, clientID, problem string) {
+	s.recordedTurn(w, r, convID, clientID, problem, s.chatTurnKind())
+}
+
+func (s *server) recordedTurn(w http.ResponseWriter, r *http.Request, convID, clientID, problem string, kind recordedTurnKind) {
 	if problem != "" {
 		writeErr(w, http.StatusBadRequest, problem+"; nothing was sent")
 		return
@@ -224,16 +320,16 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		writeErr(w, http.StatusServiceUnavailable, "conversation store unavailable; nothing was sent")
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, chatGuardMaxBody+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, kind.maxBody+1))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "chat request body could not be read")
 		return
 	}
-	if len(raw) > chatGuardMaxBody {
+	if int64(len(raw)) > kind.maxBody {
 		writeErr(w, http.StatusRequestEntityTooLarge, "chat request body is too large")
 		return
 	}
-	userText, err := conversationTurnUserText(raw)
+	userText, err := kind.userText(raw)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "a recorded turn needs one unambiguous final user message; nothing was sent",
@@ -305,23 +401,57 @@ func (s *server) recordedChatTurn(w http.ResponseWriter, r *http.Request, convID
 		userSeq = m.Seq
 	}
 
+	if kind.blocked != nil && kind.blocked(st, convID, clientID, seen) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "a confirmation of this turn is under way; finish it or wait for it to expire; nothing was sent",
+			"reason": toolConfirmChainActive,
+		})
+		return
+	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	w.Header().Set(conversationTurnUserSeqHeader, strconv.FormatInt(userSeq, 10))
-	obs := newConversationReplyObserver(w)
-	s.consciousnessChatTurn(obs, r)
+	obs := kind.observer(w)
+	kind.run(obs, r)
+	s.recordTurnOutcome(obs, st, convID, clientID, dv.ID, false)
+}
 
-	reply, ok := obs.completedReply()
+// recordTurnOutcome records what a turn ended in: the reply under the derived
+// id, or (a tool turn parked on a card) the binding that lets the confirmation
+// record the reply later. A refused, failed or cut-off turn records nothing:
+// the user message stays unanswered.
+func (s *server) recordTurnOutcome(obs turnObserver, st *conversations.Store, convID, clientID, deviceID string, continuation bool) {
+	turn := toolTurnKey{store: st, convID: convID, clientID: clientID}
+	out, ok := obs.completed()
 	if !ok {
-		return // refused, failed or cut off: the user message stays unanswered
+		// Any card it showed stays held as retired (toolTurnObserver). A chosen
+		// confirmation that ended so leaves its write's fate unknown.
+		if continuation {
+			toolConfirmations.settleChain(turn, false, toolCardNow())
+		}
+		return
 	}
-	if _, _, _, err := st.Append(convID, conversations.AppendInput{
-		ClientMessageID: replyID, Role: "assistant", Content: reply,
-	}, dv.ID); err != nil {
+	if out.confirmationID != "" {
+		if !toolConfirmations.bind(out.confirmationID, turn, deviceID, continuation, toolCardNow()) {
+			log.Printf("conversation turn: confirmation not bound (full)")
+			if continuation {
+				toolConfirmations.settleChain(turn, false, toolCardNow())
+			}
+		}
+		return
+	}
+	_, _, _, err := st.Append(convID, conversations.AppendInput{
+		ClientMessageID: conversationReplyClientID(clientID), Role: "assistant",
+		Content: out.content, MediaJobs: out.media,
+	}, deviceID)
+	if err != nil {
 		// The reply has reached the client already; say only that it is not in
 		// the history and why, in a fixed word: no id from the request headers,
 		// no text and no error string (which can carry a path) reach the log.
 		log.Printf("conversation turn: reply not recorded (%s)", conversationErrKind(err))
+	}
+	if continuation {
+		toolConfirmations.settleChain(turn, err == nil, toolCardNow())
 	}
 	conversationTurnStep("after-reply-append")
 }
@@ -348,6 +478,15 @@ func conversationErrKind(err error) string {
 // object for stream:false). A response it cannot read completely is not
 // recorded.
 type conversationReplyObserver struct {
+	// rag: the worker's document-chat stream (U1-S2b): its own {"phase"} and
+	// {"sources"} lines may come before the model's frames, and its "nothing
+	// relevant found" answer is one Ollama-shaped frame without a role.
+	rag bool
+	// The rag route reaches the worker through the proxy, which says how the
+	// body ended (proxy.TransportObserver); only a clean end is complete.
+	ended     bool
+	endErr    error
+	sawFrame  bool
 	dst       http.ResponseWriter
 	status    int
 	invalid   bool
@@ -431,32 +570,103 @@ func (o *conversationReplyObserver) frame(raw []byte) {
 		o.invalid = true // nothing may follow the final frame
 		return
 	}
-	var f memory4OllamaChatFrame
-	if err := json.Unmarshal(line, &f); err != nil || f.Done == nil {
+	if o.rag && ragStatusLine(line) {
+		return // the worker's own phase / sources line: not part of the reply
+	}
+	f, ok := strictChatFrame(line)
+	if !ok {
 		o.invalid = true
 		return
 	}
-	if len(f.Error) != 0 && !bytes.Equal(bytes.TrimSpace(f.Error), []byte("null")) {
-		o.invalid = true
-		return
-	}
-	if f.Message != nil {
-		if f.Message.Role != "assistant" {
+	first := !o.sawFrame
+	o.sawFrame = true
+	if f.hasMessage {
+		// Only the worker's exact no-match frame may come without a role, and
+		// only as the document route's first and only frame.
+		roleless := o.rag && first && f.noMatchShape
+		if f.role != "assistant" && !roleless {
 			o.invalid = true
 			return
 		}
-		if o.reply.Len()+len(f.Message.Content) > conversations.MaxContentBytes {
+		if o.reply.Len()+len(f.content) > conversations.MaxContentBytes {
 			o.invalid = true
 			return
 		}
-		o.reply.WriteString(f.Message.Content)
-	} else if !*f.Done {
+		o.reply.WriteString(f.content)
+	} else if !f.done {
 		o.invalid = true
 		return
 	}
-	if *f.Done {
+	if f.done {
 		o.terminal = true
 	}
+}
+
+type chatFrame struct {
+	done         bool
+	hasMessage   bool
+	role         string
+	content      string
+	noMatchShape bool // exactly {"message": {"content": string}, "done": true}
+}
+
+// strictChatFrame reads one Ollama chat frame by its exact keys: one object,
+// no duplicate key, no key that differs from "message", "done", "error",
+// "role" or "content" only in case; "done" exactly true or false; "error"
+// absent or null; "message", when present, an object whose "role" and
+// "content" are strings when present. encoding/json would match keys case-
+// insensitively and read null as a zero value (P2.4 on #2628).
+func strictChatFrame(line []byte) (chatFrame, bool) {
+	top, err := strictJSONObject(line, "message", "done", "error")
+	if err != nil {
+		return chatFrame{}, false
+	}
+	var f chatFrame
+	var ok bool
+	if f.done, ok = jsonBoolValue(top["done"]); !ok {
+		return chatFrame{}, false
+	}
+	if e, present := top["error"]; present && string(bytes.TrimSpace(e)) != "null" {
+		return chatFrame{}, false
+	}
+	m, present := top["message"]
+	if !present {
+		return f, true
+	}
+	msg, err := strictJSONObject(m, "role", "content")
+	if err != nil {
+		return chatFrame{}, false
+	}
+	f.hasMessage = true
+	if v, present := msg["role"]; present {
+		if f.role, ok = jsonStringValue(v); !ok {
+			return chatFrame{}, false
+		}
+	}
+	if v, present := msg["content"]; present {
+		if f.content, ok = jsonStringValue(v); !ok {
+			return chatFrame{}, false
+		}
+	}
+	_, hasRole := msg["role"]
+	_, hasContent := msg["content"]
+	f.noMatchShape = len(top) == 2 && f.done && len(msg) == 1 && hasContent && !hasRole
+	return f, true
+}
+
+// TransportEnded implements proxy.TransportObserver.
+func (o *conversationReplyObserver) TransportEnded(err error) {
+	if !o.ended {
+		o.ended, o.endErr = true, err
+	}
+}
+
+func (o *conversationReplyObserver) completed() (turnOutcome, bool) {
+	if o.rag && !(o.ended && errors.Is(o.endErr, io.EOF)) {
+		return turnOutcome{}, false // the body did not end cleanly
+	}
+	reply, ok := o.completedReply()
+	return turnOutcome{content: reply}, ok
 }
 
 func (o *conversationReplyObserver) completedReply() (string, bool) {
@@ -475,4 +685,62 @@ func (o *conversationReplyObserver) completedReply() (string, bool) {
 		return "", false
 	}
 	return reply, true
+}
+
+// ---- U1-S2b: document chat (/api/v1/rag/chat) ----
+
+// ragStatusLine reports whether a line of the worker's document-chat stream is
+// one of its own status lines: an object whose only key is "phase" (a string)
+// or "sources" (an array). Anything else is a model frame or invalid.
+func ragStatusLine(line []byte) bool {
+	obj, err := strictJSONObject(line)
+	if err != nil || len(obj) != 1 {
+		return false
+	}
+	if v, ok := obj["phase"]; ok {
+		_, isString := jsonStringValue(v)
+		return isString
+	}
+	if v, ok := obj["sources"]; ok {
+		return jsonIsArray(v)
+	}
+	return false
+}
+
+// ragTurnUserText returns the document-chat question exactly as the worker
+// reads it (QueryReq.query): one JSON object, no duplicate keys, no key that is
+// "query" only case-insensitively, no trailing data, "query" a non-blank string.
+// The other fields (top_k, source, ...) are the worker's to validate.
+func ragTurnUserText(raw []byte) (string, error) {
+	top, err := strictJSONObject(raw, "query")
+	if err != nil {
+		return "", err
+	}
+	v, ok := top["query"]
+	if !ok {
+		return "", errors.New("no query")
+	}
+	var q string
+	if json.Unmarshal(v, &q) != nil {
+		return "", errors.New("query is not a string")
+	}
+	if strings.TrimSpace(q) == "" {
+		return "", errors.New("query is empty")
+	}
+	return q, nil
+}
+
+const ragTurnMaxBody = 1 << 20
+
+func (s *server) ragTurnKind() recordedTurnKind {
+	return recordedTurnKind{
+		maxBody:  ragTurnMaxBody,
+		userText: ragTurnUserText,
+		observer: func(w http.ResponseWriter) turnObserver {
+			o := newConversationReplyObserver(w)
+			o.rag = true
+			return o
+		},
+		run: func(w http.ResponseWriter, r *http.Request) { s.Worker.Forward(w, r, "/rag/chat") },
+	}
 }
