@@ -17,3 +17,25 @@ internal fun mayPersistCompletedVoiceTurn(
     !playbackStopped &&
         originalConversationId == selectedConversationId &&
         originalNavigationRevision == currentNavigationRevision
+
+/**
+ * U1-S3e rev. 2 (review P2.3 on #2643): whether the screen lets go of the conversation a voice
+ * turn made and removed again (empty). Only while the screen still shows that conversation
+ * and nothing navigated since; a newer conversation or navigation is left alone.
+ */
+internal fun releaseRemovedVoiceConversation(
+    made: Long,
+    removed: Boolean,
+    selectedConversationId: Long?,
+    originalNavigationRevision: Int,
+    currentNavigationRevision: Int,
+): Boolean = removed && selectedConversationId == made && originalNavigationRevision == currentNavigationRevision
+
+/**
+ * U1-S3e rev. 2 (review P2.4 on #2643): the reply a finished voice turn saves. A recorded
+ * turn saves the rig's final `done.reply`, which is what the rig records under the derived id
+ * (section 15), with or without chunks. An unrecorded turn keeps the earlier contract: the
+ * spoken chunks.
+ */
+internal fun voiceReplyToSave(recorded: Boolean, doneReply: String?, chunks: String): String =
+    if (recorded && doneReply != null) doneReply.trim() else chunks.trim()

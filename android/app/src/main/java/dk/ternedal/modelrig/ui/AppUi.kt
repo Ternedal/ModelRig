@@ -1303,6 +1303,8 @@ private fun ChatScreen(
             var voiceConv = conversationAtVoiceStart
             var madeForTurn: Long? = null
             var savedTurn = false
+            var turnRecorded = false
+            var doneReply: String? = null
             try {
                 if (voiceConv == null) {
                     val made = withContext(Dispatchers.IO) {
@@ -1333,6 +1335,7 @@ private fun ChatScreen(
                         register = { c -> cancellation.register(c) },
                         stopped = { playbackStop.get() },
                     )
+                    turnRecorded = voiceRecord != null
                     val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
                     val key = voiceKeyAtStart
                     // Snapshot taken at the turn's start, before ASR appends the current turn; error
@@ -1386,6 +1389,7 @@ private fun ChatScreen(
                         onDone = { reply, m, cloud ->
                             if (playbackStop.get()) return@voiceConverseStream
                             usedModel = m; usedCloud = cloud
+                            doneReply = reply
                             val finalText = stripEmojis(reply.trim().ifEmpty { replyBuilder.toString() })
                             updateOwnReply {
                                 it.copy(
@@ -1419,7 +1423,8 @@ private fun ChatScreen(
                 // list). If the reply is empty (e.g. all-markup), still persist
                 // the user turn but skip an empty assistant row, and drop the
                 // empty bubble from the UI.
-                val finalReply = replyBuilder.toString().trim()
+                // Rev. 2 (P2.4): a recorded turn saves the rig's done.reply, what the rig records.
+                val finalReply = dk.ternedal.modelrig.logic.voiceReplyToSave(turnRecorded, doneReply, replyBuilder.toString())
                 if (finalReply.isEmpty()) updateOwnReply { if (it.text.isBlank()) null else it }
                 // Preserve the original conversation target and do not save a
                 // stopped turn (including when the user navigated away).
@@ -1450,8 +1455,17 @@ private fun ChatScreen(
             } finally {
                 // U1-S3e: a conversation made for this turn that took nothing goes again.
                 madeForTurn?.let { made ->
-                    if (!savedTurn) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        runCatching { db.deleteConversationIfEmpty(made) }
+                    if (!savedTurn) {
+                        val removed = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                            runCatching { db.deleteConversationIfEmpty(made) }.getOrDefault(false)
+                        }
+                        // Rev. 2 (P2.3): a screen still on the removed conversation lets go of it.
+                        if (dk.ternedal.modelrig.logic.releaseRemovedVoiceConversation(
+                                made, removed, convId, navigationRevisionAtVoiceStart, voiceNavigationRevision,
+                            )
+                        ) {
+                            messages.clear(); convId = null; onConvChanged(null)
+                        }
                     }
                 }
                 cancellation.clear()

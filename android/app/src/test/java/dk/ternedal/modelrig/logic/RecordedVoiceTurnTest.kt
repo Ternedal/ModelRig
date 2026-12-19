@@ -234,5 +234,14 @@ class RecordedVoiceTurnTest {
         assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, userMessageId = voiceUserId) !="))
         assertEquals("one assignment besides the declaration", 1, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
         assertEquals("one voice call", 1, Regex("""\.voiceConverseStream\(""").findAll(ui).count())
+        // Rev. 2 (P2.4): the saved reply is chosen by voiceReplyToSave from the turn's record
+        // and done.reply; (P2.3) the screen lets go of a removed conversation it still shows.
+        assertTrue(ui.contains("val finalReply = dk.ternedal.modelrig.logic.voiceReplyToSave(turnRecorded, doneReply, replyBuilder.toString())"))
+        assertTrue(ui.contains("turnRecorded = voiceRecord != null"))
+        assertTrue(ui.contains("doneReply = reply"))
+        val removal = ui.indexOf("runCatching { db.deleteConversationIfEmpty(made) }.getOrDefault(false)")
+        val release = ui.indexOf("releaseRemovedVoiceConversation(", removal)
+        assertTrue(removal >= 0 && release > removal)
+        assertTrue(ui.substring(release, release + 400).contains("messages.clear(); convId = null; onConvChanged(null)"))
     }
 }
