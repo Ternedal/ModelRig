@@ -415,3 +415,45 @@ The desktop follows the rules section 16 sets for Android (#2629, after its revi
   - A source check shows the screen sends RAG only through `DesktopRagTurn`, with the database check.
 - **Lock test.** It now waits for both marks to have started before it checks that neither finished (a start barrier).
 - **Mutation check, each caught:** no re-check in `DesktopRagTurn`, the screen passing an always-writable check.
+
+## 18. Slice 3d: Android records document (RAG) turns
+
+**Depends on** #2628 (the rig records `POST /api/v1/rag/chat`, section 13) and #2629 (this branch starts from it). It must not land before #2628: a rig without it ignores the headers, so the phone would create the conversation on the rig but the document turn would not be recorded there.
+
+**The turn.** `RecordedRigTurn.rag` gives a document turn what a chat turn has:
+- the binding, checked before and after the preflight (another rig's conversation, or one deleted on the rig, sends nothing);
+- the preflight (O6: only while the rig keeps conversations; the conversation is bound to this rig and created there, as source `rag`);
+- the sticky Stop.
+
+`ModelRigClient.ragChatStream(record = …)` sends the two U1-S2 headers. The body is unchanged byte for byte, so the rig records what the worker reads. The phone saves the reply under the derived reply id, as for chat, so the next sync finds it under the same id. Send and retry both go through it; a retry sends the message's own id.
+
+**Answers.** They are typed as on the chat route:
+- The rig's refusals keep their reason (`turn_already_recorded`, `turn_in_progress`, `unrecordable_turn`, a store that cannot answer).
+- Only the authority's own 410 is a deletion.
+- Any other non-2xx, an `{"error"}` line, or a stream that ends before any answer is `conversation_uncertain`. The worker's `phase` and `sources` lines are not an answer.
+- A document turn has no cloud route, so no refusal and no failure leads to the cloud. An unrecorded document turn fails as before.
+
+**Evidence.**
+- `RecordedRagTurnTest` (MockWebServer):
+  - the headers and the `rag` create;
+  - the same body with and without the record;
+  - eight typed answers, among them a stream that ended after only phase and sources lines, and an error line;
+  - the authority's 410;
+  - the unrecorded turn unchanged;
+  - deleted on the rig and another rig's conversation send nothing, and the same holds when the binding changes during the preflight;
+  - Stop;
+  - the screen sends document turns only through the recorded turn (a source check).
+- Mutation check, each caught: no headers, any 410 taken as a deletion, no `uncertain`, a sources line counted as an answer, no second binding check, the wrong source, the screen sending without the record.
+
+**Not covered.** The desktop's document turns (the same step there). Tool and voice turns from the clients (#2628 sections 14 and 15). No phone and no rig run.
+
+**Rev. 1 after ChatGPT's branch review (#2275 comment 7844906751).**
+- **P2.1, a rig without #2628.** A rig that records a turn sets `X-Kaliv-Conversation-User-Seq` before it runs the turn (#2628, `conversation_turn.go`). A rig with the conversation API but without #2628 forwards the document turn unrecorded and without that header. The phone now checks for the header at runtime: a recorded document turn whose 2xx answer lacks a positive user seq is refused as `turn_not_recorded` before any word is shown ("Rig'en gemmer ikke dokumentsvar i samtalen endnu (den skal opdateres) …"). The header says the rig took the user's message into the conversation before running the turn; it does not say the answer will be stored there (an incomplete answer is not, section 13). So the phone never shows an answer to a turn the rig did not take at all; a partial answer follows the provisional rule below. With mixed versions, document chat on such a rig shows this refusal until the rig is updated; a rig without the conversation API (O6 off) answers unrecorded as before.
+- **P2.2, a failure after the first words.** The rule is the chat route's (section 9, P2.4). Before any word of the answer, an ending that is not the rig's typed decision is `conversation_uncertain`. After the first word, the failure is the stream's own error (an error line, or the end without `done`): the words already shown stay, and the screen keeps them as a provisional reply under the derived reply id. The rig recorded no answer (section 13), so a retry of the same message asks it again. The doc for this slice previously named only the first case.
+- **Evidence.**
+  - `aRigThatDoesNotRecordTheDocumentTurnShowsNoAnswer`: no header, `""`, `0`, `-1` or `x` gives `turn_not_recorded` with nothing shown; without the conversation API the turn is answered.
+  - `aFailureAfterTheFirstWordsKeepsThemAndIsTheStreamsError`: text then an error line, and text then EOF, give the stream error and keep "Halv".
+  - The body is now compared byte for byte.
+  - `stopDuringThePreflightSendsNoDocumentTurn` and `stopAfterThePreflightSendsNoDocumentTurn`.
+  - A source check that send and retry save the reply under the derived reply id.
+- **Mutation check, each caught:** no capability check, a header that is only present (any value), a body changed when recorded, the document call not registered with Stop.
