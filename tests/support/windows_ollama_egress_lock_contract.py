@@ -936,7 +936,9 @@ try:
         deadline = time.time() + seconds
         while time.time() < deadline:
             run, result, state = task_run()
-            if run != last_run and state != "Running":
+            # 267009 (0x41301) is "currently running" and can still be the last result for a
+            # moment after the state left Running (seen on 5b7baf15); wait for the real exit code.
+            if run != last_run and state != "Running" and result not in ("267009", "267011", ""):
                 after = attestation.read_bytes() if attestation.exists() else None
                 return result == "1" and after == before, f"exit {result}, attestation untouched: {after == before}"
             time.sleep(2)
@@ -1000,7 +1002,8 @@ try:
         gone, how = refused()
         check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
     else:
-        print(f"  INFO: Windows does not let the task's owner be set to Users ({task_sddl()}); the owner check is unit-covered by the DACL path only")
+        print(f"  INFO: Windows kept the task's owner at Administrators when asked for Users ({task_sddl()}); "
+              f"an untrusted owner cannot be produced on this runner, so that branch of the owner check is not exercised here")
     set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
     r = until_state("locked")
     check(r.get("state") == "locked" and admitted()[0], "task owner restored -> locked and admitted")
