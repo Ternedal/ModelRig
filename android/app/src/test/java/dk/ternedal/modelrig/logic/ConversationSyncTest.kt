@@ -109,7 +109,8 @@ class ConversationSyncTest {
                     val all = synchronized(rig) { rig[id].orEmpty().filter { it.getLong("seq") > after } }
                     val page = all.take(2)
                     val arr = JSONArray(); page.forEach { arr.put(it) }
-                    return MockResponse().setBody(JSONObject().put("messages", arr).put("has_more", all.size > 2).toString())
+                    val next = page.lastOrNull()?.getLong("seq") ?: after
+                    return MockResponse().setBody(JSONObject().put("messages", arr).put("next_after_seq", next).put("has_more", all.size > 2).toString())
                 }
             }
             start()
@@ -157,7 +158,11 @@ class ConversationSyncTest {
         val v = "dddddddd-0000-4000-8000-000000000002"
         fun row(seq: Any?, cid: String = u, role: String = "user", content: Any? = "Hej", jobs: String = "") =
             """{${if (seq != null) "\"seq\":$seq," else ""}"role":"$role",${if (content != null) "\"content\":${JSONObject.quote(content.toString())}," else ""}"device_id":"pc","client_message_id":"$cid"$jobs}"""
-        fun page(vararg rows: String, more: String = "false") = """{"messages":[${rows.joinToString(",")}],"next_after_seq":0,"has_more":$more}"""
+        // next_after_seq as the rig writes it: the last row's seq, or after_seq (0) when empty.
+        fun page(vararg rows: String, more: String = "false"): String {
+            val next = Regex("\"seq\":(\\d+)").findAll(rows.lastOrNull().orEmpty()).lastOrNull()?.groupValues?.get(1) ?: "0"
+            return """{"messages":[${rows.joinToString(",")}],"next_after_seq":$next,"has_more":$more}"""
+        }
         val cases = linkedMapOf(
             "empty object" to "{}",
             "no has_more" to """{"messages":[]}""",
@@ -174,6 +179,13 @@ class ConversationSyncTest {
             "content that is not a string" to page(row(1, content = null)),
             "media_jobs that is not an array" to page(row(1, jobs = ",\"media_jobs\":{}")),
             "a media job that cannot be read" to page(row(1, jobs = ",\"media_jobs\":[{\"kind\":\"image\"}]")),
+            // Rev. 7 (P2.4g, N6)
+            "a gap from after_seq" to page(row(3)),
+            "a gap between rows" to page(row(1), row(3, cid = v)),
+            "no next_after_seq" to """{"messages":[${row(1)}],"has_more":false}""",
+            "next_after_seq not the last seq" to page(row(1)).replace("\"next_after_seq\":1", "\"next_after_seq\":2"),
+            "next_after_seq on an empty page not after_seq" to page().replace("\"next_after_seq\":0", "\"next_after_seq\":4"),
+            "a numeric job id" to page(row(1, jobs = ",\"media_jobs\":[{\"job_id\":7,\"kind\":\"image\"}]")),
         )
         val single = MockWebServer()
         var body = ""
@@ -195,6 +207,43 @@ class ConversationSyncTest {
             val r = ConversationSync.pullOne(c, mixed, rigA, conv)
             assertEquals(listOf("Hej"), mixed.texts(convA))
             org.junit.Assert.assertFalse(r.complete)
+            // Rev. 7 (P2.4g): a page with a gap gives its rows but never moves the read position,
+            // so the next read starts where the last trusted one ended and can be complete.
+            body = page(row(3, cid = v))
+            val gapped = FakeLocal().apply { convs[convA] = rigA }
+            val first = ConversationSync.pullOne(c, gapped, rigA, conv)
+            org.junit.Assert.assertFalse(first.complete)
+            assertEquals(0L, gapped.seqs[convA] ?: 0L)
+            body = page(row(1), row(2, cid = "dddddddd-0000-4000-8000-000000000003", role = "assistant"), row(3, cid = v))
+            val second = ConversationSync.pullOne(c, gapped, rigA, conv)
+            assertTrue("the next read is complete", second.complete)
+            assertEquals(3L, gapped.seqs[convA])
+            assertEquals(3, gapped.rows[convA]!!.size)
+            // A page with a gap that says more: the read stops there, so a following valid page
+            // (asked after the gap) cannot carry the position past the missing rows either.
+            val asked = mutableListOf<String>()
+            single.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val after = Regex("after_seq=(\\d+)").find(request.path.orEmpty())!!.groupValues[1]
+                    asked.add(after)
+                    return MockResponse().setBody(
+                        if (after == "0") page(row(3, cid = v), more = "true")
+                        else page(row(4, cid = "dddddddd-0000-4000-8000-000000000004")).replace("\"seq\":4", "\"seq\":4"),
+                    )
+                }
+            }
+            val stopped = FakeLocal().apply { convs[convA] = rigA }
+            org.junit.Assert.assertFalse(ConversationSync.pullOne(c, stopped, rigA, conv).complete)
+            assertEquals(listOf("0"), asked)
+            assertEquals(0L, stopped.seqs[convA] ?: 0L)
+            single.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setBody(body)
+            }
+            // A wrong next_after_seq does not move it either.
+            body = page(row(1)).replace("\"next_after_seq\":1", "\"next_after_seq\":9")
+            val wrongNext = FakeLocal().apply { convs[convA] = rigA }
+            ConversationSync.pullOne(c, wrongNext, rigA, conv)
+            assertEquals(0L, wrongNext.seqs[convA] ?: 0L)
             // As the rig writes them: complete, also with media_jobs null or absent (older rows).
             for (b in listOf(
                 page(),

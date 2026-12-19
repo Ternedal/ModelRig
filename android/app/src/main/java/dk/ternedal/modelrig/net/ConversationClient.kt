@@ -136,6 +136,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
      * [wellFormed] (U1-S3e rev. 6, P2.4f on #2643): a message page was exactly as the rig
      * writes it. Only a well-formed page can end a read as complete; the items are the same
      * either way, so the sync takes what it took before.
+     * [ordered] (rev. 7, P2.4g): the page's rows run on from the asked position with no gap
+     * (the rig's seq is contiguous from 1) and its `next_after_seq`, if given, agrees. Only an
+     * ordered page may move the stored read position; [wellFormed] implies [ordered].
      */
     data class Page<T>(
         val items: List<T>,
@@ -143,6 +146,7 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val hasMore: Boolean,
         val listedIds: List<String> = emptyList(),
         val wellFormed: Boolean = true,
+        val ordered: Boolean = true,
     )
 
     /** One page of the rig's conversations, newest first. */
@@ -224,12 +228,18 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             // UUID client id, a user or assistant role, string content, and `media_jobs` an
             // array or absent/null (older entries). Anything else is noted, not refused.
             var wellFormed = root.opt("messages") is JSONArray && root.opt("has_more") is Boolean
+            // Rev. 7 (P2.4g): contiguous from afterSeq + 1, as the rig's journal is.
+            var ordered = true
             var prevSeq = afterSeq
             val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
                 val o = arr!!.optJSONObject(i)
                 if (o == null) { wellFormed = false; return@mapNotNull null }
                 val seq = when (val raw = o.opt("seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
-                if (seq == null || seq <= prevSeq) wellFormed = false else prevSeq = seq
+                if (seq == null || seq != prevSeq + 1) {
+                    wellFormed = false
+                    ordered = false
+                }
+                if (seq != null) prevSeq = maxOf(prevSeq, seq)
                 if (o.opt("content") !is String) wellFormed = false
                 val rawJobs = o.opt("media_jobs")
                 if (rawJobs != null && rawJobs != JSONObject.NULL && rawJobs !is org.json.JSONArray) wellFormed = false
@@ -242,13 +252,27 @@ class ConversationClient(baseUrl: String, private val token: String?) {
                 val jobsArr = o.optJSONArray("media_jobs")
                 val jobs = (0 until (jobsArr?.length() ?: 0)).mapNotNull { j ->
                     val jo = jobsArr!!.optJSONObject(j) ?: run { wellFormed = false; return@mapNotNull null }
-                    val kind = MediaJobRef.Kind.parse(jo.optString("kind")) ?: run { wellFormed = false; return@mapNotNull null }
-                    val jobId = jo.optString("job_id").takeIf { it.isNotBlank() } ?: run { wellFormed = false; return@mapNotNull null }
+                    // N6: string fields as strings, not coerced.
+                    val kind = (jo.opt("kind") as? String)?.let { MediaJobRef.Kind.parse(it) } ?: run { wellFormed = false; return@mapNotNull null }
+                    val jobId = (jo.opt("job_id") as? String)?.takeIf { it.isNotBlank() } ?: run { wellFormed = false; return@mapNotNull null }
                     MediaJobRef(jobId, kind)
                 }
                 RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid, jobs)
             }
-            return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"), wellFormed = wellFormed)
+            // Rev. 7 (P2.4g): next_after_seq is the last row's seq, or afterSeq on an empty page.
+            // Absent, it cannot confirm the page (not well-formed) but does not contradict it.
+            // prevSeq is the last row's seq, and afterSeq when the page is empty.
+            val lastSeq = prevSeq
+            val next = when (val raw = root.opt("next_after_seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
+            if (next == null) wellFormed = false
+            if (root.has("next_after_seq") && next != lastSeq) {
+                wellFormed = false
+                ordered = false
+            }
+            return Page(
+                items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"),
+                wellFormed = wellFormed, ordered = ordered,
+            )
         }
     }
 

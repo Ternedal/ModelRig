@@ -186,11 +186,16 @@ object ConversationSync {
                 // P2.1b: only the reply is shown cleaned (as the chat shows it); the
                 // user's own words stay exactly as the rig holds them.
                 .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
-            val applied = local.applyFromRig(rc, rigKey, items, msgs.items.last().seq)
+            // Rev. 7 (P2.4g): a page with a gap (or whose next_after_seq disagrees) gives its
+            // rows but never moves the stored read position past rows it lacks; the read stops
+            // there and the next one starts from the last trusted position.
+            val position = if (msgs.ordered) msgs.items.last().seq else after
+            val applied = local.applyFromRig(rc, rigKey, items, position)
             if (!applied.accepted) break
             if (applied.created) created++
             added += applied.added
             replaced += applied.replaced
+            if (!msgs.ordered) break
             after = msgs.items.last().seq
             msgPages++
             if (!msgs.hasMore) {

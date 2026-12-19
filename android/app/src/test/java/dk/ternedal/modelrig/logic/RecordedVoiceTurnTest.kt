@@ -42,7 +42,7 @@ class RecordedVoiceTurnTest {
         """{"type":"done","reply":"Goddag!","model":"m","via_cloud":false}""" + "\n"
     private var voice: () -> MockResponse = { MockResponse().setBody(complete) }
     // Rev. 4: the rig's journal of the conversation, as its messages endpoint serves it.
-    private var journal: () -> MockResponse = { MockResponse().setBody("""{"messages":[],"has_more":false}""") }
+    private var journal: () -> MockResponse = { MockResponse().setBody("""{"messages":[],"next_after_seq":0,"has_more":false}""") }
 
     @Before
     fun setUp() {
@@ -210,7 +210,7 @@ class RecordedVoiceTurnTest {
     private fun recorded(reply: String) = """{"messages":[""" +
         """{"seq":1,"role":"user","content":"Hej","device_id":"phone","client_message_id":"$idA"},""" +
         """{"seq":2,"role":"assistant","content":"$reply","device_id":"phone","client_message_id":"${ConversationClient.replyMessageId(idA)}"}""" +
-        """],"has_more":false}"""
+        """],"next_after_seq":2,"has_more":false}"""
 
     /** The turn as the screen runs it: the stream, then the receipt from the rig's journal. */
     private fun storedTurn(): Pair<VoiceReceipt, Map<String, String>> {
@@ -263,8 +263,12 @@ class RecordedVoiceTurnTest {
             journal = { MockResponse().setBody(bad) }
             assertEquals(bad, VoiceReceipt.UNREAD, storedTurn().first)
         }
+        // Rev. 7 (P2.4g): another device's message at seq 3 with 1 and 2 missing: unread, not missing.
+        val gap = """{"messages":[{"seq":3,"role":"user","content":"En anden","device_id":"pc","client_message_id":"dddddddd-0000-4000-8000-000000000003"}],"next_after_seq":3,"has_more":false}"""
+        journal = { MockResponse().setBody(gap) }
+        assertEquals(VoiceReceipt.UNREAD, storedTurn().first)
         // Rev. 5 (P2.4e): the transcript kept alone (section 15's crash case): kept, not saved.
-        val userOnly = """{"messages":[{"seq":1,"role":"user","content":"Hej","device_id":"phone","client_message_id":"$idA"}],"has_more":false}"""
+        val userOnly = """{"messages":[{"seq":1,"role":"user","content":"Hej","device_id":"phone","client_message_id":"$idA"}],"next_after_seq":1,"has_more":false}"""
         journal = { MockResponse().setBody(userOnly) }
         val (partial, half) = storedTurn()
         assertEquals(VoiceReceipt.PARTIAL, partial)
@@ -276,7 +280,7 @@ class RecordedVoiceTurnTest {
         assertEquals(VoiceReceipt.PARTIAL, storedTurn().first)
         // A journal page that names neither message and says there is more, then fails: unread.
         pages.set(0)
-        val otherFirst = """{"messages":[{"seq":1,"role":"user","content":"Før","device_id":"pc","client_message_id":"99999999-2222-4333-8444-555555555555"}],"has_more":true}"""
+        val otherFirst = """{"messages":[{"seq":1,"role":"user","content":"Før","device_id":"pc","client_message_id":"99999999-2222-4333-8444-555555555555"}],"next_after_seq":1,"has_more":true}"""
         journal = { if (pages.getAndIncrement() == 0) MockResponse().setBody(otherFirst) else MockResponse().setResponseCode(503) }
         assertEquals(VoiceReceipt.UNREAD, storedTurn().first)
         // Blank to Kotlin only (U+001C): the phone refuses the stream; nothing is stored, the
