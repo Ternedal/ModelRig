@@ -99,7 +99,14 @@ class RecordedRagTurnTest {
         assertEquals(conv, recorded.getHeader(ConversationClient.CONVERSATION_HEADER))
         assertEquals(idA, recorded.getHeader(ConversationClient.MESSAGE_HEADER))
         assertEquals("rag", JSONObject(creates.single()).getString("source"))
+        // Higher sequence numbers are the rig's word too (review nit, comment 7845719802).
+        for (seq in listOf("2", "42")) {
+            rag = { MockResponse().setHeader(ConversationTurnRefusedException.USER_SEQ_HEADER, seq).setBody(answerBody("Svar")) }
+            assertEquals("seq $seq", "Svar", turn())
+        }
+        rag = { answer("Svar") }
         // The same body as an unrecorded document turn: the headers only name the turn.
+        val createsBefore = creates.size
         probe = MockResponse().setResponseCode(404)
         assertEquals("Svar", turn())
         val unrecorded = ragRequests.last()
@@ -107,7 +114,7 @@ class RecordedRagTurnTest {
         assertNull(unrecorded.getHeader(ConversationClient.MESSAGE_HEADER))
         // Byte for byte (review mutation A), not only the same JSON.
         assertEquals(recorded.body.clone().readUtf8(), unrecorded.body.clone().readUtf8())
-        assertEquals("no create while the rig keeps no conversations", 1, creates.size)
+        assertEquals("no create while the rig keeps no conversations", createsBefore, creates.size)
     }
 
     @Test
