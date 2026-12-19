@@ -848,7 +848,43 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 18/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 19/12)
+
+### 19/12: #2584 landet; Foundation-sporet uden åbne PR'er
+
+**[19/12 — main = `04fb4536` (#2640). VERSION 2.0.22. 15–18/12-blokken
+nedenfor står, med rettelserne her.]**
+
+- **Landet siden `f93a6c48`:**
+  - #2632 `866445a6`: release-smoke venter 30 s på `/health/full`.
+  - #2636 `3b8df9be`: tog med #2633 (desktop-timere; erstatter draft #2540),
+    #2634 (voice-status-timings i `build-and-release.yml`) og #2635
+    (freeze-check-fixturens flake).
+  - #2638 `0b738554`: `_strip_git` fejler på den første PermissionError.
+  - #2640 `04fb4536` (lukker #2584): egress-watchdoggen tjekker ved hvert
+    pass, at den dedikerede parent er beskyttet og kun rummer watch-mappen,
+    og at den planlagte task kører som SYSTEM på højeste niveau, har præcis
+    én action med de argumenter, `InstallWatch` gemte i den beskyttede
+    HKLM-markør, og at ejer og DACL kun giver SYSTEM/Administrators skriveret.
+    Ved fejl skriver og sletter passet intet (exit 1); attestationen fornyes
+    ikke, og Kaliv afviser på staleness. ChatGPT-ACCEPT 6424303721;
+    Windows-kontrakt 146/0 (job 155722974229).
+  - Fra Unified-sporet: #2629, #2628 (U1-S2b), #2641 (U1-S3d Android) og
+    #2637 (U1-S3c2 desktop).
+- **Ikke verificeret for #2640:** den uafhængige menneskelige
+  sikkerhedsreview er ikke lavet (AI-review er ikke den). `InstallWatch`,
+  `Watch` og `Pull` er ikke kørt på riggen. En task-ejer uden for
+  SYSTEM/Administrators kunne ikke frembringes på Windows-runneren, så den
+  gren af ejertjekket er ikke afprøvet.
+- **Rettet i forhold til 15–18/12-blokken:** #2540 er erstattet af #2633
+  (landet), og #2584 er landet (ikke længere "venter på Anders").
+- **Åbent på Foundation-sporet:** kun rigarbejde (fysiske V1-gates på
+  2.0.22, første dev-appliance `-Stop`, #2281 APK-digest, egress-aktivering
+  med `Pull`, sletning af 15 merged branches). Samlet på rig-listen: #2390,
+  kommentar 7836505622. Ingen åbne PR'er fra Foundation.
+- **Uændret:** `KALIV_OLLAMA_EGRESS_LOCK` er slået fra, indtil de otte
+  betingelser under "Before activation" er opfyldt og Anders giver et
+  separat aktiverings-go. `KALIV_TOOL_ACTOR_MODE=legacy`.
 
 ### 15–18/12: v2.0.22 er udgivet; udvikling, ikke freeze; tre Claude-agenter
 
