@@ -133,12 +133,12 @@ class ConversationSyncTest {
         local.hold(convA, "x", "a1", rigKey = rigA)
         local.seqs[convA] = 1
         val conv = RemoteConversation(convA, "T", "rig", "m", 0)
-        assertEquals(ConversationSync.Result(0, 2, 0), ConversationSync.pullOne(client(), local, rigA, conv))
+        assertEquals(ConversationSync.One(ConversationSync.Result(0, 2, 0), complete = true), ConversationSync.pullOne(client(), local, rigA, conv))
         assertEquals(listOf("a1", "a2", "a3"), local.texts(convA))
         assertTrue("another conversation is not touched", local.texts(convB).isEmpty())
         // Another rig's conversation: nothing is taken.
         val other = FakeLocal().apply { hold(convA, "x", "mine", rigKey = "rig-b") }
-        assertEquals(ConversationSync.Result(0, 0), ConversationSync.pullOne(client(), other, rigA, conv))
+        assertEquals(ConversationSync.One(ConversationSync.Result(0, 0), complete = false), ConversationSync.pullOne(client(), other, rigA, conv))
         assertEquals(listOf("mine"), other.texts(convA))
         // A rig that cannot be read throws; the caller keeps what it has.
         available = false
@@ -148,6 +148,40 @@ class ConversationSyncTest {
         } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
         }
         assertEquals(listOf("a1"), fresh.texts(convA))
+    }
+
+    /** Rev. 5 (P2.4d, N5): complete only when the journal was read to its end. */
+    @Test
+    fun pullOneSaysWhetherItReadTheJournalToItsEnd() {
+        repeat(5) { msg(convA, if (it % 2 == 0) "user" else "assistant", "m$it") }
+        val conv = RemoteConversation(convA, "T", "rig", "m", 0)
+        fun bound() = FakeLocal().apply { convs[convA] = rigA }
+        // Three two-message pages: the page limit stops it short.
+        val capped = ConversationSync.pullOne(client(), bound(), rigA, conv, maxPages = 2)
+        assertEquals(ConversationSync.Result(0, 4, 0), capped.result)
+        org.junit.Assert.assertFalse("a page limit is not the end", capped.complete)
+        assertTrue(ConversationSync.pullOne(client(), bound(), rigA, conv, maxPages = 3).complete)
+        // Nothing new after the local seq: an empty last page is the end.
+        val upToDate = bound().apply { seqs[convA] = 5 }
+        assertEquals(ConversationSync.One(ConversationSync.Result(0, 0), complete = true), ConversationSync.pullOne(client(), upToDate, rigA, conv))
+        // A page the database refuses (the conversation became another rig's meanwhile).
+        val refusing = object : ConversationSync.Local by bound() {
+            override fun applyFromRig(conv: RemoteConversation, rigKey: String, messages: List<RemoteMessage>, lastSeq: Long) =
+                ConversationSync.Applied(false, false, 0, 0)
+        }
+        org.junit.Assert.assertFalse(ConversationSync.pullOne(client(), refusing, rigA, conv).complete)
+        // Deleted on the rig between the turn and the read (its 410): not complete.
+        gone.add(convA)
+        org.junit.Assert.assertFalse(ConversationSync.pullOne(client(), bound(), rigA, conv).complete)
+        gone.remove(convA)
+        // Another rig's, or one deleted on the rig: no call to the rig at all.
+        val before = server.requestCount
+        val others = FakeLocal().apply { convs[convA] = "rig-b" }
+        val deleted = bound().apply { this.deleted.add(convA) }
+        for (l in listOf(others, deleted)) {
+            assertEquals(ConversationSync.One(ConversationSync.Result(0, 0), complete = false), ConversationSync.pullOne(client(), l, rigA, conv))
+        }
+        assertEquals("no request", before, server.requestCount)
     }
 
     @Test

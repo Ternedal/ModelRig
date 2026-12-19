@@ -217,13 +217,14 @@ class RecordedVoiceTurnTest {
         val held = Held()
         turn()
         val receipt = readVoiceReceipt(
-            pull = {
+            read = {
                 ConversationSync.pullOne(
                     ConversationClient(rig.url("/").toString(), "t"), held, rigA,
                     ConversationClient.RemoteConversation(conv, "Hej", "rig", "m", 0),
-                )
+                ).complete
             },
-            present = { idA in held.rows },
+            user = { idA in held.rows },
+            reply = { ConversationClient.replyMessageId(idA) in held.rows },
         )
         return receipt to held.rows
     }
@@ -257,6 +258,22 @@ class RecordedVoiceTurnTest {
         val (unread, none) = storedTurn()
         assertEquals(VoiceReceipt.UNREAD, unread)
         assertTrue(none.isEmpty())
+        // Rev. 5 (P2.4e): the transcript kept alone (section 15's crash case): kept, not saved.
+        val userOnly = """{"messages":[{"seq":1,"role":"user","content":"Hej","device_id":"phone","client_message_id":"$idA"}],"has_more":false}"""
+        journal = { MockResponse().setBody(userOnly) }
+        val (partial, half) = storedTurn()
+        assertEquals(VoiceReceipt.PARTIAL, partial)
+        assertEquals(listOf("Hej"), half.values.toList())
+        // Rev. 5 (P2.4d): page one comes, page two fails: kept, not saved and not missing.
+        val firstPage = userOnly.replace("\"has_more\":false", "\"has_more\":true")
+        val pages = java.util.concurrent.atomic.AtomicInteger()
+        journal = { if (pages.getAndIncrement() == 0) MockResponse().setBody(firstPage) else MockResponse().setResponseCode(503) }
+        assertEquals(VoiceReceipt.PARTIAL, storedTurn().first)
+        // A journal page that names neither message and says there is more, then fails: unread.
+        pages.set(0)
+        val otherFirst = """{"messages":[{"seq":1,"role":"user","content":"Før","device_id":"pc","client_message_id":"99999999-2222-4333-8444-555555555555"}],"has_more":true}"""
+        journal = { if (pages.getAndIncrement() == 0) MockResponse().setBody(otherFirst) else MockResponse().setResponseCode(503) }
+        assertEquals(VoiceReceipt.UNREAD, storedTurn().first)
         // Blank to Kotlin only (U+001C): the phone refuses the stream; nothing is stored, the
         // next sync brings what the rig recorded.
         voice = { MockResponse().setBody(heard + """{"type":"done","reply":"\u001c","model":"m","via_cloud":false}""" + "\n") }
@@ -358,8 +375,14 @@ class RecordedVoiceTurnTest {
         assertEquals("two assignments besides the declaration", 2, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
         val receipt = ui.indexOf("dk.ternedal.modelrig.logic.readVoiceReceipt(")
         assertTrue(receipt > ui.indexOf("val saved = if (turnRecorded) {"))
-        assertTrue(ui.substring(receipt, receipt + 900).contains("ConversationSync.pullOne("))
-        assertTrue(ui.substring(receipt, receipt + 1400).contains("present = { db.hasClientMessage(turnConv, voiceUserId) }"))
+        val call = ui.substring(receipt, receipt + 2200)
+        assertTrue(call.contains("ConversationSync.pullOne("))
+        // Rev. 5: the read counts only when complete, and both ids are checked.
+        assertTrue(call.contains("rigKey != null && ref != null &&"))
+        assertTrue(call.contains(").complete"))
+        assertTrue(call.contains("user = { db.hasClientMessage(turnConv, voiceUserId) }"))
+        val replyCheck = Regex("""reply = \{\s*db\.hasClientMessage\(\s*turnConv, dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(voiceUserId\),\s*\)\s*\},""")
+        assertTrue("the reply check is the whole lambda", replyCheck.containsMatchIn(call))
         assertEquals("one voice call", 1, Regex("""\.voiceConverseStream\(""").findAll(ui).count())
         // (P2.3) the screen lets go of a removed conversation it still shows.
         assertTrue(ui.contains("turnRecorded = voiceRecord != null"))

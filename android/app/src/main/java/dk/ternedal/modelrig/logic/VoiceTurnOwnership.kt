@@ -35,21 +35,28 @@ internal fun releaseRemovedVoiceConversation(
  * U1-S3e rev. 4 (review P2.4b/P2.4c on #2643): what the rig's journal says about a recorded
  * voice turn, read after its stream ended. The phone keeps only what the rig recorded, so the
  * phone's reading of the stream never decides what is stored under the turn's ids.
+ * Rev. 5 (P2.4d, P2.4e): no stronger conclusion than the read allows.
  */
 enum class VoiceReceipt {
-    /** The turn's message is in the conversation (the rig recorded it, the pull brought it). */
+    /** Both of the turn's messages are in the conversation, as the rig holds them. */
     SAVED,
-    /** The rig was read and does not hold the turn: nothing is stored here. */
+    /** One of them is (a transcript the rig kept alone, section 15): kept, the sync settles it. */
+    PARTIAL,
+    /** The journal was read to its end and holds neither: nothing is stored here. */
     MISSING,
-    /** The rig could not be read: the conversation is kept, the next sync brings the turn. */
+    /** The journal was not read to its end, or not at all: kept, the next sync brings the turn. */
     UNREAD,
 }
 
-internal fun readVoiceReceipt(pull: () -> Unit, present: () -> Boolean): VoiceReceipt {
-    val read = runCatching { pull() }.isSuccess
+/** [read] returns true only when the journal was read to its end (it may also throw). */
+internal fun readVoiceReceipt(read: () -> Boolean, user: () -> Boolean, reply: () -> Boolean): VoiceReceipt {
+    val complete = runCatching { read() }.getOrDefault(false)
+    val hasUser = user()
+    val hasReply = reply()
     return when {
-        present() -> VoiceReceipt.SAVED
-        read -> VoiceReceipt.MISSING
+        hasUser && hasReply -> VoiceReceipt.SAVED
+        hasUser || hasReply -> VoiceReceipt.PARTIAL
+        complete -> VoiceReceipt.MISSING
         else -> VoiceReceipt.UNREAD
     }
 }

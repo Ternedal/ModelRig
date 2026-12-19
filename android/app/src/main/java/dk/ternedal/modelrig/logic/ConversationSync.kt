@@ -98,7 +98,7 @@ object ConversationSync {
                 listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
-                val r = takeMessages(client, local, rigKey, rc, have, normalize, maxPages)
+                val r = takeMessages(client, local, rigKey, rc, have, normalize, maxPages).result
                 created += r.conversationsCreated
                 added += r.messagesAdded
                 replaced += r.messagesReplaced
@@ -129,6 +129,8 @@ object ConversationSync {
      * after its journal write, so what the rig recorded is readable now. [conv] must be a
      * conversation the phone holds: its own fields are used only if the row is gone meanwhile.
      * Throws when the rig cannot be read (the caller keeps what it has; the next sync retries).
+     * Rev. 5 (P2.4d): [One.complete] is true only when the journal was read to its end; a page
+     * limit, a refused page, a deleted conversation or another rig's leaves it false.
      */
     fun pullOne(
         client: ConversationClient,
@@ -137,10 +139,14 @@ object ConversationSync {
         conv: ConversationClient.RemoteConversation,
         normalize: (String) -> String = { it },
         maxPages: Int = 50,
-    ): Result = synchronized(single) {
-        val have = local.rigSeq(conv.id, rigKey) ?: return@synchronized Result(0, 0)
+    ): One = synchronized(single) {
+        // Another rig's or a deleted conversation: not read at all (no call to the rig).
+        val have = local.rigSeq(conv.id, rigKey) ?: return@synchronized One(Result(0, 0), complete = false)
         takeMessages(client, local, rigKey, conv, have, normalize, maxPages)
     }
+
+    /** What [pullOne] took, and whether it read the conversation's journal to its end. */
+    data class One(val result: Result, val complete: Boolean)
 
     /** One conversation's messages after [have], page by page (the sync's inner loop). */
     private fun takeMessages(
@@ -151,13 +157,14 @@ object ConversationSync {
         have: Long,
         normalize: (String) -> String,
         maxPages: Int,
-    ): Result {
+    ): One {
         var created = 0
         var added = 0
         var replaced = 0
         var marked = 0
         var after = have
         var msgPages = 0
+        var complete = false
         while (msgPages < maxPages) {
             val msgs = try {
                 client.messages(rc.id, after)
@@ -167,7 +174,10 @@ object ConversationSync {
                 if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
                 break
             }
-            if (msgs.items.isEmpty()) break
+            if (msgs.items.isEmpty()) {
+                complete = !msgs.hasMore
+                break
+            }
             val items = msgs.items
                 .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
                 // P2.1b: only the reply is shown cleaned (as the chat shows it); the
@@ -180,9 +190,12 @@ object ConversationSync {
             replaced += applied.replaced
             after = msgs.items.last().seq
             msgPages++
-            if (!msgs.hasMore) break
+            if (!msgs.hasMore) {
+                complete = true
+                break
+            }
         }
-        return Result(created, added, replaced, marked)
+        return One(Result(created, added, replaced, marked), complete)
     }
 
     /**

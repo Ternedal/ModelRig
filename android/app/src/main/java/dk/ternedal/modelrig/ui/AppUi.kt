@@ -1436,10 +1436,11 @@ private fun ChatScreen(
                         // Rev. 4 (P2.4b/P2.4c): a recorded turn is stored as the rig's journal holds
                         // it, read now that its stream has ended (the rig ends it after its write).
                         val r = dk.ternedal.modelrig.logic.readVoiceReceipt(
-                            pull = {
+                            read = {
                                 val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(voiceTokenAtStart)
                                 val ref = db.conversationRef(turnConv)
-                                if (rigKey != null && ref != null) {
+                                // Rev. 5 (P2.4d): a read that cannot be made is not a complete one.
+                                rigKey != null && ref != null &&
                                     dk.ternedal.modelrig.logic.ConversationSync.pullOne(
                                         dk.ternedal.modelrig.net.ConversationClient(voiceBaseAtStart, voiceTokenAtStart),
                                         db.syncLocal(), rigKey,
@@ -1447,12 +1448,17 @@ private fun ChatScreen(
                                             ref, transcriptText.take(40), "rig", modelAtVoiceStart, 0L,
                                         ),
                                         normalize = ::stripEmojis,
-                                    )
-                                }
+                                    ).complete
                             },
-                            present = { db.hasClientMessage(turnConv, voiceUserId) },
+                            // Rev. 5 (P2.4e): both of the turn's ids, as the rig records them.
+                            user = { db.hasClientMessage(turnConv, voiceUserId) },
+                            reply = {
+                                db.hasClientMessage(
+                                    turnConv, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(voiceUserId),
+                                )
+                            },
                         )
-                        // Kept unless the rig was read and lacks the turn.
+                        // Kept unless the journal was read to its end and holds neither message.
                         savedTurn = r != dk.ternedal.modelrig.logic.VoiceReceipt.MISSING
                         r
                     } else {

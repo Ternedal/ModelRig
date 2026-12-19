@@ -21,17 +21,23 @@ class VoiceTurnRev2Test {
         assertFalse(releaseRemovedVoiceConversation(7, removed = true, selectedConversationId = 7, originalNavigationRevision = 3, currentNavigationRevision = 4))
     }
 
-    /** Rev. 4: the rig's journal decides what a recorded voice turn stores. */
+    /** Rev. 4/5: the rig's journal decides, and no stronger than the read allows. */
     @Test
     fun theReceiptSaysWhatTheRigHolds() {
-        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt(pull = {}, present = { true }))
-        assertEquals(VoiceReceipt.MISSING, readVoiceReceipt(pull = {}, present = { false }))
-        assertEquals(VoiceReceipt.UNREAD, readVoiceReceipt(pull = { error("rig away") }, present = { false }))
-        // A failed read after the turn had already come (an earlier sync): saved.
-        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt(pull = { error("rig away") }, present = { true }))
-        // The check is made after the pull.
+        fun r(read: () -> Boolean, user: Boolean, reply: Boolean) = readVoiceReceipt(read, { user }, { reply })
+        assertEquals(VoiceReceipt.SAVED, r({ true }, user = true, reply = true))
+        // P2.4e: one of the two (the transcript kept alone, or a page short): kept, not saved.
+        assertEquals(VoiceReceipt.PARTIAL, r({ true }, user = true, reply = false))
+        assertEquals(VoiceReceipt.PARTIAL, r({ false }, user = true, reply = false))
+        assertEquals(VoiceReceipt.PARTIAL, r({ true }, user = false, reply = true))
+        // P2.4d: absent is MISSING only after a complete read.
+        assertEquals(VoiceReceipt.MISSING, r({ true }, user = false, reply = false))
+        assertEquals(VoiceReceipt.UNREAD, r({ false }, user = false, reply = false))
+        assertEquals(VoiceReceipt.UNREAD, r({ error("rig away") }, user = false, reply = false))
+        assertEquals(VoiceReceipt.SAVED, r({ error("rig away") }, user = true, reply = true))
+        // The checks are made after the read.
         var pulled = false
-        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt(pull = { pulled = true }, present = { pulled }))
+        assertEquals(VoiceReceipt.SAVED, readVoiceReceipt({ pulled = true; true }, { pulled }, { pulled }))
     }
 
     /** Rev. 3 (P2.3a): a Stop (an already cancelled coroutine) still removes, decides and goes on. */
