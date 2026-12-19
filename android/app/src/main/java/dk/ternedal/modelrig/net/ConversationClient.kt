@@ -4,6 +4,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
@@ -130,8 +131,19 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val mediaJobs: List<MediaJobRef> = emptyList(),
     )
 
-    /** [listedIds]: every id the rig listed on this page, unavailable ones included (U1-S3c). */
-    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean, val listedIds: List<String> = emptyList())
+    /**
+     * [listedIds]: every id the rig listed on this page, unavailable ones included (U1-S3c).
+     * [wellFormed] (U1-S3e rev. 6, P2.4f on #2643): a message page was exactly as the rig
+     * writes it. Only a well-formed page can end a read as complete; the items are the same
+     * either way, so the sync takes what it took before.
+     */
+    data class Page<T>(
+        val items: List<T>,
+        val next: String?,
+        val hasMore: Boolean,
+        val listedIds: List<String> = emptyList(),
+        val wellFormed: Boolean = true,
+    )
 
     /** One page of the rig's conversations, newest first. */
     fun list(cursor: String? = null, limit: Int = 100): Page<RemoteConversation> {
@@ -207,24 +219,36 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             }
             val root = JSONObject(resp.body?.string().orEmpty())
             val arr = root.optJSONArray("messages")
+            // P2.4f: as the rig writes a page (handleConversationMessages): a `messages` array,
+            // a boolean `has_more`, and rows with an integer `seq` rising past [afterSeq], a
+            // UUID client id, a user or assistant role, string content, and `media_jobs` an
+            // array or absent/null (older entries). Anything else is noted, not refused.
+            var wellFormed = root.opt("messages") is JSONArray && root.opt("has_more") is Boolean
+            var prevSeq = afterSeq
             val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
-                val o = arr!!.optJSONObject(i) ?: return@mapNotNull null
+                val o = arr!!.optJSONObject(i)
+                if (o == null) { wellFormed = false; return@mapNotNull null }
+                val seq = when (val raw = o.opt("seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
+                if (seq == null || seq <= prevSeq) wellFormed = false else prevSeq = seq
+                if (o.opt("content") !is String) wellFormed = false
+                val rawJobs = o.opt("media_jobs")
+                if (rawJobs != null && rawJobs != JSONObject.NULL && rawJobs !is org.json.JSONArray) wellFormed = false
                 val role = o.optString("role")
-                if (role != "user" && role != "assistant") return@mapNotNull null
+                if (role != "user" && role != "assistant") { wellFormed = false; return@mapNotNull null }
                 val cid = o.optString("client_message_id")
-                if (!isUuid(cid)) return@mapNotNull null
+                if (!isUuid(cid)) { wellFormed = false; return@mapNotNull null }
                 // The rig keeps media-only messages too (a picture or a clip without words):
                 // they are taken, with their job references, so no valid row is skipped.
                 val jobsArr = o.optJSONArray("media_jobs")
                 val jobs = (0 until (jobsArr?.length() ?: 0)).mapNotNull { j ->
-                    val jo = jobsArr!!.optJSONObject(j) ?: return@mapNotNull null
-                    val kind = MediaJobRef.Kind.parse(jo.optString("kind")) ?: return@mapNotNull null
-                    val jobId = jo.optString("job_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val jo = jobsArr!!.optJSONObject(j) ?: run { wellFormed = false; return@mapNotNull null }
+                    val kind = MediaJobRef.Kind.parse(jo.optString("kind")) ?: run { wellFormed = false; return@mapNotNull null }
+                    val jobId = jo.optString("job_id").takeIf { it.isNotBlank() } ?: run { wellFormed = false; return@mapNotNull null }
                     MediaJobRef(jobId, kind)
                 }
                 RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid, jobs)
             }
-            return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"))
+            return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"), wellFormed = wellFormed)
         }
     }
 

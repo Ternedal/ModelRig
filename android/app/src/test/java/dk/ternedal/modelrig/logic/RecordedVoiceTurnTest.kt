@@ -258,6 +258,11 @@ class RecordedVoiceTurnTest {
         val (unread, none) = storedTurn()
         assertEquals(VoiceReceipt.UNREAD, unread)
         assertTrue(none.isEmpty())
+        // Rev. 6 (P2.4f): a 200 that is not a journal page is not a complete read: unread.
+        for (bad in listOf("{}", """{"messages":[]}""", """{"messages":[],"has_more":true}""")) {
+            journal = { MockResponse().setBody(bad) }
+            assertEquals(bad, VoiceReceipt.UNREAD, storedTurn().first)
+        }
         // Rev. 5 (P2.4e): the transcript kept alone (section 15's crash case): kept, not saved.
         val userOnly = """{"messages":[{"seq":1,"role":"user","content":"Hej","device_id":"phone","client_message_id":"$idA"}],"has_more":false}"""
         journal = { MockResponse().setBody(userOnly) }

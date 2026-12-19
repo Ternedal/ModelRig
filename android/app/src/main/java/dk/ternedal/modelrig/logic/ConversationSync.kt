@@ -165,6 +165,7 @@ object ConversationSync {
         var after = have
         var msgPages = 0
         var complete = false
+        var malformed = false
         while (msgPages < maxPages) {
             val msgs = try {
                 client.messages(rc.id, after)
@@ -174,6 +175,8 @@ object ConversationSync {
                 if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
                 break
             }
+            // Rev. 6 (P2.4f): a page not as the rig writes it never ends a read as complete.
+            if (!msgs.wellFormed) malformed = true
             if (msgs.items.isEmpty()) {
                 complete = !msgs.hasMore
                 break
@@ -195,7 +198,7 @@ object ConversationSync {
                 break
             }
         }
-        return One(Result(created, added, replaced, marked), complete)
+        return One(Result(created, added, replaced, marked), complete && !malformed)
     }
 
     /**

@@ -35,6 +35,8 @@ class VoiceTurnRev2Test {
         assertEquals(VoiceReceipt.UNREAD, r({ false }, user = false, reply = false))
         assertEquals(VoiceReceipt.UNREAD, r({ error("rig away") }, user = false, reply = false))
         assertEquals(VoiceReceipt.SAVED, r({ error("rig away") }, user = true, reply = true))
+        assertEquals(VoiceReceipt.PARTIAL, r({ false }, user = false, reply = true))
+        assertEquals(VoiceReceipt.PARTIAL, r({ error("rig away") }, user = true, reply = false))
         // The checks are made after the read.
         var pulled = false
         assertEquals(VoiceReceipt.SAVED, readVoiceReceipt({ pulled = true; true }, { pulled }, { pulled }))

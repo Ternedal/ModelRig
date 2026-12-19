@@ -150,6 +150,66 @@ class ConversationSyncTest {
         assertEquals(listOf("a1"), fresh.texts(convA))
     }
 
+    /** Rev. 6 (P2.4f): only pages exactly as the rig writes them end a read as complete. */
+    @Test
+    fun aMalformedPageNeverEndsAReadAsComplete() {
+        val u = "dddddddd-0000-4000-8000-000000000001"
+        val v = "dddddddd-0000-4000-8000-000000000002"
+        fun row(seq: Any?, cid: String = u, role: String = "user", content: Any? = "Hej", jobs: String = "") =
+            """{${if (seq != null) "\"seq\":$seq," else ""}"role":"$role",${if (content != null) "\"content\":${JSONObject.quote(content.toString())}," else ""}"device_id":"pc","client_message_id":"$cid"$jobs}"""
+        fun page(vararg rows: String, more: String = "false") = """{"messages":[${rows.joinToString(",")}],"next_after_seq":0,"has_more":$more}"""
+        val cases = linkedMapOf(
+            "empty object" to "{}",
+            "no has_more" to """{"messages":[]}""",
+            "has_more not a boolean" to """{"messages":[],"has_more":"false"}""",
+            "messages null" to """{"messages":null,"has_more":false}""",
+            "an empty page that says more" to page(more = "true"),
+            "a row that is not an object" to """{"messages":[1],"has_more":false}""",
+            "a row with another role" to page(row(1, role = "system")),
+            "a row without a valid id" to page(row(1, cid = "nope")),
+            "a row without seq" to page(row(null)),
+            "a seq that does not rise" to page(row(2), row(2, cid = v)),
+            "a seq not past after_seq" to page(row(0)),
+            "a fractional seq" to page(row("1.5")),
+            "content that is not a string" to page(row(1, content = null)),
+            "media_jobs that is not an array" to page(row(1, jobs = ",\"media_jobs\":{}")),
+            "a media job that cannot be read" to page(row(1, jobs = ",\"media_jobs\":[{\"kind\":\"image\"}]")),
+        )
+        val single = MockWebServer()
+        var body = ""
+        single.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setBody(body)
+        }
+        single.start()
+        try {
+            val c = ConversationClient(single.url("/").toString(), "t")
+            val conv = RemoteConversation(convA, "T", "rig", "m", 0)
+            for ((name, b) in cases) {
+                body = b
+                val local = FakeLocal().apply { convs[convA] = rigA }
+                org.junit.Assert.assertFalse(name, ConversationSync.pullOne(c, local, rigA, conv).complete)
+            }
+            // The sync still takes the valid rows of a page with an invalid one, as before.
+            body = page(row(1), row(2, cid = v, role = "system"))
+            val mixed = FakeLocal().apply { convs[convA] = rigA }
+            val r = ConversationSync.pullOne(c, mixed, rigA, conv)
+            assertEquals(listOf("Hej"), mixed.texts(convA))
+            org.junit.Assert.assertFalse(r.complete)
+            // As the rig writes them: complete, also with media_jobs null or absent (older rows).
+            for (b in listOf(
+                page(),
+                page(row(1), row(2, cid = v, role = "assistant", jobs = ",\"media_jobs\":null")),
+                page(row(1, jobs = ",\"media_jobs\":[]")),
+                page(row(1, jobs = ",\"media_jobs\":[{\"job_id\":\"j1\",\"kind\":\"image\"}]")),
+            )) {
+                body = b
+                assertTrue(b, ConversationSync.pullOne(c, FakeLocal().apply { convs[convA] = rigA }, rigA, conv).complete)
+            }
+        } finally {
+            single.shutdown()
+        }
+    }
+
     /** Rev. 5 (P2.4d, N5): complete only when the journal was read to its end. */
     @Test
     fun pullOneSaysWhetherItReadTheJournalToItsEnd() {
