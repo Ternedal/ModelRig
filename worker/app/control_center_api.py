@@ -23,6 +23,8 @@ from .control_center_privacy import build_control_center_privacy
 from .control_center_schedule_history import build_control_center_schedule_history
 from .control_center_status import build_control_center_status
 from .control_center_vision import build_control_center_vision
+from .nexus_capability_catalog import PROJECTION_SCHEMA as NEXUS_CATALOG_SCHEMA
+from .nexus_capability_catalog import build_control_center_nexus_catalog, unavailable_projection
 from .netguard import is_loopback
 
 HealthProvider = Callable[[], Mapping[str, Any] | Awaitable[Mapping[str, Any]]]
@@ -31,6 +33,7 @@ RoutingProvider = Callable[[], Mapping[str, Any]]
 ScheduleHistoryProvider = Callable[[], Mapping[str, Any]]
 PrivacyProvider = Callable[[], Mapping[str, Any]]
 VisionProvider = Callable[[], Mapping[str, Any] | Awaitable[Mapping[str, Any]]]
+NexusCatalogProvider = Callable[[], Mapping[str, Any]]
 
 
 def _loopback_allowed(request: Request) -> bool:
@@ -296,6 +299,7 @@ def build_control_center_router(
     schedule_history_provider: ScheduleHistoryProvider = build_control_center_schedule_history,
     privacy_provider: PrivacyProvider = build_control_center_privacy,
     vision_provider: VisionProvider = build_control_center_vision,
+    nexus_catalog_provider: NexusCatalogProvider = build_control_center_nexus_catalog,
     loopback_allowed: Callable[[Request], bool] = _loopback_allowed,
     clock: Callable[[], float] = time.time,
 ) -> APIRouter:
@@ -435,5 +439,21 @@ def build_control_center_router(
                 detail="control center schedule history unavailable:TypeError",
             )
         return dict(payload)
+
+    @router.get("/nexus-catalog")
+    def control_center_nexus_catalog(request: Request) -> dict[str, Any]:
+        """X-A05b1: display-only catalog of Nexus-approved capabilities.
+
+        Never registered as tools and never sent to a model; read-only, and it
+        does not create the catalog database when none exists.
+        """
+        _require_loopback(request, loopback_allowed)
+        try:
+            payload = nexus_catalog_provider()
+            if not isinstance(payload, Mapping) or payload.get("schema") != NEXUS_CATALOG_SCHEMA:
+                raise TypeError("nexus catalog provider returned an unexpected object")
+            return dict(payload)
+        except Exception as exc:
+            return unavailable_projection(f"provider_error:{type(exc).__name__}")
 
     return router
