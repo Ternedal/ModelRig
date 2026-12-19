@@ -187,7 +187,10 @@ class OllamaClient(
                 val errorBody = RigRefusal.boundedBody(resp.body())
                 RigRefusal.fromErrorBody(resp.statusCode(), errorBody)?.let { throw RigRefusedException(it) }
                 if (record != null) {
-                    if (resp.statusCode() == 410) throw ConversationGoneException()
+                    // U1-S3c-2: only the authority's own 410 says the conversation is deleted.
+                    if (ConversationClient.isAuthorityGone(resp.statusCode(), errorBody, resp.previousResponse().isPresent)) {
+                        throw ConversationGoneException()
+                    }
                     // As Android (#2610 P2.4): every answer to a recorded turn is typed and
                     // fails closed: the authority's decisions by status, any other 5xx uncertain.
                     throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
