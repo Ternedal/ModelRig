@@ -44,6 +44,8 @@ class DesktopChatDb(
         val source: String,
         val model: String,
         val updatedAt: Long,
+        /** U1-S3c-2: when the rig reported it deleted; null while it is not. Kept, read-only. */
+        val rigDeletedAt: Long? = null,
     )
 
     data class PresetMeta(
@@ -118,6 +120,13 @@ class DesktopChatDb(
                 found
             }
             if (!hasRigKey) st.execute("ALTER TABLE conversation ADD COLUMN rig_key TEXT")
+            // U1-S3c-2: a conversation the rig reported deleted is kept, read-only (Anders 17/12).
+            val hasRigDeleted = st.executeQuery("PRAGMA table_info(conversation)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "rig_deleted_at") found = true
+                found
+            }
+            if (!hasRigDeleted) st.execute("ALTER TABLE conversation ADD COLUMN rig_deleted_at INTEGER")
             // One row per client id per conversation, one conversation per rig id. Best effort
             // on an existing file that already holds duplicates: the transactional re-check in
             // applyFromRig holds either way.
@@ -198,7 +207,10 @@ class DesktopChatDb(
         synchronized(persistLock) {
             val ref = conversationRef(convId) ?: return emptyList()
             val missing = DesktopMediaContract.missingFor(recent, ref, mediaJobIds(convId))
-            if (missing.isNotEmpty()) addMessageLocked(convId, "assistant", "", DesktopMediaContract.encodeRefs(missing))
+            // U1-S3c-2: nothing is saved to a conversation deleted on the rig.
+            if (missing.isNotEmpty() && !addMessageLocked(convId, "assistant", "", DesktopMediaContract.encodeRefs(missing))) {
+                return emptyList()
+            }
             missing
         }
 
@@ -209,7 +221,7 @@ class DesktopChatDb(
 
     fun updateConversationRoute(convId: Long, source: String, model: String) {
         return synchronized(persistLock) {
-            conn.prepareStatement("UPDATE conversation SET source=?, model=? WHERE id=?").use { ps ->
+            conn.prepareStatement("UPDATE conversation SET source=?, model=? WHERE id=? AND rig_deleted_at IS NULL").use { ps ->
                 ps.setString(1, source)
                 ps.setString(2, model)
                 ps.setLong(3, convId)
@@ -230,19 +242,31 @@ class DesktopChatDb(
      * overlap can never save the same job twice, whichever writes first. A message that
      * would then carry neither text nor media is not written.
      */
+    /**
+     * Whether the message is in the conversation now (U1-S3c-2): false when the conversation
+     * is gone or deleted on the rig (read-only), or the row could not be stored.
+     */
     fun addMessage(
         convId: Long, role: String, content: String, mediaJobs: String = "", clientId: String? = null,
         provisional: Boolean = false,
-    ) = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
+    ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
     private fun addMessageLocked(
         convId: Long, role: String, content: String, mediaJobs: String, clientId: String? = null,
         provisional: Boolean = false,
-    ) {
+    ): Boolean {
+        // If the conversation was deleted between the send starting and the reply finalizing,
+        // inserting would break a FOREIGN KEY: skip instead. U1-S3c-2: a conversation deleted
+        // on the rig is read-only -- nothing is written to it, also by a turn under way when
+        // it was marked (the mark and this check both run under persistLock).
+        conn.prepareStatement("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL").use { ps ->
+            ps.setLong(1, convId)
+            ps.executeQuery().use { if (!it.next()) return false }
+        }
         val media = if (mediaJobs.isEmpty()) "" else {
             val known = mediaJobIds(convId)
             val fresh = DesktopMediaContract.decodeRefs(mediaJobs).filter { it.jobId !in known }
-            if (fresh.isEmpty() && content.isEmpty()) return
+            if (fresh.isEmpty() && content.isEmpty()) return true // nothing new: already there
             DesktopMediaContract.encodeRefs(fresh)
         }
         // U1-S4: a message the rig already gave under this id is not a second row. Its text
@@ -263,28 +287,27 @@ class DesktopChatDb(
                         ps.setString(1, merged); ps.setLong(2, present.first); ps.executeUpdate()
                     }
                 }
-                return
+                return true // already there
             }
         }
         val now = System.currentTimeMillis()
-        // Guard against a race: if the conversation was deleted between the send
-        // starting and the reply finalizing, inserting would throw a FOREIGN KEY
-        // constraint and crash the app. Skip silently instead -- the conversation
-        // is gone, so its messages have nowhere to live anyway.
-        conn.prepareStatement("SELECT 1 FROM conversation WHERE id=?").use { ps ->
-            ps.setLong(1, convId)
-            ps.executeQuery().use { if (!it.next()) return }
-        }
-        conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id, provisional) VALUES (?,?,?,?,?,?,?)").use { ps ->
+        val stored = conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id, provisional) VALUES (?,?,?,?,?,?,?)").use { ps ->
             ps.setLong(1, convId); ps.setString(2, role); ps.setString(3, content); ps.setLong(4, now)
             ps.setString(5, media)
             ps.setString(6, id)
             ps.setInt(7, if (provisional) 1 else 0)
-            ps.executeUpdate()
+            ps.executeUpdate() == 1
         }
-        conn.prepareStatement("UPDATE conversation SET updated_at=? WHERE id=?").use { ps ->
-            ps.setLong(1, now); ps.setLong(2, convId); ps.executeUpdate()
+        if (!stored) return false
+        // The row is stored: the message is in the conversation. Moving the conversation up the
+        // list is secondary; if that fails the message is still taken.
+        try {
+            conn.prepareStatement("UPDATE conversation SET updated_at=? WHERE id=?").use { ps ->
+                ps.setLong(1, now); ps.setLong(2, convId); ps.executeUpdate()
+            }
+        } catch (_: java.sql.SQLException) {
         }
+        return true
     }
 
     // Data class instead of Pair so existing two-way destructures
@@ -297,22 +320,43 @@ class DesktopChatDb(
      * False for a conversation bound to another rig, or gone.
      */
     fun bindRig(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
-        conn.prepareStatement("UPDATE conversation SET rig_key=? WHERE id=? AND rig_key IS NULL").use { ps ->
+        conn.prepareStatement("UPDATE conversation SET rig_key=? WHERE id=? AND rig_key IS NULL AND rig_deleted_at IS NULL").use { ps ->
             ps.setString(1, rigKey); ps.setLong(2, convId); ps.executeUpdate()
         }
-        conn.prepareStatement("SELECT rig_key FROM conversation WHERE id=?").use { ps ->
+        // U1-S3c-2: a conversation deleted on the rig is no rig's to take a turn for.
+        conn.prepareStatement("SELECT rig_key, rig_deleted_at FROM conversation WHERE id=?").use { ps ->
             ps.setLong(1, convId)
-            ps.executeQuery().use { it.next() && it.getString(1) == rigKey }
+            ps.executeQuery().use { it.next() && it.getString(1) == rigKey && it.getObject(2) == null }
+        }
+    }
+
+    /** U1-S3c-2: whether the rig reported this conversation deleted (read-only here). */
+    fun isRigDeleted(convId: Long?): Boolean = convId != null && synchronized(persistLock) {
+        conn.prepareStatement("SELECT rig_deleted_at FROM conversation WHERE id=?").use { ps ->
+            ps.setLong(1, convId)
+            ps.executeQuery().use { it.next() && it.getObject(1) != null }
+        }
+    }
+
+    /**
+     * U1-S3c-2: a turn on this conversation was answered 410 by the rig it is bound to, and
+     * the rig's own read confirmed it. True if it marked it now.
+     */
+    fun markRigDeleted(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
+        conn.prepareStatement("UPDATE conversation SET rig_deleted_at=? WHERE id=? AND rig_key=? AND rig_deleted_at IS NULL").use { ps ->
+            ps.setLong(1, System.currentTimeMillis()); ps.setLong(2, convId); ps.setString(3, rigKey)
+            ps.executeUpdate() > 0
         }
     }
 
     /** U1-S4: this conversation's binding to a rig. */
     fun bindingOf(convId: Long): dk.ternedal.modelrig.desktop.ConversationRecording.Binding = synchronized(persistLock) {
-        conn.prepareStatement("SELECT rig_key FROM conversation WHERE id=?").use { ps ->
+        conn.prepareStatement("SELECT rig_key, rig_deleted_at FROM conversation WHERE id=?").use { ps ->
             ps.setLong(1, convId)
             ps.executeQuery().use { rs ->
                 when {
                     !rs.next() -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.Gone
+                    rs.getObject(2) != null -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.DeletedOnRig
                     rs.getString(1) == null -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.Unbound
                     else -> dk.ternedal.modelrig.desktop.ConversationRecording.Binding.Bound(rs.getString(1))
                 }
@@ -346,21 +390,42 @@ class DesktopChatDb(
         }
     }
 
-    private fun conversationByRef(ref: String): Pair<Long, String?>? =
-        conn.prepareStatement("SELECT id, rig_key FROM conversation WHERE ref=?").use { ps ->
+    private data class RefRow(val id: Long, val rigKey: String?, val rigDeleted: Boolean)
+
+    private fun conversationByRef(ref: String): RefRow? =
+        conn.prepareStatement("SELECT id, rig_key, rig_deleted_at FROM conversation WHERE ref=?").use { ps ->
             ps.setString(1, ref)
-            ps.executeQuery().use { if (it.next()) it.getLong(1) to it.getString(2) else null }
+            ps.executeQuery().use { if (it.next()) RefRow(it.getLong(1), it.getString(2), it.getObject(3) != null) else null }
         }
 
     /** U1-S4: this database as the desktop's side of [dk.ternedal.modelrig.desktop.ConversationSync]. */
     fun syncLocal(): dk.ternedal.modelrig.desktop.ConversationSync.Local = object : dk.ternedal.modelrig.desktop.ConversationSync.Local {
         override fun rigSeq(ref: String, rigKey: String): Long? {
             return synchronized(persistLock) {
-                val (id, key) = conversationByRef(ref) ?: return 0L
-                if (key != null && key != rigKey) return null
+                val (id, key, deleted) = conversationByRef(ref) ?: return 0L
+                // U1-S3c-2: one deleted on the rig takes nothing more from it.
+                if (deleted || (key != null && key != rigKey)) return null
                 return conn.prepareStatement("SELECT rig_seq FROM conversation WHERE id=?").use { ps ->
                     ps.setLong(1, id); ps.executeQuery().use { if (it.next()) it.getLong(1) else 0L }
                 }
+            }
+        }
+
+        override fun boundRefs(rigKey: String): List<String> = synchronized(persistLock) {
+            conn.prepareStatement(
+                "SELECT ref FROM conversation WHERE rig_key=? AND ref IS NOT NULL AND ref <> '' AND rig_deleted_at IS NULL",
+            ).use { ps ->
+                ps.setString(1, rigKey)
+                ps.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+            }
+        }
+
+        override fun markRigDeleted(ref: String, rigKey: String): Boolean = synchronized(persistLock) {
+            conn.prepareStatement(
+                "UPDATE conversation SET rig_deleted_at=? WHERE ref=? AND rig_key=? AND rig_deleted_at IS NULL",
+            ).use { ps ->
+                ps.setLong(1, System.currentTimeMillis()); ps.setString(2, ref); ps.setString(3, rigKey)
+                ps.executeUpdate() > 0
             }
         }
 
@@ -376,11 +441,11 @@ class DesktopChatDb(
             try {
                 // Re-read inside the transaction: what the desktop saved meanwhile counts.
                 val existing = conversationByRef(conv.id)
-                if (existing?.second != null && existing.second != rigKey) {
+                if (existing != null && (existing.rigDeleted || (existing.rigKey != null && existing.rigKey != rigKey))) {
                     conn.rollback()
                     return dk.ternedal.modelrig.desktop.ConversationSync.Applied(false, false, 0, 0)
                 }
-                var convId = existing?.first
+                var convId = existing?.id
                 var created = false
                 var added = 0
                 var replaced = 0
@@ -486,10 +551,11 @@ class DesktopChatDb(
             val out = mutableListOf<ConvMeta>()
             conn.createStatement().use { st ->
                 st.executeQuery(
-                    "SELECT id, title, source, model, updated_at FROM conversation ORDER BY updated_at DESC",
+                    "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation ORDER BY updated_at DESC",
                 ).use { rs ->
                     while (rs.next()) {
-                        out.add(ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5)))
+                        out.add(ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5),
+                            rs.getObject(6)?.let { rs.getLong(6) }))
                     }
                 }
             }
@@ -510,12 +576,13 @@ class DesktopChatDb(
     fun conversationMeta(convId: Long): ConvMeta? {
         return synchronized(persistLock) {
             conn.prepareStatement(
-                "SELECT id, title, source, model, updated_at FROM conversation WHERE id=?",
+                "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation WHERE id=?",
             ).use { ps ->
                 ps.setLong(1, convId)
                 ps.executeQuery().use { rs ->
                     return if (rs.next()) {
-                        ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5))
+                        ConvMeta(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5),
+                            rs.getObject(6)?.let { rs.getLong(6) })
                     } else null
                 }
             }
