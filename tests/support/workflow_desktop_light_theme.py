@@ -162,7 +162,8 @@ check("DesktopExperienceTheme(dark = darkMode)" in app
       and "if (dark) midnight else daylight" in theme
       and "LocalKalivColors provides c" in theme, "desktop selects both workspace palettes")
 check("KalivTitleBar(page, chatRouteStatus)" in app and "Text(status.modelAuthority" in workspace
-      and "Text(status.modelName" in workspace, "workspace title uses route authority")
+      and "val full = status.modelName" in workspace and "friendlyModelName(full)" in workspace
+      and "Text(full" in workspace, "workspace title uses route authority (readable name, full name on hover)")
 check("page, chatRouteStatus, ::navigate" in app and "Text(status.privacyTitle" in workspace
       and "Text(status.privacyDetail" in workspace and ".background(c.ShellRail)" in workspace,
       "workspace rail shows policy and uses theme")
