@@ -261,7 +261,7 @@ class ToolsPathRefusalTest {
         val source = File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
         assertEquals(
             "both tools turns (send and retry) put the full words in the bubble",
-            2, Regex(Regex.escape("onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))")).findAll(source).count(),
+            2, Regex(Regex.escape("onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn)")).findAll(source).count(),
         )
         assertFalse("no tools turn puts the bare answer in the bubble", source.contains("onDelta(turn.answer)"))
         // U1-S3c (P2.4 on #2629, rev. 2): both turns save the turn's own reply (TurnOwner),
@@ -274,9 +274,12 @@ class ToolsPathRefusalTest {
         assertEquals("no turn saves the list's text", 0, Regex(Regex.escape("val finalText = messages[")).findAll(source).count())
         assertEquals("onDelta collects into the turn's reply", 2, Regex(Regex.escape("owner.append(delta)")).findAll(source).count())
         // Both turns save the bubble's text and its media references (U1-S3 adds the reply's
-        // client id and whether it is provisional, after them).
-        assertTrue(source.contains("db.addMessage(cid, \"assistant\", finalText, jobs,"))
-        assertTrue(source.contains("db.addMessage(cidNow, \"assistant\", finalText, jobs,"))
+        // client id and whether it is provisional, after them). U1-S3f rev. 1: through the plan,
+        // which is the bubble's text unless a recorded turn's refusal line is kept as its own
+        // note (RecordedToolSavePersistenceTest): the full words are saved either way.
+        assertEquals(2, Regex(Regex.escape("RecordedToolSave.plan(\n                finalText,")).findAll(source).count())
+        assertTrue(source.contains("db.addMessage(cid, \"assistant\", plan.replyText, jobs,"))
+        assertTrue(source.contains("db.addMessage(cidNow, \"assistant\", plan.replyText, jobs,"))
         assertEquals(
             "the media notice stays beside the answer on both turns",
             2, Regex(Regex.escape("MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->")).findAll(source).count(),
