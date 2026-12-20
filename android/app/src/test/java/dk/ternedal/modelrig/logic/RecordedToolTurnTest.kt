@@ -248,6 +248,8 @@ class RecordedToolTurnTest {
             MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_not_bound"}""") to ConversationTurnRefusedException.CARD_NOT_BOUND,
             MockResponse().setResponseCode(409).setBody("""{"reason":"turn_already_recorded","assistant_seq":4}""") to ConversationTurnRefusedException.ALREADY_RECORDED,
             MockResponse().setResponseCode(409).setBody("""{"reason":"turn_in_progress"}""") to ConversationTurnRefusedException.IN_PROGRESS,
+            // N2: a confirmation of this turn under way, through the confirmation itself.
+            MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_in_progress"}""") to ConversationTurnRefusedException.CONFIRMING,
             MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_bound_to_turn"}""") to ConversationTurnRefusedException.CARD_BOUND_TO_TURN,
             MockResponse().setResponseCode(503).setBody("""{"reason":"confirmation_capacity"}""") to ConversationTurnRefusedException.CARD_UNAVAILABLE,
             MockResponse().setResponseCode(503).setBody("""{"reason":"confirmation_unverifiable"}""") to ConversationTurnRefusedException.CARD_UNAVAILABLE,
@@ -258,6 +260,13 @@ class RecordedToolTurnTest {
             confirm = { answer }
             refused(reason) { client.toolsConfirm(card, approve = true, record = record) }
         }
+        // N2: busy on the rig keeps the card for a retry, with the app's own sentence.
+        confirm = { MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_in_progress"}""") }
+        val busy = runCatching { client.toolsConfirm(card, approve = true, record = record) }.exceptionOrNull()!!
+        val outcome = ToolConfirmationPolicy.outcome(ToolConfirmationPolicy.classify(busy))
+        assertTrue(outcome.keepCard)
+        assertEquals(ConversationTurnRefusedException.textFor(ConversationTurnRefusedException.CONFIRMING), busy.message)
+        assertTrue(busy.message.orEmpty().contains("bekræftelse af denne tur er i gang"))
         confirm = { MockResponse().setResponseCode(410).setBody(gone) }
         try {
             client.toolsConfirm(card, approve = true, record = record); fail("the authority's own 410")
@@ -289,5 +298,12 @@ class RecordedToolTurnTest {
         assertTrue(Regex("""replyId = cardOwner\.record\?\.let \{\s*dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(it\.clientMessageId\)""").containsMatchIn(ui))
         assertTrue(ui.contains("db.addMessage(conv, \"assistant\", text, media, clientId = clientId)"))
         assertEquals("no unrecorded tools call is left", 0, Regex("""\{ rigClient -> rigClient\s*\.toolsChatStream""").findAll(ui).count())
+        // Rev. 1 (P2.1, P2.2): both routes save by the plan; the reply id only from it.
+        assertEquals(2, Regex("""RecordedToolSave\.plan\(\s*finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,\s*answer = toolAnswer, followUp = toolFollowUp,""").findAll(ui).count())
+        assertEquals(2, Regex("""\.also \{ toolAnswer = turn\.answer; toolFollowUp = dk\.ternedal\.modelrig\.ui\.chat\.TurnNotices\.followUp\(turn\) \}""").findAll(ui).count())
+        assertTrue(ui.contains("db.addMessage(cid, \"assistant\", plan.replyText, jobs, clientId = plan.replyId, provisional = err != null)"))
+        assertTrue(ui.contains("db.addMessage(cidNow, \"assistant\", plan.replyText, jobs, clientId = plan.replyId, provisional = err != null)"))
+        assertTrue(ui.contains("plan.note?.let { db.addMessage(cid, \"assistant\", it) }"))
+        assertTrue(ui.contains("plan.note?.let { note -> withContext(Dispatchers.IO) { db.addMessage(cidNow, \"assistant\", note) } }"))
     }
 }

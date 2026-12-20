@@ -509,7 +509,7 @@ It then reads the mark once more and sends the document turn with the record. `R
 - **The stream.** As with the document turn, a rig that records the turn says so before it runs it (`X-Kaliv-Conversation-User-Seq`). A 2xx without that header is `turn_not_recorded`, and its answer is not shown. A non-2xx is typed. Only the authority's own 410 is a deletion; `confirmation_in_progress` (a confirmation of this turn is under way) is a type of its own. A stream that ends without its result, for a reason that is neither the rig's typed decision nor Stop, is `conversation_uncertain`. An error line is the worker's own failure, which the rig records nothing for, so it keeps its own text. The body is unchanged.
 - **The card.** `CardOwner` keeps the record the turn ran with, and `toolsConfirm` sends it as the two headers. The rig's own refusals before the worker (nothing was sent) are typed by `ofConfirm`, and `ToolConfirmationPolicy` maps them:
   - `confirmation_not_bound` (expired, used or never bound), `confirmation_bound_to_turn` and `unrecordable_turn`: the card is no longer active.
-  - `turn_in_progress`, `confirmation_in_progress`, `confirmation_capacity`/`confirmation_unverifiable` (503) and a store 503: the card stays for a retry (the binding is not used up).
+  - `turn_in_progress`, `confirmation_in_progress`, `confirmation_capacity`/`confirmation_unverifiable` (503) and a 503 without a reason: the card stays for a retry, with a retry sentence that promises nothing. At capacity the binding is intact. After a failed write of the held cards they are already retired, so the next try can answer `confirmation_not_bound` and the card then resolves as no longer active. A 503 without a reason can also be the worker's own (its `detail`), so it is not read as the store's.
   - `turn_already_recorded`: the card is resolved with a note, and the answer comes with the next sync.
   - The authority's 410: the conversation is deleted.
 
@@ -517,6 +517,18 @@ It then reads the mark once more and sends the document turn with the record. `R
 - **The answer to a card.** For a recorded turn, the confirmation's final answer is saved under the reply's client id, the id the rig records it under, so the two copies are one message. Outcome lines (expired, no longer active, answered elsewhere, deleted), this device's notices, and media carried to a next card stay this device's own notes, without an id.
 
 **What does not change.** The tool request, the gate, the cloud rules and the card's UX. The turn itself is saved as chat and document turns are: the user message and the reply under their ids, a stopped reply as provisional, and the rig's words winning on the next sync.
+
+**Rev. 1 after ChatGPT's review 6429113092 on #2649 (P2.1, P2.2).** The reply's client id is reserved for the turn's final answer (`RecordedToolSave.plan`).
+- **P2.1, media before a card.** A parked turn's media were saved under the reply id. The final answer then found the id taken, and its words were not saved. They are now kept as a local note without the id, on both send and retry, as media carried to a next card already are.
+- **P2.2, a refused later model call.** This device's line was saved inside the answer under the reply id. The rig records only the answer and its media, so a sync replaced the text and removed the line, which broke #2586's durability. For a recorded turn, the row under the id now holds the rig's answer, and the line is a separate local note after it. The screen still shows both at once.
+- **N2/N3.** `confirmation_in_progress` is tested through the confirmation itself (typed, card kept, the app's sentence). The not-recorded sentence no longer names document answers.
+- **Evidence.** `RecordedToolSavePersistenceTest` (Robolectric, real ChatDb, sync both before and after the local save, and again):
+  - media, card, approve: one media note and one answer with its words;
+  - deny: the same;
+  - a refused later call: the answer with its media under the id and the line once;
+  - the plan's cases.
+
+  The source checks pin both routes to the plan. Mutation check, each caught: the parked row taking the id, the line inside the reply, the answer not cleaned, either note dropped, the id not from the plan, and `confirmation_in_progress` untyped.
 
 **Known limits.**
 - **Phone rows the rig never journaled.** A reply the phone saved under the reply id may never have been journaled by the rig, for example a stopped turn, or one whose result the rig's observer refused. Chat and document turns share this class (#2641). Voice closed it with the journal receipt (section 20); a follow-up slice can do the same for all recorded turn types.

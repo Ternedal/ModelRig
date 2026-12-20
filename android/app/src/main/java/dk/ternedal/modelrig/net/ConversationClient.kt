@@ -364,7 +364,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             CONFLICT -> "Rig'en har allerede en anden besked under samme id, så denne blev ikke sendt."
             LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
             UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
-            NOT_RECORDED -> "Rig'en gemmer ikke dokumentsvar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
+            NOT_RECORDED -> "Rig'en gemmer ikke denne slags svar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
             OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
             CONFIRMING -> "En bekræftelse af denne tur er i gang på rig'en. Vent på den, eller lad kortet udløbe."
             CARD_NOT_BOUND -> "Kortet hører ikke længere til denne tur på rig'en (udløbet eller brugt). Intet blev sendt."
