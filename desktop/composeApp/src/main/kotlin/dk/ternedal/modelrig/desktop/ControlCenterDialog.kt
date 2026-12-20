@@ -345,12 +345,6 @@ fun DesktopControlCenterDialog(
                     token = token,
                     refreshGeneration = refreshGeneration,
                 )
-
-                DesktopControlCenterNexusCatalogSection(
-                    baseUrl = baseUrl,
-                    token = token,
-                    refreshGeneration = refreshGeneration,
-                )
             }
         },
         confirmButton = {
