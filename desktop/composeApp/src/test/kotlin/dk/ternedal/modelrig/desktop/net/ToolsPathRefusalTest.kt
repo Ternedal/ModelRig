@@ -254,13 +254,19 @@ class ToolsPathRefusalTest {
         assertTrue(ordinary >= 0, "an ordinary tools turn takes its words from answerText")
         val ordinaryBlock = app.substring(ordinary, app.indexOf("}.onFailure { e ->", ordinary))
         assertTrue(ordinaryBlock.contains("text = ans, streaming = false, mediaJobs = jobs,"), "shown")
-        assertTrue(ordinaryBlock.contains("db.addMessage(cid, \"assistant\", ans, DesktopMediaContract.encodeRefs(jobs))"), "and saved")
+        // U1-S3f-2: saved through DesktopToolSave: the shown words when unrecorded; for a recorded
+        // turn the rig's answer under the reply id and the refusal line as a note beside it, in one
+        // transaction (RecordedToolDesktopTest, DesktopToolSaveDbTest). The full words are kept.
+        assertTrue(ordinaryBlock.contains("shown = ans, recorded = toolRecord != null, answer = turn.answer,"), "and saved")
+        assertTrue(ordinaryBlock.contains("followUp = turn.refusalNotice(),"), "with the line")
+        assertTrue(ordinaryBlock.contains("db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)"), "in one write")
         // The answer to a confirm: the same.
         val confirmed = app.indexOf("val text = next.answerText(if (approve) \"Udført.\" else \"Afvist.\")")
         assertTrue(confirmed >= 0, "the answer to a confirm takes its words from answerText")
         val confirmedBlock = app.substring(confirmed, app.indexOf("}.onFailure { e ->", confirmed))
         assertTrue(confirmedBlock.contains("messages.add(UiMessage(\"assistant\", text, mediaJobs = jobs,"), "shown")
-        assertTrue(confirmedBlock.contains("db.addMessage(cid, \"assistant\", text, DesktopMediaContract.encodeRefs(jobs))"), "and saved")
+        assertTrue(confirmedBlock.contains("shown = text, recorded = cardRecord != null, answer = next.answer,"), "and saved")
+        assertTrue(confirmedBlock.contains("db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)"), "in one write")
         assertEquals(0, Regex("""\.answer\.ifBlank""").findAll(app).count(), "no tools answer bypasses answerText")
         val screens = File(root, "KalivScreens.kt").readText()
         val start = screens.indexOf("fun applyTurn(turn: ToolTurn) {")

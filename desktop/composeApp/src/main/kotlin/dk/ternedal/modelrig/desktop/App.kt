@@ -184,6 +184,9 @@ fun App() {
         // In-memory only: a confirmation continues under the exact endpoint/auth
         // snapshot that minted it. This is never persisted or rendered.
         var pendingCardTurnConfig by remember { mutableStateOf<KalivChatTurnConfig?>(null) }
+        // U1-S3f-2: the record the card's turn ran with (null: unrecorded); the card is
+        // confirmed with its headers, and its final answer is saved under its reply id.
+        var pendingCardRecord by remember { mutableStateOf<dk.ternedal.modelrig.desktop.net.RecordedTurn?>(null) }
         // #2465: media the turn queued before the card (and before earlier cards of the same
         // chain). The rig starts a new list per call; the answer after the decision gets the union.
         var pendingCardJobs by remember { mutableStateOf<List<DesktopMediaJobRef>>(emptyList()) }
@@ -372,13 +375,15 @@ fun App() {
                 val sysT = turnConfig.localSystem.trim().takeIf { it.isNotEmpty() }
                 val assistantIdxT = messages.size
                 messages.add(UiMessage("assistant", "", null, streaming = true, status = KalivStatus.TOOLS))
+                // U1-S3f-2: the user message's id in the rig's conversation authority.
+                val toolUserMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
                 scope.launch {
                     val admission = withContext(Dispatchers.IO) {
                         DesktopTurnAdmission.admit(
                             conversation = convAtSend,
                             isRigDeleted = { db.isRigDeleted(it) },
                             newConversation = { db.newConversation(source = "tools", model = turnConfig.localModel, title = text) },
-                            store = { id -> db.addMessage(id, "user", text) },
+                            store = { id -> db.addMessage(id, "user", text, clientId = toolUserMessageId) },
                         )
                     }
                     if (admission !is DesktopTurnAdmission.Result.Admitted) {
@@ -389,16 +394,28 @@ fun App() {
                     if (convId == null) convId = cid
                     // #2475: the conversation's rig-facing id; a media job the turn queues records it.
                     val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
+                    val toolRigKey = DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken)
+                    val toolConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
+                        turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
+                    )
+                    var toolRecord: dk.ternedal.modelrig.desktop.net.RecordedTurn? = null
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
                             // U1-S4: the tools turn sends the history too; a conversation bound
                             // to another rig is not sent here (as Android, #2610 P2.5a).
-                            ConversationRecording.checkBinding(
-                                db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
-                            )
+                            ConversationRecording.checkBinding(db.bindingOf(cid), toolRigKey)
+                            // U1-S3f-2: the rig records the tool turn (O6), as a chat turn.
+                            DesktopToolTurn.run(
+                                text, turnConfig.localModel,
+                                stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
+                                conversations = toolConversations, localIsRig = turnConfig.localPath == "/api/v1/chat",
+                                conversationRef = convRef, userMessageId = toolUserMessageId, rigKey = toolRigKey,
+                                binding = { db.bindingOf(cid) },
+                                bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
+                            ) { record -> toolRecord = record
                             ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                 .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
-                                    conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
+                                    conversationImageJobs = pictureJobs, conversationId = convRef, record = record) { name ->
                                     // Riggens egen fase undervejs. En vaerktoejstur
                                     // var foer en lukket doer: een statisk tekst og
                                     // ingen tegn paa liv foer svaret landede.
@@ -411,6 +428,7 @@ fun App() {
                                         }
                                     }
                                 }
+                            }
                         }
                     }
                     res.onSuccess { turn ->
@@ -436,6 +454,7 @@ fun App() {
                                 }
                                 pendingCardError = null
                                 pendingCardTurnConfig = turnConfig
+                                pendingCardRecord = toolRecord
                                 pendingCardJobs = emptyList()
                                 pendingCard = turn
                             }
@@ -452,7 +471,15 @@ fun App() {
                                     source = toolsReplySource(),
                                 )
                                 withContext(Dispatchers.IO) {
-                                    db.addMessage(cid, "assistant", ans, DesktopMediaContract.encodeRefs(jobs))
+                                    // U1-S3f-2 (as Android, #2649 P2.2/P2.2a): a recorded turn's row
+                                    // under the reply id holds the rig's answer; the refused-call line is
+                                    // a local note beside it, both in one transaction.
+                                    val plan = DesktopToolSave.plan(
+                                        shown = ans, recorded = toolRecord != null, answer = turn.answer,
+                                        followUp = turn.refusalNotice(),
+                                        replyId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(toolUserMessageId),
+                                    )
+                                    db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)
                                 }
                             }
                         }
@@ -460,6 +487,15 @@ fun App() {
                         messages[assistantIdxT] = messages[assistantIdxT].copy(
                             text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
                         )
+                        // U1-S3c-2 / U1-S3f-2: the rig answered 410 for this conversation; marked
+                        // deleted (read-only) only when the authority's own read confirms it.
+                        if (e is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
+                            val ref = convRef
+                            val marked = if (e.fromRig && toolRigKey != null && ref != null) {
+                                withContext(Dispatchers.IO) { toolConversations.confirmGone(ref) && db.markRigDeleted(cid, toolRigKey) }
+                            } else !e.fromRig
+                            if (marked && convId == cid) rigDeleted = true
+                        }
                     }
                     busy = false
                 }
@@ -1096,7 +1132,7 @@ fun App() {
                             ToolsClient(
                                 confirmationConfig.localUrl,
                                 confirmationConfig.deviceToken.ifBlank { null },
-                            ).toolsConfirm(id, approve)
+                            ).toolsConfirm(id, approve, record = pendingCardRecord)
                         }
                     }
                     res.onSuccess { next ->
@@ -1138,8 +1174,10 @@ fun App() {
                             pendingCardError = null
                         } else {
                             // Only a successful worker acknowledgement may clear the card.
+                            val cardRecord = pendingCardRecord
                             pendingCard = null
                             pendingCardTurnConfig = null
+                            pendingCardRecord = null
                             pendingCardError = null
                             // answerText, as for an ordinary turn (#2585): shown and saved.
                             val text = next.answerText(if (approve) "Udført." else "Afvist.")
@@ -1151,7 +1189,16 @@ fun App() {
                                 source = toolsReplySource()))
                             val cid = convId
                             if (cid != null) withContext(Dispatchers.IO) {
-                                db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
+                                // U1-S3f-2: the confirmation's final answer of a recorded turn under the
+                                // reply id the rig records it under; the refused-call line a note.
+                                val plan = DesktopToolSave.plan(
+                                    shown = text, recorded = cardRecord != null, answer = next.answer,
+                                    followUp = next.refusalNotice(),
+                                    replyId = cardRecord?.let {
+                                        dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(it.clientMessageId)
+                                    }.orEmpty(),
+                                )
+                                db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)
                             }
                         }
                     }.onFailure { e ->
@@ -1177,6 +1224,7 @@ fun App() {
                             }
                             pendingCard = null
                             pendingCardTurnConfig = null
+                            pendingCardRecord = null
                             pendingCardError = null
                             pendingCardJobs = emptyList()
                         }

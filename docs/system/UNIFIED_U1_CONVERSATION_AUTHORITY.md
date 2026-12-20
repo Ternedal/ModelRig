@@ -501,3 +501,44 @@ It then reads the mark once more and sends the document turn with the record. `R
 **Not covered.** No Stop for a desktop turn exists to carry over: the desktop chat turn has none either. Tool and voice turns from the clients. No Windows rig run.
 
 **After ChatGPT's ACCEPT of `9a6c5309` (comment 7846707101), its two nits.** `aBindThatDoesNotTakeSendsNoDocumentTurn`: a bind that does not take is refused as `conversation_other_rig`, with no create and no document request. The source check now pins the screen's real `bind` (`db.bindRig`). The `bind = { true }` mutant on the screen is caught. The header's meaning is stated as on Android.
+
+## 23. Slice 3f-2: the Windows desktop records tool turns
+
+**What changes (as Android, section 21, with its review rounds' lessons).**
+- **The turn.** The desktop's tool turn (`/api/v1/tools/chat/stream`) carries the U1-S2 headers. `DesktopToolTurn.run` checks the read-only mark before and after the preflight and runs the O6 preflight as source `tools` through `ConversationRecording.prepareTurn`, as `DesktopRagTurn` does. The binding check before it stays. The user message is saved with its client id.
+- **Typed answers.** A 2xx without a positive `X-Kaliv-Conversation-User-Seq` is `turn_not_recorded`, and its answer is not shown. Only the authority's 410 is a deletion; it is confirmed and marked as the chat turn's is, and the screen turns read-only. A recorded turn's other non-2xx answers are typed (`confirmation_in_progress` included). A broken request, or a stream without its result, is `conversation_uncertain`. An error line keeps its own text.
+- **The card.** The card keeps the turn's record (`pendingCardRecord`, cleared with the card) and `toolsConfirm` sends it as the headers. `ofConfirm` types the rig's own refusals before the worker. Here a 503 without a reason stays the worker's (status kept), the point raised as N1 on #2649. `chatCardFailure` classifies them before the agent cockpit's shared rules:
+  - `turn_already_recorded`: resolved with a note, and the answer comes with the sync;
+  - busy or undecidable: the card stays;
+  - not bound, bound to the turn, unrecordable: no longer active;
+  - the authority's 410: deleted.
+- **The saves.** `DesktopToolSave.plan` decides what is saved. For a recorded turn, the rig's answer (not blank) goes under the reply id, and the refused-call line becomes a local note beside it. The answer of an ordinary turn and the confirmation's final answer are saved this way, and `DesktopChatDb.addReplyAndNote` writes both in one transaction. Media queued before a card were already a local note without an id on the desktop (P2.1 on #2649 does not arise). An unrecorded turn saves its shown words without an id, as before.
+
+**Evidence (JVM, not physical).**
+- `RecordedToolDesktopTest` (a local HTTP rig):
+  - the headers and the body unchanged against an unrecorded turn;
+  - not recorded, six typed answers and the authority's 410, a cut stream as uncertain, an error line not uncertain;
+  - the read-only mark and the binding before and after the preflight;
+  - a parked turn's card confirmed with the headers, an unrecorded card without;
+  - eight typed card refusals, the authority's 410, and the worker's 410/409/503 with their status;
+  - the card's handling of each;
+  - the plan;
+  - the screen's wiring, where every exit that clears the card clears its record.
+- `DesktopToolSaveDbTest` (real SQLite): a failing note takes the reply with it; written again, both once; written again, no double reply; a gone conversation writes nothing; a note alone; the connection commits afterwards.
+- Three older source tests follow the new code and still require the same: the call's conversation id, and the saved words through the plan in one write. A trusted-error guard caught a `ToolsException` built in the policy, which now uses the classification directly.
+- **Mutation check.** 14 of 15 caught:
+  - the stream's headers dropped;
+  - the seq check;
+  - an error line read as uncertain;
+  - a cut stream untyped;
+  - the confirmation's headers dropped;
+  - `confirmation_not_bound` or `confirmation_in_progress` untyped;
+  - answered read as gone;
+  - unavailable not kept;
+  - a blank answer taking the id;
+  - the line inside the reply;
+  - the wrong source;
+  - the second mark check dropped;
+  - the card without its record.
+
+  The survivor, committing despite a false result, is equivalent: both rows go to one conversation under the persist lock, so the note can only fail after the reply by throwing, and that rolls back (tested).

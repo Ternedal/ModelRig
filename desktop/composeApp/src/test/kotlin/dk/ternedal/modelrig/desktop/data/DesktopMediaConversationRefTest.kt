@@ -218,7 +218,8 @@ class DesktopMediaConversationRefTest {
     @Test
     fun appWiring() {
         val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
-        assertTrue(src.contains("conversationImageJobs = pictureJobs, conversationId = convRef)"))
+        // U1-S3f-2: the record follows the conversation's id on the same call.
+        assertTrue(src.contains("conversationImageJobs = pictureJobs, conversationId = convRef, record = record)"))
         val fn = src.substring(src.indexOf("suspend fun restoreMissingMedia(id: Long)")).let { it.substring(0, it.indexOf("\n        }\n")) }
         assertTrue(fn.contains("val epoch = conversationPublicationEpoch.capture()"))
         assertTrue(fn.contains("KalivMediaRestore.restore("))
