@@ -46,11 +46,6 @@ DB_NAME = "nexus-capability-catalog.db"
 DB_ENV = "KALIV_NEXUS_CATALOG_DB"
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_CAPABILITIES = 500
-# The projection contract's size (#2648 P2.2c): the backend and the desktop both
-# accept at most 4 MiB. The worker refuses at import a snapshot whose compact
-# projection could exceed that once its metadata has grown to its largest
-# (age_seconds at 2^63-1), keeping 1 KiB of margin.
-MAX_PROJECTION_BYTES = 4 * 1024 * 1024 - 1024
 
 _TOP_KEYS = {
     "format", "source_id", "generation", "generated_at", "execution",
@@ -61,11 +56,7 @@ _ENTRY_KEYS = {"capability_id", "lifecycle_status", "manifest_sha256", "manifest
 _REVIEW_KEYS = {"review_id", "decision", "reviewer", "manifest_sha256", "occurred_at"}
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-# The projection contract (#2648 P2.2b): ASCII digits only ([0-9], never \d, which
-# matches every Unicode digit in Python), years 0001-9999, real dates and times.
-_GENERATED_AT = re.compile(r"([0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-# KalivNexus writes review times with SQLite strftime('%Y-%m-%dT%H:%M:%fZ').
-_REVIEWED_AT = re.compile(r"(([0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,6})?Z")
+_GENERATED_AT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 
 class CatalogError(ValueError):
@@ -317,21 +308,13 @@ def _positive_int(value: Any) -> bool:
     return type(value) is int and 1 <= value <= _SQLITE_MAX_INT
 
 
-def _real_utc_seconds(value: str) -> bool:
-    """YYYY-MM-DDTHH:MM:SS in ASCII with year 0001-9999 and a real date and time."""
-    try:
-        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")  # year 0000 raises here (datetime starts at 1)
-    except ValueError:
-        return False
-    return True
-
-
 def _check_generated_at(value: Any) -> None:
-    match = _GENERATED_AT.fullmatch(value) if isinstance(value, str) else None
-    if match is None:
+    if not isinstance(value, str) or not _GENERATED_AT.fullmatch(value):
         raise CatalogError("generated_at must be YYYY-MM-DDTHH:MM:SSZ")
-    if not _real_utc_seconds(value[:-1]):
-        raise CatalogError("generated_at is not a valid UTC date and time")
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise CatalogError("generated_at is not a valid UTC date and time") from exc
 
 
 def _check_source_id(value: Any) -> None:
@@ -362,42 +345,12 @@ def _check_entry(entry: Any) -> None:
         raise CatalogError(f"review_id must be a positive integer: {capability_id}")
     if review["decision"] != "approved":
         raise CatalogError(f"review decision must be approved: {capability_id}")
-    if not isinstance(review["reviewer"], str):
-        raise CatalogError(f"reviewer must be a string: {capability_id}")
-    # One contract for producer and consumers (#2648 P2.2a): the text the projection
-    # will show is exactly the cleaned text checked here, by the same rule the
-    # backend and the desktop apply, so a catalog the worker imports can be shown.
-    for what, value in (("display_name", manifest["display_name"]), ("description", manifest["description"]),
-                        ("reviewer", review["reviewer"])):
-        if not valid_display_text(_strip_controls(value), _TEXT_LIMITS[what]):
-            raise CatalogError(f"{what} has no valid display text: {capability_id}")
+    if not isinstance(review["reviewer"], str) or not review["reviewer"].strip():
+        raise CatalogError(f"reviewer must be a non-blank string: {capability_id}")
     if review["manifest_sha256"] != entry["manifest_sha256"]:
         raise CatalogError(f"review is bound to another manifest: {capability_id}")
-    if not _valid_reviewed_at(review["occurred_at"]):
-        raise CatalogError(f"review occurred_at must be a UTC time like KalivNexus writes: {capability_id}")
-
-
-def _valid_reviewed_at(value: Any) -> bool:
-    match = _REVIEWED_AT.fullmatch(value) if isinstance(value, str) else None
-    return match is not None and _real_utc_seconds(match.group(1))
-
-
-_TEXT_LIMITS = {"display_name": 100, "description": 1000, "reviewer": 100}
-_HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
-
-
-def valid_display_text(value: str, limit: int) -> bool:
-    """The shared display-text rule (#2648 P2.2a), also in Go and Kotlin:
-    1..limit code points, no control, format, line or paragraph separator
-    characters, and at least one character that is not a separator (Z*)."""
-    if not 1 <= len(value) <= limit:
-        return False
-    categories = [unicodedata.category(ch) for ch in value]
-    return not any(c in _HIDDEN_CATEGORIES for c in categories) and any(not c.startswith("Z") for c in categories)
-
-
-def _strip_controls(value: str) -> str:
-    return "".join(ch for ch in value if unicodedata.category(ch) not in ("Cc", "Cf"))
+    if not isinstance(review["occurred_at"], str) or not review["occurred_at"]:
+        raise CatalogError(f"review occurred_at must be a non-empty string: {capability_id}")
 
 
 def verify_snapshot(data: bytes) -> dict[str, Any]:
@@ -445,25 +398,7 @@ def verify_snapshot(data: bytes) -> dict[str, Any]:
     identifiers = [entry["capability_id"] for entry in capabilities]
     if any(a >= b for a, b in zip(identifiers, identifiers[1:])):
         raise CatalogError("capability IDs must be unique and sorted")
-    if largest_projection_bytes(snapshot) > MAX_PROJECTION_BYTES:
-        raise CatalogError("Snapshot's projection would exceed the Control Center size limit")
     return snapshot
-
-
-def compact_json_bytes(value: Any) -> int:
-    """Size of the projection as the worker route sends it (Starlette's compact JSON)."""
-    return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8"))
-
-
-def largest_projection_bytes(snapshot: dict[str, Any]) -> int:
-    projection = _empty_projection("imported")
-    projection.update({
-        "source_id": snapshot["source_id"], "generation": snapshot["generation"],
-        "generated_at": snapshot["generated_at"], "imported_at": "9999-12-31T23:59:59Z",
-        "age_seconds": _SQLITE_MAX_INT, "total": len(snapshot["capabilities"]),
-        "capabilities": [_project_entry(entry) for entry in snapshot["capabilities"]],
-    })
-    return compact_json_bytes(projection)
 
 
 # --------------------------------------------------------------------------
@@ -602,18 +537,18 @@ def default_db_path(*, create: bool) -> str:
 # Control Center projection (read-only, never creates the database)
 # --------------------------------------------------------------------------
 
-def _display_text(value: Any) -> str:
+def _display_text(value: Any, limit: int) -> str:
     """Plain text for display: control and format characters (incl. bidi) removed."""
-    # No truncation: the import already checked this exact cleaned text.
-    return _strip_controls(str(value))
+    text = "".join(ch for ch in str(value) if unicodedata.category(ch) not in ("Cc", "Cf"))
+    return text[:limit]
 
 
 def _project_entry(entry: dict[str, Any]) -> dict[str, Any]:
     manifest = entry["manifest"]
     return {
         "capability_id": entry["capability_id"],
-        "display_name": _display_text(manifest["display_name"]),
-        "description": _display_text(manifest["description"]),
+        "display_name": _display_text(manifest["display_name"], 100),
+        "description": _display_text(manifest["description"], 1000),
         "provider_id": manifest["provider_id"],
         "operation": manifest["operation"],
         "approval": manifest["approval"],
@@ -623,8 +558,8 @@ def _project_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "manifest_sha256": entry["manifest_sha256"],
         # Decision 4 (Anders 2026-12-19): reviewer identity is shown in the
         # Control Center only and must never be forwarded to client apps.
-        "reviewer": _display_text(entry["review"]["reviewer"]),
-        "reviewed_at": entry["review"]["occurred_at"],  # checked by _valid_reviewed_at
+        "reviewer": _display_text(entry["review"]["reviewer"], 100),
+        "reviewed_at": _display_text(entry["review"]["occurred_at"], 40),
         "active": False,
     }
 
