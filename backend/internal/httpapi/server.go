@@ -78,6 +78,7 @@ func (s *server) routes() {
 	s.mux.Handle("GET /api/v1/health/full", s.authMW(http.HandlerFunc(s.handleHealthFull)))
 	s.mux.Handle("GET /api/v1/control-center/status", s.authMW(http.HandlerFunc(s.handleControlCenterStatus)))
 	s.mux.Handle("GET /api/v1/control-center/schedules", s.authMW(http.HandlerFunc(s.handleControlCenterScheduleHistory)))
+	s.mux.Handle("GET /api/v1/control-center/nexus-catalog", s.authMW(http.HandlerFunc(s.handleControlCenterNexusCatalog)))
 
 	if os.Getenv("KALIV_VISIONRIG_SENSOR_CONTROL") == "1" {
 		s.mux.Handle(
