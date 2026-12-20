@@ -539,11 +539,17 @@ fun App() {
                             }
                             // U1-S3c-2: the mark is read again right before the request (a sync
                             // may have marked the conversation since admission); a failed read refuses.
+                            // U1-S3d: the rig records the document turn (O6), as a chat turn.
+                            convRef = db.conversationRef(cid)
                             DesktopRagTurn.run(
                                 RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
                                 text, turnConfig.localModel, srcFilter,
                                 stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
                                 onSources = onSources, onPhase = onPhase,
+                                conversations = rigConversations, localIsRig = localIsRig,
+                                conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,
+                                binding = { db.bindingOf(cid) },
+                                bind = { rigKey != null && db.bindRig(cid, rigKey) },
                             ) { delta ->
                                     scope.launch {
                                         lastSource = ChatResult.Source.LOCAL
