@@ -70,5 +70,18 @@ The catalog lives in `nexus-capability-catalog.db` under the worker data root
   text, never links.
 - The reviewer's name is shown only in the Control Center section, but any
   paired client can read it from this API: the token is not desktop-specific.
-- `tests/fixtures/nexus_catalog_projection_v1.json` is the worker's projection
-  of the Nexus fixture; the worker, Go and desktop tests all use it.
+- **One contract for producer and consumers** (#2648 review P2.2a): the worker
+  refuses at import what the backend and desktop would refuse, so an imported
+  catalog can always be shown. A review time must be a real UTC time in the
+  form KalivNexus writes (`YYYY-MM-DDTHH:MM:SS[.ffffff]Z`), and `display_name`,
+  `description` and `reviewer` must keep visible text once control and format
+  characters are removed. Reasons are tied to their state: `empty` has
+  `no_snapshot_imported` or `catalog_reset_or_empty`; `unavailable` has
+  `stored_snapshot_invalid`, `stored_state_inconsistent`, `store_error` or
+  `provider_error`. The desktop also enforces 4 MiB, 500 entries and a nesting
+  depth of 32 on its own.
+- `tests/fixtures/nexus_catalog_projection_v1.json` and
+  `nexus_catalog_projection_v1_edge.json` (cleaned text, review times without
+  and with six fraction digits) are projections produced by the worker; worker
+  tests keep them exact, and the Go and desktop tests must accept both as they
+  are.

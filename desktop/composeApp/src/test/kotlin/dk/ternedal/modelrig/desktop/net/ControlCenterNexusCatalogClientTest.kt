@@ -27,6 +27,13 @@ class ControlCenterNexusCatalogClientTest {
         "../tests/fixtures/nexus_catalog_projection_v1.json",
     ).map { File(it) }.first { it.isFile }.readText()
 
+    // A worker-produced projection with cleaned text and review times without and
+    // with six fraction digits (#2648 review P2.2a).
+    private val edgeProjection: String = listOf(
+        "../../tests/fixtures/nexus_catalog_projection_v1_edge.json",
+        "../tests/fixtures/nexus_catalog_projection_v1_edge.json",
+    ).map { File(it) }.first { it.isFile }.readText()
+
     private fun mutate(change: (MutableMap<String, JsonElement>) -> Unit): String {
         val map = Json.parseToJsonElement(projection).jsonObject.toMutableMap()
         change(map)
@@ -41,8 +48,8 @@ class ControlCenterNexusCatalogClientTest {
         top["capabilities"] = JsonArray(entries)
     }
 
-    private fun empty(reason: JsonElement): String = mutate { top ->
-        top["state"] = JsonPrimitive("empty")
+    private fun empty(reason: JsonElement, state: String = "empty"): String = mutate { top ->
+        top["state"] = JsonPrimitive(state)
         top["reason"] = reason
         listOf("source_id", "generation", "generated_at", "imported_at", "age_seconds").forEach { top[it] = JsonNull }
         top["capabilities"] = JsonArray(emptyList())
@@ -71,11 +78,47 @@ class ControlCenterNexusCatalogClientTest {
     }
 
     @Test
-    fun parsesAnEmptyCatalogWithASafeReason() {
-        val catalog = client.parse(empty(JsonPrimitive("provider_error")))
-        assertEquals("empty", catalog.state)
-        assertTrue(catalog.entries.isEmpty())
-        assertEquals("provider_error", catalog.reason)
+    fun parsesEveryWorkerProducedProjection() {
+        val edge = client.parse(edgeProjection)
+        assertEquals(" Kalender  opret ", edge.entries[0].displayName)
+        assertEquals("2026-12-19T16:28:33Z", edge.entries[0].reviewedAt)
+        assertEquals("2026-12-19T16:28:33.123456Z", edge.entries[1].reviewedAt)
+    }
+
+    @Test
+    fun acceptsReasonsOnlyForTheirOwnState() {
+        assertEquals("no_snapshot_imported", client.parse(empty(JsonPrimitive("no_snapshot_imported"))).reason)
+        assertEquals("catalog_reset_or_empty", client.parse(empty(JsonPrimitive("catalog_reset_or_empty"))).reason)
+        assertEquals("provider_error", client.parse(empty(JsonPrimitive("provider_error"), "unavailable")).reason)
+        assertEquals("store_error", client.parse(empty(JsonPrimitive("store_error"), "unavailable")).reason)
+        assertRejected("unavailable reason on empty", empty(JsonPrimitive("provider_error")))
+        assertRejected("empty reason on unavailable", empty(JsonPrimitive("no_snapshot_imported"), "unavailable"))
+    }
+
+    @Test
+    fun rejectsImpossibleReviewTimes() {
+        for (value in listOf("2026-99-99T99:99:99Z", "2026-02-30T10:00:00.000Z", "ordinary text", "2026-12-19T16:28:33.1234567Z")) {
+            assertRejected("reviewed_at $value", mutateEntry(1) { it["reviewed_at"] = JsonPrimitive(value) })
+        }
+    }
+
+    // N13: the desktop's own limits.
+    @Test
+    fun enforcesItsOwnSizeEntryAndDepthLimits() {
+        val padded = projection + " ".repeat(ControlCenterNexusCatalogClient.MAX_BODY_BYTES - projection.toByteArray().size)
+        assertEquals(2, client.parse(padded).entries.size)
+        assertRejected("one byte over", "$padded ")
+        val template = Json.parseToJsonElement(projection).jsonObject.getValue("capabilities").jsonArray[1].jsonObject
+        val many = (0..ControlCenterNexusCatalogClient.MAX_ENTRIES).map { n ->
+            JsonObject(template.toMutableMap().also { it["capability_id"] = JsonPrimitive("cap.x%04d".format(n)) })
+        }
+        assertRejected("501 entries", mutate { top ->
+            top["capabilities"] = JsonArray(many)
+            top["total"] = JsonPrimitive(many.size)
+        })
+        assertTrue(StrictJsonScanner("[".repeat(32) + "]".repeat(32)).valid())
+        assertFalse(StrictJsonScanner("[".repeat(33) + "]".repeat(33)).valid())
+        assertFalse(StrictJsonScanner("{\"a\":".repeat(40) + "1" + "}".repeat(40)).valid())
     }
 
     @Test

@@ -57,6 +57,8 @@ _REVIEW_KEYS = {"review_id", "decision", "reviewer", "manifest_sha256", "occurre
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _GENERATED_AT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# KalivNexus writes review times with SQLite strftime('%Y-%m-%dT%H:%M:%fZ').
+_REVIEWED_AT = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?Z")
 
 
 class CatalogError(ValueError):
@@ -347,10 +349,33 @@ def _check_entry(entry: Any) -> None:
         raise CatalogError(f"review decision must be approved: {capability_id}")
     if not isinstance(review["reviewer"], str) or not review["reviewer"].strip():
         raise CatalogError(f"reviewer must be a non-blank string: {capability_id}")
+    # One contract for producer and consumers (#2648 review P2.2a): every text the
+    # projection shows must still be non-empty after control and format characters
+    # are removed, so a catalog the worker imports is one the backend and the
+    # desktop accept.
+    for what, value in (("display_name", manifest["display_name"]), ("description", manifest["description"]),
+                        ("reviewer", review["reviewer"])):
+        if not _strip_controls(value).strip():
+            raise CatalogError(f"{what} has no visible text: {capability_id}")
     if review["manifest_sha256"] != entry["manifest_sha256"]:
         raise CatalogError(f"review is bound to another manifest: {capability_id}")
-    if not isinstance(review["occurred_at"], str) or not review["occurred_at"]:
-        raise CatalogError(f"review occurred_at must be a non-empty string: {capability_id}")
+    if not _valid_reviewed_at(review["occurred_at"]):
+        raise CatalogError(f"review occurred_at must be a UTC time like KalivNexus writes: {capability_id}")
+
+
+def _valid_reviewed_at(value: Any) -> bool:
+    match = _REVIEWED_AT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    try:
+        datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return True
+
+
+def _strip_controls(value: str) -> str:
+    return "".join(ch for ch in value if unicodedata.category(ch) not in ("Cc", "Cf"))
 
 
 def verify_snapshot(data: bytes) -> dict[str, Any]:
@@ -539,8 +564,7 @@ def default_db_path(*, create: bool) -> str:
 
 def _display_text(value: Any, limit: int) -> str:
     """Plain text for display: control and format characters (incl. bidi) removed."""
-    text = "".join(ch for ch in str(value) if unicodedata.category(ch) not in ("Cc", "Cf"))
-    return text[:limit]
+    return _strip_controls(str(value))[:limit]
 
 
 def _project_entry(entry: dict[str, Any]) -> dict[str, Any]:

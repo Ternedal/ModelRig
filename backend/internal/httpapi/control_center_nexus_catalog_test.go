@@ -31,6 +31,27 @@ func nexusProjection(t *testing.T) string {
 	return string(raw)
 }
 
+// A worker-produced projection with cleaned text and review times without and
+// with six fraction digits (#2648 review P2.2a).
+func nexusEdgeProjection(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../tests/fixtures/nexus_catalog_projection_v1_edge.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func unavailableNexusProjection(t *testing.T, reason any) string {
+	return mutateNexusProjection(t, func(p map[string]any) {
+		p["state"], p["reason"] = "unavailable", reason
+		for _, key := range []string{"source_id", "generation", "generated_at", "imported_at", "age_seconds"} {
+			p[key] = nil
+		}
+		p["capabilities"], p["total"] = []any{}, 0
+	})
+}
+
 func mutateNexusProjection(t *testing.T, mutate func(map[string]any)) string {
 	t.Helper()
 	var payload map[string]any
@@ -114,6 +135,25 @@ func TestControlCenterNexusCatalogForwardsTheClosedProjection(t *testing.T) {
 	}
 }
 
+func TestControlCenterNexusCatalogAcceptsEveryWorkerProducedProjection(t *testing.T) {
+	for name, body := range map[string]string{"fixture": nexusProjection(t), "edge": nexusEdgeProjection(t)} {
+		t.Run(name, func(t *testing.T) {
+			rec := callNexusCatalog(t, http.StatusOK, body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			var got, want any
+			_ = json.Unmarshal(rec.Body.Bytes(), &got)
+			_ = json.Unmarshal([]byte(body), &want)
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(want)
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Fatalf("projection changed in transit:\n got %s\nwant %s", gotJSON, wantJSON)
+			}
+		})
+	}
+}
+
 func TestControlCenterNexusCatalogStampsTheUpstreamRequest(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,13 +204,30 @@ func TestControlCenterNexusCatalogNeverForwardsFieldsOutsideTheProjection(t *tes
 
 // P1.1: external reasons are reduced to safe tokens.
 func TestControlCenterNexusCatalogReducesReasonsToSafeTokens(t *testing.T) {
-	rec := callNexusCatalog(t, http.StatusOK, emptyNexusProjection(t, "provider_error:RuntimeError"))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reason":"provider_error"`) ||
-		strings.Contains(rec.Body.String(), "RuntimeError") {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	accepted := map[string]string{
+		"provider_error:RuntimeError":  "provider_error",
+		"store_error:OperationalError": "store_error",
+		"stored_state_inconsistent":    "stored_state_inconsistent",
+		"stored_snapshot_invalid":      "stored_snapshot_invalid",
 	}
-	for _, reason := range []any{"unknown_reason", nexusMarker, nil, 7} {
+	for raw, token := range accepted {
+		rec := callNexusCatalog(t, http.StatusOK, unavailableNexusProjection(t, raw))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reason":"`+token+`"`) ||
+			strings.Contains(rec.Body.String(), "Error\"") {
+			t.Fatalf("%s: status=%d body=%s", raw, rec.Code, rec.Body.String())
+		}
+	}
+	for _, reason := range []string{"no_snapshot_imported", "catalog_reset_or_empty"} {
+		if rec := callNexusCatalog(t, http.StatusOK, emptyNexusProjection(t, reason)); rec.Code != http.StatusOK {
+			t.Fatalf("empty/%s: status=%d", reason, rec.Code)
+		}
+	}
+	// Unknown reasons, wrong JSON types, and valid tokens under the wrong state (N14).
+	for _, reason := range []any{"unknown_reason", nexusMarker, nil, 7, "stored_state_inconsistent", "provider_error"} {
 		assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, emptyNexusProjection(t, reason)))
+	}
+	for _, reason := range []any{"no_snapshot_imported", "catalog_reset_or_empty", nil} {
+		assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, unavailableNexusProjection(t, reason)))
 	}
 }
 
@@ -215,6 +272,10 @@ func TestControlCenterNexusCatalogValidatesDisplayedFields(t *testing.T) {
 		"offset generated_at":      func(p map[string]any) { p["generated_at"] = "2026-12-19T16:30:00+00:00" },
 		"invalid date":             func(p map[string]any) { p["imported_at"] = "2026-02-30T10:00:00Z" },
 		"bidi in reviewer":         func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = "anders\u202e" },
+		"bidi in description":      func(p map[string]any) { nexusEntry(p, 1)["description"] = "Aktuelt \u202evejr" },
+		"impossible reviewed_at":   func(p map[string]any) { nexusEntry(p, 1)["reviewed_at"] = "2026-99-99T99:99:99Z" },
+		"reviewed_at 30 February":  func(p map[string]any) { nexusEntry(p, 1)["reviewed_at"] = "2026-02-30T10:00:00.000Z" },
+		"reviewed_at as text":      func(p map[string]any) { nexusEntry(p, 1)["reviewed_at"] = "ordinary text" },
 		"tag char in display_name": func(p map[string]any) { nexusEntry(p, 1)["display_name"] = "Vejr\U000E0001" },
 		"control char in reviewed_at": func(p map[string]any) {
 			nexusEntry(p, 1)["reviewed_at"] = "2026-12-19T16:28:33.711Z\n"

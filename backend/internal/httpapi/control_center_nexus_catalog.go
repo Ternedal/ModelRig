@@ -51,12 +51,13 @@ var (
 	nexusSHA256Pattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	nexusUUIDPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	nexusUTCSecondsPattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
-	nexusReviewedAtPattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$`)
-	// External reasons are reduced to these tokens; the worker's "store_error:<Type>"
-	// and "provider_error:<Type>" lose their exception type name here.
-	nexusCatalogReasons = map[string]bool{
-		"no_snapshot_imported": true, "catalog_reset_or_empty": true, "stored_snapshot_invalid": true,
-		"stored_state_inconsistent": true, "store_error": true, "provider_error": true,
+	nexusReviewedAtPattern   = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?Z$`)
+	// External reasons are reduced to these tokens, per state, exactly as the
+	// worker produces them (#2648 review N14); "store_error:<Type>" and
+	// "provider_error:<Type>" lose their exception type name here.
+	nexusCatalogReasons = map[string]map[string]bool{
+		"empty":       {"no_snapshot_imported": true, "catalog_reset_or_empty": true},
+		"unavailable": {"stored_snapshot_invalid": true, "stored_state_inconsistent": true, "store_error": true, "provider_error": true},
 	}
 	errNexusCatalog = errors.New("nexus catalog contract violated")
 )
@@ -209,7 +210,7 @@ func parseNexusCatalog(body []byte) (*nexusCatalog, error) {
 			return nil, errNexusCatalog
 		}
 		token, _, _ := strings.Cut(*reason, ":")
-		if !nexusCatalogReasons[token] {
+		if !nexusCatalogReasons[c.State][token] {
 			return nil, errNexusCatalog
 		}
 		c.Reason = &token
@@ -254,7 +255,7 @@ func parseNexusCatalogEntry(raw json.RawMessage) (*nexusCatalogEntry, error) {
 	if e.Reviewer, ok = text("reviewer", 100); !ok || strings.TrimSpace(e.Reviewer) == "" {
 		return nil, errNexusCatalog
 	}
-	if e.ReviewedAt, ok = jsonString(fields["reviewed_at"]); !ok || !nexusReviewedAtPattern.MatchString(e.ReviewedAt) {
+	if e.ReviewedAt, ok = jsonString(fields["reviewed_at"]); !ok || !validReviewedAt(e.ReviewedAt) {
 		return nil, errNexusCatalog
 	}
 	if e.Operation, ok = jsonString(fields["operation"]); !ok || (e.Operation != "read" && e.Operation != "write" && e.Operation != "destructive") {
@@ -373,6 +374,12 @@ func validUTCSeconds(value string) bool {
 	}
 	_, err := time.Parse("2006-01-02T15:04:05Z", value)
 	return err == nil
+}
+
+// validReviewedAt: KalivNexus' review time (SQLite '%Y-%m-%dT%H:%M:%fZ'), a real UTC date.
+func validReviewedAt(value string) bool {
+	match := nexusReviewedAtPattern.FindStringSubmatch(value)
+	return match != nil && validUTCSeconds(match[1]+"Z")
 }
 
 func validNexusHost(host string) bool {

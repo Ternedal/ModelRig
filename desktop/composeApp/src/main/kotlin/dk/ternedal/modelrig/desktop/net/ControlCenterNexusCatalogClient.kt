@@ -65,10 +65,14 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
             "reviewer", "reviewed_at", "active",
         )
         private val STATES = setOf("imported", "empty", "unavailable")
-        private val REASONS = setOf(
-            "no_snapshot_imported", "catalog_reset_or_empty", "stored_snapshot_invalid",
-            "stored_state_inconsistent", "store_error", "provider_error",
+        // Reasons per state, exactly as the worker produces them and the backend reduces them (#2648 N14).
+        private val REASONS = mapOf(
+            "empty" to setOf("no_snapshot_imported", "catalog_reset_or_empty"),
+            "unavailable" to setOf("stored_snapshot_invalid", "stored_state_inconsistent", "store_error", "provider_error"),
         )
+        // The desktop's own limits, the same as the backend's (#2648 N13).
+        const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        const val MAX_ENTRIES = 500
         private val OPERATIONS = setOf("read", "write", "destructive")
         private val APPROVALS = setOf("modelrig_policy", "explicit_user_confirmation")
         private val CLASSIFICATIONS = setOf("public", "location", "personal", "sensitive")
@@ -79,7 +83,7 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         private val SHA256 = Regex("^[0-9a-f]{64}$")
         private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
         private val UTC_SECONDS = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$")
-        private val REVIEWED_AT = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$")
+        private val REVIEWED_AT = Regex("^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(?:\\.\\d{1,6})?Z$")
         private val INTEGER = Regex("^-?(?:0|[1-9][0-9]*)$")
         private val NON_PUBLIC_SUFFIXES = listOf(".localhost", ".internal", ".test", ".local")
         private val UTC_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss'Z'").withResolverStyle(ResolverStyle.STRICT)
@@ -110,7 +114,8 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
     }
 
     internal fun parse(body: String): NexusCatalog {
-        if (!StrictJsonScanner(body).valid()) fail("invalid JSON or duplicate keys")
+        if (body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES) fail("payload is too large")
+        if (!StrictJsonScanner(body).valid()) fail("invalid JSON, duplicate keys or nesting too deep")
         val parsed = try {
             Json.parseToJsonElement(body)
         } catch (exc: Exception) {
@@ -131,6 +136,7 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         val importedAt = nullableString(top, "imported_at")
         val ageSeconds = nullableLong(top, "age_seconds")
         val rawEntries = top["capabilities"] as? JsonArray ?: fail("capabilities must be a list")
+        if (rawEntries.size > MAX_ENTRIES) fail("too many entries")
         if (total != rawEntries.size.toLong()) fail("total does not match the entries")
 
         if (state == "imported") {
@@ -148,7 +154,7 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
             if (metadata.any { it != null } || rawEntries.isNotEmpty()) {
                 fail("$state catalog must not carry entries or source metadata")
             }
-            if (reason !in REASONS) fail("$state catalog needs a known reason")
+            if (reason !in REASONS.getValue(state)) fail("$state catalog needs a known reason for that state")
         }
 
         val entries = rawEntries.map { parseEntry(it) }
@@ -176,7 +182,8 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         val manifestSha256 = string(entry, "manifest_sha256")
         if (!SHA256.matches(manifestSha256)) fail("manifest_sha256 has an invalid form")
         val reviewedAt = string(entry, "reviewed_at")
-        if (!REVIEWED_AT.matches(reviewedAt)) fail("reviewed_at has an invalid form")
+        val reviewedSeconds = REVIEWED_AT.matchEntire(reviewedAt)?.groupValues?.get(1)
+        if (reviewedSeconds == null || !utcSeconds(reviewedSeconds + "Z")) fail("reviewed_at is not a real UTC time")
         val rawHosts = entry["allowed_hosts"] as? JsonArray ?: fail("allowed_hosts must be a list")
         val hosts = rawHosts.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: fail("host must be a string") }
         if (hosts.isEmpty() || hosts.size > 10 || hosts.size != hosts.toSet().size || !hosts.all { validHost(it) }) {
@@ -277,8 +284,9 @@ internal fun isNexusPlainText(value: String): Boolean = value.codePoints().allMa
  * Minimal RFC 8259 syntax check that also refuses a repeated key in any object.
  * kotlinx' parser keeps the last duplicate silently, so this runs first.
  */
-internal class StrictJsonScanner(private val text: String) {
+internal class StrictJsonScanner(private val text: String, private val maxDepth: Int = 32) {
     private var i = 0
+    private var depth = 0
 
     fun valid(): Boolean = try {
         skipWhitespace()
@@ -302,11 +310,13 @@ internal class StrictJsonScanner(private val text: String) {
     }
 
     private fun obj() {
+        check(++depth <= maxDepth) { "nesting too deep" }
         i++
         val keys = HashSet<String>()
         skipWhitespace()
         if (peek() == '}') {
             i++
+            depth--
             return
         }
         while (true) {
@@ -323,6 +333,7 @@ internal class StrictJsonScanner(private val text: String) {
                 ',' -> i++
                 '}' -> {
                     i++
+                    depth--
                     return
                 }
                 else -> error("expected , or }")
@@ -331,10 +342,12 @@ internal class StrictJsonScanner(private val text: String) {
     }
 
     private fun array() {
+        check(++depth <= maxDepth) { "nesting too deep" }
         i++
         skipWhitespace()
         if (peek() == ']') {
             i++
+            depth--
             return
         }
         while (true) {
@@ -345,6 +358,7 @@ internal class StrictJsonScanner(private val text: String) {
                 ',' -> i++
                 ']' -> {
                     i++
+                    depth--
                     return
                 }
                 else -> error("expected , or ]")

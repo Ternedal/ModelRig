@@ -62,6 +62,22 @@ def variant(*, generation=None, source_id=None, drop_first=False):
     return as_bytes(rehash(s))
 
 
+def edge_snapshot_bytes():
+    """A snapshot the worker accepts but has to clean: text with control and
+    format characters inside, a review time without and with six fraction digits."""
+    s = copy.deepcopy(FIXTURE)
+    s["generation"] = 2
+    a = s["capabilities"][0]
+    a["manifest"]["display_name"] = " Kalender \u0007 opret "
+    a["manifest"]["description"] = "Opretter \u202ea\u202c en aftale\u0007."
+    a["review"]["reviewer"] = "anders \U000e0001"
+    a["review"]["occurred_at"] = "2026-12-19T16:28:33Z"
+    s["capabilities"][1]["review"]["occurred_at"] = "2026-12-19T16:28:33.123456Z"
+    for e in s["capabilities"]:
+        e["manifest_sha256"] = e["review"]["manifest_sha256"] = cat.sha256_of(e["manifest"])
+    return as_bytes(rehash(s))
+
+
 def manifest():
     return copy.deepcopy(FIXTURE["capabilities"][1]["manifest"])  # weather.current.read
 
@@ -289,6 +305,27 @@ class VerifyTests(unittest.TestCase):
         s = self.fresh()
         s["generation"] = 2**63 - 1
         verify_snapshot(as_bytes(rehash(s)))
+
+    def test_the_projection_contract_is_enforced_at_import(self):
+        # #2648 review P2.2a: the worker refuses what the backend and desktop
+        # would refuse, so an imported catalog can always be shown.
+        cases = {
+            "reviewed_at as ordinary text": ("review", "occurred_at", "ordinary text"),
+            "impossible reviewed_at": ("review", "occurred_at", "2026-99-99T99:99:99Z"),
+            "reviewed_at on 30 February": ("review", "occurred_at", "2026-02-30T10:00:00.000Z"),
+            "reviewed_at with an offset": ("review", "occurred_at", "2026-12-19T16:28:33+00:00"),
+            "display_name only a bidi override": ("manifest", "display_name", "\u202e"),
+            "description only a control character": ("manifest", "description", "\u0007"),
+            "reviewer only a tag character": ("review", "reviewer", "\U000e0001"),
+            "reviewer blank once cleaned": ("review", "reviewer", " \u202e "),
+        }
+        for name, (where, key, value) in cases.items():
+            with self.subTest(name):
+                s = self.fresh()
+                entry = s["capabilities"][1]
+                entry[where][key] = value
+                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+                self.refuse(s, "occurred_at must be a UTC time" if key == "occurred_at" else f"{key} has no visible text")
 
     def test_strict_json(self):
         data = FIXTURE_BYTES
@@ -622,6 +659,17 @@ class ProjectionTests(unittest.TestCase):
         produced = build_control_center_nexus_catalog(self.path, clock=lambda: generated + 90)
         shared = json.loads((ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1.json").read_text(encoding="utf-8"))
         self.assertEqual(produced, shared)
+
+    def test_the_shared_edge_fixture_is_what_the_worker_produces(self):
+        # #2648 review P2.2a: Go and desktop must accept this worker-produced projection.
+        CatalogStore(self.path).import_snapshot(edge_snapshot_bytes(), now="2026-12-19T17:00:00Z")
+        generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
+        produced = build_control_center_nexus_catalog(self.path, clock=lambda: generated + 90)
+        shared = json.loads((ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1_edge.json").read_text(encoding="utf-8"))
+        self.assertEqual(produced, shared)
+        first = produced["capabilities"][0]
+        self.assertEqual((first["display_name"], first["description"], first["reviewer"]),
+                         (" Kalender  opret ", "Opretter a en aftale.", "anders "))
 
     def test_a_missing_mark_alone_hides_the_catalog(self):
         # Review N7: a fresh, otherwise consistent database; only the mark is gone.
