@@ -36,6 +36,7 @@ TESTS = ROOT / "desktop" / "composeApp" / "src" / "test" / "kotlin" / "dk" / "te
 LIVE = re.compile(r"\bKalivComputerUse\b")  # not KalivComputerUsePresentation / ...Policy
 FLAGS = ("executionEnabled", "showLiveViewport", "showApproval", "claimsLiveControl")
 STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+TELEMETRY = "KalivTelemetryText.kt"
 
 
 def violations(sources: dict[str, str], policy_test: str) -> list[str]:
@@ -45,37 +46,57 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
     declarations = [name for name, text in sources.items() if re.search(r"\bfun\s+KalivComputerUse\s*\(", text)]
     if len(mentions) != len(declarations):
         found.append(f"KalivComputerUse referenced outside its declaration: {sorted({n for n, _ in mentions})}")
-    # 2. Fail-closed status only.
+    # 2. Fail-closed status only, structurally: one instance, no constructor, no copy().
     policy = sources.get("KalivComputerUsePolicy.kt", "")
-    body = policy[policy.find("fun presentComputerUse"):]
+    if not re.search(r"\binternal class KalivComputerUsePresentation private constructor\(", policy):
+        found.append("KalivComputerUsePresentation is no longer a class with a private constructor")
+    if re.search(r"\bdata\s+class\s+KalivComputerUsePresentation\b", policy):
+        found.append("KalivComputerUsePresentation is a data class again (copy() would set its flags)")
     for flag in FLAGS:
-        if not re.search(rf"\b{flag}\s*=\s*false\s*[,)]", body):
-            found.append(f"presentComputerUse: {flag} is not the literal false")
+        if not re.search(rf"\bval {flag}: Boolean get\(\) = false\b", policy):
+            found.append(f"{flag} is not fixed to false")
+        if re.search(rf"\b{flag}\s*=", policy):
+            found.append(f"{flag} is assigned somewhere in the policy")
+    if not re.search(r"fun presentComputerUse\(\): KalivComputerUsePresentation = KalivComputerUsePresentation\.Unavailable", policy):
+        found.append("presentComputerUse() no longer returns the one Unavailable instance")
     for name, text in sources.items():
         if name == "KalivComputerUsePolicy.kt":
             continue
-        if re.search(r"\bKalivComputerUsePresentation\s*\(", text) or re.search(r"presentComputerUse\(\)\s*\.\s*copy\s*\(", text):
-            found.append(f"{name} builds or copies a computer-use presentation")
+        if re.search(r"\bKalivComputerUsePresentation\s*\(", text):
+            found.append(f"{name} builds a computer-use presentation")
     if not any(name != "KalivComputerUsePolicy.kt" and "presentComputerUse()" in t for name, t in sources.items()):
         found.append("computer use is not shown as its fail-closed status anywhere")
     for flag in FLAGS:
         if not re.search(rf"assertFalse\(\s*presentation\.{flag}\s*\)", policy_test):
             found.append(f"KalivComputerUsePolicyTest no longer asserts {flag} is false")
-    # 3. No VRAM/GB figure of its own in any string: only formatted measured values.
+    # 3. VRAM and gigabyte text only in the telemetry file, only from measured values.
     for name, text in sources.items():
         for literal in STRING.findall(text):
             if "VRAM" not in literal and not re.search(r"\bGB\b", literal):
                 continue
+            if name != TELEMETRY:
+                found.append(f"{name}: VRAM/GB text outside {TELEMETRY}: {literal}")
+                continue
             bare = re.sub(r"\$\{[^}]*\}|\$\w+|%[-+ 0#]*\d*(?:\.\d+)?[a-zA-Z]", "", literal)
             if re.search(r"\d", bare):
                 found.append(f"{name}: VRAM/GB figure in a string literal: {literal}")
+        for m in re.finditer(r"\bfromRig\w*\(\s*-?[0-9.]", text):
+            found.append(f"{name}: a literal number handed to MeasuredGigabytes")
+    telemetry = sources.get(TELEMETRY, "")
+    if not re.search(r"value class MeasuredGigabytes private constructor\(", telemetry):
+        found.append("MeasuredGigabytes can be made without a rig value")
     # 4. Chrome: no approval or viewport, roles from the theme.
     chrome = sources.get("KalivPkt8IntegrationChrome.kt", "")
     experience = sources.get("DesktopExperience.kt", "")
     if "LiveViewport(" in chrome or "onApprove" in chrome or "Godkend" in chrome:
         found.append("chrome exposes approval or a live viewport")
-    if ".background(c.ShellRail)" not in chrome or ".background(c.Surface)" not in chrome or "c.Border" not in chrome:
+    if (".background(c.ShellRail)" not in chrome or ".background(c.Surface)" not in chrome or "c.Border" not in chrome
+            or ".background(c.ShellTitleBar)" not in chrome):
         found.append("chrome no longer takes rail, surface and border from the theme")
+    # Status lines drawn on the backdrop keep their glass backing (BackdropTest assumes it).
+    app = sources.get("App.kt", "")
+    if len(re.findall(r"\.kalivReadingBacking\(\)", app)) < 4:
+        found.append("a status line on the backdrop lost its glass backing (kalivReadingBacking)")
     if "c.Signal.copy(alpha" not in experience:
         found.append("active state no longer derives from Signal")
     return found
@@ -100,17 +121,32 @@ for line in failed:
 
 # Regression cases from ChatGPT review 6433022526: each bypass must be refused.
 cases = {
+    # ChatGPT review 6433022526
     "computer use enabled through an import alias": mutate(
         mutate(sources, "App.kt", "package dk.ternedal.modelrig.desktop\n",
                "package dk.ternedal.modelrig.desktop\nimport dk.ternedal.modelrig.desktop.KalivComputerUse as Cu\n"),
         "App.kt", "Text(presentComputerUse().title, color = c.TextHigh)",
         'Cu(baseUrl = "", bearer = null, model = "", system = null)'),
-    "policy flags returned as true": mutate(sources, "KalivComputerUsePolicy.kt",
-                                            "executionEnabled = false", "executionEnabled = !false"),
-    "policy flags overridden at the call site": mutate(sources, "App.kt", "presentComputerUse().title",
-                                                       "presentComputerUse().copy(claimsLiveControl = true).title"),
+    "policy flag returned as true": mutate(sources, "KalivComputerUsePolicy.kt",
+                                           "val executionEnabled: Boolean get() = false",
+                                           "val executionEnabled: Boolean get() = !false"),
     "invented VRAM telemetry": mutate(sources, "KalivPkt8IntegrationChrome.kt", 'StudioAction("Kontrolcenter"',
                                       'Text("VRAM 8,4 / 12 GB"); StudioAction("Kontrolcenter"'),
+    # ChatGPT review 6433145105
+    "VRAM figure split over three text nodes": mutate(sources, "KalivPkt8IntegrationChrome.kt",
+                                                      'StudioAction("Kontrolcenter"',
+                                                      'Row { Text("VRAM "); Text("24 "); Text("GB") }; StudioAction("Kontrolcenter"'),
+    "policy made a data class again (copy through a local)": mutate(
+        sources, "KalivComputerUsePolicy.kt", "internal class KalivComputerUsePresentation private constructor(",
+        "internal data class KalivComputerUsePresentation private constructor("),
+    "presentation built outside the policy": mutate(sources, "App.kt", "presentComputerUse().title",
+                                                    'KalivComputerUsePresentation("Live", "").title'),
+    "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
+                                                       "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
+                                                       "MeasuredGigabytes.fromRigTelemetry(24.0)"),
+    "title bar glass removed": mutate(sources, "KalivPkt8IntegrationChrome.kt", ".background(c.ShellTitleBar)", ""),
+    "notice backing removed": mutate(sources, "App.kt", "modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())",
+                                     "modifier = Modifier.padding(bottom = 8.dp))"),
 }
 regressions = []
 for name, mutated in cases.items():

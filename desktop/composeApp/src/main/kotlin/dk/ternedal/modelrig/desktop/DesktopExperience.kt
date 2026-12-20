@@ -36,15 +36,15 @@ import kotlin.math.*
  * ("vildere", Anders 20/12).
  */
 internal val midnight = KalivDark.copy(
-    Graphite = KalivTokens.Dark.canvas, Surface = KalivTokens.Dark.surface.copy(alpha = .86f),
+    Graphite = KalivTokens.Dark.canvas, Surface = KalivTokens.Dark.surface.copy(alpha = .92f),
     // Opaque: warning and danger text on the lighter elevated surface need all of it (BackdropContrastTest).
     SurfaceHigh = KalivTokens.Dark.elevated, CodeSurface = KalivTokens.Dark.sheet.copy(alpha = .94f),
     Border = Ember.gold.copy(alpha = .34f),
     Signal = Ember.gold, Highlight = KalivTokens.Dark.accentSoft, Amber = KalivTokens.Brand.gold,
     TextHigh = KalivTokens.Dark.text, TextMuted = KalivTokens.Dark.muted,
     Danger = KalivTokens.Dark.danger, Success = KalivTokens.Dark.ok, Warning = KalivTokens.Dark.warn,
-    ShellTitleBar = KalivTokens.Dark.canvas.copy(alpha = .80f), ShellRail = KalivTokens.Dark.canvas.copy(alpha = .72f),
-    ShellPanel = KalivTokens.Dark.surface.copy(alpha = .86f),
+    ShellTitleBar = KalivTokens.Dark.canvas.copy(alpha = .88f), ShellRail = KalivTokens.Dark.canvas.copy(alpha = .86f),
+    ShellPanel = KalivTokens.Dark.surface.copy(alpha = .92f),
     ShellTitleText = KalivTokens.Dark.text, ShellSubtitleText = KalivTokens.Dark.muted,
     ShellInactiveText = KalivTokens.Dark.textSoft, ShellLiveText = KalivTokens.Dark.accentSoft,
 )
@@ -318,6 +318,8 @@ internal fun KalivBackdrop(
     content: @Composable () -> Unit,
 ) {
     val c = KalivTheme.colors
+    val testPhase = LocalBackdropTestPhase.current
+    @Suppress("NAME_SHADOWING") val fixedPhase = fixedPhase ?: testPhase
     val focused = focusOverride ?: androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     // Calm (a conversation is open, or another page): the backdrop steps back to a still,
     // dimmed version of itself, so long work is easy on the eyes and the GPU is left to
@@ -325,8 +327,9 @@ internal fun KalivBackdrop(
     // (an unfocused or minimised window never animates).
     val animating = fixedPhase == null && motion && focused && !calm
     val dimTarget = if (calm) BACKDROP_CALM else 1f
-    // With motion off the calm change is immediate: no animation at all (review P2, #2656).
-    val dim: State<Float> = if (motion) {
+    // With motion off or without window focus the calm change is immediate: no animation at
+    // all, and a fade already running jumps to its end when focus goes (review P2, #2656).
+    val dim: State<Float> = if (motion && focused) {
         animateFloatAsState(dimTarget, tween(KalivTokens.Motion.panelMs * 3), label = "Calm")
     } else rememberUpdatedState(dimTarget)
     // The phase is a State read only inside the draw lambda: a new frame redraws, it never
@@ -448,6 +451,9 @@ internal fun KalivBackdrop(
 }
 
 internal const val BACKDROP_CALM = .30f
+
+/** Test seam: renders the whole workspace with the backdrop at a chosen phase. Unset in the product. */
+internal val LocalBackdropTestPhase = androidx.compose.runtime.staticCompositionLocalOf<Float?> { null }
 
 /** The backdrop's star network, built once per window size (see KalivBackdrop). */
 internal class BackdropNetwork(private val stars: List<FloatArray>) {

@@ -49,14 +49,17 @@ class DesktopChromeSafetyTest {
                 try {
                     scene.settle()
                     val seen = mutableListOf<String>()
-                    seen += scene.texts()
+                    // Each page is also read as one text, so a figure split over several text
+                    // nodes ("VRAM " + "24 " + "GB") is seen as well (#2656 review P2-N1b).
+                    fun page() = scene.texts().also { seen += it; seen += it.joinToString(" ") }
+                    page()
                     for (page in listOf("Samtaler", "Dokumenter", "Agent", "Modeller", "Indstillinger")) {
                         assertTrue(scene.click(page), "page $page not reachable")
-                        seen += scene.texts()
+                        page()
                     }
                     for (tab in listOf("Forbindelse", "Instruktioner", "Cloud", "Avanceret")) {
                         assertTrue(scene.click(tab), "settings tab $tab not reachable")
-                        seen += scene.texts()
+                        page()
                     }
                     assertTrue(seen.any { presentComputerUse().title in it }, "computer use is not shown as its fail-closed status")
                     for (text in seen) {

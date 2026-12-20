@@ -1707,7 +1707,7 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
                 Text("Ingen modeller i hukommelsen", color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
             } else {
                 running.forEach { m ->
-                    Text(m.name + " · %.1f GB VRAM".format(m.sizeVramBytes / 1_000_000_000.0), color = KalivTheme.colors.TextMuted, fontSize = 14.sp)
+                    Text(m.name + " · " + modelVramText(MeasuredGigabytes.fromRigBytes(m.sizeVramBytes)), color = KalivTheme.colors.TextMuted, fontSize = 14.sp)
                 }
             }
 
@@ -1721,7 +1721,7 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(m.name, color = KalivTheme.colors.TextHigh, fontSize = 14.sp)
-                        Text("%.1f GB".format(m.sizeBytes / 1_000_000_000.0), color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
+                        Text(gigabytesText(MeasuredGigabytes.fromRigBytes(m.sizeBytes)), color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
                     }
                     TextButton(onClick = { confirmDelete = m.name }) { Text("Slet", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
                 }

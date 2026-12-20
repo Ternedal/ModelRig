@@ -33,9 +33,10 @@ class BackdropTest {
      * several pixels, so a single star pixel is not a text background, but every glow, ribbon
      * and cloud is.
      */
-    private fun backdrop(dark: Boolean, calm: Boolean): List<Color> {
+    private fun backdrop(dark: Boolean, calm: Boolean, box: Int = 8, stride: Int = 8): List<Color> {
         val out = ArrayList<Color>()
-        for (phase in listOf(0f, .25f, .5f, .75f)) {
+        // .18 is the phase the product shows whenever it is not animating (#2656 review).
+        for (phase in listOf(0f, .18f, .25f, .5f, .75f)) {
             val scene = ImageComposeScene(1240, 820, Density(1f)) {
                 DesktopExperienceTheme(dark) { KalivBackdrop(motion = false, calm = calm, fixedPhase = phase) {} }
             }
@@ -43,12 +44,13 @@ class BackdropTest {
                 repeat(2) { scene.render().close() }
                 val image = scene.render()
                 val bitmap = Bitmap.makeFromImage(image)
-                for (by in 0 until 820 - 8 step 8) for (bx in 0 until 1240 - 8 step 8) {
+                val n = (box * box).toFloat()
+                for (by in 0 until 820 - box step stride) for (bx in 0 until 1240 - box step stride) {
                     var r = 0f; var g = 0f; var b = 0f
-                    for (y in by until by + 8) for (x in bx until bx + 8) {
+                    for (y in by until by + box) for (x in bx until bx + box) {
                         val p = Color(bitmap.getColor(x, y)); r += p.red; g += p.green; b += p.blue
                     }
-                    out += Color(r / 64, g / 64, b / 64)
+                    out += Color(r / n, g / n, b / n)
                 }
                 image.close()
             } finally {
@@ -66,24 +68,34 @@ class BackdropTest {
                 "Warning" to c.Warning, "Danger" to c.Danger, "ShellInactiveText" to c.ShellInactiveText)
             val glass = mapOf("Surface" to c.Surface, "SurfaceHigh" to c.SurfaceHigh,
                 "ShellRail" to c.ShellRail, "ShellTitleBar" to c.ShellTitleBar)
-            val full = backdrop(dark, calm = false)
-            val calm = backdrop(dark, calm = true)
+            // Small, overlapping fields (4x4, stride 2), so a small hot spot is not averaged away.
+            val full = backdrop(dark, calm = false, box = 4, stride = 2)
+            val calm = backdrop(dark, calm = true, box = 4, stride = 2)
             val theme = if (dark) "dark" else "light"
             for ((inkName, ink) in inks) {
                 for ((surfaceName, surface) in glass) for (under in listOf(full, calm)) {
                     val worst = under.minOf { contrast(ink, surface.compositeOver(it)) }
                     assertTrue(worst >= 4.5f, "$theme $inkName on $surfaceName over the backdrop: %.2f".format(worst))
                 }
-                // A conversation: small text (meta, notices) may sit directly on the calm backdrop.
+            }
+            // A conversation: the text drawn straight on the calm backdrop is the meta line
+            // (TextMuted), labels (ShellInactiveText) and body text (TextHigh). Warning and
+            // danger lines always get kalivReadingBacking; UiContrastTest measures them as drawn.
+            for ((inkName, ink) in listOf("TextHigh" to c.TextHigh, "TextMuted" to c.TextMuted,
+                    "ShellInactiveText" to c.ShellInactiveText)) {
                 val calmWorst = calm.minOf { contrast(ink, it) }
                 assertTrue(calmWorst >= 4.5f, "$theme $inkName on the calm backdrop: %.2f".format(calmWorst))
             }
-            // The start screen: its labels and the large headline sit directly on the full backdrop.
+            // The start screen: its labels and the large headline sit directly on the full
+            // backdrop. Here the 8x8 field applies anywhere on the screen (a moving spark can sit
+            // under any 4x4 patch for a frame); UiContrastTest measures the real labels where they
+            // are drawn.
+            val fullWide = backdrop(dark, calm = false)
             for (ink in listOf(c.TextHigh, c.ShellInactiveText)) {
-                val worst = full.minOf { contrast(ink, it) }
+                val worst = fullWide.minOf { contrast(ink, it) }
                 assertTrue(worst >= 4.5f, "$theme start label on the full backdrop: %.2f".format(worst))
             }
-            val headline = full.minOf { contrast(c.Signal, it) }
+            val headline = fullWide.minOf { contrast(c.Signal, it) }
             assertTrue(headline >= 3f, "$theme headline (large text, AA 3:1) on the full backdrop: %.2f".format(headline))
         }
     }
@@ -131,6 +143,31 @@ class BackdropTest {
             scene.render(16_000_000).close()
             scene.render(32_000_000).close()
             assertFalse(scene.hasInvalidations(), "motion off but the calm change animates")
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun losingFocusMidFadeEndsTheFadeAtOnce() {
+        var calm by mutableStateOf(false)
+        var focused by mutableStateOf(true)
+        val scene = ImageComposeScene(1240, 820, Density(1f)) {
+            DesktopExperienceTheme(true) {
+                // calm is set on the start screen after a first frame, so the start screen's own
+                // animation is not running and only the fade can invalidate.
+                KalivBackdrop(motion = true, calm = calm, fixedPhase = .18f, focusOverride = focused) {}
+            }
+        }
+        try {
+            scene.render(0).close()
+            calm = true
+            scene.render(16_000_000).close()
+            assertTrue(scene.hasInvalidations(), "the calm change should fade with motion on and focus")
+            focused = false
+            scene.render(32_000_000).close()
+            scene.render(48_000_000).close()
+            assertFalse(scene.hasInvalidations(), "the fade continued without window focus")
         } finally {
             scene.close()
         }

@@ -32,10 +32,10 @@ internal fun desktopAuditOperatorSummary(tool: String, rawSummary: String): Stri
 
     return buildList {
         fields["disk_free_gb"]?.takeIf { it.isNotBlank() }?.let {
-            add("Ledig diskplads: $it GB")
+            add(dk.ternedal.modelrig.desktop.rigReportedGigabytesText("Ledig diskplads", it))
         }
         fields["disk_total_gb"]?.takeIf { it.isNotBlank() }?.let {
-            add("Disk i alt: $it GB")
+            add(dk.ternedal.modelrig.desktop.rigReportedGigabytesText("Disk i alt", it))
         }
         fields["gpu"]?.takeIf { it.isNotBlank() }?.let {
             add("GPU: ${if (it.equals("unavailable", ignoreCase = true)) "ikke tilgængelig" else it}")

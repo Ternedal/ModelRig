@@ -449,7 +449,7 @@ private fun ActiveModelCard(modelName: String, usedGb: Double, totalGb: Double, 
         MetaBar(frac)
         Spacer(Modifier.height(5.dp))
         Text(
-            "VRAM ${fmtGb(usedGb)} / ${fmtGb(totalGb)} GB",
+            vramUsageText(MeasuredGigabytes.fromRigTelemetry(usedGb), MeasuredGigabytes.fromRigTelemetry(totalGb), ::fmtGb),
             color = KalivTheme.colors.TextMuted,
             fontSize = 10.5.sp,
             fontFamily = FontFamily.Monospace,
