@@ -1817,6 +1817,11 @@ private fun ChatScreen(
             // the D4 consent toggle (allowRagCloud), off by default.
             val toolsWithRag = turnPlan.toolsWithRag
             var proposal: dk.ternedal.modelrig.net.ToolTurn? = null
+            // U1-S3f: the record a recorded tool turn ran with; its card is confirmed with it.
+            var toolRecord: dk.ternedal.modelrig.net.RecordedTurn? = null
+            // U1-S3f rev. 1: the rig's answer and this device's line under it, kept apart when saved.
+            var toolAnswer: String? = null
+            var toolFollowUp: String? = null
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     // U1-S3c (P1.1 on #2629): read-only is checked against the database before anything
@@ -1851,10 +1856,12 @@ private fun ChatScreen(
                             val prior = history.dropLast(1).filter { it.first != "system" }
                             // U1-S3 (P2.5a.1/P2.5b): the pinned rig, the binding and the sticky Stop
                             // of the turn, the cloud+tools reachability probe included.
-                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
-                                rigTarget, { db.bindingOf(cid) }, turnStop, viaCloud,
+                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools( // U1-S3f: recorded (O6)
+                                rigTarget, conversationRef = convRef, userMessageId = userMessageId, userText = t,
+                                model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cid) },
+                                bind = { rigKey != null && db.bindRig(cid, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
-                            ) { rigClient -> rigClient
+                            ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
                                     model = if (viaCloud) cModel else rigModel,
@@ -1869,7 +1876,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
-                                    conversationId = convRef,
+                                    conversationId = convRef, record = recorded,
                                 )
                             }
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
@@ -1886,7 +1893,7 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
-                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
                         // RAG: single-shot retrieval over the current question, not the
@@ -1961,7 +1968,7 @@ private fun ChatScreen(
             proposal?.let {
                 if (shown()) {
                     pendingTool = it.copy(mediaJobs = emptyList())
-                    pendingToolOwner = dk.ternedal.modelrig.logic.CardOwner(cid, navAtSend, rigBase, rigToken)
+                    pendingToolOwner = dk.ternedal.modelrig.logic.CardOwner(cid, navAtSend, rigBase, rigToken, record = toolRecord)
                 }
             }
             // The reply saved is the turn's own (TurnOwner), never read back from the list on
@@ -1985,16 +1992,20 @@ private fun ChatScreen(
             // bubble is on screen, and the row is what makes the job this conversation's.
             // A parked turn's references come from the proposal itself.
             val jobs = proposal?.mediaJobs ?: owner.mediaJobs
+            // U1-S3f rev. 1 (P2.1, P2.2): the reply id only for the final answer; a parked turn's
+            // media and this device's refusal line are local notes.
+            val plan = dk.ternedal.modelrig.logic.RecordedToolSave.plan(
+                finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,
+                answer = toolAnswer, followUp = toolFollowUp,
+                replyId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), clean = ::stripEmojis,
+            )
             val saved = (err == null || cancelled) &&
-                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)
-            if (saved) {
-                withContext(Dispatchers.IO) {
-                    // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
-                    // the same id replaces it on the next sync.
-                    db.addMessage(cid, "assistant", finalText, jobs,
-                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId),
-                        provisional = err != null)
-                }
+                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
+            withContext(Dispatchers.IO) {
+                // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
+                // the same id replaces it on the next sync. Rev. 2 (P2.2a): reply and note in one
+                // transaction.
+                db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
             }
             if (proposal != null && shown()) {
                 // Nothing to show yet -- unless the turn queued media: then its bubble stays.
@@ -2070,6 +2081,11 @@ private fun ChatScreen(
         val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
         activeStop = turnStop
         var proposal: dk.ternedal.modelrig.net.ToolTurn? = null
+        // U1-S3f: the record a recorded tool turn ran with; its card is confirmed with it.
+        var toolRecord: dk.ternedal.modelrig.net.RecordedTurn? = null
+        // U1-S3f rev. 1: the rig's answer and this device's line under it, kept apart when saved.
+        var toolAnswer: String? = null
+        var toolFollowUp: String? = null
         var retryFellBack = false
         scope.launch {
             // #2475: same rig-facing conversation id as the original send.
@@ -2119,10 +2135,12 @@ private fun ChatScreen(
                         useTools -> {
                             val viaCloud = mode == "cloud"
                             val prior = history.dropLast(1).filter { it.first != "system" }
-                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
-                                rigTarget, { db.bindingOf(cidNow) }, turnStop, viaCloud,
+                            val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools( // U1-S3f: recorded once (same id)
+                                rigTarget, conversationRef = convRef, userMessageId = userMessageId, userText = t,
+                                model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cidNow) },
+                                bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
-                            ) { rigClient -> rigClient
+                            ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
                                     model = if (viaCloud) cModel else rigModel,
@@ -2137,7 +2155,7 @@ private fun ChatScreen(
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
-                                    conversationId = convRef,
+                                    conversationId = convRef, record = recorded,
                                 )
                             }
                             if (turn.sources.isNotEmpty()) onSources(turn.sources)
@@ -2154,7 +2172,7 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
-                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn))
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
                         // U1-S3d: the same message again for the rig (the saved id), recorded.
@@ -2215,7 +2233,7 @@ private fun ChatScreen(
             proposal?.let {
                 if (shown()) {
                     pendingTool = it.copy(mediaJobs = emptyList())
-                    pendingToolOwner = dk.ternedal.modelrig.logic.CardOwner(cidNow, navAtRetry, rigBase, rigToken)
+                    pendingToolOwner = dk.ternedal.modelrig.logic.CardOwner(cidNow, navAtRetry, rigBase, rigToken, record = toolRecord)
                 }
             }
             // The reply saved is the turn's own (TurnOwner), not read back from the list.
@@ -2234,13 +2252,21 @@ private fun ChatScreen(
             // Mirror the main path: a parked proposal has no answer yet --
             // never persist a blank assistant turn.
             val jobs = proposal?.mediaJobs ?: owner.mediaJobs
-            if (cidNow != null && (err == null || cancelled) &&
-                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(finalText, jobs)) {
-                if (proposal != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
+            // U1-S3f rev. 1 (P2.1, P2.2): as the send path.
+            val plan = dk.ternedal.modelrig.logic.RecordedToolSave.plan(
+                finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,
+                answer = toolAnswer, followUp = toolFollowUp,
+                replyId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), clean = ::stripEmojis,
+            )
+            val savedReply = (err == null || cancelled) &&
+                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
+            if (cidNow != null && savedReply && proposal != null && shown()) {
+                messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
+            }
+            if (cidNow != null && (savedReply || plan.note != null)) {
+                // Rev. 2 (P2.2a): reply and note in one transaction, as the send path.
                 withContext(Dispatchers.IO) {
-                    db.addMessage(cidNow, "assistant", finalText, jobs,
-                        clientId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId),
-                        provisional = err != null)
+                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
                 }
             }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
@@ -3317,8 +3343,9 @@ private fun ChatScreen(
                                                 runCatching {
                                                     // U1-S3c (P1.1 on #2629): no decision for a conversation deleted on the rig.
                                                     dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, ownerConv)
+                                                    // U1-S3f: a recorded turn's card with that turn's headers.
                                                     ModelRigClient(cardOwner.rigBase, cardOwner.rigToken)
-                                                        .toolsConfirm(cid, approve)
+                                                        .toolsConfirm(cid, approve, record = cardOwner.record)
                                                 }
                                             }
                                             val next = r.getOrNull()
@@ -3353,6 +3380,10 @@ private fun ChatScreen(
                                                 // as on the ordinary send; suppressed only by a job in this answer.
                                                 notices = timerLines + dk.ternedal.modelrig.ui.chat.TurnNotices
                                                     .afterConfirmation(next),
+                                                // U1-S3f: the rig records a recorded turn's answer under this id.
+                                                replyId = cardOwner.record?.let {
+                                                    dk.ternedal.modelrig.net.ConversationClient.replyMessageId(it.clientMessageId)
+                                                },
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
@@ -3370,6 +3401,9 @@ private fun ChatScreen(
                                                     // RAM until the next app restart.
                                                     override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
                                                         withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
+                                                    }
+                                                    override suspend fun persistReply(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>, clientId: String) {
+                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media, clientId = clientId) }
                                                     }
                                                 },
                                             )

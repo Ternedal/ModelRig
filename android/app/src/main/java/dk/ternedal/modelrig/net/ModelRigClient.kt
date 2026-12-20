@@ -1091,19 +1091,43 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         onPhase: (String) -> Unit = {},
         conversationImageJobs: List<String>? = null,
+        // U1-S3f: the rig records this tool turn (#2628, design doc section 14). Null:
+        // unrecorded, exactly as before.
+        record: RecordedTurn? = null,
     ): ToolTurn {
         val payload = toolsChatPayload(message, model, conversationId, cloudBaseUrl,
             cloudKey, history, rag, ragSource, allowRagCloud, imageB64, system, conversationImageJobs)
         val builder = Request.Builder().url("$base/api/v1/tools/chat/stream")
             .post(payload.toString().toRequestBody(jsonType))
         token?.let { builder.header("Authorization", "Bearer $it") }
+        // The headers only name the turn; the body is the same either way (as chatStream).
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
         val call = voiceHttp.newCall(builder.build())
         registerCall?.invoke(call)
+        // An error line is the worker's own failure: the rig records nothing for it (section
+        // 14), so it keeps its own text and is not reported as an unknown fate.
+        var failedOnRig = false
+        try {
         call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errorBody = boundedErrorText(resp)
                 RigRefusal.fromErrorBody(resp.code, errorBody)?.let { refusal -> throw RigRefusedException(refusal) }
+                if (record != null) {
+                    // As the recorded chat and document turns: only the authority's own 410 is a
+                    // deletion; every other answer to a recorded turn is typed and fails closed.
+                    if (resp.code == 410 && ConversationClient.isAuthorityGone(resp, errorBody)) throw ConversationGoneException()
+                    throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
+                }
                 throw ModelRigException("tools chat failed (${resp.code})")
+            }
+            // As the document turn (U1-S3d, P2.1): a rig that records the turn says so before it
+            // runs it. A rig without that answers the tool turn unrecorded; its answer is not
+            // shown, so the phone and the rig cannot part ways over it.
+            if (record != null && resp.header(ConversationTurnRefusedException.USER_SEQ_HEADER)?.toLongOrNull()?.let { it > 0 } != true) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.NOT_RECORDED)
             }
             val source = resp.body?.source() ?: throw ModelRigException("tom stream")
             var turn: ToolTurn? = null
@@ -1115,6 +1139,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
                 if (err.isNotEmpty()) {
                     // The rig's refusal travels as a line once the stream has begun (#2585).
                     RigRefusal.fromStreamError(o)?.let { refusal -> throw RigRefusedException(refusal) }
+                    failedOnRig = true
                     throw ModelRigException(ClientErrorText.remote("tools chat"))
                 }
                 o.optJSONObject("result")?.let { turn = parseToolTurn(it); return@let }
@@ -1124,6 +1149,18 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
             return turn ?: throw ModelRigException(
                 "værktøjsturen blev afbrudt undervejs — forbindelsen lukkede før riggen var færdig; prøv igen",
             )
+        }
+        } catch (e: Exception) {
+            // As the other recorded turns (P2.4): a recorded tool turn that ends without its
+            // result, for a reason that is not the rig's typed decision or Stop, has an unknown
+            // fate there (it may still run, or be recorded already). Phase lines are no answer.
+            if (record != null && !call.isCanceled() && !failedOnRig &&
+                e !is RigRefusedException && e !is ConversationTurnRefusedException &&
+                e !is ConversationGoneException && e !is java.util.concurrent.CancellationException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
         }
     }
 
@@ -1136,15 +1173,30 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
      * attempt is then unknown. The status rides on the exception so the UI
      * classifies by code, never by message text (ToolConfirmationPolicy).
      */
-    fun toolsConfirm(confirmationId: String, approve: Boolean): ToolTurn {
+    fun toolsConfirm(confirmationId: String, approve: Boolean, record: RecordedTurn? = null): ToolTurn {
         val payload = JSONObject()
             .put("confirmation_id", confirmationId)
             .put("decision", if (approve) "approve" else "deny")
         val builder = Request.Builder().url("$base/api/v1/tools/confirm")
             .post(payload.toString().toRequestBody(jsonType))
         token?.let { builder.header("Authorization", "Bearer $it") }
+        // U1-S3f: a card from a recorded turn is confirmed with that turn's headers (#2628
+        // section 14); the rig refuses it without them, before the worker.
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
         voiceHttp.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw ModelRigException("confirm failed (${resp.code})", status = resp.code)
+            if (!resp.isSuccessful) {
+                if (record != null) {
+                    val errorBody = boundedErrorText(resp)
+                    if (resp.code == 410 && ConversationClient.isAuthorityGone(resp, errorBody)) throw ConversationGoneException()
+                    // The rig's own refusals before the worker (nothing was sent) are typed; the
+                    // worker's answers (410 expired, 409 no longer active) keep their status.
+                    ConversationTurnRefusedException.ofConfirm(resp.code, errorBody)?.let { throw it }
+                }
+                throw ModelRigException("confirm failed (${resp.code})", status = resp.code)
+            }
             val body = resp.body?.string().orEmpty()
             return parseToolTurn(JSONObject(body))
         }
