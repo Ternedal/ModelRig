@@ -604,6 +604,25 @@ class ProjectionTests(unittest.TestCase):
                        (FIXTURE_BYTES.decode("utf-8"), FIXTURE["snapshot_sha256"]))
         self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
 
+    def test_a_generation_mismatch_alone_hides_the_catalog(self):
+        # #2648 review N7: snapshot 1 stays, while state.generation and the mark
+        # both say 2. Source, hash and generated_at still match, and mark ==
+        # state.generation, so only the generation comparison can catch it.
+        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE catalog_state SET generation=2")
+            db.execute("UPDATE source_marks SET high_water=2")
+        p = build_control_center_nexus_catalog(self.path)
+        self.assertEqual((p["state"], p["reason"], p["capabilities"]), ("unavailable", "stored_state_inconsistent", []))
+
+    def test_the_shared_projection_fixture_is_what_the_worker_produces(self):
+        # #2648 review N9: Go and desktop tests read this file; keep it honest.
+        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES, now="2026-12-19T17:00:00Z")
+        generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
+        produced = build_control_center_nexus_catalog(self.path, clock=lambda: generated + 90)
+        shared = json.loads((ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1.json").read_text(encoding="utf-8"))
+        self.assertEqual(produced, shared)
+
     def test_a_missing_mark_alone_hides_the_catalog(self):
         # Review N7: a fresh, otherwise consistent database; only the mark is gone.
         CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)

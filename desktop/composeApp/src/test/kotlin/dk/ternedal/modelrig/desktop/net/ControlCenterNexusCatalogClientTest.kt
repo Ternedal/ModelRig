@@ -1,12 +1,16 @@
 package dk.ternedal.modelrig.desktop.net
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import java.io.File
+import java.net.InetSocketAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -16,116 +20,198 @@ import kotlin.test.assertTrue
 class ControlCenterNexusCatalogClientTest {
     private val client = ControlCenterNexusCatalogClient("http://127.0.0.1:1", "unused")
 
-    private val entry = """{"capability_id":"calendar.events.write","display_name":"Kalender: opret aftale",""" +
-        """"description":"Opretter en aftale \u202e (bidi)","provider_id":"example-calendar","operation":"write",""" +
-        """"approval":"explicit_user_confirmation","data_classification":"personal","external_transfer":true,""" +
-        """"allowed_hosts":["calendar.example.invalid"],"manifest_sha256":"${"a".repeat(64)}",""" +
-        """"reviewer":"anders","reviewed_at":"2026-12-19T16:00:00.000Z","active":false}"""
+    // The worker's real projection of the KalivNexus fixture, shared with the worker
+    // and Go tests (#2648 review N9).
+    private val projection: String = listOf(
+        "../../tests/fixtures/nexus_catalog_projection_v1.json",
+        "../tests/fixtures/nexus_catalog_projection_v1.json",
+    ).map { File(it) }.first { it.isFile }.readText()
 
-    private val imported = """{"schema":"kaliv-control-center-nexus-catalog/v1","state":"imported","reason":null,""" +
-        """"execution":"none","signed":false,"source_id":"5da726bf-f16d-47df-8a00-a0fcfee05d29","generation":1,""" +
-        """"generated_at":"2026-12-19T16:30:00Z","imported_at":"2026-12-19T17:00:00Z","age_seconds":90,""" +
-        """"total":1,"capabilities":[$entry],"production_activation":false}"""
-
-    private val empty = """{"schema":"kaliv-control-center-nexus-catalog/v1","state":"empty",""" +
-        """"reason":"no_snapshot_imported","execution":"none","signed":false,"source_id":null,"generation":null,""" +
-        """"generated_at":null,"imported_at":null,"age_seconds":null,"total":0,"capabilities":[],""" +
-        """"production_activation":false}"""
-
-    private fun mutate(base: String, change: (MutableMap<String, JsonElement>) -> Unit): String {
-        val map = Json.parseToJsonElement(base).jsonObject.toMutableMap()
+    private fun mutate(change: (MutableMap<String, JsonElement>) -> Unit): String {
+        val map = Json.parseToJsonElement(projection).jsonObject.toMutableMap()
         change(map)
         return JsonObject(map).toString()
     }
 
-    private fun mutateEntry(change: (MutableMap<String, JsonElement>) -> Unit): String = mutate(imported) { top ->
-        val first = (top["capabilities"] as JsonArray)[0].jsonObject.toMutableMap()
-        change(first)
-        top["capabilities"] = JsonArray(listOf(JsonObject(first)))
+    private fun mutateEntry(index: Int, change: (MutableMap<String, JsonElement>) -> Unit): String = mutate { top ->
+        val entries = top.getValue("capabilities").jsonArray.toMutableList()
+        val entry = entries[index].jsonObject.toMutableMap()
+        change(entry)
+        entries[index] = JsonObject(entry)
+        top["capabilities"] = JsonArray(entries)
     }
 
-    private fun assertRejected(body: String) {
-        val error = assertFailsWith<ControlCenterException> { client.parse(body) }
-        assertTrue(error.message!!.contains("nexus catalog rejected"), error.message)
+    private fun empty(reason: JsonElement): String = mutate { top ->
+        top["state"] = JsonPrimitive("empty")
+        top["reason"] = reason
+        listOf("source_id", "generation", "generated_at", "imported_at", "age_seconds").forEach { top[it] = JsonNull }
+        top["capabilities"] = JsonArray(emptyList())
+        top["total"] = JsonPrimitive(0)
+    }
+
+    private fun assertRejected(name: String, body: String) {
+        assertTrue(body != projection, "case '$name' did not change the projection")
+        val error = try {
+            client.parse(body)
+            null
+        } catch (exc: ControlCenterException) {
+            exc
+        }
+        assertTrue(error != null && error.message!!.contains("nexus catalog rejected"), "case '$name' was not rejected")
     }
 
     @Test
-    fun parsesAnImportedCatalogAsInactiveDisplayData() {
-        val catalog = client.parse(imported)
+    fun parsesTheWorkersProjection() {
+        val catalog = client.parse(projection)
         assertEquals("imported", catalog.state)
         assertEquals(1L, catalog.generation)
-        val first = catalog.entries.single()
-        assertEquals("write", first.operation)
-        assertEquals("anders", first.reviewer)
-        assertFalse(first.description.contains('\u202e'), "bidi override must be removed")
+        assertEquals(listOf("calendar.events.write", "weather.current.read"), catalog.entries.map { it.capabilityId })
+        assertEquals("write", catalog.entries[0].operation)
+        assertEquals("anders", catalog.entries[0].reviewer)
     }
 
     @Test
-    fun parsesAnEmptyCatalog() {
-        val catalog = client.parse(empty)
+    fun parsesAnEmptyCatalogWithASafeReason() {
+        val catalog = client.parse(empty(JsonPrimitive("provider_error")))
         assertEquals("empty", catalog.state)
         assertTrue(catalog.entries.isEmpty())
-        assertEquals("no_snapshot_imported", catalog.reason)
+        assertEquals("provider_error", catalog.reason)
+    }
+
+    @Test
+    fun keepsLargeGenerationsExact() {
+        for (generation in listOf("9007199254740993", "9223372036854775807")) {
+            val body = projection.replace("\"generation\": 1,", "\"generation\": $generation,")
+            assertEquals(generation.toLong(), client.parse(body).generation)
+        }
+    }
+
+    // P2.1: duplicate keys in either order, and JSON types other than the contract's.
+    @Test
+    fun rejectsAmbiguousOrMistypedFields() {
+        val cases = mapOf(
+            "active true then false" to projection.replaceFirst("\"active\": false", "\"active\": true, \"active\": false"),
+            "active false then true" to projection.replaceFirst("\"active\": false", "\"active\": false, \"active\": true"),
+            "signed twice" to projection.replaceFirst("\"signed\": false", "\"signed\": true, \"signed\": false"),
+            "signed as string" to projection.replaceFirst("\"signed\": false", "\"signed\": \"false\""),
+            "active as string" to projection.replaceFirst("\"active\": false", "\"active\": \"false\""),
+            "active as null" to projection.replaceFirst("\"active\": false", "\"active\": null"),
+            "transfer as string" to projection.replaceFirst("\"external_transfer\": true", "\"external_transfer\": \"true\""),
+            "generation as string" to projection.replaceFirst("\"generation\": 1,", "\"generation\": \"1\","),
+            "generation as float" to projection.replaceFirst("\"generation\": 1,", "\"generation\": 1.0,"),
+            "generation overflow" to projection.replaceFirst("\"generation\": 1,", "\"generation\": 9223372036854775808,"),
+            "total as string" to projection.replaceFirst("\"total\": 2", "\"total\": \"2\""),
+            "trailing data" to "$projection{}",
+            "not json" to "{",
+        )
+        cases.forEach { (name, body) -> assertRejected(name, body) }
     }
 
     @Test
     fun rejectsContractBreaches() {
-        val cases = mapOf<String, String>(
-            "wrong schema" to mutate(imported) { it["schema"] = JsonPrimitive("kaliv-control-center-nexus-catalog/v2") },
-            "execution" to mutate(imported) { it["execution"] = JsonPrimitive("allowed") },
-            "signed" to mutate(imported) { it["signed"] = JsonPrimitive(true) },
-            "activation" to mutate(imported) { it["production_activation"] = JsonPrimitive(true) },
-            "unknown state" to mutate(imported) { it["state"] = JsonPrimitive("live") },
-            "total mismatch" to mutate(imported) { it["total"] = JsonPrimitive(2) },
-            "missing metadata" to mutate(imported) { it["generation"] = JsonNull },
-            "generation zero" to mutate(imported) { it["generation"] = JsonPrimitive(0) },
-            "negative age" to mutate(imported) { it["age_seconds"] = JsonPrimitive(-1) },
-            "generated_at form" to mutate(imported) { it["generated_at"] = JsonPrimitive("2026-12-19 16:30") },
-            "empty with entries" to mutate(empty) { top ->
-                top["capabilities"] = Json.parseToJsonElement("[$entry]")
-                top["total"] = JsonPrimitive(1)
+        val cases = mapOf(
+            "wrong schema" to mutate { it["schema"] = JsonPrimitive("kaliv-control-center-nexus-catalog/v2") },
+            "execution" to mutate { it["execution"] = JsonPrimitive("allowed") },
+            "signed" to mutate { it["signed"] = JsonPrimitive(true) },
+            "activation" to mutate { it["production_activation"] = JsonPrimitive(true) },
+            "unknown state" to mutate { it["state"] = JsonPrimitive("live") },
+            "total mismatch" to mutate { it["total"] = JsonPrimitive(3) },
+            "missing metadata" to mutate { it["generation"] = JsonNull },
+            "generation zero" to mutate { it["generation"] = JsonPrimitive(0) },
+            "negative age" to mutate { it["age_seconds"] = JsonPrimitive(-1) },
+            "imported with reason" to mutate { it["reason"] = JsonPrimitive("no_snapshot_imported") },
+            "unknown field" to mutate { it["tools"] = JsonArray(emptyList()) },
+            "secret_ref top level" to mutate { it["secret_ref"] = JsonPrimitive("vault://x") },
+            "empty with entries" to mutate { top ->
+                top["state"] = JsonPrimitive("empty")
+                top["reason"] = JsonPrimitive("no_snapshot_imported")
             },
-            "empty with metadata" to mutate(empty) { it["generation"] = JsonPrimitive(1) },
-            "empty without reason" to mutate(empty) { it["reason"] = JsonNull },
-            "unknown field" to mutate(imported) { it["tools"] = JsonArray(emptyList()) },
-            "active entry" to mutateEntry { it["active"] = JsonPrimitive(true) },
-            "secret_ref" to mutateEntry { it["secret_ref"] = JsonPrimitive("vault://x") },
-            "operation" to mutateEntry { it["operation"] = JsonPrimitive("execute") },
-            "write without confirmation" to mutateEntry { it["approval"] = JsonPrimitive("modelrig_policy") },
-            "classification" to mutateEntry { it["data_classification"] = JsonPrimitive("secret") },
-            "manifest hash" to mutateEntry { it["manifest_sha256"] = JsonPrimitive("A".repeat(64)) },
-            "no hosts" to mutateEntry { it["allowed_hosts"] = JsonArray(emptyList()) },
-            "blank id" to mutateEntry { it["capability_id"] = JsonPrimitive(" ") },
-            "not json" to "{",
+            "empty with an unsafe reason" to empty(JsonPrimitive("provider_error:RuntimeError")),
+            "empty without reason" to empty(JsonNull),
+            "later entry active" to mutateEntry(1) { it["active"] = JsonPrimitive(true) },
+            "later entry secret_ref" to mutateEntry(1) { it["secret_ref"] = JsonPrimitive("vault://x") },
+            "later entry missing field" to mutateEntry(1) { it.remove("reviewer") },
+            "operation" to mutateEntry(1) { it["operation"] = JsonPrimitive("execute") },
+            "write without confirmation" to mutateEntry(0) { it["approval"] = JsonPrimitive("modelrig_policy") },
+            "classification" to mutateEntry(1) { it["data_classification"] = JsonPrimitive("secret") },
+            "manifest hash" to mutateEntry(1) { it["manifest_sha256"] = JsonPrimitive("A".repeat(64)) },
+            "no hosts" to mutateEntry(1) { it["allowed_hosts"] = JsonArray(emptyList()) },
+            "localhost host" to mutateEntry(1) { it["allowed_hosts"] = JsonArray(listOf(JsonPrimitive("localhost"))) },
+            "unsorted ids" to mutate { top ->
+                top["capabilities"] = JsonArray(top.getValue("capabilities").jsonArray.reversed())
+            },
         )
-        for ((name, body) in cases) {
-            try {
-                assertRejected(body)
-            } catch (error: AssertionError) {
-                throw AssertionError("case '$name' was not rejected", error)
+        cases.forEach { (name, body) -> assertRejected(name, body) }
+    }
+
+    // P2.2 / N10: every displayed field, field by field, in a later entry too.
+    @Test
+    fun rejectsControlAndFormatCharactersInEveryDisplayedField() {
+        val cases = mapOf(
+            "bidi in capability_id" to mutateEntry(1) { it["capability_id"] = JsonPrimitive("weather.current\u202e.read") },
+            "tag in provider_id" to mutateEntry(1) { it["provider_id"] = JsonPrimitive("example-weather\uDB40\uDC01") },
+            "tab in imported_at" to mutate { it["imported_at"] = JsonPrimitive("2026-12-19T17:00:00Z\t") },
+            "offset generated_at" to mutate { it["generated_at"] = JsonPrimitive("2026-12-19T16:30:00+00:00") },
+            "invalid date" to mutate { it["imported_at"] = JsonPrimitive("2026-02-30T10:00:00Z") },
+            "uppercase source_id" to mutate { it["source_id"] = JsonPrimitive(it.getValue("source_id").toString().trim('"').uppercase()) },
+            "bidi in reviewer" to mutateEntry(1) { it["reviewer"] = JsonPrimitive("anders\u202e") },
+            "tag in reviewer" to mutateEntry(1) { it["reviewer"] = JsonPrimitive("anders\uDB40\uDC01") },
+            "bell in display_name" to mutateEntry(1) { it["display_name"] = JsonPrimitive("Vejr\u0007") },
+            "bidi in description" to mutateEntry(0) { it["description"] = JsonPrimitive("Opretter \u202e aftale") },
+            "newline in reviewed_at" to mutateEntry(1) { it["reviewed_at"] = JsonPrimitive("2026-12-19T16:28:33.711Z\n") },
+            "bidi in host" to mutateEntry(1) { it["allowed_hosts"] = JsonArray(listOf(JsonPrimitive("api\u202e.example.invalid"))) },
+        )
+        cases.forEach { (name, body) -> assertRejected(name, body) }
+    }
+
+    @Test
+    fun plainTextCheckCoversCharactersOutsideTheBmp() {
+        assertFalse(isNexusPlainText("a\u0007b"))
+        assertFalse(isNexusPlainText("a\u202eb"))
+        assertFalse(isNexusPlainText("a\uDB40\uDC01b")) // U+E0001, a format character outside the BMP
+        assertTrue(isNexusPlainText("æøå Kalender: opret aftale"))
+    }
+
+    @Test
+    fun strictScannerRefusesDuplicatesAtAnyDepth() {
+        assertTrue(StrictJsonScanner("""{"a":{"b":1,"c":[{"d":true}]}}""").valid())
+        assertFalse(StrictJsonScanner("""{"a":1,"a":1}""").valid())
+        assertFalse(StrictJsonScanner("""{"a":{"b":1,"b":2}}""").valid())
+        assertFalse(StrictJsonScanner("""[{"x":1,"x":1}]""").valid())
+        assertFalse(StrictJsonScanner("""{"a":1}x""").valid())
+        assertTrue(StrictJsonScanner("""{"a":"\u0041","A":1}""").valid())
+        assertFalse(StrictJsonScanner("""{"A":1,"\u0041":2}""").valid()) // same key once unescaped
+    }
+
+    // N10: the transport sends the Bearer token to the right path and never follows a redirect.
+    @Test
+    fun sendsTheBearerTokenAndRefusesRedirects() {
+        val seen = mutableListOf<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/control-center/nexus-catalog") { exchange ->
+            seen += "${exchange.requestMethod} ${exchange.requestURI} ${exchange.requestHeaders.getFirst("Authorization")}"
+            val bytes = projection.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/redirect/api/v1/control-center/nexus-catalog") { exchange ->
+            exchange.responseHeaders.add("Location", "/api/v1/control-center/nexus-catalog")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val catalog = ControlCenterNexusCatalogClient(base, "secret-token").catalog()
+            assertEquals(2, catalog.entries.size)
+            assertEquals(listOf("GET /api/v1/control-center/nexus-catalog Bearer secret-token"), seen)
+            val error = assertFailsWith<ControlCenterException> {
+                ControlCenterNexusCatalogClient("$base/redirect", "secret-token").catalog()
             }
+            assertTrue(error.message!!.contains("(302)"), error.message)
+            assertEquals(1, seen.size, "the redirect target must not be contacted")
+        } finally {
+            server.stop(0)
         }
-    }
-
-    @Test
-    fun rejectsUnsortedOrDuplicateIds() {
-        val second = entry.replace("calendar.events.write", "aaa.first.read").replace("\"write\"", "\"read\"")
-        val unsorted = mutate(imported) { top ->
-            top["capabilities"] = Json.parseToJsonElement("[$entry,$second]")
-            top["total"] = JsonPrimitive(2)
-        }
-        assertRejected(unsorted)
-        val duplicate = mutate(imported) { top ->
-            top["capabilities"] = Json.parseToJsonElement("[$entry,$entry]")
-            top["total"] = JsonPrimitive(2)
-        }
-        assertRejected(duplicate)
-    }
-
-    @Test
-    fun plainTextRemovesControlAndFormatCharacters() {
-        assertEquals("ab", nexusCatalogPlainText("a\u0007\u202eb"))
-        assertEquals("ab", nexusCatalogPlainText("a\uDB40\uDC01b")) // U+E0001, a format character outside the BMP
-        assertEquals("æøå", nexusCatalogPlainText("æøå"))
     }
 }

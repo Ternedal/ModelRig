@@ -1,47 +1,20 @@
 package dk.ternedal.modelrig.desktop.net
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
-
-@Serializable
-private data class NexusCatalogEntryWire(
-    @SerialName("capability_id") val capabilityId: String,
-    @SerialName("display_name") val displayName: String,
-    val description: String,
-    @SerialName("provider_id") val providerId: String,
-    val operation: String,
-    val approval: String,
-    @SerialName("data_classification") val dataClassification: String,
-    @SerialName("external_transfer") val externalTransfer: Boolean,
-    @SerialName("allowed_hosts") val allowedHosts: List<String>,
-    @SerialName("manifest_sha256") val manifestSha256: String,
-    val reviewer: String,
-    @SerialName("reviewed_at") val reviewedAt: String,
-    val active: Boolean,
-)
-
-@Serializable
-private data class NexusCatalogWire(
-    val schema: String,
-    val state: String,
-    val reason: String?,
-    val execution: String,
-    val signed: Boolean,
-    @SerialName("source_id") val sourceId: String?,
-    val generation: Long?,
-    @SerialName("generated_at") val generatedAt: String?,
-    @SerialName("imported_at") val importedAt: String?,
-    @SerialName("age_seconds") val ageSeconds: Long?,
-    val total: Int,
-    val capabilities: List<NexusCatalogEntryWire>,
-    @SerialName("production_activation") val productionActivation: Boolean,
-)
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
 
 /** One capability approved in KalivNexus. Display data only: never a tool. */
 data class NexusCatalogEntry(
@@ -75,23 +48,47 @@ data class NexusCatalog(
  *
  * The catalog lists what was approved in KalivNexus at export time. It is not
  * signed, nothing in it is active, and this client never turns an entry into an
- * action: a payload that claims otherwise is refused, not shown.
+ * action. It applies the backend's closed v1 contract again: duplicate keys and
+ * JSON types other than the contract's are refused, and identifiers, times and
+ * text follow the producer's rules (#2648 review P2.1, P2.2).
  */
 class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: String) {
     companion object {
         const val SCHEMA = "kaliv-control-center-nexus-catalog/v1"
+        private val TOP_KEYS = setOf(
+            "schema", "state", "reason", "execution", "signed", "source_id", "generation",
+            "generated_at", "imported_at", "age_seconds", "total", "capabilities", "production_activation",
+        )
+        private val ENTRY_KEYS = setOf(
+            "capability_id", "display_name", "description", "provider_id", "operation", "approval",
+            "data_classification", "external_transfer", "allowed_hosts", "manifest_sha256",
+            "reviewer", "reviewed_at", "active",
+        )
         private val STATES = setOf("imported", "empty", "unavailable")
+        private val REASONS = setOf(
+            "no_snapshot_imported", "catalog_reset_or_empty", "stored_snapshot_invalid",
+            "stored_state_inconsistent", "store_error", "provider_error",
+        )
         private val OPERATIONS = setOf("read", "write", "destructive")
         private val APPROVALS = setOf("modelrig_policy", "explicit_user_confirmation")
         private val CLASSIFICATIONS = setOf("public", "location", "personal", "sensitive")
+        private val CAPABILITY_ID = Regex("^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$")
+        private val PROVIDER_ID = Regex("^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+        private val HOST = Regex("^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$")
+        private val IPV4 = Regex("^[0-9]+(?:\\.[0-9]+){3}$")
         private val SHA256 = Regex("^[0-9a-f]{64}$")
+        private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
         private val UTC_SECONDS = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$")
+        private val REVIEWED_AT = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$")
+        private val INTEGER = Regex("^-?(?:0|[1-9][0-9]*)$")
+        private val NON_PUBLIC_SUFFIXES = listOf(".localhost", ".internal", ".test", ".local")
+        private val UTC_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss'Z'").withResolverStyle(ResolverStyle.STRICT)
     }
 
     private val base = baseUrl.trimEnd('/')
-    private val json = Json { ignoreUnknownKeys = false; explicitNulls = true }
     private val http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
+        .followRedirects(HttpClient.Redirect.NEVER)
         .build()
 
     fun catalog(): NexusCatalog {
@@ -113,86 +110,297 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
     }
 
     internal fun parse(body: String): NexusCatalog {
-        val wire = try {
-            json.decodeFromString<NexusCatalogWire>(body)
+        if (!StrictJsonScanner(body).valid()) fail("invalid JSON or duplicate keys")
+        val parsed = try {
+            Json.parseToJsonElement(body)
         } catch (exc: Exception) {
             fail("invalid payload: ${exc::class.simpleName}")
         }
-        if (wire.schema != SCHEMA) fail("unsupported schema")
-        if (wire.execution != "none") fail("execution must be none")
-        if (wire.signed) fail("v0 catalogs are not signed")
-        if (wire.productionActivation) fail("production_activation must remain false")
-        if (wire.state !in STATES) fail("unsupported state")
-        if (wire.total != wire.capabilities.size) fail("total does not match the entries")
+        val top = exactObject(parsed, TOP_KEYS, "catalog")
+        if (string(top, "schema") != SCHEMA) fail("unsupported schema")
+        val state = string(top, "state")
+        if (state !in STATES) fail("unsupported state")
+        if (string(top, "execution") != "none") fail("execution must be none")
+        if (bool(top, "signed")) fail("v0 catalogs are not signed")
+        if (bool(top, "production_activation")) fail("production_activation must remain false")
+        val total = long(top, "total")
+        val reason = nullableString(top, "reason")
+        val sourceId = nullableString(top, "source_id")
+        val generation = nullableLong(top, "generation")
+        val generatedAt = nullableString(top, "generated_at")
+        val importedAt = nullableString(top, "imported_at")
+        val ageSeconds = nullableLong(top, "age_seconds")
+        val rawEntries = top["capabilities"] as? JsonArray ?: fail("capabilities must be a list")
+        if (total != rawEntries.size.toLong()) fail("total does not match the entries")
 
-        val imported = wire.state == "imported"
-        val metadata = listOf(wire.sourceId, wire.generation, wire.generatedAt, wire.importedAt, wire.ageSeconds)
-        if (imported && metadata.any { it == null }) fail("imported catalog lacks source metadata")
-        if (!imported && (metadata.any { it != null } || wire.capabilities.isNotEmpty())) {
-            fail("${wire.state} catalog must not carry entries or source metadata")
-        }
-        if (!imported && wire.reason.isNullOrBlank()) fail("${wire.state} catalog needs a reason")
-        if (imported) {
-            if (wire.generation!! < 1) fail("generation must be >= 1")
-            if (wire.ageSeconds!! < 0) fail("age must be >= 0")
-            if (!UTC_SECONDS.matches(wire.generatedAt!!)) fail("generated_at has an invalid form")
+        if (state == "imported") {
+            if (reason != null) fail("an imported catalog has no reason")
+            if (sourceId == null || generation == null || generatedAt == null || importedAt == null || ageSeconds == null) {
+                fail("imported catalog lacks source metadata")
+            }
+            if (!UUID.matches(sourceId)) fail("source_id has an invalid form")
+            if (generation < 1) fail("generation must be >= 1")
+            if (ageSeconds < 0) fail("age must be >= 0")
+            if (!utcSeconds(generatedAt)) fail("generated_at has an invalid form")
+            if (!utcSeconds(importedAt)) fail("imported_at has an invalid form")
+        } else {
+            val metadata = listOf(sourceId, generation, generatedAt, importedAt, ageSeconds)
+            if (metadata.any { it != null } || rawEntries.isNotEmpty()) {
+                fail("$state catalog must not carry entries or source metadata")
+            }
+            if (reason !in REASONS) fail("$state catalog needs a known reason")
         }
 
-        val entries = wire.capabilities.map { parseEntry(it) }
+        val entries = rawEntries.map { parseEntry(it) }
         val ids = entries.map { it.capabilityId }
         if (ids != ids.sorted() || ids.size != ids.toSet().size) fail("capability ids must be unique and sorted")
-        return NexusCatalog(
-            state = wire.state,
-            reason = wire.reason?.trim()?.takeIf { it.isNotEmpty() },
-            sourceId = wire.sourceId,
-            generation = wire.generation,
-            generatedAt = wire.generatedAt,
-            importedAt = wire.importedAt,
-            ageSeconds = wire.ageSeconds,
-            entries = entries,
+        return NexusCatalog(state, reason, sourceId, generation, generatedAt, importedAt, ageSeconds, entries)
+    }
+
+    private fun parseEntry(element: JsonElement): NexusCatalogEntry {
+        val entry = exactObject(element, ENTRY_KEYS, "catalog entry")
+        if (bool(entry, "active")) fail("catalog entries are never active")
+        val capabilityId = string(entry, "capability_id")
+        if (capabilityId.length > 120 || !CAPABILITY_ID.matches(capabilityId)) fail("capability_id has an invalid form")
+        val providerId = string(entry, "provider_id")
+        if (providerId.length > 80 || !PROVIDER_ID.matches(providerId)) fail("provider_id has an invalid form")
+        val operation = string(entry, "operation")
+        val approval = string(entry, "approval")
+        if (operation !in OPERATIONS) fail("unsupported operation")
+        if (approval !in APPROVALS) fail("unsupported approval")
+        if (operation != "read" && approval != "explicit_user_confirmation") {
+            fail("write and destructive need explicit user confirmation")
+        }
+        val classification = string(entry, "data_classification")
+        if (classification !in CLASSIFICATIONS) fail("unsupported data classification")
+        val manifestSha256 = string(entry, "manifest_sha256")
+        if (!SHA256.matches(manifestSha256)) fail("manifest_sha256 has an invalid form")
+        val reviewedAt = string(entry, "reviewed_at")
+        if (!REVIEWED_AT.matches(reviewedAt)) fail("reviewed_at has an invalid form")
+        val rawHosts = entry["allowed_hosts"] as? JsonArray ?: fail("allowed_hosts must be a list")
+        val hosts = rawHosts.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: fail("host must be a string") }
+        if (hosts.isEmpty() || hosts.size > 10 || hosts.size != hosts.toSet().size || !hosts.all { validHost(it) }) {
+            fail("allowed_hosts is invalid")
+        }
+        val reviewer = text(entry, "reviewer", 100)
+        if (reviewer.isBlank()) fail("reviewer is blank")
+        return NexusCatalogEntry(
+            capabilityId = capabilityId,
+            displayName = text(entry, "display_name", 100),
+            description = text(entry, "description", 1000),
+            providerId = providerId,
+            operation = operation,
+            approval = approval,
+            dataClassification = classification,
+            externalTransfer = bool(entry, "external_transfer"),
+            allowedHosts = hosts,
+            manifestSha256 = manifestSha256,
+            reviewer = reviewer,
+            reviewedAt = reviewedAt,
         )
     }
 
-    private fun parseEntry(wire: NexusCatalogEntryWire): NexusCatalogEntry {
-        if (wire.active) fail("catalog entries are never active")
-        if (wire.capabilityId.isBlank()) fail("capability_id is blank")
-        if (wire.operation !in OPERATIONS) fail("unsupported operation")
-        if (wire.approval !in APPROVALS) fail("unsupported approval")
-        if (wire.operation != "read" && wire.approval != "explicit_user_confirmation") {
-            fail("write and destructive need explicit user confirmation")
-        }
-        if (wire.dataClassification !in CLASSIFICATIONS) fail("unsupported data classification")
-        if (!SHA256.matches(wire.manifestSha256)) fail("manifest_sha256 has an invalid form")
-        if (wire.allowedHosts.isEmpty()) fail("allowed_hosts is empty")
-        return NexusCatalogEntry(
-            capabilityId = wire.capabilityId,
-            displayName = nexusCatalogPlainText(wire.displayName),
-            description = nexusCatalogPlainText(wire.description),
-            providerId = wire.providerId,
-            operation = wire.operation,
-            approval = wire.approval,
-            dataClassification = wire.dataClassification,
-            externalTransfer = wire.externalTransfer,
-            allowedHosts = wire.allowedHosts.map { nexusCatalogPlainText(it) },
-            manifestSha256 = wire.manifestSha256,
-            reviewer = nexusCatalogPlainText(wire.reviewer),
-            reviewedAt = nexusCatalogPlainText(wire.reviewedAt),
-        )
+    // --- typed field access: the JSON type must be exactly the contract's -------
+
+    private fun exactObject(element: JsonElement, keys: Set<String>, what: String): JsonObject {
+        val obj = element as? JsonObject ?: fail("$what must be an object")
+        if (obj.keys != keys) fail("$what must have exactly the contract's fields")
+        return obj
     }
+
+    private fun primitive(obj: JsonObject, key: String): JsonPrimitive {
+        val element = obj[key]
+        if (element !is JsonPrimitive || element is JsonNull) fail("$key has the wrong JSON type")
+        return element
+    }
+
+    private fun string(obj: JsonObject, key: String): String {
+        val p = primitive(obj, key)
+        if (!p.isString) fail("$key must be a JSON string")
+        return p.content
+    }
+
+    private fun bool(obj: JsonObject, key: String): Boolean {
+        val p = primitive(obj, key)
+        if (p.isString) fail("$key must be a JSON boolean")
+        return when (p.content) {
+            "true" -> true
+            "false" -> false
+            else -> fail("$key must be a JSON boolean")
+        }
+    }
+
+    private fun long(obj: JsonObject, key: String): Long {
+        val p = primitive(obj, key)
+        if (p.isString || !INTEGER.matches(p.content)) fail("$key must be a JSON integer")
+        return p.content.toLongOrNull() ?: fail("$key is out of range")
+    }
+
+    private fun nullableString(obj: JsonObject, key: String): String? =
+        if (obj[key] is JsonNull) null else string(obj, key)
+
+    private fun nullableLong(obj: JsonObject, key: String): Long? =
+        if (obj[key] is JsonNull) null else long(obj, key)
+
+    /** Free text: the worker removed control and format characters, so any here means another producer. */
+    private fun text(obj: JsonObject, key: String, limit: Int): String {
+        val value = string(obj, key)
+        if (value.isEmpty() || value.codePointCount(0, value.length) > limit || !isNexusPlainText(value)) {
+            fail("$key is not plain display text")
+        }
+        return value
+    }
+
+    private fun utcSeconds(value: String): Boolean = UTC_SECONDS.matches(value) && try {
+        LocalDateTime.parse(value, UTC_FORMAT)
+        true
+    } catch (exc: DateTimeParseException) {
+        false
+    }
+
+    private fun validHost(host: String): Boolean =
+        host.length <= 253 && host != "localhost" && HOST.matches(host) && !IPV4.matches(host) &&
+            NON_PUBLIC_SUFFIXES.none { host.endsWith(it) } &&
+            host.split('.').none { it.startsWith("-") || it.endsWith("-") }
 
     private fun fail(message: String): Nothing =
         throw ControlCenterException("Control Center nexus catalog rejected: $message")
 }
 
+/** True if the text has no control or format characters (bidi overrides and tags outside the BMP included). */
+internal fun isNexusPlainText(value: String): Boolean = value.codePoints().allMatch { codePoint ->
+    val type = Character.getType(codePoint).toByte()
+    type != Character.CONTROL && type != Character.FORMAT
+}
+
 /**
- * Text from a manifest is untrusted. Control and format characters (including
- * bidi overrides) are removed again on the client, whatever the worker did.
+ * Minimal RFC 8259 syntax check that also refuses a repeated key in any object.
+ * kotlinx' parser keeps the last duplicate silently, so this runs first.
  */
-internal fun nexusCatalogPlainText(value: String): String {
-    val out = StringBuilder(value.length)
-    value.codePoints().forEach { codePoint ->
-        val type = Character.getType(codePoint).toByte()
-        if (type != Character.CONTROL && type != Character.FORMAT) out.appendCodePoint(codePoint)
+internal class StrictJsonScanner(private val text: String) {
+    private var i = 0
+
+    fun valid(): Boolean = try {
+        skipWhitespace()
+        value()
+        skipWhitespace()
+        i == text.length
+    } catch (exc: IllegalStateException) {
+        false
     }
-    return out.toString()
+
+    private fun value() {
+        when (peek()) {
+            '{' -> obj()
+            '[' -> array()
+            '"' -> string()
+            't' -> literal("true")
+            'f' -> literal("false")
+            'n' -> literal("null")
+            else -> number()
+        }
+    }
+
+    private fun obj() {
+        i++
+        val keys = HashSet<String>()
+        skipWhitespace()
+        if (peek() == '}') {
+            i++
+            return
+        }
+        while (true) {
+            skipWhitespace()
+            check(peek() == '"')
+            check(keys.add(string())) { "duplicate key" }
+            skipWhitespace()
+            check(peek() == ':')
+            i++
+            skipWhitespace()
+            value()
+            skipWhitespace()
+            when (peek()) {
+                ',' -> i++
+                '}' -> {
+                    i++
+                    return
+                }
+                else -> error("expected , or }")
+            }
+        }
+    }
+
+    private fun array() {
+        i++
+        skipWhitespace()
+        if (peek() == ']') {
+            i++
+            return
+        }
+        while (true) {
+            skipWhitespace()
+            value()
+            skipWhitespace()
+            when (peek()) {
+                ',' -> i++
+                ']' -> {
+                    i++
+                    return
+                }
+                else -> error("expected , or ]")
+            }
+        }
+    }
+
+    private fun string(): String {
+        i++ // opening quote
+        val out = StringBuilder()
+        while (true) {
+            check(i < text.length)
+            val c = text[i++]
+            when {
+                c == '"' -> return out.toString()
+                c == '\\' -> {
+                    check(i < text.length)
+                    when (val e = text[i++]) {
+                        '"', '\\', '/' -> out.append(e)
+                        'b' -> out.append('\b')
+                        'f' -> out.append('\u000C')
+                        'n' -> out.append('\n')
+                        'r' -> out.append('\r')
+                        't' -> out.append('\t')
+                        'u' -> {
+                            check(i + 4 <= text.length)
+                            val code = text.substring(i, i + 4).toIntOrNull(16) ?: error("bad unicode escape")
+                            out.append(code.toChar())
+                            i += 4
+                        }
+                        else -> error("bad escape")
+                    }
+                }
+                c < ' ' -> error("raw control character in string")
+                else -> out.append(c)
+            }
+        }
+    }
+
+    private fun number() {
+        val match = NUMBER.matchAt(text, i) ?: error("bad number")
+        i = match.range.last + 1
+    }
+
+    private fun literal(word: String) {
+        check(text.startsWith(word, i))
+        i += word.length
+    }
+
+    private fun peek(): Char = if (i < text.length) text[i] else error("unexpected end")
+
+    private fun skipWhitespace() {
+        while (i < text.length && text[i] in " \t\n\r") i++
+    }
+
+    private companion object {
+        val NUMBER = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+    }
 }

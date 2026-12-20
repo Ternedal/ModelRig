@@ -48,15 +48,27 @@ The catalog lives in `nexus-capability-catalog.db` under the worker data root
 
 ## Remote boundary and desktop (X-A05b2)
 
-- `GET /api/v1/control-center/nexus-catalog` (Bearer, read-only) forwards the
-  worker projection only if it keeps the contract: right schema, a known
-  state, `execution == "none"`, `signed == false`, `production_activation ==
-  false`, every entry `active == false` and no `secret_ref`. Anything else is a
-  generic 502. Limit 4 MiB (a full catalog can exceed the 1 MiB status limit).
-- The desktop client parses strictly (unknown fields refused, the same contract
-  again, state/metadata consistency, sorted unique IDs) and removes control and
-  format characters from manifest text, including those outside the BMP.
+- `GET /api/v1/control-center/nexus-catalog` (Bearer, read-only) never forwards
+  the worker's bytes. It parses them strictly (duplicate keys refused at any
+  level, exact fields and JSON types at every level, integers without float
+  rounding up to 2^63−1), validates every value by the producer's rules (IDs,
+  UTC times, hosts, hashes, enums, free text without control or format
+  characters), and writes a **new closed v1 projection** from those fields.
+  `execution` must be `"none"`, `signed` and `production_activation` false and
+  every entry `active: false`. Reasons are reduced to safe tokens
+  (`provider_error:RuntimeError` becomes `provider_error`). Redirects from the
+  worker are refused, not followed. Anything else is a generic 502. Limit 4 MiB.
+- Only `X-Request-ID` is passed on to the worker, as on the status route; never
+  the query, the Bearer token or other client headers.
+- The desktop client applies the same contract again: a strict scanner refuses
+  duplicate keys first, then each field must have exactly its JSON type
+  (`"false"` is not a boolean), and the same producer rules apply. It never
+  follows redirects.
 - The desktop section "Godkendt i KalivNexus" shows the catalog with its
   generation, age and import time, says that it shows approval at export time
   and is not signed, and has **no buttons** on the entries. Hosts are plain
   text, never links.
+- The reviewer's name is shown only in the Control Center section, but any
+  paired client can read it from this API: the token is not desktop-specific.
+- `tests/fixtures/nexus_catalog_projection_v1.json` is the worker's projection
+  of the Nexus fixture; the worker, Go and desktop tests all use it.

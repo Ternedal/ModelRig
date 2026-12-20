@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,21 +18,23 @@ import (
 	"modelrig/internal/store"
 )
 
-func validNexusCatalogJSON() string {
-	return `{"schema":"kaliv-control-center-nexus-catalog/v1","state":"imported","reason":null,` +
-		`"execution":"none","signed":false,"source_id":"5da726bf-f16d-47df-8a00-a0fcfee05d29",` +
-		`"generation":1,"generated_at":"2026-12-19T16:30:00Z","imported_at":"2026-12-19T17:00:00Z",` +
-		`"age_seconds":90,"total":1,"capabilities":[{"capability_id":"weather.current.read",` +
-		`"display_name":"Current weather","operation":"read","reviewer":"anders","active":false}],` +
-		`"production_activation":false}`
+const nexusMarker = "MARKER-MUST-NOT-LEAK"
+
+// The worker's real projection of the KalivNexus fixture (tests/fixtures), shared
+// with the worker and desktop tests (#2648 review N9).
+func nexusProjection(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../tests/fixtures/nexus_catalog_projection_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
-// mutatedNexusCatalog changes one field of an otherwise valid payload, so a
-// fail-closed case can only fail for the rule it names.
-func mutatedNexusCatalog(t *testing.T, mutate func(map[string]any)) string {
+func mutateNexusProjection(t *testing.T, mutate func(map[string]any)) string {
 	t.Helper()
 	var payload map[string]any
-	if err := json.Unmarshal([]byte(validNexusCatalogJSON()), &payload); err != nil {
+	if err := json.Unmarshal([]byte(nexusProjection(t)), &payload); err != nil {
 		t.Fatal(err)
 	}
 	mutate(payload)
@@ -39,6 +43,20 @@ func mutatedNexusCatalog(t *testing.T, mutate func(map[string]any)) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+func nexusEntry(p map[string]any, index int) map[string]any {
+	return p["capabilities"].([]any)[index].(map[string]any)
+}
+
+func emptyNexusProjection(t *testing.T, reason any) string {
+	return mutateNexusProjection(t, func(p map[string]any) {
+		p["state"], p["reason"] = "empty", reason
+		for _, key := range []string{"source_id", "generation", "generated_at", "imported_at", "age_seconds"} {
+			p[key] = nil
+		}
+		p["capabilities"], p["total"] = []any{}, 0
+	})
 }
 
 func nexusCatalogServer(t *testing.T, status int, body string, calls *atomic.Int32) *httptest.Server {
@@ -55,12 +73,53 @@ func nexusCatalogServer(t *testing.T, status int, body string, calls *atomic.Int
 	}))
 }
 
-func TestControlCenterNexusCatalogProxyStampsAndForwards(t *testing.T) {
+func callNexusCatalog(t *testing.T, status int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	upstream := nexusCatalogServer(t, status, body, nil)
+	defer upstream.Close()
+	s := &server{Deps: Deps{Worker: proxy.New(upstream.URL, time.Second)}}
+	rec := httptest.NewRecorder()
+	s.handleControlCenterNexusCatalog(rec, httptest.NewRequest(http.MethodGet, "/api/v1/control-center/nexus-catalog", nil))
+	return rec
+}
+
+func assertNexusRefused(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
+	}
+	got := rec.Body.String()
+	if !strings.Contains(got, controlCenterNexusCatalogError) || strings.Contains(got, nexusMarker) ||
+		strings.Contains(got, "vault") || strings.Contains(got, "RuntimeError") {
+		t.Fatalf("unexpected error body: %s", got)
+	}
+}
+
+func TestControlCenterNexusCatalogForwardsTheClosedProjection(t *testing.T) {
+	rec := callNexusCatalog(t, http.StatusOK, nexusProjection(t))
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status = %d cache=%q body=%s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+	}
+	var got, want map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(nexusProjection(t)), &want); err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("projection changed in transit:\n got %s\nwant %s", gotJSON, wantJSON)
+	}
+}
+
+func TestControlCenterNexusCatalogStampsTheUpstreamRequest(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.URL.Path != "/control-center/nexus-catalog" || r.URL.RawQuery != "" {
-			t.Errorf("unexpected upstream %s?%s", r.URL.Path, r.URL.RawQuery)
+		if r.URL.Path != "/control-center/nexus-catalog" || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected upstream %s?%s auth=%q", r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"))
 		}
 		if got := r.Header.Get("X-Kaliv-Backend-Version"); got != config.Version {
 			t.Errorf("backend version = %q", got)
@@ -69,93 +128,189 @@ func TestControlCenterNexusCatalogProxyStampsAndForwards(t *testing.T) {
 		if err != nil || time.Since(time.Unix(0, int64(observed*1e9))) > 5*time.Second {
 			t.Errorf("invalid observation stamp %q", r.Header.Get("X-Kaliv-Backend-Observed-At"))
 		}
-		_, _ = w.Write([]byte(validNexusCatalogJSON()))
+		_, _ = w.Write([]byte(nexusProjection(t)))
 	}))
 	defer upstream.Close()
-
 	s := &server{Deps: Deps{Worker: proxy.New(upstream.URL, time.Second)}}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/control-center/nexus-catalog?spoof=1", nil)
 	req.Header.Set("X-Kaliv-Backend-Version", "client-spoof")
+	req.Header.Set("Authorization", "Bearer client-token")
 	rec := httptest.NewRecorder()
 	s.handleControlCenterNexusCatalog(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if calls.Load() != 1 || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("calls=%d cache=%q", calls.Load(), rec.Header().Get("Cache-Control"))
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload["execution"] != "none" || payload["total"] != float64(1) {
-		t.Fatalf("unexpected payload %#v", payload)
+	if rec.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("status = %d calls=%d", rec.Code, calls.Load())
 	}
 }
 
-func TestControlCenterNexusCatalogAllowsLargeCatalogs(t *testing.T) {
-	// Above the 1 MiB status limit, below the catalog limit.
-	big := strings.Replace(validNexusCatalogJSON(), `"display_name":"Current weather"`,
-		`"display_name":"`+strings.Repeat("x", 1<<20)+`"`, 1)
-	upstream := nexusCatalogServer(t, http.StatusOK, big, nil)
-	defer upstream.Close()
-	s := &server{Deps: Deps{Worker: proxy.New(upstream.URL, time.Second)}}
-	rec := httptest.NewRecorder()
-	s.handleControlCenterNexusCatalog(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d", rec.Code)
+// P1.1: nothing outside the closed projection crosses the API boundary.
+func TestControlCenterNexusCatalogNeverForwardsFieldsOutsideTheProjection(t *testing.T) {
+	cases := map[string]string{
+		"top-level secret_ref": mutateNexusProjection(t, func(p map[string]any) { p["secret_ref"] = nexusMarker }),
+		"top-level diagnostic": mutateNexusProjection(t, func(p map[string]any) { p["debug"] = map[string]any{"x": nexusMarker} }),
+		"object as description": mutateNexusProjection(t, func(p map[string]any) {
+			nexusEntry(p, 0)["description"] = map[string]any{"secret_ref": nexusMarker}
+		}),
+		"secret_ref in a later entry":    mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["secret_ref"] = nexusMarker }),
+		"extra field in a later entry":   mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["note"] = nexusMarker }),
+		"missing field in a later entry": mutateNexusProjection(t, func(p map[string]any) { delete(nexusEntry(p, 1), "reviewer") }),
+		"array as reviewer":              mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = []any{nexusMarker} }),
+		"object as a host":               mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["allowed_hosts"] = []any{map[string]any{"h": nexusMarker}} }),
+		"trailing data":                  nexusProjection(t) + `{"secret_ref":"` + nexusMarker + `"}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) { assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body)) })
 	}
 }
 
-func TestControlCenterNexusCatalogProxyFailsClosed(t *testing.T) {
-	valid := validNexusCatalogJSON()
-	tests := []struct {
-		name   string
-		status int
-		body   string
-		worker bool
-	}{
-		{name: "missing worker"},
-		{name: "upstream error", worker: true, status: http.StatusInternalServerError, body: `secret worker failure`},
-		{name: "malformed json", worker: true, status: http.StatusOK, body: `{not-json`},
-		{name: "wrong schema", worker: true, status: http.StatusOK, body: `{"schema":"evil/v9","secret":"do not leak"}`},
-		{name: "oversized", worker: true, status: http.StatusOK, body: strings.Repeat("x", maxControlCenterNexusCatalogBytes+1)},
-		{name: "execution claimed", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"execution":"none"`, `"execution":"allowed"`, 1)},
-		{name: "execution missing", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"execution":"none",`, ``, 1)},
-		{name: "signed claimed", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"signed":false`, `"signed":true`, 1)},
-		{name: "activation claimed", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"production_activation":false`, `"production_activation":true`, 1)},
-		{name: "active entry", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"active":false`, `"active":true`, 1)},
-		{name: "entry without active", worker: true, status: http.StatusOK, body: strings.Replace(valid, `,"active":false`, ``, 1)},
-		{name: "secret_ref leaked", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"active":false`, `"active":false,"secret_ref":"vault://x"`, 1)},
-		{name: "unknown state", worker: true, status: http.StatusOK, body: strings.Replace(valid, `"state":"imported"`, `"state":"live"`, 1)},
-		{name: "other schema, otherwise valid", worker: true, status: http.StatusOK, body: mutatedNexusCatalog(t, func(p map[string]any) { p["schema"] = "kaliv-control-center-nexus-catalog/v2" })},
-		{name: "capabilities not a list", worker: true, status: http.StatusOK, body: mutatedNexusCatalog(t, func(p map[string]any) { p["capabilities"] = map[string]any{} })},
-		{name: "entry not an object", worker: true, status: http.StatusOK, body: mutatedNexusCatalog(t, func(p map[string]any) { p["capabilities"] = []any{"weather"} })},
+// P1.1: external reasons are reduced to safe tokens.
+func TestControlCenterNexusCatalogReducesReasonsToSafeTokens(t *testing.T) {
+	rec := callNexusCatalog(t, http.StatusOK, emptyNexusProjection(t, "provider_error:RuntimeError"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reason":"provider_error"`) ||
+		strings.Contains(rec.Body.String(), "RuntimeError") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &server{}
-			if tc.worker {
-				upstream := nexusCatalogServer(t, tc.status, tc.body, nil)
-				defer upstream.Close()
-				s.Worker = proxy.New(upstream.URL, time.Second)
+	for _, reason := range []any{"unknown_reason", nexusMarker, nil, 7} {
+		assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, emptyNexusProjection(t, reason)))
+	}
+}
+
+// P2.1: duplicate keys in either order and JSON types other than the contract's.
+func TestControlCenterNexusCatalogRefusesAmbiguousOrMistypedFields(t *testing.T) {
+	base := nexusProjection(t)
+	cases := map[string]string{
+		"active true then false": strings.Replace(base, `"active": false`, `"active": true, "active": false`, 1),
+		"active false then true": strings.Replace(base, `"active": false`, `"active": false, "active": true`, 1),
+		"signed twice":           strings.Replace(base, `"signed": false`, `"signed": true, "signed": false`, 1),
+		"execution twice":        strings.Replace(base, `"execution": "none"`, `"execution": "run", "execution": "none"`, 1),
+		"signed as string":       strings.Replace(base, `"signed": false`, `"signed": "false"`, 1),
+		"active as string":       strings.Replace(base, `"active": false`, `"active": "false"`, 1),
+		"active as null":         strings.Replace(base, `"active": false`, `"active": null`, 1),
+		"transfer as string":     strings.Replace(base, `"external_transfer": true`, `"external_transfer": "true"`, 1),
+		"activation as 0":        strings.Replace(base, `"production_activation": false`, `"production_activation": 0`, 1),
+		"generation as string":   strings.Replace(base, `"generation": 1`, `"generation": "1"`, 1),
+		"generation as float":    strings.Replace(base, `"generation": 1`, `"generation": 1.0`, 1),
+		"generation exponent":    strings.Replace(base, `"generation": 1`, `"generation": 1e0`, 1),
+		"generation overflow":    strings.Replace(base, `"generation": 1`, `"generation": 9223372036854775808`, 1),
+		"total as string":        strings.Replace(base, `"total": 2`, `"total": "2"`, 1),
+		"signed true alone":      strings.Replace(base, `"signed": false`, `"signed": true`, 1),
+		"execution other alone":  strings.Replace(base, `"execution": "none"`, `"execution": "run"`, 1),
+		"activation true alone":  strings.Replace(base, `"production_activation": false`, `"production_activation": true`, 1),
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if body == base {
+				t.Fatal("mutation did not apply")
 			}
-			rec := httptest.NewRecorder()
-			s.handleControlCenterNexusCatalog(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-			if rec.Code != http.StatusBadGateway {
-				t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
-			}
-			got := rec.Body.String()
-			if !strings.Contains(got, controlCenterNexusCatalogError) || strings.Contains(got, "secret") || strings.Contains(got, "vault") {
-				t.Fatalf("unexpected error body: %s", got)
+			assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body))
+		})
+	}
+}
+
+// P2.2: identifiers, times and text follow the producer's rules, in every entry.
+func TestControlCenterNexusCatalogValidatesDisplayedFields(t *testing.T) {
+	cases := map[string]func(map[string]any){
+		"bidi in capability_id":    func(p map[string]any) { nexusEntry(p, 1)["capability_id"] = "weather.current\u202e.read" },
+		"tag char in provider_id":  func(p map[string]any) { nexusEntry(p, 1)["provider_id"] = "example-weather\U000E0001" },
+		"tab in imported_at":       func(p map[string]any) { p["imported_at"] = "2026-12-19T17:00:00Z\t" },
+		"offset generated_at":      func(p map[string]any) { p["generated_at"] = "2026-12-19T16:30:00+00:00" },
+		"invalid date":             func(p map[string]any) { p["imported_at"] = "2026-02-30T10:00:00Z" },
+		"bidi in reviewer":         func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = "anders\u202e" },
+		"tag char in display_name": func(p map[string]any) { nexusEntry(p, 1)["display_name"] = "Vejr\U000E0001" },
+		"control char in reviewed_at": func(p map[string]any) {
+			nexusEntry(p, 1)["reviewed_at"] = "2026-12-19T16:28:33.711Z\n"
+		},
+		"uppercase source_id": func(p map[string]any) { p["source_id"] = strings.ToUpper(p["source_id"].(string)) },
+		"localhost host":      func(p map[string]any) { nexusEntry(p, 1)["allowed_hosts"] = []any{"localhost"} },
+		"ip host":             func(p map[string]any) { nexusEntry(p, 1)["allowed_hosts"] = []any{"10.0.0.1"} },
+		"duplicate hosts": func(p map[string]any) {
+			nexusEntry(p, 1)["allowed_hosts"] = []any{"a.example.invalid", "a.example.invalid"}
+		},
+		"later entry active":    func(p map[string]any) { nexusEntry(p, 1)["active"] = true },
+		"write without confirm": func(p map[string]any) { nexusEntry(p, 0)["approval"] = "modelrig_policy" },
+		"bad manifest hash":     func(p map[string]any) { nexusEntry(p, 1)["manifest_sha256"] = strings.Repeat("A", 64) },
+		"unsorted ids": func(p map[string]any) {
+			caps := p["capabilities"].([]any)
+			caps[0], caps[1] = caps[1], caps[0]
+		},
+		"total mismatch":     func(p map[string]any) { p["total"] = 3 },
+		"imported reason":    func(p map[string]any) { p["reason"] = "no_snapshot_imported" },
+		"imported no source": func(p map[string]any) { p["source_id"] = nil },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, mutateNexusProjection(t, mutate)))
+		})
+	}
+	t.Run("empty state with entries", func(t *testing.T) {
+		body := mutateNexusProjection(t, func(p map[string]any) {
+			p["state"], p["reason"] = "empty", "no_snapshot_imported"
+		})
+		assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body))
+	})
+}
+
+// P2.3: generations survive unchanged up to 2^63-1.
+func TestControlCenterNexusCatalogKeepsGenerationsLossless(t *testing.T) {
+	for _, generation := range []string{"9007199254740993", "9223372036854775807"} {
+		t.Run(generation, func(t *testing.T) {
+			body := strings.Replace(nexusProjection(t), `"generation": 1`, `"generation": `+generation, 1)
+			rec := callNexusCatalog(t, http.StatusOK, body)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"generation":`+generation+`,`) {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 			}
 		})
 	}
 }
 
+// P2.4: the answer comes from the configured worker or not at all.
+func TestControlCenterNexusCatalogDoesNotFollowRedirects(t *testing.T) {
+	var destinationCalls atomic.Int32
+	destination := nexusCatalogServer(t, http.StatusOK, nexusProjection(t), &destinationCalls)
+	defer destination.Close()
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, destination.URL+"/control-center/nexus-catalog", status)
+			}))
+			defer worker.Close()
+			s := &server{Deps: Deps{Worker: proxy.New(worker.URL, time.Second)}}
+			rec := httptest.NewRecorder()
+			s.handleControlCenterNexusCatalog(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			assertNexusRefused(t, rec)
+		})
+	}
+	if destinationCalls.Load() != 0 {
+		t.Fatalf("redirect destination was contacted %d times", destinationCalls.Load())
+	}
+}
+
+// N9: a valid body with a non-200 status, and the size limit with valid JSON.
+func TestControlCenterNexusCatalogStatusAndSizeLimits(t *testing.T) {
+	valid := nexusProjection(t)
+	for _, status := range []int{http.StatusInternalServerError, http.StatusAccepted, http.StatusNoContent + 0} {
+		assertNexusRefused(t, callNexusCatalog(t, status, valid))
+	}
+	padded := func(size int) string { return valid + strings.Repeat(" ", size-len(valid)) }
+	if rec := callNexusCatalog(t, http.StatusOK, padded(maxControlCenterNexusCatalogBytes)); rec.Code != http.StatusOK {
+		t.Fatalf("exactly at the limit: status %d", rec.Code)
+	}
+	assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, padded(maxControlCenterNexusCatalogBytes+1)))
+}
+
+func TestControlCenterNexusCatalogFailsClosedOnTransportErrors(t *testing.T) {
+	assertNexusRefused(t, func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		(&server{}).handleControlCenterNexusCatalog(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		return rec
+	}())
+	assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, `{not-json`))
+	assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, `[]`))
+	assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, "\xff\xfe"))
+}
+
 func TestControlCenterNexusCatalogRouteRequiresBearerToken(t *testing.T) {
 	var workerCalls atomic.Int32
-	upstream := nexusCatalogServer(t, http.StatusOK, validNexusCatalogJSON(), &workerCalls)
+	upstream := nexusCatalogServer(t, http.StatusOK, nexusProjection(t), &workerCalls)
 	defer upstream.Close()
 
 	st, err := store.Open(t.TempDir() + "/devices.json")
@@ -171,10 +326,19 @@ func TestControlCenterNexusCatalogRouteRequiresBearerToken(t *testing.T) {
 	}
 	handler := New(Deps{Cfg: config.Default(), Store: st, Worker: proxy.New(upstream.URL, time.Second)})
 
-	unauthorized := httptest.NewRecorder()
-	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/api/v1/control-center/nexus-catalog", nil))
-	if unauthorized.Code != http.StatusUnauthorized || workerCalls.Load() != 0 {
-		t.Fatalf("unauthorized status = %d, worker calls = %d", unauthorized.Code, workerCalls.Load())
+	for _, header := range []string{"", "Bearer wrong-token", "Basic " + token} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/control-center/nexus-catalog", nil)
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%q: status = %d", header, rec.Code)
+		}
+	}
+	if workerCalls.Load() != 0 {
+		t.Fatalf("worker contacted %d times without a valid token", workerCalls.Load())
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/control-center/nexus-catalog", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
