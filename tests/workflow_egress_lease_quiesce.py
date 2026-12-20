@@ -247,5 +247,11 @@ for label in ("back on loopback -> locked and admitted", "\"restored\")", "paren
           and "run_task(r.get(" not in window.split("until_state_after(")[-1],
           f"main 6e4eaa7c 141/5: {label.strip(chr(34)+')')} waits for a pass after the restoring change")
 
+for name in ("task_state", "quiesced", "run_task_past", "until_state_after"):
+    defined = contract.find(f"def {name}(")
+    uses = [i for i in range(len(contract)) if contract.startswith(f"{name}(", i) and not contract.startswith("def ", i - 4)]
+    check(defined >= 0 and uses and min(uses) > defined,
+          f"{name} is defined before its first use (the contract runs top to bottom; a49315a8 hit NameError)")
+
 print(f"\n===== EGRESS LEASE QUIESCE: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

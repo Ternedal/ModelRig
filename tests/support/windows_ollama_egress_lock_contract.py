@@ -765,6 +765,54 @@ try:
                 return now
         return now
 
+    def task_state() -> str:
+        ok, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        return st.strip() if ok else ""
+
+    def quiesced(change) -> str | None:
+        """Make `change` with no watchdog pass in flight (tests/support/egress_lease_quiesce.py
+        says why). Returns the baseline checked_at, read while paused, or None when a
+        precondition failed: then nothing was changed (or the error says it was), the case
+        is counted as failed, and its pass must not be run."""
+        try:
+            baseline = lease_quiesce.quiesce(
+                disable=lambda: ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")[0],
+                state=task_state,
+                read_checked_at=lambda: last_run().get("checked_at"),
+                enable=lambda: ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")[0]
+                and task_state() not in ("Disabled", ""),
+                change=change,
+                sleep=time.sleep,
+            )
+        except Exception as exc:  # noqa: BLE001 - QuiesceError, or a PowerShell timeout/OS error
+            check(False, f"the lease situation changes with the task paused and a baseline read ({exc!r})")
+            return None
+        check(True, "the lease situation changes with the task paused and a baseline read")
+        return baseline
+
+    def run_task_past(seen: str | None) -> dict:
+        """The first pass that started after the change: an attestation newer than `seen`."""
+        if seen is None:
+            return {}
+        ps(f"Start-ScheduledTask -TaskName '{task}'")
+        return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
+
+    def until_state_after(change, state: str, seconds: int = 150) -> dict:
+        """Make `change` quiesced, then run passes until one that started after it attests
+        `state`. Passes refused after a failed chain write nothing, so the attestation on file
+        can be an old 'locked' one; only a newer checked_at counts (main 6e4eaa7c, 141/5)."""
+        seen = quiesced(change)
+        if seen is None:
+            return {}
+        deadline = time.time() + seconds
+        got: dict = {}
+        while time.time() < deadline:
+            got = run_task_past(seen)
+            if not got or got.get("state") == state:
+                return got
+            seen = got.get("checked_at")
+        return got
+
     def admitted(url: str = kaliv_url) -> tuple[bool, str]:
         os.environ[EL.MODE_ENV] = "required"
         os.environ[EL.PATH_ENV] = str(attestation)
@@ -1287,54 +1335,6 @@ try:
 
     def stamp(offset_minutes: float) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset_minutes * 60))
-
-    def task_state() -> str:
-        ok, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
-        return st.strip() if ok else ""
-
-    def quiesced(change) -> str | None:
-        """Make `change` with no watchdog pass in flight (tests/support/egress_lease_quiesce.py
-        says why). Returns the baseline checked_at, read while paused, or None when a
-        precondition failed: then nothing was changed (or the error says it was), the case
-        is counted as failed, and its pass must not be run."""
-        try:
-            baseline = lease_quiesce.quiesce(
-                disable=lambda: ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")[0],
-                state=task_state,
-                read_checked_at=lambda: last_run().get("checked_at"),
-                enable=lambda: ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")[0]
-                and task_state() not in ("Disabled", ""),
-                change=change,
-                sleep=time.sleep,
-            )
-        except Exception as exc:  # noqa: BLE001 - QuiesceError, or a PowerShell timeout/OS error
-            check(False, f"the lease situation changes with the task paused and a baseline read ({exc!r})")
-            return None
-        check(True, "the lease situation changes with the task paused and a baseline read")
-        return baseline
-
-    def run_task_past(seen: str | None) -> dict:
-        """The first pass that started after the change: an attestation newer than `seen`."""
-        if seen is None:
-            return {}
-        ps(f"Start-ScheduledTask -TaskName '{task}'")
-        return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
-
-    def until_state_after(change, state: str, seconds: int = 150) -> dict:
-        """Make `change` quiesced, then run passes until one that started after it attests
-        `state`. Passes refused after a failed chain write nothing, so the attestation on file
-        can be an old 'locked' one; only a newer checked_at counts (main 6e4eaa7c, 141/5)."""
-        seen = quiesced(change)
-        if seen is None:
-            return {}
-        deadline = time.time() + seconds
-        got: dict = {}
-        while time.time() < deadline:
-            got = run_task_past(seen)
-            if not got or got.get("state") == state:
-                return got
-            seen = got.get("checked_at")
-        return got
 
     def write_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
         (watch_dir / "maintenance.json").write_text(json.dumps({
