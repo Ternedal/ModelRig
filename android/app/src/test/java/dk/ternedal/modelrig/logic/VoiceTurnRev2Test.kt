@@ -53,7 +53,11 @@ class VoiceTurnRev2Test {
                 var decidedOn: String? = null
                 var decided: Boolean? = null
                 var restRan = false
+                // The body must have started before the cancel below: a job cancelled before it
+                // starts never runs its body, and the test would then prove nothing (a race).
+                val started = kotlinx.coroutines.CompletableDeferred<Unit>()
                 val job = launch(main) {
+                    started.complete(Unit)
                     if (alreadyCancelled) coroutineContext[kotlinx.coroutines.Job]!!.cancel()
                     try {
                         if (!alreadyCancelled) kotlinx.coroutines.awaitCancellation()
@@ -64,6 +68,7 @@ class VoiceTurnRev2Test {
                         restRan = true
                     }
                 }
+                started.await()
                 if (!alreadyCancelled) kotlinx.coroutines.delay(100)
                 job.cancel(); job.join()
                 assertEquals("decided after the removal ($alreadyCancelled)", true, decided)

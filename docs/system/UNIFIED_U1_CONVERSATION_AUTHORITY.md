@@ -596,3 +596,17 @@ It then reads the mark once more and sends the document turn with the record. `R
 - **Mutation check.** Each of these is caught: `trustedThrough` ignored, the run not broken by a bad row, and each of an unusable row, non-string content, an unknown media type, a non-object row or a gap left out of the run. Also caught: a disagreeing `next_after_seq` trusting the run. The non-object case first survived and needed its own test.
 
 **After Codex review 6428979906 on #2643 (P2, the thread on `AppUi.kt` at the voice turn).** A voice turn that learns of a deletion did not mark it. If the preflight or the recorded stream answered the authority's 410, the voice turn only showed the error. A text turn confirms it (`confirmGone`) and marks the conversation deleted on the rig (`markRigDeleted`), so later sends, cloud turns included, are refused by the read-only check. The voice turn now does the same through `ConfirmedDeletion.mark`: only the rig's own 410, only when the authority's own read confirms it, and only with the conversation's reference and the rig's key. The screen turns read-only if it still shows that conversation. Evidence: `ConfirmedDeletionTest` covers the rule (a local refusal, an unconfirmed 410, another error, no reference and no key: nothing asked or marked) and pins the voice turn's catch. Mutation check, each caught: a local refusal marked, an unconfirmed 410 marked, the screen not set read-only, the mark not persisted.
+
+### Codex fix, rev. 1 (ChatGPT delta review on `cc27d2ad`, NO ACCEPT)
+
+- **P2-CD1.** The mark and the screen's read-only state are now one step that a Stop cannot split:
+  `ConfirmedDeletion.markAfterFailure`. The whole step runs `NonCancellable`. The read and the database
+  mark run on IO, and the screen is told back on the caller's dispatcher, even if the turn was
+  cancelled meanwhile. A failure on the way (reference, read, mark) leaves the conversation
+  unmarked.
+- **P2-CD2.** A deterministic cancellation test cancels the turn while the deletion is being
+  confirmed. The voice turn's call is pinned exactly: the caught error, the turn's own conversation
+  and the rig the turn started on. Every argument change the review tried fails the test.
+- **N1.** Negative cases: no reference, a reference that throws, no rig key, no confirmation, a read
+  that throws, a refused mark and a mark that throws. In each, the screen is not told.
+- Mutants: 9 of 9 caught, including the review's three.

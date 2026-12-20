@@ -1487,20 +1487,17 @@ private fun ChatScreen(
                 audioChan.close()
                 // Codex review 6428979906 on #2643: a deletion the rig confirms is marked here, as a
                 // text turn does, so the conversation is read-only before any further send.
-                val goneConv = voiceConv
-                if (goneConv != null) {
-                    val marked = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        runCatching {
-                            dk.ternedal.modelrig.logic.ConfirmedDeletion.mark(
-                                e, db.conversationRef(goneConv),
-                                dk.ternedal.modelrig.logic.RecordedRigTurn.Target(voiceBaseAtStart, voiceTokenAtStart).key,
-                                confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(voiceBaseAtStart, voiceTokenAtStart).confirmGone(ref) },
-                                mark = { key -> db.markRigDeleted(goneConv, key) },
-                            )
-                        }.getOrDefault(false)
-                    }
-                    if (marked && convId == goneConv) rigDeleted = true
-                }
+                // Rev. 1 (P2-CD1): the mark and the screen's read-only state are one step a Stop
+                // cannot split; the turn's own conversation and rig, never the screen's current ones.
+                dk.ternedal.modelrig.logic.ConfirmedDeletion.markAfterFailure(
+                    err = e,
+                    conv = voiceConv,
+                    rigKey = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(voiceBaseAtStart, voiceTokenAtStart).key,
+                    ref = { c -> db.conversationRef(c) },
+                    confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(voiceBaseAtStart, voiceTokenAtStart).confirmGone(ref) },
+                    markDb = { c, key -> db.markRigDeleted(c, key) },
+                    onMarked = { c -> if (convId == c) rigDeleted = true },
+                )
             } finally {
                 // U1-S3e: a conversation made for this turn that took nothing goes again.
                 madeForTurn?.let { made ->
