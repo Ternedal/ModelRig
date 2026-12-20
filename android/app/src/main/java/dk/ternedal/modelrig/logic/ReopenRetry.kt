@@ -17,4 +17,31 @@ object ReopenRetry {
      */
     fun offers(roles: List<String>, busy: Boolean, rigDeleted: Boolean): Boolean =
         !busy && !rigDeleted && roles.lastOrNull() == "user"
+
+    /** A reopened message as the chat screen shows it (rev. 1, N2 on #2650). */
+    data class Restored(
+        val role: String,
+        val text: String,
+        val mediaJobs: List<dk.ternedal.modelrig.net.MediaJobRef>,
+        val clientMessageId: String?,
+        val error: Boolean = false,
+    )
+
+    /**
+     * Rev. 1 (N2 on #2650): the reopened conversation as the screen shows it, from its saved
+     * rows. A user message keeps its saved client id; a reply is shown cleaned ([clean]); and,
+     * when [offers] allows it, an error bubble offers "Prøv igen" for an unanswered last
+     * message. Pure, so the whole chain from the database to the retry's id is testable.
+     */
+    fun restore(
+        stored: List<dk.ternedal.modelrig.data.ChatDb.StoredMessage>,
+        busy: Boolean,
+        rigDeleted: Boolean,
+        clean: (String) -> String,
+    ): List<Restored> = stored.map { m ->
+        Restored(
+            m.role, if (m.role == "assistant") clean(m.content) else m.content, m.mediaJobs,
+            clientMessageId = if (m.role == "user") m.clientId else null,
+        )
+    } + if (offers(stored.map { it.role }, busy, rigDeleted)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
 }

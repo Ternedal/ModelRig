@@ -584,3 +584,12 @@ It then reads the mark once more and sends the document turn with the record. `R
 **Mutation check.** Each of these is caught: the busy check dropped, the deletion check dropped, any last message offered, the id not read, the id not restored.
 
 **Limits.** A desktop slice follows. The bubble is not a check with the rig: an answer another device recorded meanwhile appears only after the next sync, and a retry before that is refused as already answered.
+
+### Rev. 1 (on #2649)
+
+- P2.1: a tool message retried after a reopen is sent under its saved id, because tool turns
+  are now recorded (#2649). The rig's fences apply before the worker: a chosen chain gives
+  `confirmation_in_progress`, an answer gives `turn_already_recorded`, and one chain is allowed per turn.
+  A route change between the message and its retry keeps the id.
+- N2: the reopen step is one pure function, `ReopenRetry.restore`. A Robolectric test runs the chain
+  from the saved rows on the real `ChatDb` to the retry's id, with and without a deletion on the rig.

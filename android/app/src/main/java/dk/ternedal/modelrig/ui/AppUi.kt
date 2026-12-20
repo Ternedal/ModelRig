@@ -1597,20 +1597,12 @@ private fun ChatScreen(
             // strip only cleans new replies; without this, opening a conversation
             // made before the persona/strip landed still shows the old 🌟✨ filler.
             // #2419: stored image-job ids come back as bubbles, which re-poll the rig.
-            msgs.forEach { m ->
+            // U1-S3c-3: saved ids come back, so a retry names the same message; an unanswered
+            // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
+            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(
-                        m.role, if (m.role == "assistant") stripEmojis(m.content) else m.content,
-                        at = null, mediaJobs = m.mediaJobs,
-                        // U1-S3c-3: the saved id comes back, so a retry names the same message.
-                        clientMessageId = if (m.role == "user") m.clientId else null,
-                    ),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error),
                 )
-            }
-            // U1-S3c-3 (owner decision 19/12): an unanswered last message offers "Prøv igen"
-            // (an error bubble, shown only, never saved or sent as history).
-            if (dk.ternedal.modelrig.logic.ReopenRetry.offers(msgs.map { it.role }, busy, deletedOnRig)) {
-                messages.add(Msg("assistant", dk.ternedal.modelrig.logic.ReopenRetry.TEXT, error = true, at = null))
             }
             if (meta != null) {
                 // NB: for cloud we deliberately do NOT restore the model from

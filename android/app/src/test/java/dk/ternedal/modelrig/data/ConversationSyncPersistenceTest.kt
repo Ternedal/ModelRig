@@ -350,4 +350,27 @@ class ConversationSyncPersistenceTest {
         assertEquals(listOf(u, a, null), loaded.map { it.clientId })
         assertEquals(listOf("Hej", "Goddag", "Uden id"), loaded.map { it.content })
     }
+
+    /** U1-S3c-3 rev. 1 (N2 on #2650): from the saved rows to the retry's id, on the real ChatDb. */
+    @Test
+    fun aReopenedUnansweredMessageIsOfferedUnderItsSavedId() {
+        val id = chatDb.newConversation("rig", "m", "t")
+        chatDb.addMessage(id, "user", "Hej", clientId = u)
+        chatDb.addMessage(id, "assistant", "Goddag 🌟", clientId = a)
+        chatDb.addMessage(id, "user", "Slet model x", clientId = "cccccccc-0000-4000-8000-000000000003")
+        val shown = dk.ternedal.modelrig.logic.ReopenRetry.restore(
+            chatDb.loadMessagesWithMedia(id), busy = false, rigDeleted = chatDb.isRigDeleted(id), clean = { it.replace(" 🌟", "") },
+        )
+        assertEquals(listOf("user", "assistant", "user", "assistant"), shown.map { it.role })
+        assertEquals(listOf(u, null, "cccccccc-0000-4000-8000-000000000003", null), shown.map { it.clientMessageId })
+        assertEquals("Goddag", shown[1].text)
+        assertEquals(true, shown.last().error)
+        // The retry names the message before the bubble: that message's saved id.
+        assertEquals("cccccccc-0000-4000-8000-000000000003", shown[shown.size - 2].clientMessageId)
+        // Deleted on the rig: no offer.
+        chatDb.bindRig(id, rigA)
+        assertEquals(true, chatDb.markRigDeleted(id, rigA))
+        val none = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(id), false, chatDb.isRigDeleted(id)) { it }
+        assertEquals(false, none.last().error)
+    }
 }
