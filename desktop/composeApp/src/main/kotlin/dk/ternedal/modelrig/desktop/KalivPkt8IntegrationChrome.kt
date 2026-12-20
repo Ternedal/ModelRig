@@ -86,7 +86,8 @@ internal fun KalivNavRail(
 @Composable
 internal fun KalivTitleBar(page: WorkspacePage, status: KalivSidebarStatus, trailing: @Composable () -> Unit) {
     val c = KalivTheme.colors
-    Row(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 14.dp),
+    // The title bar is glass over the backdrop, so its small text keeps AA (BackdropContrastTest).
+    Row(Modifier.fillMaxWidth().background(c.ShellTitleBar).padding(horizontal = 26.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         if (page == WorkspacePage.Chat) {
             Column(Modifier.weight(1f)) {

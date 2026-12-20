@@ -37,12 +37,13 @@ import kotlin.math.*
  */
 internal val midnight = KalivDark.copy(
     Graphite = KalivTokens.Dark.canvas, Surface = KalivTokens.Dark.surface.copy(alpha = .86f),
-    SurfaceHigh = KalivTokens.Dark.elevated.copy(alpha = .92f), CodeSurface = KalivTokens.Dark.sheet.copy(alpha = .94f),
+    // Opaque: warning and danger text on the lighter elevated surface need all of it (BackdropContrastTest).
+    SurfaceHigh = KalivTokens.Dark.elevated, CodeSurface = KalivTokens.Dark.sheet.copy(alpha = .94f),
     Border = Ember.gold.copy(alpha = .34f),
     Signal = Ember.gold, Highlight = KalivTokens.Dark.accentSoft, Amber = KalivTokens.Brand.gold,
     TextHigh = KalivTokens.Dark.text, TextMuted = KalivTokens.Dark.muted,
     Danger = KalivTokens.Dark.danger, Success = KalivTokens.Dark.ok, Warning = KalivTokens.Dark.warn,
-    ShellTitleBar = Color.Transparent, ShellRail = KalivTokens.Dark.canvas.copy(alpha = .72f),
+    ShellTitleBar = KalivTokens.Dark.canvas.copy(alpha = .80f), ShellRail = KalivTokens.Dark.canvas.copy(alpha = .72f),
     ShellPanel = KalivTokens.Dark.surface.copy(alpha = .86f),
     ShellTitleText = KalivTokens.Dark.text, ShellSubtitleText = KalivTokens.Dark.muted,
     ShellInactiveText = KalivTokens.Dark.textSoft, ShellLiveText = KalivTokens.Dark.accentSoft,
@@ -56,7 +57,7 @@ internal val daylight = KalivLight.copy(
     TextHigh = KalivTokens.Light.text, TextMuted = KalivTokens.Light.muted,
     // light.warn (#957620) is below AA as text on the light canvas; #2646's darker warning text is kept.
     Danger = KalivTokens.Light.danger, Success = KalivTokens.Light.ok, Warning = Color(0xFF805308),
-    ShellTitleBar = Color.Transparent, ShellRail = KalivTokens.Light.surface.copy(alpha = .74f),
+    ShellTitleBar = KalivTokens.Light.canvas.copy(alpha = .80f), ShellRail = KalivTokens.Light.surface.copy(alpha = .74f),
     ShellPanel = KalivTokens.Light.surface.copy(alpha = .90f),
     ShellTitleText = KalivTokens.Light.text, ShellSubtitleText = KalivTokens.Light.muted,
     ShellInactiveText = KalivTokens.Light.text, ShellLiveText = Color(0xFF805308),
@@ -307,38 +308,45 @@ internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
  * with the same switch as KalivField and whenever the window is not focused.
  */
 @Composable
-internal fun KalivBackdrop(motion: Boolean, calm: Boolean = false, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun KalivBackdrop(
+    motion: Boolean,
+    calm: Boolean = false,
+    modifier: Modifier = Modifier,
+    // Test seams: a fixed phase (static frame) and a forced window focus. Never set in the product.
+    fixedPhase: Float? = null,
+    focusOverride: Boolean? = null,
+    content: @Composable () -> Unit,
+) {
     val c = KalivTheme.colors
-    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val focused = focusOverride ?: androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     // Calm (a conversation is open, or another page): the backdrop steps back to a still,
     // dimmed version of itself, so long work is easy on the eyes and the GPU is left to
     // inference. Full motion only on the start screen, with motion on and the window focused
     // (an unfocused or minimised window never animates).
-    val animating = motion && focused && !calm
-    val dim by animateFloatAsState(if (calm) .38f else 1f, tween(KalivTokens.Motion.panelMs * 3), label = "Calm")
-    val phase = if (animating) {
+    val animating = fixedPhase == null && motion && focused && !calm
+    val dimTarget = if (calm) BACKDROP_CALM else 1f
+    // With motion off the calm change is immediate: no animation at all (review P2, #2656).
+    val dim: State<Float> = if (motion) {
+        animateFloatAsState(dimTarget, tween(KalivTokens.Motion.panelMs * 3), label = "Calm")
+    } else rememberUpdatedState(dimTarget)
+    // The phase is a State read only inside the draw lambda: a new frame redraws, it never
+    // recomposes this function or rebuilds any cached geometry (review P2, #2656).
+    val phase: State<Float> = if (animating) {
         rememberInfiniteTransition(label = "Backdrop").animateFloat(
             0f, 1f, infiniteRepeatable(tween(60000, easing = LinearEasing)), label = "Drift",
-        ).value
-    } else .18f
+        )
+    } else rememberUpdatedState(fixedPhase ?: .18f)
     val stars = remember {
         val rnd = java.util.Random(2646)
         List(240) { floatArrayOf(rnd.nextFloat(), rnd.nextFloat() * .78f, .4f + rnd.nextFloat() * 1.3f, rnd.nextFloat()) }
     }
-    Box(modifier.fillMaxSize().drawWithCache {
-        // The network's pairs depend only on the window size, not on time: computed once per size.
-        val cw = size.width
-        val ch = size.height
-        val linkReach = cw * .085f
-        fun pairsOf(count: Int) = buildList {
-            for (i in 0 until count) for (j in i + 1 until count) {
-                val d = (Offset(stars[i][0] * cw, stars[i][1] * ch) - Offset(stars[j][0] * cw, stars[j][1] * ch)).getDistance()
-                if (d < linkReach) add(Triple(i, j, 1f - d / linkReach))
-            }
-        }
-        val darkLinks = pairsOf(70)
-        val lightLinks = pairsOf(50)
-        onDrawBehind {
+    // The network's links depend only on the window size: built once per size, kept outside
+    // the draw and composition so neither animation frames nor recompositions rebuild them.
+    val network = remember(stars) { BackdropNetwork(stars) }
+    Box(modifier.fillMaxSize().drawBehind {
+        val (darkLinks, lightLinks) = network.linksFor(size)
+        val phase = phase.value
+        val dim = dim.value
         val w = size.width
         val h = size.height
         val t = (2 * PI * phase).toFloat()
@@ -436,8 +444,38 @@ internal fun KalivBackdrop(motion: Boolean, calm: Boolean = false, modifier: Mod
         }
             // The calm veil: the same scene, stepped back.
             if (dim < 1f) drawRect((if (c.isDark) KalivTokens.Dark.canvas else KalivTokens.Light.canvas).copy(alpha = 1f - dim))
-        }
     }) { content() }
+}
+
+internal const val BACKDROP_CALM = .30f
+
+/** The backdrop's star network, built once per window size (see KalivBackdrop). */
+internal class BackdropNetwork(private val stars: List<FloatArray>) {
+    private var key: Size? = null
+    private var links: Pair<List<Triple<Int, Int, Float>>, List<Triple<Int, Int, Float>>> = emptyList<Triple<Int, Int, Float>>() to emptyList()
+
+    fun linksFor(size: Size): Pair<List<Triple<Int, Int, Float>>, List<Triple<Int, Int, Float>>> {
+        if (size != key) {
+            builds++
+            val w = size.width
+            val h = size.height
+            val reach = w * .085f
+            fun pairsOf(count: Int) = buildList {
+                for (i in 0 until count) for (j in i + 1 until count) {
+                    val d = (Offset(stars[i][0] * w, stars[i][1] * h) - Offset(stars[j][0] * w, stars[j][1] * h)).getDistance()
+                    if (d < reach) add(Triple(i, j, 1f - d / reach))
+                }
+            }
+            links = pairsOf(70) to pairsOf(50)
+            key = size
+        }
+        return links
+    }
+
+    internal companion object {
+        /** Test seam: how many times any network was built. */
+        @Volatile var builds = 0
+    }
 }
 
 
@@ -464,8 +502,9 @@ internal fun kalivBubbleRim(isUser: Boolean): Brush {
 /**
  * A readable model name for the title bar: family and size, without tag, quantisation or
  * build suffixes ("qwen3-30b-a3b-instruct-2507-q4_K_M" -> "Qwen3 30B"; "hermes3:8b" ->
- * "Hermes3 8B"). The full technical name stays one hover away and in the model picker.
- * Anything it cannot read is shown as given, never guessed.
+ * "Hermes3 8B"). Without a size it shows a name of up to 28 characters as given, and a
+ * longer one by its first part only (review note on #2656). Nothing is invented; the full
+ * technical name is always one hover away and in the model picker.
  */
 internal fun friendlyModelName(raw: String): String {
     val name = raw.substringAfterLast('/').trim()
@@ -475,4 +514,12 @@ internal fun friendlyModelName(raw: String): String {
     if (at < 1) return if (name.length <= 28) name else parts.first().replaceFirstChar { it.uppercase() }
     val family = parts.subList(0, at).joinToString("-").replaceFirstChar { it.uppercase() }
     return "$family ${parts[at].uppercase()}"
+}
+
+
+/** Small status text that sits directly on the backdrop gets a glass backing (AA, BackdropContrastTest). */
+@Composable
+internal fun Modifier.kalivReadingBacking(): Modifier {
+    val c = KalivTheme.colors
+    return this.clip(RoundedCornerShape(8.dp)).background(c.Surface).padding(horizontal = 10.dp, vertical = 5.dp)
 }

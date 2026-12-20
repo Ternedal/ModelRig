@@ -705,7 +705,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         StudioAction("Til chat", StudioIcon.Chat) { navigate(WorkspacePage.Chat) }
                     }
                 }
-                settingsError?.let { Text(it, color = c.Danger, modifier = Modifier.padding(horizontal = 24.dp)) }
+                settingsError?.let { Text(it, color = c.Danger, modifier = Modifier.padding(horizontal = 24.dp).kalivReadingBacking()) }
                 when (page) {
                     WorkspacePage.Agent -> if (agent3Cockpit) {
                         KalivAgentCockpitA3(baseUrl = localUrl, bearer = deviceToken.ifBlank { null })
@@ -738,15 +738,15 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             }
                             if (ragMode && selectionCurrent) {
                                 Text("Dokumentsøgning på riggen · Fravælg kilder for at bruge værktøjer",
-                                    color = c.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                                    color = c.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())
                             }
                             if (ragMode && !selectionCurrent) {
                                 Text("Forbindelsen er ændret. Vælg dokumenter igen, eller fravælg dem.",
-                                    color = c.Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                                    color = c.Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())
                             }
                             if (toolsMode && !toolsReady) {
                                 Text("Værktøjer kræver parring og en forbindelse til riggen. Slå dem fra eller åbn Indstillinger.",
-                                    color = c.Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                                    color = c.Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())
                             }
                             ChatComposer(
                                 input, { input = it },

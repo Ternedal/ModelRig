@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """#1278 integration guard for the desktop chrome, after the #2646 redesign.
 
-The redesign (#2646) removed the old sidebar cards and the unbound computer-use
-wrapper that forced `onRunningChange(false)`. The properties that wrapper protected
-are kept here, measured on the new code instead of on text that no longer exists
-(Claude 3 review N1, #2646 comment 7895290619):
+The redesign removed the old sidebar cards and the unbound computer-use wrapper that
+forced `onRunningChange(false)`. This guard keeps the properties that wrapper protected,
+on the new code (Claude 3 N1, #2646; strengthened after ChatGPT review 6433022526 of
+#2656, which bypassed the first version with an import alias, policy flags returned as
+true and invented VRAM text):
 
-- the simulated, live computer-use screen (`KalivComputerUse`) is not reachable from
-  any non-test desktop source; computer use appears only as the fail-closed status
-  from `presentComputerUse()`, which claims no live control;
-- the chrome invents no telemetry and offers no approval or live viewport;
-- the chrome takes its light/dark roles from the theme, not from literals.
+- the simulated live computer-use screen (`KalivComputerUse`) is not reachable: its name
+  occurs only in its own declaration, so no call, import alias or function reference;
+- computer use is shown only as the fail-closed `presentComputerUse()` status, whose four
+  flags are the literal `false`, no presentation is built or copied anywhere else, and the
+  Kotlin policy test that asserts the same at runtime is present;
+- no desktop string shows a VRAM or GB number of its own: such text comes only through a
+  formatter of measured values;
+- the chrome offers no approval or live viewport and takes its roles from the theme.
 
-It must fail if any of these regress.
+The behavioural side (every page rendered, no live computer-use text, no VRAM figures
+with the rig unreachable) is DesktopChromeSafetyTest in the desktop suite.
+
+The three bypasses from the review are kept below as regression cases: each must be
+refused, or the guard itself fails.
 """
 import re
 import sys
@@ -23,47 +31,99 @@ from source_code import code_of  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop" / "composeApp" / "src" / "main" / "kotlin" / "dk" / "ternedal" / "modelrig" / "desktop"
-ADAPTER = DESKTOP / "KalivPkt8IntegrationChrome.kt"
-POLICY = DESKTOP / "KalivComputerUsePolicy.kt"
-EXPERIENCE = DESKTOP / "DesktopExperience.kt"
+TESTS = ROOT / "desktop" / "composeApp" / "src" / "test" / "kotlin" / "dk" / "ternedal" / "modelrig" / "desktop"
 
-src = code_of(ADAPTER)
-policy = code_of(POLICY)
-experience = code_of(EXPERIENCE)
-sources = {p.name: code_of(p) for p in sorted(DESKTOP.rglob("*.kt"))}
-
-# Every call of the live computer-use screen, outside its own definition.
-live_calls = [
-    name for name, text in sources.items()
-    for _ in re.finditer(r"(?<!fun )\bKalivComputerUse\s*\(", text)
-]
-status_calls = sum(text.count("presentComputerUse()") for name, text in sources.items() if name != POLICY.name)
+LIVE = re.compile(r"\bKalivComputerUse\b")  # not KalivComputerUsePresentation / ...Policy
+FLAGS = ("executionEnabled", "showLiveViewport", "showApproval", "claimsLiveControl")
+STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 
 
-def policy_flag(flag: str) -> bool:
-    return re.search(rf"\b{flag}\s*=\s*false\b", policy) is not None
+def violations(sources: dict[str, str], policy_test: str) -> list[str]:
+    found = []
+    # 1. The live screen is unreachable: one mention in all main sources, its declaration.
+    mentions = [(name, m.start()) for name, text in sources.items() for m in LIVE.finditer(text)]
+    declarations = [name for name, text in sources.items() if re.search(r"\bfun\s+KalivComputerUse\s*\(", text)]
+    if len(mentions) != len(declarations):
+        found.append(f"KalivComputerUse referenced outside its declaration: {sorted({n for n, _ in mentions})}")
+    # 2. Fail-closed status only.
+    policy = sources.get("KalivComputerUsePolicy.kt", "")
+    body = policy[policy.find("fun presentComputerUse"):]
+    for flag in FLAGS:
+        if not re.search(rf"\b{flag}\s*=\s*false\s*[,)]", body):
+            found.append(f"presentComputerUse: {flag} is not the literal false")
+    for name, text in sources.items():
+        if name == "KalivComputerUsePolicy.kt":
+            continue
+        if re.search(r"\bKalivComputerUsePresentation\s*\(", text) or re.search(r"presentComputerUse\(\)\s*\.\s*copy\s*\(", text):
+            found.append(f"{name} builds or copies a computer-use presentation")
+    if not any(name != "KalivComputerUsePolicy.kt" and "presentComputerUse()" in t for name, t in sources.items()):
+        found.append("computer use is not shown as its fail-closed status anywhere")
+    for flag in FLAGS:
+        if not re.search(rf"assertFalse\(\s*presentation\.{flag}\s*\)", policy_test):
+            found.append(f"KalivComputerUsePolicyTest no longer asserts {flag} is false")
+    # 3. No VRAM/GB figure of its own in any string: only formatted measured values.
+    for name, text in sources.items():
+        for literal in STRING.findall(text):
+            if "VRAM" not in literal and not re.search(r"\bGB\b", literal):
+                continue
+            bare = re.sub(r"\$\{[^}]*\}|\$\w+|%[-+ 0#]*\d*(?:\.\d+)?[a-zA-Z]", "", literal)
+            if re.search(r"\d", bare):
+                found.append(f"{name}: VRAM/GB figure in a string literal: {literal}")
+    # 4. Chrome: no approval or viewport, roles from the theme.
+    chrome = sources.get("KalivPkt8IntegrationChrome.kt", "")
+    experience = sources.get("DesktopExperience.kt", "")
+    if "LiveViewport(" in chrome or "onApprove" in chrome or "Godkend" in chrome:
+        found.append("chrome exposes approval or a live viewport")
+    if ".background(c.ShellRail)" not in chrome or ".background(c.Surface)" not in chrome or "c.Border" not in chrome:
+        found.append("chrome no longer takes rail, surface and border from the theme")
+    if "c.Signal.copy(alpha" not in experience:
+        found.append("active state no longer derives from Signal")
+    return found
 
 
-checks = {
-    "live computer-use screen is not reachable": live_calls == [],
-    "computer use is shown only as fail-closed status": status_calls >= 1,
-    "status claims no live control": all(policy_flag(f) for f in (
-        "executionEnabled", "showLiveViewport", "showApproval", "claimsLiveControl")),
-    "chrome exposes no live viewport": "LiveViewport(" not in src,
-    "chrome exposes no approval action": "onApprove" not in src and "Godkend" not in src,
-    "no reference-rig VRAM numbers": "6.2" not in src and "12.0" not in src and "VRAM ikke målt" not in src,
-    "rail derives from theme": ".background(c.ShellRail)" in src,
-    "active state derives from Signal": "c.Signal.copy(alpha" in experience,
-    "composer and panels derive from theme surface and border": ".background(c.Surface)" in src and "c.Border" in src,
+def load() -> tuple[dict[str, str], str]:
+    sources = {p.name: code_of(p) for p in sorted(DESKTOP.rglob("*.kt"))}
+    return sources, code_of(TESTS / "KalivComputerUsePolicyTest.kt")
+
+
+def mutate(sources: dict[str, str], name: str, old: str, new: str) -> dict[str, str]:
+    assert old in sources[name], f"regression case no longer applies to {name}: {old!r}"
+    copy = dict(sources)
+    copy[name] = copy[name].replace(old, new, 1)
+    return copy
+
+
+sources, policy_test = load()
+failed = violations(sources, policy_test)
+for line in failed:
+    print(f"  FAIL: {line}")
+
+# Regression cases from ChatGPT review 6433022526: each bypass must be refused.
+cases = {
+    "computer use enabled through an import alias": mutate(
+        mutate(sources, "App.kt", "package dk.ternedal.modelrig.desktop\n",
+               "package dk.ternedal.modelrig.desktop\nimport dk.ternedal.modelrig.desktop.KalivComputerUse as Cu\n"),
+        "App.kt", "Text(presentComputerUse().title, color = c.TextHigh)",
+        'Cu(baseUrl = "", bearer = null, model = "", system = null)'),
+    "policy flags returned as true": mutate(sources, "KalivComputerUsePolicy.kt",
+                                            "executionEnabled = false", "executionEnabled = !false"),
+    "policy flags overridden at the call site": mutate(sources, "App.kt", "presentComputerUse().title",
+                                                       "presentComputerUse().copy(claimsLiveControl = true).title"),
+    "invented VRAM telemetry": mutate(sources, "KalivPkt8IntegrationChrome.kt", 'StudioAction("Kontrolcenter"',
+                                      'Text("VRAM 8,4 / 12 GB"); StudioAction("Kontrolcenter"'),
 }
+regressions = []
+for name, mutated in cases.items():
+    refused = bool(violations(mutated, policy_test))
+    print(f"  {'PASS' if refused else 'FAIL'}: regression case refused: {name}")
+    if not refused:
+        regressions.append(name)
+weakened = policy_test.replace("assertFalse(presentation.showApproval)", "")
+refused = bool(violations(sources, weakened))
+print(f"  {'PASS' if refused else 'FAIL'}: regression case refused: Kotlin policy test weakened")
+if not refused:
+    regressions.append("Kotlin policy test weakened")
 
-failed = [name for name, ok in checks.items() if not ok]
-for name, ok in checks.items():
-    print(f"  {'PASS' if ok else 'FAIL'}: {name}")
-if live_calls:
-    print(f"  live computer-use calls found in: {sorted(set(live_calls))}")
-
-if failed:
-    raise SystemExit("Agent 3 pkt. 8 integration chrome failed: " + ", ".join(failed))
-
-print(f"\nAgent 3 pkt. 8 integration chrome: {len(checks)} passed")
+if failed or regressions:
+    raise SystemExit("Agent 3 pkt. 8 integration chrome failed: " + "; ".join(failed + regressions))
+print(f"\nAgent 3 pkt. 8 integration chrome: source checks clean, {len(cases) + 1} regression cases refused")
