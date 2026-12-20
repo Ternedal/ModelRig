@@ -724,8 +724,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         ) {
                             if (welcome) {
                                 KalivField(Modifier.fillMaxWidth().height(220.dp), motion)
-                                Text("Hvad skal vi arbejde på?", color = c.TextHigh, fontSize = 32.sp,
-                                    fontWeight = FontWeight.SemiBold, letterSpacing = (-.7).sp)
+                                Text("Hvad skal vi arbejde på?", color = c.TextHigh, fontSize = 36.sp,
+                                    fontWeight = FontWeight.Medium, fontFamily = KalivSerif)
                                 Spacer(Modifier.height(32.dp))
                             } else {
                                 val mediaSource: DesktopMediaSource? = remember(localUrl, deviceToken) {

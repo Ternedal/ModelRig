@@ -26,28 +26,62 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.*
 
 /** Normal desktop only. Generated mobile tokens and developer surfaces keep their own palettes. */
+/*
+ * Kaliv's decided expression (DDR-002, Anders 13/12-2026; kaliv.dk): warm black and gold.
+ * Gold is identity, mark and primary action; blue is reserved for what is running ("live")
+ * and is not used as decoration. Every value comes from the token file (KalivTokens);
+ * the only additions are alpha, so the surfaces read as glass over KalivBackdrop
+ * ("vildere", Anders 20/12).
+ */
 internal val midnight = KalivDark.copy(
-    // "Vildere" (Anders 20/12): surfaces are tinted glass over KalivBackdrop. Text sits on
-    // the glass, whose alpha keeps the darkest backdrop dominant, so contrast holds.
-    Graphite = Color(0xFF04060F), Surface = Color(0xD90C1428), SurfaceHigh = Color(0xE6172440),
-    CodeSurface = Color(0xF0050A16), Border = Color(0x6B5CF2E6),
-    Signal = Color(0xFF5CF2E6), Highlight = Color(0xFFA5FFF8), Amber = Color(0xFFFFCE86),
-    TextHigh = Color(0xFFF4F8FF), TextMuted = Color(0xFFAEC0D8),
-    Danger = Color(0xFFFF939E), Success = Color(0xFF76E7B8), Warning = Color(0xFFFFCF86),
-    ShellTitleBar = Color(0x00000000), ShellRail = Color(0xB3070C1C), ShellPanel = Color(0xD90C1428),
-    ShellTitleText = Color(0xFFF4F8FF), ShellSubtitleText = Color(0xFFAEC0D8),
-    ShellInactiveText = Color(0xFFC3D2E8), ShellLiveText = Color(0xFFFFCF86),
+    Graphite = KalivTokens.Dark.canvas, Surface = KalivTokens.Dark.surface.copy(alpha = .86f),
+    SurfaceHigh = KalivTokens.Dark.elevated.copy(alpha = .92f), CodeSurface = KalivTokens.Dark.sheet.copy(alpha = .94f),
+    Border = Ember.gold.copy(alpha = .34f),
+    Signal = Ember.gold, Highlight = KalivTokens.Dark.accentSoft, Amber = KalivTokens.Brand.gold,
+    TextHigh = KalivTokens.Dark.text, TextMuted = KalivTokens.Dark.muted,
+    Danger = KalivTokens.Dark.danger, Success = KalivTokens.Dark.ok, Warning = KalivTokens.Dark.warn,
+    ShellTitleBar = Color.Transparent, ShellRail = KalivTokens.Dark.canvas.copy(alpha = .72f),
+    ShellPanel = KalivTokens.Dark.surface.copy(alpha = .86f),
+    ShellTitleText = KalivTokens.Dark.text, ShellSubtitleText = KalivTokens.Dark.muted,
+    ShellInactiveText = KalivTokens.Dark.textSoft, ShellLiveText = KalivTokens.Dark.accentSoft,
 )
 
 internal val daylight = KalivLight.copy(
-    Graphite = Color(0xFFF2F6FD), Surface = Color(0xE6FFFFFF), SurfaceHigh = Color(0xEDE7EFFA),
-    CodeSurface = Color(0xF2E5EEF5), Border = Color(0x8C7FA6C9),
-    Signal = Color(0xFF00665F), Highlight = Color(0xFF005E65), Amber = Color(0xFF83530C),
-    TextHigh = Color(0xFF0F1E36), TextMuted = Color(0xFF41566F),
-    Danger = Color(0xFFA12A40), Success = Color(0xFF126644), Warning = Color(0xFF805308),
-    ShellTitleBar = Color(0x00FFFFFF), ShellRail = Color(0xB8FFFFFF), ShellPanel = Color(0xE6FFFFFF),
-    ShellTitleText = Color(0xFF0F1E36), ShellSubtitleText = Color(0xFF41566F),
-    ShellInactiveText = Color(0xFF3B526E), ShellLiveText = Color(0xFF805308),
+    Graphite = KalivTokens.Light.canvas, Surface = KalivTokens.Light.surface.copy(alpha = .90f),
+    SurfaceHigh = KalivTokens.Light.selectedTint.copy(alpha = .94f), CodeSurface = KalivTokens.Light.surfaceDim.copy(alpha = .95f),
+    Border = KalivTokens.Light.border,
+    Signal = KalivTokens.Light.accent, Highlight = KalivTokens.Light.accentSoft, Amber = KalivTokens.Light.accentSoft,
+    TextHigh = KalivTokens.Light.text, TextMuted = KalivTokens.Light.muted,
+    // light.warn (#957620) is below AA as text on the light canvas; #2646's darker warning text is kept.
+    Danger = KalivTokens.Light.danger, Success = KalivTokens.Light.ok, Warning = Color(0xFF805308),
+    ShellTitleBar = Color.Transparent, ShellRail = KalivTokens.Light.surface.copy(alpha = .74f),
+    ShellPanel = KalivTokens.Light.surface.copy(alpha = .90f),
+    ShellTitleText = KalivTokens.Light.text, ShellSubtitleText = KalivTokens.Light.muted,
+    ShellInactiveText = KalivTokens.Light.text, ShellLiveText = Color(0xFF805308),
+)
+
+/**
+ * Ember and Signal (DDR-002 B1 option 3, 13/12-2026): gold is who Kaliv is, blue is what Kaliv
+ * does. Ember is identity, the mark and user actions; Signal is active AI: inference,
+ * streaming, perception, tracking. The roles are decided; the hex values are not yet locked
+ * in the token file (DDR-002 item 10), so they live here, in one place, until the generator
+ * writes them into KalivTokens. Signal is BodyRig's four values on main.
+ */
+internal object Ember {
+    val gold = Color(0xFFC9A66B)
+}
+
+internal object LaserSignal {
+    val core = Color(0xFF48C7FF)
+    val soft = Color(0xFF73D6FF)
+    val deep = Color(0xFF159FDB)
+    val ink = Color(0xFF0B5F8C)
+}
+
+/** EB Garamond for the wordmark and titles (DDR-002 B4: the Windows client ships it). */
+internal val KalivSerif = androidx.compose.ui.text.font.FontFamily(
+    androidx.compose.ui.text.platform.Font("fonts/eb_garamond_medium.ttf", FontWeight.Medium),
+    androidx.compose.ui.text.platform.Font("fonts/eb_garamond_semibold.ttf", FontWeight.SemiBold),
 )
 
 @Composable
@@ -140,14 +174,15 @@ internal fun StudioAction(
 ) {
     val c = KalivTheme.colors
     val ink = if (active) c.Signal else c.ShellInactiveText
-    val glow = if (c.isDark) Brush.horizontalGradient(listOf(c.Signal.copy(alpha = .26f), Color(0x339680FF), Color.Transparent))
-        else Brush.horizontalGradient(listOf(c.Signal.copy(alpha = .16f), Color(0x147061D9), Color.Transparent))
+    val glow = Brush.horizontalGradient(listOf(c.Signal.copy(alpha = if (c.isDark) .24f else .14f),
+        KalivTokens.Brand.bronze.copy(alpha = if (c.isDark) .12f else .06f), Color.Transparent))
     Row(
         modifier.clip(RoundedCornerShape(10.dp))
             .then(if (active) Modifier.background(glow).drawBehind {
-                drawRoundRect(c.Signal, Offset(0f, size.height * .2f), Size(3.dp.toPx(), size.height * .6f),
+                val laser = if (c.isDark) LaserSignal.core else LaserSignal.ink
+                drawRoundRect(laser, Offset(0f, size.height * .2f), Size(3.dp.toPx(), size.height * .6f),
                     CornerRadius(2.dp.toPx()))
-                if (c.isDark) drawRoundRect(c.Signal.copy(alpha = .35f), Offset(0f, size.height * .1f),
+                if (c.isDark) drawRoundRect(laser.copy(alpha = .35f), Offset(0f, size.height * .1f),
                     Size(7.dp.toPx(), size.height * .8f), CornerRadius(4.dp.toPx()))
             } else Modifier)
             .semantics { selected = active }
@@ -169,7 +204,7 @@ internal fun WorkspaceMark(size: Int) {
     val c = KalivTheme.colors
     kalivSymbolPainter(c.isDark)?.let { painter ->
         Image(painter, contentDescription = null, modifier = Modifier.size(size.dp),
-            colorFilter = ColorFilter.tint(if (c.isDark) Color(0xFFA2F9F4) else c.Signal))
+            colorFilter = ColorFilter.tint(if (c.isDark) Ember.gold else c.Signal))
     }
 }
 
@@ -177,8 +212,8 @@ internal fun WorkspaceMark(size: Int) {
 @Composable
 internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
     val c = KalivTheme.colors
-    val aqua = if (c.isDark) Color(0xFF48FAEF) else Color(0xFF009EAB)
-    val iris = if (c.isDark) Color(0xFF9680FF) else Color(0xFF7061D9)
+    val aqua = if (c.isDark) Ember.gold else KalivTokens.Light.accent
+    val iris = if (c.isDark) KalivTokens.Brand.bronze else KalivTokens.Brand.gold
     val phase = if (motion && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) {
         rememberInfiniteTransition(label = "Kaliv").animateFloat(
             0f, 1f, infiniteRepeatable(tween(19000, easing = LinearEasing)), label = "Orbit",
@@ -190,7 +225,7 @@ internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
             val t = (2 * PI * (phase?.value ?: .06f)).toFloat()
             val center = this.center
             val horizon = Brush.horizontalGradient(listOf(
-                aqua.copy(alpha = 0f), aqua, Color(0xFF6BCAFF), iris, iris.copy(alpha = 0f)
+                aqua.copy(alpha = 0f), aqua, KalivTokens.Brand.highlight, iris, iris.copy(alpha = 0f)
             ))
             drawCircle(Brush.radialGradient(listOf(aqua.copy(alpha = .14f), Color.Transparent), center, r * 2.8f), r * 2.8f)
             // Fine wave fronts beneath the lens, in opposing phases.
@@ -208,6 +243,10 @@ internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
             }
             val corona = Brush.sweepGradient(listOf(aqua, iris, aqua, iris, aqua), center)
             drawCircle(c.Graphite, r * .98f)
+            drawCircle(if (c.isDark) LaserSignal.core else LaserSignal.deep, r * .9f, center,
+                alpha = .55f, style = Stroke(1.2.dp.toPx()))
+            drawCircle(Brush.radialGradient(listOf(Color.Transparent, (if (c.isDark) LaserSignal.core else LaserSignal.deep)
+                .copy(alpha = .22f), Color.Transparent), center, r * .98f), r * .98f, center)
             drawCircle(Brush.radialGradient(listOf(c.Surface, c.Graphite, aqua.copy(alpha = .35f)),
                 center - Offset(.13f * r,.14f * r), 1.18f * r), r)
             rotate(t * 57.29578f) {
@@ -246,7 +285,8 @@ internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
 internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val c = KalivTheme.colors
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val phase = if (motion && focused) {
+    val animating = motion && focused
+    val phase = if (animating) {
         rememberInfiniteTransition(label = "Backdrop").animateFloat(
             0f, 1f, infiniteRepeatable(tween(60000, easing = LinearEasing)), label = "Drift",
         ).value
@@ -259,15 +299,18 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
         val w = size.width
         val h = size.height
         val t = (2 * PI * phase).toFloat()
+        val gold = Ember.gold
+        val soft = KalivTokens.Brand.highlight
+        val bronze = KalivTokens.Brand.bronze
+        fun glow(color: Color, x: Float, y: Float, r: Float) =
+            drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(x, y), r), r, Offset(x, y))
         if (c.isDark) {
-            drawRect(Brush.verticalGradient(listOf(Color(0xFF02030A), Color(0xFF060B1E), Color(0xFF0B0724))))
-            fun aurora(color: Color, x: Float, y: Float, r: Float) =
-                drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(x, y), r), r, Offset(x, y))
-            aurora(Color(0x5534F5E8), w * (.18f + .05f * sin(t)), h * (.16f + .04f * cos(t)), w * .42f)
-            aurora(Color(0x4D8A5CFF), w * (.82f + .04f * cos(t * 2)), h * (.22f + .05f * sin(t)), w * .38f)
-            aurora(Color(0x33FF4FD8), w * (.58f + .06f * sin(t * 3)), h * (.96f), w * .35f)
-            aurora(Color(0x2238A8FF), w * .4f, h * .45f, w * .5f)
-            // Aurora ribbons.
+            drawRect(Brush.verticalGradient(listOf(KalivTokens.Dark.canvas, KalivTokens.Dark.sheet, KalivTokens.Dark.surfaceDim)))
+            // Warm light from the gold of the mark, drifting slowly.
+            glow(gold.copy(alpha = .20f), w * (.20f + .05f * sin(t)), h * (.15f + .04f * cos(t)), w * .42f)
+            glow(bronze.copy(alpha = .22f), w * (.84f + .04f * cos(t * 2)), h * (.24f + .05f * sin(t)), w * .38f)
+            glow(soft.copy(alpha = .10f), w * (.56f + .06f * sin(t * 3)), h * .98f, w * .36f)
+            // Ribbons of gold light.
             for (band in 0..2) {
                 val ribbon = Path()
                 for (i in 0..120) {
@@ -275,37 +318,38 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
                     val y = h * (.12f + band * .06f) + h * .05f * sin(x * 7f + t + band) + h * .025f * cos(x * 13f - t * 2)
                     if (i == 0) ribbon.moveTo(0f, y) else ribbon.lineTo(x * w, y)
                 }
-                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF48FAEF), Color(0xFF9680FF),
-                    Color(0xFFFF5FD2), Color.Transparent)), alpha = .10f, style = Stroke((18 - band * 5).dp.toPx(),
-                    cap = StrokeCap.Round))
+                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, bronze, gold, soft, Color.Transparent)),
+                    alpha = .09f, style = Stroke((18 - band * 5).dp.toPx(), cap = StrokeCap.Round))
             }
-            // Stars, twinkling.
+            // Gold dust.
             for (s in stars) {
-                val a = (.25f + .55f * (.5f + .5f * sin(t * 6 + s[3] * 40f))).coerceIn(0f, 1f)
-                drawCircle(if (s[3] > .85f) Color(0xFFB9A8FF) else Color(0xFFDDFBFF), s[2], Offset(s[0] * w, s[1] * h), alpha = a)
+                val a = (.2f + .5f * (.5f + .5f * sin(t * 6 + s[3] * 40f))).coerceIn(0f, 1f)
+                drawCircle(if (s[3] > .8f) soft else KalivTokens.Dark.text, s[2], Offset(s[0] * w, s[1] * h), alpha = a * .8f)
             }
-            // Neon horizon grid in perspective.
+            // A gold horizon grid in perspective.
             val horizon = h * .74f
-            val grid = Color(0xFF5CF2E6)
             for (i in 0..10) {
                 val k = ((i + phase * 10f) % 10f) / 10f
                 val y = horizon + (h - horizon) * k * k
-                drawLine(grid, Offset(0f, y), Offset(w, y), 1f, alpha = .05f + .16f * k)
+                drawLine(gold, Offset(0f, y), Offset(w, y), 1f, alpha = .04f + .14f * k)
             }
             for (i in -14..14) {
-                val x0 = w / 2 + i * w * .018f
-                val x1 = w / 2 + i * w * .16f
-                drawLine(grid, Offset(x0, horizon), Offset(x1, h), 1f, alpha = .10f)
+                drawLine(gold, Offset(w / 2 + i * w * .018f, horizon), Offset(w / 2 + i * w * .16f, h), 1f, alpha = .08f)
             }
-            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0x9902030A)), horizon, h), Offset(0f, horizon),
-                Size(w, h - horizon))
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, KalivTokens.Dark.canvas.copy(alpha = .6f)), horizon, h),
+                Offset(0f, horizon), Size(w, h - horizon))
+            // The laser: the horizon line itself and one beam sweeping across it.
+            drawLine(Brush.horizontalGradient(listOf(Color.Transparent, LaserSignal.core, Color.Transparent)),
+                Offset(0f, horizon), Offset(w, horizon), 1.5.dp.toPx(), alpha = .55f)
+            drawLine(LaserSignal.core.copy(alpha = .18f), Offset(0f, horizon), Offset(w, horizon), 6.dp.toPx())
+            // The beam only moves with motion on; a still window shows the line alone.
+            if (animating) drawCircle(Brush.radialGradient(listOf(LaserSignal.soft.copy(alpha = .55f), Color.Transparent),
+                Offset(w * ((phase * 3f) % 1f), horizon), w * .08f), w * .08f, Offset(w * ((phase * 3f) % 1f), horizon))
         } else {
-            drawRect(Brush.verticalGradient(listOf(Color(0xFFF7FAFF), Color(0xFFEEF3FD), Color(0xFFF5F0FF))))
-            fun glow(color: Color, x: Float, y: Float, r: Float) =
-                drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(x, y), r), r, Offset(x, y))
-            glow(Color(0x5C7BEFE6), w * (.16f + .05f * sin(t)), h * .14f, w * .42f)
-            glow(Color(0x4DB8A6FF), w * (.86f + .04f * cos(t)), h * .2f, w * .38f)
-            glow(Color(0x40FFB8E6), w * (.6f + .05f * sin(t * 2)), h * .98f, w * .36f)
+            drawRect(Brush.verticalGradient(listOf(KalivTokens.Light.surface, KalivTokens.Light.canvas, KalivTokens.Light.surfaceDim)))
+            glow(soft.copy(alpha = .30f), w * (.18f + .05f * sin(t)), h * .14f, w * .42f)
+            glow(KalivTokens.Brand.gold.copy(alpha = .18f), w * (.86f + .04f * cos(t)), h * .2f, w * .38f)
+            glow(bronze.copy(alpha = .10f), w * (.6f + .05f * sin(t * 2)), h * .98f, w * .36f)
             for (band in 0..2) {
                 val ribbon = Path()
                 for (i in 0..120) {
@@ -313,15 +357,16 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
                     val y = h * (.1f + band * .07f) + h * .05f * sin(x * 6f + t + band)
                     if (i == 0) ribbon.moveTo(0f, y) else ribbon.lineTo(x * w, y)
                 }
-                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF00B8B0), Color(0xFF8D7BFF),
-                    Color(0xFFFF7AC8), Color.Transparent)), alpha = .08f, style = Stroke((16 - band * 4).dp.toPx(),
-                    cap = StrokeCap.Round))
+                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, soft, KalivTokens.Brand.gold, bronze,
+                    Color.Transparent)), alpha = .10f, style = Stroke((16 - band * 4).dp.toPx(), cap = StrokeCap.Round))
             }
             val horizon = h * .76f
+            drawLine(Brush.horizontalGradient(listOf(Color.Transparent, LaserSignal.deep, Color.Transparent)),
+                Offset(0f, horizon), Offset(w, horizon), 1.dp.toPx(), alpha = .45f)
             for (i in 0..8) {
                 val k = ((i + phase * 8f) % 8f) / 8f
-                drawLine(Color(0xFF7061D9), Offset(0f, horizon + (h - horizon) * k * k), Offset(w, horizon + (h - horizon) * k * k),
-                    1f, alpha = .04f + .08f * k)
+                drawLine(bronze, Offset(0f, horizon + (h - horizon) * k * k), Offset(w, horizon + (h - horizon) * k * k),
+                    1f, alpha = .04f + .09f * k)
             }
         }
     }) { content() }

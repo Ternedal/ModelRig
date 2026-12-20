@@ -45,7 +45,8 @@ internal fun KalivNavRail(
         Row(Modifier.padding(start = 5.dp, bottom = 22.dp), verticalAlignment = Alignment.CenterVertically) {
             WorkspaceMark(36)
             Spacer(Modifier.width(10.dp))
-            Text("KALIV", color = c.TextHigh, letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+            Text("KALIV", color = c.TextHigh, letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
+                fontFamily = KalivSerif)
         }
         StudioAction("Ny samtale", StudioIcon.Plus, wide.border(1.dp, c.Signal.copy(alpha = .46f), RoundedCornerShape(10.dp)),
             enabled = canStart, onClick = onNew)
@@ -88,8 +89,8 @@ internal fun KalivTitleBar(page: WorkspacePage, status: KalivSidebarStatus, trai
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         } else {
-            Text(page.title, color = c.TextHigh, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f))
+            Text(page.title, color = c.TextHigh, fontSize = 26.sp, fontWeight = FontWeight.Medium,
+                fontFamily = KalivSerif, modifier = Modifier.weight(1f))
         }
         trailing()
     }
@@ -192,8 +193,9 @@ internal fun ChatComposer(
     val c = KalivTheme.colors
     val shape = RoundedCornerShape(22.dp)
     var focused by remember { mutableStateOf(false) }
-    val rim = Brush.linearGradient(listOf(c.Signal.copy(alpha = if (focused) .9f else .5f),
-        c.Border, if (c.isDark) Color(0xFF766BBD) else Color(0xFFA8B5DC)))
+    val rim = Brush.linearGradient(listOf(if (focused) (if (c.isDark) LaserSignal.core else LaserSignal.deep)
+        else c.Signal.copy(alpha = .5f),
+        c.Border, KalivTokens.Brand.bronze.copy(alpha = if (c.isDark) .8f else .5f)))
     Column(Modifier.widthIn(max = 744.dp).fillMaxWidth().clip(shape)
         .background(c.Surface).border(1.dp, rim, shape).padding(13.dp)) {
         if (readOnly) Text("Samtalen er slettet på riggen og kan kun læses her.", color = c.Warning,
