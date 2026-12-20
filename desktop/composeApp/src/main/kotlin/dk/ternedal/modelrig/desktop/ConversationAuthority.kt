@@ -420,6 +420,12 @@ internal object DesktopTurnAdmission {
  * right before anything is sent, as the chat and tools paths do through the binding.
  */
 internal object DesktopRagTurn {
+    /**
+     * U1-S3d (desktop): the rig records the document turn as a chat turn -- the binding before
+     * and after the preflight, the O6 preflight (created as source "rag") -- through
+     * [ConversationRecording.prepareTurn] with [conversations]. Without it (null), or while the
+     * rig keeps no conversations, the turn is unrecorded as before. No cloud route.
+     */
     fun run(
         client: dk.ternedal.modelrig.desktop.net.RagClient,
         text: String,
@@ -428,10 +434,25 @@ internal object DesktopRagTurn {
         stillWritable: () -> Boolean,
         onSources: (List<String>) -> Unit,
         onPhase: (String) -> Unit,
+        conversations: ConversationClient? = null,
+        localIsRig: Boolean = false,
+        conversationRef: String? = null,
+        userMessageId: String? = null,
+        rigKey: String? = null,
+        binding: () -> ConversationRecording.Binding = { ConversationRecording.Binding.Unbound },
+        bind: () -> Boolean = { false },
         onDelta: (String) -> Unit,
     ) {
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
-        client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, onDelta = onDelta)
+        val record = if (conversations != null && userMessageId != null) {
+            ConversationRecording.prepareTurn(
+                conversations, localIsRig, conversationRef, userMessageId, text,
+                model = model.orEmpty(), rigKey = rigKey, binding = binding, bind = bind, source = "rag",
+            )
+        } else null
+        // The mark once more after the preflight (a sync may have marked it meanwhile).
+        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, record = record, onDelta = onDelta)
     }
 }
 
