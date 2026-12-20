@@ -723,7 +723,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             verticalArrangement = Arrangement.Center,
                         ) {
                             if (welcome) {
-                                KalivField(Modifier.fillMaxWidth().height(220.dp), motion)
+                                KalivField(Modifier.fillMaxWidth().height(264.dp), motion)
                                 Text("Hvad skal vi arbejde på?", fontSize = 40.sp, fontWeight = FontWeight.Medium,
                                     fontFamily = KalivSerif, style = kalivHeadlineStyle())
                                 Spacer(Modifier.height(32.dp))

@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -318,7 +319,20 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
         val rnd = java.util.Random(2646)
         List(240) { floatArrayOf(rnd.nextFloat(), rnd.nextFloat() * .78f, .4f + rnd.nextFloat() * 1.3f, rnd.nextFloat()) }
     }
-    Box(modifier.fillMaxSize().drawBehind {
+    Box(modifier.fillMaxSize().drawWithCache {
+        // The network's pairs depend only on the window size, not on time: computed once per size.
+        val cw = size.width
+        val ch = size.height
+        val linkReach = cw * .085f
+        fun pairsOf(count: Int) = buildList {
+            for (i in 0 until count) for (j in i + 1 until count) {
+                val d = (Offset(stars[i][0] * cw, stars[i][1] * ch) - Offset(stars[j][0] * cw, stars[j][1] * ch)).getDistance()
+                if (d < linkReach) add(Triple(i, j, 1f - d / linkReach))
+            }
+        }
+        val darkLinks = pairsOf(70)
+        val lightLinks = pairsOf(50)
+        onDrawBehind {
         val w = size.width
         val h = size.height
         val t = (2 * PI * phase).toFloat()
@@ -349,12 +363,9 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
                     style = Stroke((26 - band * 6).dp.toPx(), cap = StrokeCap.Round))
             }
             // A living network: stars joined where they are near, nodes pulsing in Signal blue.
-            val nodes = stars.take(70)
-            for (i in nodes.indices) for (j in i + 1 until nodes.size) {
-                val p = Offset(nodes[i][0] * w, nodes[i][1] * h)
-                val q = Offset(nodes[j][0] * w, nodes[j][1] * h)
-                val d = (p - q).getDistance()
-                if (d < w * .085f) drawLine(LaserSignal.core, p, q, .8f, alpha = .16f * (1f - d / (w * .085f)))
+            for ((i, j, near) in darkLinks) {
+                drawLine(LaserSignal.core, Offset(stars[i][0] * w, stars[i][1] * h), Offset(stars[j][0] * w, stars[j][1] * h),
+                    .8f, alpha = .16f * near)
             }
             for ((n, s) in stars.withIndex()) {
                 val pulse = .5f + .5f * sin(t * 6 + s[3] * 40f)
@@ -395,14 +406,11 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
             glow(KalivTokens.Brand.gold.copy(alpha = .18f), w * (.86f + .04f * cos(t)), h * .2f, w * .38f)
             glow(bronze.copy(alpha = .10f), w * (.6f + .05f * sin(t * 2)), h * .98f, w * .36f)
             glow(LaserSignal.core.copy(alpha = .14f), w * (.80f + .05f * sin(t * 2)), h * (.70f + .04f * cos(t)), w * .34f)
-            val lightNodes = stars.take(50)
-            for (i in lightNodes.indices) for (j in i + 1 until lightNodes.size) {
-                val p = Offset(lightNodes[i][0] * w, lightNodes[i][1] * h)
-                val q = Offset(lightNodes[j][0] * w, lightNodes[j][1] * h)
-                val d = (p - q).getDistance()
-                if (d < w * .085f) drawLine(LaserSignal.deep, p, q, .8f, alpha = .10f * (1f - d / (w * .085f)))
+            for ((i, j, near) in lightLinks) {
+                drawLine(LaserSignal.deep, Offset(stars[i][0] * w, stars[i][1] * h), Offset(stars[j][0] * w, stars[j][1] * h),
+                    .8f, alpha = .10f * near)
             }
-            for (s in lightNodes) drawCircle(LaserSignal.deep, s[2] * 1.2f, Offset(s[0] * w, s[1] * h), alpha = .35f)
+            for (s in stars.take(50)) drawCircle(LaserSignal.deep, s[2] * 1.2f, Offset(s[0] * w, s[1] * h), alpha = .35f)
             for (band in 0..2) {
                 val ribbon = Path()
                 for (i in 0..120) {
@@ -417,8 +425,9 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
             for (i in 0..8) {
                 val k = ((i + phase * 8f) % 8f) / 8f
                 drawLine(bronze, Offset(0f, horizon + (h - horizon) * k * k), Offset(w, horizon + (h - horizon) * k * k),
-                    1f, alpha = .04f + .09f * k)
+                    1f, alpha = .02f + .05f * k)
             }
+        }
         }
     }) { content() }
 }
