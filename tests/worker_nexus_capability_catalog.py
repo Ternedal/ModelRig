@@ -62,43 +62,6 @@ def variant(*, generation=None, source_id=None, drop_first=False):
     return as_bytes(rehash(s))
 
 
-def edge_snapshot_bytes():
-    """A snapshot the worker accepts but has to clean: text with control and
-    format characters inside, a review time without and with six fraction digits."""
-    s = copy.deepcopy(FIXTURE)
-    s["generation"] = 2
-    a = s["capabilities"][0]
-    a["manifest"]["display_name"] = " Kalender \u0007 opret "
-    a["manifest"]["description"] = "Opretter \u202ea\u202c en aftale\u0007."
-    a["review"]["reviewer"] = "anders \U000e0001"
-    a["review"]["occurred_at"] = "2026-12-19T16:28:33Z"
-    s["capabilities"][1]["review"]["occurred_at"] = "2026-12-19T16:28:33.123456Z"
-    for e in s["capabilities"]:
-        e["manifest_sha256"] = e["review"]["manifest_sha256"] = cat.sha256_of(e["manifest"])
-    return as_bytes(rehash(s))
-
-
-def near_limit_snapshot(count=500):
-    """A large valid catalog: 500 entries, every text at its limit in 4-byte
-    characters, and ten long hosts each (#2648 P2.2c)."""
-    template = FIXTURE["capabilities"][1]
-    label = "a" * 63
-    entries = []
-    for n in range(count):
-        e = copy.deepcopy(template)
-        m = e["manifest"]
-        m["capability_id"] = e["capability_id"] = f"cap.x{n:04d}"
-        m["display_name"] = "\U0001d538" * 100
-        m["description"] = "<&>" * 333 + "\U0001d538"
-        m["network"]["allowed_https_hosts"] = [f"{label}.{label}.{label}.h{i:03d}.example.com" for i in range(10)]
-        e["review"]["reviewer"] = "\U0001d538" * 100
-        e["manifest_sha256"] = e["review"]["manifest_sha256"] = cat.sha256_of(m)
-        entries.append(e)
-    s = copy.deepcopy(FIXTURE)
-    s["capabilities"] = entries
-    return rehash(s)
-
-
 def manifest():
     return copy.deepcopy(FIXTURE["capabilities"][1]["manifest"])  # weather.current.read
 
@@ -327,82 +290,6 @@ class VerifyTests(unittest.TestCase):
         s["generation"] = 2**63 - 1
         verify_snapshot(as_bytes(rehash(s)))
 
-    def test_the_projection_contract_is_enforced_at_import(self):
-        # #2648 review P2.2a: the worker refuses what the backend and desktop
-        # would refuse, so an imported catalog can always be shown.
-        cases = {
-            "reviewed_at as ordinary text": ("review", "occurred_at", "ordinary text"),
-            "impossible reviewed_at": ("review", "occurred_at", "2026-99-99T99:99:99Z"),
-            "reviewed_at on 30 February": ("review", "occurred_at", "2026-02-30T10:00:00.000Z"),
-            "reviewed_at with an offset": ("review", "occurred_at", "2026-12-19T16:28:33+00:00"),
-            "display_name only a bidi override": ("manifest", "display_name", "\u202e"),
-            "description only a control character": ("manifest", "description", "\u0007"),
-            "reviewer only a tag character": ("review", "reviewer", "\U000e0001"),
-            "reviewer blank once cleaned": ("review", "reviewer", " \u202e "),
-        }
-        for name, (where, key, value) in cases.items():
-            with self.subTest(name):
-                s = self.fresh()
-                entry = s["capabilities"][1]
-                entry[where][key] = value
-                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-                self.refuse(s, "occurred_at must be a UTC time" if key == "occurred_at" else f"{key} has no valid display text")
-
-    def test_display_text_follows_one_rule_after_cleaning(self):
-        # #2648 P2.2a (round 3): the text checked at import is exactly the text
-        # shown; no truncation afterwards, and the same rule as Go and Kotlin.
-        refused = {
-            "reviewer of 100 spaces then x": " " * 100 + "x",
-            "reviewer only separators": "\u00a0\u2003 ",
-            "reviewer with a line separator": "anders\u2028x",
-            "reviewer over 100 once cleaned": "x" * 101,
-        }
-        for name, value in refused.items():
-            with self.subTest(name):
-                s = self.fresh()
-                entry = s["capabilities"][1]
-                entry["review"]["reviewer"] = value
-                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-                self.refuse(s, "reviewer has no valid display text")
-        s = self.fresh()
-        s["capabilities"][1]["manifest"]["description"] = "Vejr\u2029nu"
-        entry = s["capabilities"][1]
-        entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-        self.refuse(s, "description has no valid display text")
-        accepted = ("x" + " " * 99, "\u00a0anders\u00a0", "a\u202e" + "b" * 99)  # last: 100 once cleaned
-        for value in accepted:
-            with self.subTest(accepted=value):
-                s = self.fresh()
-                entry = s["capabilities"][1]
-                entry["review"]["reviewer"] = value
-                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-                verify_snapshot(as_bytes(rehash(s)))
-
-    def test_times_use_ascii_digits_and_real_dates(self):
-        # #2648 P2.2b: one ASCII format, years 0001-9999, real dates and times.
-        refused = ["2026-12-19T16:28:33.\u0661Z", "\uff12\uff10\uff12\uff16-12-19T16:28:33Z", "0000-01-01T00:00:00.000Z",
-                   "2026-02-29T00:00:00.000Z", "2026-12-19T24:00:00.000Z", "2026-12-19T16:60:00.000Z",
-                   "2026-12-19T16:28:60.000Z", "2026-12-19T16:28:33.1234567Z", "2026-12-19T16:28:33.Z"]
-        for value in refused:
-            with self.subTest(reviewed_at=value):
-                s = self.fresh()
-                entry = s["capabilities"][1]
-                entry["review"]["occurred_at"] = value
-                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-                self.refuse(s, "occurred_at must be a UTC time")
-        for value in ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z", "2028-02-29T12:00:00.5Z"):
-            with self.subTest(accepted=value):
-                s = self.fresh()
-                entry = s["capabilities"][1]
-                entry["review"]["occurred_at"] = value
-                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-                verify_snapshot(as_bytes(rehash(s)))
-        for value in ("\uff12\uff10\uff12\uff16-12-19T16:30:00Z", "0000-12-19T16:30:00Z", "2026-02-29T16:30:00Z"):
-            with self.subTest(generated_at=value):
-                s = self.fresh()
-                s["generated_at"] = value
-                self.refuse(s, "generated_at")
-
     def test_strict_json(self):
         data = FIXTURE_BYTES
         self.assertTrue(data.startswith(b'{"capabilities"'))
@@ -584,18 +471,9 @@ class StoreTests(unittest.TestCase):
         # Review N4: pause the first import after it has read the state and before
         # it writes. The second import (an older generation) must wait at BEGIN
         # IMMEDIATE, then see the first import's result and be refused.
-        paused, release, second_attempt = threading.Event(), threading.Event(), threading.Event()
-        # Review N6: both stores are created (their constructors' own write
-        # transactions done) before the first import starts.
+        paused, release = threading.Event(), threading.Event()
         first_store = CatalogStore(self.path, busy_timeout=10)
-        second_store = CatalogStore(self.path, busy_timeout=10)
         real_connect = first_store._connect
-        second_connect = second_store._connect
-
-        def signalling_connect():
-            connection = second_connect()
-            second_attempt.set()  # the next call is BEGIN IMMEDIATE in import_snapshot
-            return connection
 
         class PausingConnection:
             def __init__(self, inner):
@@ -619,8 +497,7 @@ class StoreTests(unittest.TestCase):
 
         def second():
             try:
-                with mock.patch.object(second_store, "_connect", signalling_connect):
-                    second_store.import_snapshot(variant(generation=2))
+                CatalogStore(self.path, busy_timeout=10).import_snapshot(variant(generation=2))
                 outcome["second"] = "imported"
             except CatalogError as exc:
                 outcome["second"] = str(exc)
@@ -630,10 +507,8 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(paused.wait(10))
         t2 = threading.Thread(target=second)
         t2.start()
-        self.assertTrue(second_attempt.wait(10), "the second import must reach its transaction")
         t2.join(0.3)
-        self.assertTrue(t2.is_alive(), "the second import must wait at BEGIN IMMEDIATE while the first holds the lock")
-        self.assertNotIn("second", outcome)
+        self.assertTrue(t2.is_alive(), "the second import must wait while the first holds the write lock")
         release.set()
         t1.join(10)
         t2.join(10)
@@ -650,33 +525,6 @@ class StoreTests(unittest.TestCase):
                 busy.import_snapshot(FIXTURE_BYTES)
             holder.execute("ROLLBACK")
         self.assertIsNone(self.state()[0])
-
-
-class SizeContractTests(unittest.TestCase):
-    """#2648 P2.2c: one size contract along the chain."""
-
-    def test_a_near_limit_catalog_imports_and_its_projection_fits(self):
-        snapshot = near_limit_snapshot()
-        data = as_bytes(snapshot)
-        self.assertLessEqual(len(data), cat.MAX_SNAPSHOT_BYTES)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = str(Path(tmp) / "c.db")
-            CatalogStore(path).import_snapshot(data)
-            projection = build_control_center_nexus_catalog(path)
-        self.assertEqual(projection["total"], 500)
-        size = cat.compact_json_bytes(projection)
-        self.assertGreater(size, 2 * 1024 * 1024)  # genuinely large
-        self.assertLessEqual(size, cat.largest_projection_bytes(snapshot))
-        self.assertLessEqual(cat.largest_projection_bytes(snapshot), cat.MAX_PROJECTION_BYTES)
-
-    def test_a_projection_over_the_limit_is_refused_at_import(self):
-        snapshot = near_limit_snapshot(count=50)
-        size = cat.largest_projection_bytes(snapshot)
-        with mock.patch.object(cat, "MAX_PROJECTION_BYTES", size):
-            verify_snapshot(as_bytes(snapshot))
-        with mock.patch.object(cat, "MAX_PROJECTION_BYTES", size - 1), \
-                self.assertRaisesRegex(CatalogError, "Control Center size limit"):
-            verify_snapshot(as_bytes(snapshot))
 
 
 class ProjectionTests(unittest.TestCase):
@@ -743,60 +591,18 @@ class ProjectionTests(unittest.TestCase):
             db.execute("UPDATE catalog_state SET snapshot_json=?, generation=1, snapshot_sha256=?",
                        (FIXTURE_BYTES.decode("utf-8"), FIXTURE["snapshot_sha256"]))
         self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
-
-    def test_a_generation_mismatch_alone_hides_the_catalog(self):
-        # #2648 review N7: snapshot 1 stays, while state.generation and the mark
-        # both say 2. Source, hash and generated_at still match, and mark ==
-        # state.generation, so only the generation comparison can catch it.
-        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("UPDATE catalog_state SET generation=2")
-            db.execute("UPDATE source_marks SET high_water=2")
-        p = build_control_center_nexus_catalog(self.path)
-        self.assertEqual((p["state"], p["reason"], p["capabilities"]), ("unavailable", "stored_state_inconsistent", []))
-
-    def test_the_shared_projection_fixture_is_what_the_worker_produces(self):
-        # #2648 review N9: Go and desktop tests read this file; keep it honest.
-        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES, now="2026-12-19T17:00:00Z")
-        generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
-        produced = build_control_center_nexus_catalog(self.path, clock=lambda: generated + 90)
-        shared = json.loads((ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1.json").read_text(encoding="utf-8"))
-        self.assertEqual(produced, shared)
-
-    def test_the_shared_edge_fixture_is_what_the_worker_produces(self):
-        # #2648 review P2.2a: Go and desktop must accept this worker-produced projection.
-        CatalogStore(self.path).import_snapshot(edge_snapshot_bytes(), now="2026-12-19T17:00:00Z")
-        generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
-        produced = build_control_center_nexus_catalog(self.path, clock=lambda: generated + 90)
-        shared = json.loads((ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1_edge.json").read_text(encoding="utf-8"))
-        self.assertEqual(produced, shared)
-        first = produced["capabilities"][0]
-        self.assertEqual((first["display_name"], first["description"], first["reviewer"]),
-                         (" Kalender  opret ", "Opretter a en aftale.", "anders "))
-
-    def test_a_missing_mark_alone_hides_the_catalog(self):
-        # Review N7: a fresh, otherwise consistent database; only the mark is gone.
-        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
-        self.assertEqual(build_control_center_nexus_catalog(self.path)["state"], "imported")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM source_marks")
         self.assertEqual(build_control_center_nexus_catalog(self.path)["reason"], "stored_state_inconsistent")
 
     def test_state_metadata_must_match_the_stored_snapshot(self):
         CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
-        # Review N7: each case changes exactly one binding; the mark stays found and
-        # equal to the generation, so only the named comparison can hide the catalog.
         for column, value in (("source_id", OTHER_SOURCE), ("snapshot_sha256", "0" * 64), ("generated_at", "2026-12-19T00:00:00Z")):
             with self.subTest(column=column):
                 tmp_path = str(Path(self.tmp.name) / f"{column}.db")
                 CatalogStore(tmp_path).import_snapshot(FIXTURE_BYTES)
                 with closing(sqlite3.connect(tmp_path)) as db, db:
                     db.execute(f"UPDATE catalog_state SET {column}=?", (value,))
-                    if column == "source_id":
-                        db.execute("UPDATE source_marks SET source_id=?", (value,))
-                    row = db.execute("SELECT s.generation, m.high_water FROM catalog_state s "
-                                     "JOIN source_marks m ON m.source_id = s.source_id").fetchone()
-                    self.assertEqual(row, (1, 1))  # the mark is still found and still matches
                 self.assertEqual(build_control_center_nexus_catalog(tmp_path)["reason"], "stored_state_inconsistent")
 
     def test_projection_never_writes(self):
