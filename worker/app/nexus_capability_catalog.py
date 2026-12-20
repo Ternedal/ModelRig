@@ -102,12 +102,21 @@ def _refuse_duplicates(pairs):
     return result
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def _check_finite(value: Any) -> None:
     # parse_constant does not see overflow: 1e400 parses as inf without it.
     if isinstance(value, float) and not math.isfinite(value):
         raise CatalogError("Non-finite number (overflow) is not allowed")
+    # X-A05c N15: strict UTF-8 input cannot carry a surrogate, but a JSON \u escape
+    # can. Such a str cannot be encoded again (hashing, storing, answering), so it is
+    # refused here as a CatalogError instead of escaping later as a UnicodeEncodeError.
+    if isinstance(value, str) and _SURROGATE.search(value):
+        raise CatalogError("Unpaired surrogate in a string is not allowed")
     if isinstance(value, dict):
-        for item in value.values():
+        for key, item in value.items():
+            _check_finite(key)
             _check_finite(item)
     elif isinstance(value, list):
         for item in value:
@@ -326,6 +335,20 @@ def _real_utc_seconds(value: str) -> bool:
     return True
 
 
+def valid_utc_stamp(value: Any) -> bool:
+    """X-A05c N16: one validator for every stored or injected UTC second stamp
+    (generated_at, imported_at, the now= test seam): YYYY-MM-DDTHH:MM:SSZ in ASCII,
+    year 0001-9999, a real date and time."""
+    return isinstance(value, str) and _GENERATED_AT.fullmatch(value) is not None and _real_utc_seconds(value[:-1])
+
+
+def _check_now(now: str | None) -> str:
+    stamp = _utc_now() if now is None else now
+    if not valid_utc_stamp(stamp):
+        raise CatalogError("now must be YYYY-MM-DDTHH:MM:SSZ")
+    return stamp
+
+
 def _check_generated_at(value: Any) -> None:
     match = _GENERATED_AT.fullmatch(value) if isinstance(value, str) else None
     if match is None:
@@ -383,13 +406,16 @@ def _valid_reviewed_at(value: Any) -> bool:
 
 
 _TEXT_LIMITS = {"display_name": 100, "description": 1000, "reviewer": 100}
-_HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
+# Cs (X-A05c N15): an unpaired surrogate, possible in a Python str through a JSON
+# \u escape, is refused like the hidden categories (Kotlin refuses it the same way).
+_HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp", "Cs")
 
 
 def valid_display_text(value: str, limit: int) -> bool:
     """The shared display-text rule (#2648 P2.2a), also in Go and Kotlin:
     1..limit code points, no control, format, line or paragraph separator
-    characters, and at least one character that is not a separator (Z*)."""
+    characters, no unpaired surrogate (X-A05c N15), and at least one character
+    that is not a separator (Z*)."""
     if not 1 <= len(value) <= limit:
         return False
     categories = [unicodedata.category(ch) for ch in value]
@@ -559,7 +585,7 @@ class CatalogStore:
             mark = db.execute("SELECT high_water FROM source_marks WHERE source_id=?", (source_id,)).fetchone()
             if mark is not None and generation <= mark[0]:
                 raise CatalogError("Snapshot is not newer than this source's last imported generation")
-            imported_at = now or _utc_now()
+            imported_at = _check_now(now)
             db.execute("DELETE FROM catalog_state")
             db.execute(
                 "INSERT INTO catalog_state VALUES (1, ?, ?, ?, ?, ?, ?)",
@@ -582,13 +608,14 @@ class CatalogStore:
         """Clear the catalog and the active source; keep every source's high-water mark."""
         if not isinstance(reason, str) or not reason.strip():
             raise CatalogError("A non-blank reset reason is required")
+        occurred_at = _check_now(now)
         with self._transaction() as db:
             state = db.execute("SELECT source_id, generation, snapshot_sha256 FROM catalog_state").fetchone()
             db.execute("DELETE FROM catalog_state")
             db.execute(
                 "INSERT INTO catalog_events (action, source_id, generation, snapshot_sha256, reason, occurred_at) "
                 "VALUES ('reset', ?, ?, ?, ?, ?)",
-                (*(state or (None, None, None)), reason.strip(), now or _utc_now()),
+                (*(state or (None, None, None)), reason.strip(), occurred_at),
             )
 
 
@@ -681,6 +708,10 @@ def build_control_center_nexus_catalog(path: str | None = None, *, clock=time.ti
     # database) is not shown.
     if (snapshot["source_id"], snapshot["generation"], snapshot["snapshot_sha256"], snapshot["generated_at"]) \
             != (source_id, generation, digest, generated_at) or high_water != generation:
+        return _empty_projection("unavailable", "stored_state_inconsistent")
+    # X-A05c N16: the stored import time passes the same validator as at import;
+    # a corrupted one fails closed instead of reaching the backend and the desktop.
+    if not valid_utc_stamp(imported_at):
         return _empty_projection("unavailable", "stored_state_inconsistent")
     generated = datetime.strptime(snapshot["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     projection = _empty_projection("imported")

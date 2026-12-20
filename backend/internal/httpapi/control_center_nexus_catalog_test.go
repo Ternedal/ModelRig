@@ -2,11 +2,14 @@ package httpapi
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -549,4 +552,73 @@ func TestControlCenterNexusCatalogRouteIsExactDefaultOff(t *testing.T) {
 	if workerCalls.Load() != 0 {
 		t.Fatalf("worker contacted %d times with the route off", workerCalls.Load())
 	}
+}
+
+// X-A05c N19: the middle of the worker -> Go -> desktop chain. The worker's exact
+// near-limit, multibyte projection (pinned by the worker test) is relayed, and the
+// backend's exact output is pinned for the desktop test to parse. Set
+// KALIV_REGENERATE_NEXUS_FIXTURES=1 to rewrite the backend file.
+func TestControlCenterNexusCatalogNearLimitChain(t *testing.T) {
+	in := readGzipFixture(t, "../../../tests/fixtures/nexus_catalog_projection_v1_near_limit.json.gz")
+	if len(in) < 2<<20 {
+		t.Fatalf("worker fixture is only %d bytes", len(in))
+	}
+	rec := callNexusCatalog(t, http.StatusOK, string(in))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%.200s", rec.Code, rec.Body.String())
+	}
+	out := rec.Body.Bytes()
+	if len(out) > maxControlCenterNexusCatalogBytes {
+		t.Fatalf("output %d bytes exceeds the desktop's limit", len(out))
+	}
+	// Same values in and out: the typed projection loses nothing on the way.
+	var a, b any
+	if err := json.Unmarshal(in, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &b); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Fatal("the backend changed a value of the worker's projection")
+	}
+	const backendFixture = "../../../tests/fixtures/nexus_catalog_backend_v1_near_limit.json.gz"
+	if os.Getenv("KALIV_REGENERATE_NEXUS_FIXTURES") == "1" {
+		var buf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(out); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backendFixture, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(readGzipFixture(t, backendFixture), out) {
+		t.Fatal("backend output differs from the pinned fixture the desktop test parses")
+	}
+}
+
+func readGzipFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(io.LimitReader(zr, 8<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

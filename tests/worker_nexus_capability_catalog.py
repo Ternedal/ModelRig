@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import gzip
 import io
 import json
 import os
@@ -652,6 +653,60 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(self.state()[0])
 
 
+class SurrogateTests(unittest.TestCase):
+    # X-A05c N15: a JSON \\u escape can carry an unpaired surrogate past strict UTF-8.
+    def test_escaped_lone_surrogates_are_a_catalog_error(self):
+        raw = FIXTURE_BYTES
+        for target in (b'"anders"', b'"weather.current.read"'):
+            for escape in (b"\\ud800", b"\\udfff", b"x\\udc00"):
+                with self.subTest(target=target, escape=escape):
+                    i = raw.find(target)
+                    self.assertGreater(i, 0)
+                    bad = raw[:i] + target[:-1] + escape + b'"' + raw[i + len(target):]
+                    with self.assertRaises(CatalogError):
+                        verify_snapshot(bad)
+        # A key may carry one too.
+        with self.assertRaises(CatalogError):
+            verify_snapshot(raw.replace(b'"format"', b'"format\\ud800"', 1))
+        # A valid escaped pair is one character and passes the surrogate check.
+        self.assertEqual(json.loads('"\\ud83d\\ude00"'), "\U0001F600")
+        cat._check_finite("\U0001F600")
+
+    def test_the_display_rule_refuses_an_unpaired_surrogate(self):
+        self.assertFalse(cat.valid_display_text("anders\ud800", 100))
+        self.assertTrue(cat.valid_display_text("anders\U0001F600", 100))
+
+
+class TimeSeamTests(unittest.TestCase):
+    # X-A05c N16: the now= test seam goes through the same validator as stored times.
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(Path(self.tmp.name) / "catalog.db")
+
+    def test_invalid_now_is_refused_and_nothing_is_written(self):
+        for bad in ("", "2026-12-19", "2026-02-30T00:00:00Z", "0000-01-01T00:00:00Z", "2026-12-19T17:00:00+00:00",
+                    "2026-12-19T17:00:00.5Z", "٢٠٢٦-12-19T17:00:00Z", 1734627600):
+            with self.subTest(bad=bad):
+                store = CatalogStore(self.path)
+                with self.assertRaises(CatalogError):
+                    store.import_snapshot(FIXTURE_BYTES, now=bad)
+                self.assertEqual(build_control_center_nexus_catalog(self.path)["state"], "empty")
+                store.import_snapshot(FIXTURE_BYTES, now="2026-12-19T17:00:00Z")
+                with self.assertRaises(CatalogError):
+                    store.reset("test", now=bad)
+                self.assertEqual(build_control_center_nexus_catalog(self.path)["state"], "imported")
+                store.reset("test", now="2026-12-19T18:00:00Z")
+                with closing(sqlite3.connect(self.path)) as db:
+                    db.execute("DELETE FROM source_marks")
+                    db.commit()
+
+    def test_default_now_is_a_valid_stamp(self):
+        self.assertTrue(cat.valid_utc_stamp(cat._utc_now()))
+        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
+        self.assertTrue(cat.valid_utc_stamp(build_control_center_nexus_catalog(self.path)["imported_at"]))
+
+
 class SizeContractTests(unittest.TestCase):
     """#2648 P2.2c: one size contract along the chain."""
 
@@ -668,6 +723,28 @@ class SizeContractTests(unittest.TestCase):
         self.assertGreater(size, 2 * 1024 * 1024)  # genuinely large
         self.assertLessEqual(size, cat.largest_projection_bytes(snapshot))
         self.assertLessEqual(cat.largest_projection_bytes(snapshot), cat.MAX_PROJECTION_BYTES)
+
+    def test_the_near_limit_chain_fixture_is_what_the_worker_produces(self):
+        # X-A05c N19: one near-limit, multibyte projection travels worker -> Go -> desktop.
+        # This is the worker's end: the exact bytes its route sends (compact JSON, as
+        # Starlette writes it). The Go test relays these bytes and pins its own output in
+        # nexus_catalog_backend_v1_near_limit.json.gz; the desktop test parses that output
+        # and compares it with this file. Set KALIV_REGENERATE_NEXUS_FIXTURES=1 to rewrite.
+        snapshot = near_limit_snapshot()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "c.db")
+            CatalogStore(path).import_snapshot(as_bytes(snapshot), now="2026-12-19T17:00:00Z")
+            generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
+            projection = build_control_center_nexus_catalog(path, clock=lambda: generated + 90)
+        body = json.dumps(projection, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(len(body), cat.compact_json_bytes(projection))
+        self.assertGreater(len(body), 2 * 1024 * 1024)
+        self.assertLessEqual(len(body), cat.MAX_PROJECTION_BYTES)
+        self.assertGreater(len(body) - len(body.decode("utf-8")), 256 * 1024)  # 4-byte text in every entry
+        fixture = ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1_near_limit.json.gz"
+        if os.environ.get("KALIV_REGENERATE_NEXUS_FIXTURES") == "1":
+            fixture.write_bytes(gzip.compress(body, compresslevel=9, mtime=0))
+        self.assertEqual(gzip.decompress(fixture.read_bytes()), body)
 
     def test_a_projection_over_the_limit_is_refused_at_import(self):
         snapshot = near_limit_snapshot(count=50)
@@ -754,6 +831,20 @@ class ProjectionTests(unittest.TestCase):
             db.execute("UPDATE source_marks SET high_water=2")
         p = build_control_center_nexus_catalog(self.path)
         self.assertEqual((p["state"], p["reason"], p["capabilities"]), ("unavailable", "stored_state_inconsistent", []))
+
+    def test_a_corrupted_import_time_fails_closed(self):
+        # X-A05c N16: the stored imported_at passes the same UTC validator as at import.
+        for bad in ("", "2026-12-19 17:00:00Z", "2026-02-30T00:00:00Z", "0000-01-01T00:00:00Z",
+                    "2026-12-19T17:00:00", "２０２６-12-19T17:00:00Z", "2026-12-19T24:00:00Z", "x"):
+            with self.subTest(bad=bad):
+                if os.path.exists(self.path):
+                    os.remove(self.path)
+                CatalogStore(self.path).import_snapshot(FIXTURE_BYTES, now="2026-12-19T17:00:00Z")
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("UPDATE catalog_state SET imported_at=?", (bad,))
+                p = build_control_center_nexus_catalog(self.path)
+                self.assertEqual((p["state"], p["reason"], p["capabilities"], p["imported_at"]),
+                                 ("unavailable", "stored_state_inconsistent", [], None))
 
     def test_the_shared_projection_fixture_is_what_the_worker_produces(self):
         # #2648 review N9: Go and desktop tests read this file; keep it honest.
