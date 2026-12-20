@@ -1485,6 +1485,22 @@ private fun ChatScreen(
                 // that follows is not an error to show in the voice overlay.
                 if (!playbackStop.get()) voiceError = safeErrorText(e, "stemme-fejl")
                 audioChan.close()
+                // Codex review 6428979906 on #2643: a deletion the rig confirms is marked here, as a
+                // text turn does, so the conversation is read-only before any further send.
+                val goneConv = voiceConv
+                if (goneConv != null) {
+                    val marked = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching {
+                            dk.ternedal.modelrig.logic.ConfirmedDeletion.mark(
+                                e, db.conversationRef(goneConv),
+                                dk.ternedal.modelrig.logic.RecordedRigTurn.Target(voiceBaseAtStart, voiceTokenAtStart).key,
+                                confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(voiceBaseAtStart, voiceTokenAtStart).confirmGone(ref) },
+                                mark = { key -> db.markRigDeleted(goneConv, key) },
+                            )
+                        }.getOrDefault(false)
+                    }
+                    if (marked && convId == goneConv) rigDeleted = true
+                }
             } finally {
                 // U1-S3e: a conversation made for this turn that took nothing goes again.
                 madeForTurn?.let { made ->
