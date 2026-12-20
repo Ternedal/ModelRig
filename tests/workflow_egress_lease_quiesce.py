@@ -232,8 +232,20 @@ body = contract[start:end] if start >= 0 else ""
 check(bool(body) and "wait_past(seen, read=last_run" in body and "last_run()" not in body
       and "return lease_quiesce.wait_past(" in body,
       "run_task_past returns wait_past's own attestation: no last_run() call that could fail after the check")
-check(contract.count("run_task_past(seen)") == 5 and "run_task(seen)" not in contract,
-      "all five lease cases go through run_task_past with the baseline from quiesced")
+check(contract.count("run_task_past(seen)") == 6 and "run_task(seen)" not in contract,
+      "the five lease cases and until_state_after go through run_task_past with the baseline from quiesced")
+ua = contract.find("def until_state_after(")
+ua_body = contract[ua:contract.find("\n    def ", ua + 1)] if ua >= 0 else ""
+check(bool(ua_body) and "seen = quiesced(change)" in ua_body and "if seen is None" in ua_body
+      and "seen = got.get(\"checked_at\")" in ua_body and "last_run()" not in ua_body,
+      "until_state_after: baseline from quiesced, each further pass must be newer than the last one seen")
+for label in ("back on loopback -> locked and admitted", "\"restored\")", "parent protected again -> locked and admitted",
+              "foreign content gone -> locked and admitted", "task DACL restored -> locked and admitted"):
+    at = contract.find(label)
+    window = contract[max(0, at - 700):at]
+    check(at >= 0 and "until_state_after(" in window and "until_state(\"locked\")" not in window.split("until_state_after(")[-1]
+          and "run_task(r.get(" not in window.split("until_state_after(")[-1],
+          f"main 6e4eaa7c 141/5: {label.strip(chr(34)+')')} waits for a pass after the restoring change")
 
 print(f"\n===== EGRESS LEASE QUIESCE: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

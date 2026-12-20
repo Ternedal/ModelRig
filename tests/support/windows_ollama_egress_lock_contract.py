@@ -913,17 +913,22 @@ try:
     check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
-    stop(d)
-    d = start_daemon("127.0.0.1", wport)
-    r = run_task(r.get("checked_at"))
+    daemon = [d]
+
+    def back_on_loopback() -> None:
+        stop(daemon[0])
+        daemon[0] = start_daemon("127.0.0.1", wport)
+
+    r = until_state_after(back_on_loopback, "locked")
+    d = daemon[0]
     check(r.get("state") == "locked" and admitted()[0], "back on loopback -> locked and admitted")
     for bad in ("http://10.0.0.5:11434", f"http://localhost:{wport}"):
         env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
         r = run_task(r.get("checked_at"))
         check(r.get("state") == "endpoint-not-covered" and not admitted()[0],
               f"Kaliv configured for {bad} -> endpoint-not-covered, refused")
-    env_file.write_text(f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
-    r = run_task(r.get("checked_at"))
+    r = until_state_after(lambda: env_file.write_text(
+        f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\nKALIV_OLLAMA_EGRESS_LOCK=required\n"), "locked")
     check(r.get("state") == "locked", "restored")
 
     print("\n-- #2584: the dedicated parent and the task are verified on every pass, not only at install")
@@ -983,25 +988,24 @@ try:
     check(gone, f"a parent changeable by Users after the install: the next pass refuses and writes nothing ({how})")
     stale, reason = kaliv_refuses_once_stale()
     check(stale and attestation.exists(), f"and Kaliv refuses the unrenewed attestation once it is stale, the file left where it was ({reason})")
-    subprocess.run(["icacls", str(watch_parent), "/remove:g", "*S-1-5-32-545"], capture_output=True, check=True)
-    subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], capture_output=True, check=True)
-    r = until_state("locked")
+    r = until_state_after(lambda: (
+        subprocess.run(["icacls", str(watch_parent), "/remove:g", "*S-1-5-32-545"], capture_output=True, check=True),
+        subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], capture_output=True, check=True)),
+        "locked")
     check(r.get("state") == "locked" and admitted()[0], "parent protected again -> locked and admitted")
 
     # 2. Foreign content in the dedicated parent.
     (watch_parent / "planted.txt").write_text("x")
     gone, how = refused()
     check(gone, f"foreign content in the dedicated parent: refused on the next pass, not only at install ({how})")
-    (watch_parent / "planted.txt").unlink()
-    r = until_state("locked")
+    r = until_state_after(lambda: (watch_parent / "planted.txt").unlink(), "locked")
     check(r.get("state") == "locked" and admitted()[0], "foreign content gone -> locked and admitted")
 
     # 3. The task made changeable by Users.
     set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
     gone, how = refused()
     check(gone, f"a task Users may change: refused on the next pass ({task_sddl()}; {how})")
-    set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-    r = until_state("locked")
+    r = until_state_after(lambda: set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"), "locked")
     check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
 
     # 3b. An untrusted owner with an otherwise accepted DACL (P1.2): the owner can rewrite it.
@@ -1315,6 +1319,22 @@ try:
             return {}
         ps(f"Start-ScheduledTask -TaskName '{task}'")
         return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
+
+    def until_state_after(change, state: str, seconds: int = 150) -> dict:
+        """Make `change` quiesced, then run passes until one that started after it attests
+        `state`. Passes refused after a failed chain write nothing, so the attestation on file
+        can be an old 'locked' one; only a newer checked_at counts (main 6e4eaa7c, 141/5)."""
+        seen = quiesced(change)
+        if seen is None:
+            return {}
+        deadline = time.time() + seconds
+        got: dict = {}
+        while time.time() < deadline:
+            got = run_task_past(seen)
+            if not got or got.get("state") == state:
+                return got
+            seen = got.get("checked_at")
+        return got
 
     def write_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
         (watch_dir / "maintenance.json").write_text(json.dumps({
