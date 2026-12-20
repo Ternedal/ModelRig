@@ -1,0 +1,36 @@
+{
+  "schema": "kaliv-nexus-catalog-route-source-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "nexus-catalog-route-registration-only",
+  "purpose": "Experience X-A05b2: one read-only, Bearer-authenticated GET route that relays the worker's display-only KalivNexus capability catalog to the desktop Control Center. Mounted only with the exact opt-in KALIV_NEXUS_CATALOG_API=1. Re-lands the X-A05b2 code of #2648 (reverted by #2652 for an unregistered change to this sealed file).",
+  "authorization": {
+    "issue": 2541,
+    "comment_id": 7887516030,
+    "authorized_by": "Ternedal",
+    "decision": "X-A05b2 re-landed through registered DC-L16 transitions for server.go and ControlCenterDialog.kt; route exact default-off behind authMW"
+  },
+  "routes": [
+    "GET /api/v1/control-center/nexus-catalog"
+  ],
+  "implementation_choice": {
+    "feature_flag": "KALIV_NEXUS_CATALOG_API",
+    "exact_opt_in_value": "1",
+    "default_off": true,
+    "bearer_authenticated": true,
+    "read_only": true,
+    "worker_reached": true,
+    "model_input": false,
+    "tool_execution": false,
+    "production_activation": false
+  },
+  "authority_state": {
+    "production_activation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false
+  },
+  "tracked_source_transition": {
+    "path": "backend/internal/httpapi/server.go",
+    "from_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+    "to_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e"
+  }
+}
