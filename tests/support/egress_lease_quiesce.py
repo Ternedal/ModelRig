@@ -15,9 +15,10 @@ from typing import Callable
 
 
 class QuiesceError(RuntimeError):
-    """A precondition did not hold. Says whether the change was made."""
+    """A precondition did not hold. `changed`: True made, False not made, None unknown
+    (change() raised part-way)."""
 
-    def __init__(self, message: str, *, changed: bool):
+    def __init__(self, message: str, *, changed: bool | None):
         super().__init__(message)
         self.changed = changed
 
@@ -36,15 +37,16 @@ def quiesce(
     """Pause the task, read the baseline, change, resume. Returns the baseline checked_at.
 
     No change without all three: Disable succeeded, the state reached Disabled, and a
-    checked_at was read after that (retried while paused). Once Disable succeeded, Enable
-    runs on every exit, including an exception from state(), the read or change(), and
-    its result is always checked. Errors: QuiesceError (says whether the change was made);
-    any other exception propagates, chained to a QuiesceError if Enable also failed."""
-    if not disable():
-        raise QuiesceError("the watchdog task could not be disabled; nothing was changed", changed=False)
-
-    changed = False
+    checked_at was read after that (retried while paused). Enable runs on every exit once
+    Disable has been attempted, since a Disable that failed or raised may still have taken
+    effect, and its result is always checked. Errors: QuiesceError (says whether the change
+    was made); any other exception propagates as is, or as the cause of a QuiesceError if
+    Enable also failed."""
+    changed: bool | None = False
     try:
+        if not disable():
+            raise QuiesceError("Disable reported failure (it may still have taken effect); nothing was changed",
+                               changed=False)
         for _ in range(pause_attempts):
             if state() == "Disabled":
                 break
@@ -65,6 +67,7 @@ def quiesce(
             raise QuiesceError("the attestation's checked_at could not be read while paused; nothing was changed",
                                changed=False)
 
+        changed = None  # from here until change() returns, a partial change is possible
         change()
         changed = True
     except BaseException as exc:

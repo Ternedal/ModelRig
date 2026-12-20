@@ -38,7 +38,8 @@ class Rig:
     pass finish, or a scheduled pass write a new attestation."""
 
     def __init__(self, *, checked_at="A", running_for=0, disable_ok=True, enable_ok=True, reads=None,
-                 in_flight_writes=None, state_raises=None, enable_raises=None):
+                 in_flight_writes=None, state_raises=None, enable_raises=None, disable_raises=None):
+        self.disable_raises = disable_raises
         self.checked_at = checked_at
         self.running_for = running_for
         self.in_flight_writes = in_flight_writes  # what the running pass attests when it ends
@@ -53,6 +54,9 @@ class Rig:
 
     def disable(self) -> bool:
         self.log.append("disable")
+        if self.disable_raises:  # the cmdlet ran (task disabled) but the call timed out
+            self.enabled = False
+            raise self.disable_raises
         if self.disable_ok:
             self.enabled = False
         return self.disable_ok
@@ -156,8 +160,17 @@ check(isinstance(err, q.QuiesceError) and err.changed is False and "change" not 
       "a pass still running at the deadline: no change, the task is enabled again")
 rig = Rig(disable_ok=False)
 base, err = run(rig)
-check(isinstance(err, q.QuiesceError) and err.changed is False and rig.log == ["disable"],
-      "Disable fails: no change, nothing else touched")
+check(isinstance(err, q.QuiesceError) and err.changed is False and rig.log == ["disable", "enable"],
+      "Disable reports failure: no change, and Enable is still run (it may have taken effect)")
+rig = Rig(disable_raises=TimeoutError("Disable-ScheduledTask timed out"))
+base, err = run(rig)
+check(isinstance(err, TimeoutError) and rig.log == ["disable", "enable"] and rig.enabled and "change" not in rig.log,
+      "Disable raises after disabling the task: Enable restores it, the original error propagates")
+rig = Rig(disable_raises=TimeoutError("Disable timed out"), enable_ok=False)
+base, err = run(rig)
+check(isinstance(err, q.QuiesceError) and "also failed" in str(err) and isinstance(err.__cause__, TimeoutError)
+      and err.changed is False,
+      "Disable raises and Enable fails: a QuiesceError with the original as cause, nothing changed")
 rig = Rig(running_for=10_000, enable_ok=False)
 base, err = run(rig)
 check(isinstance(err, q.QuiesceError) and "enabling the task again also failed" in str(err) and "change" not in rig.log,
@@ -180,7 +193,7 @@ base, err = run(rig)
 check(isinstance(err, q.QuiesceError) and err.changed is True and rig.log == ["disable", "change", "enable"],
       "Enable fails after the change: an error that says the change was made")
 
-print("\n-- P2.1b: Enable on every exit after a successful Disable")
+print("\n-- P2.1b: Enable on every exit once Disable was attempted")
 rig = Rig(state_raises=TimeoutError("Get-ScheduledTask timed out"))
 base, err = run(rig)
 check(isinstance(err, TimeoutError) and rig.log == ["disable", "enable"] and rig.enabled and "change" not in rig.log,
@@ -199,14 +212,28 @@ def boom2():
 
 
 base, err = run(rig, change=boom2)
-check(isinstance(err, q.QuiesceError) and err.changed is False and "enabling the task again also failed" in str(err)
+check(isinstance(err, q.QuiesceError) and err.changed is None and "enabling the task again also failed" in str(err)
       and isinstance(err.__cause__, OSError),
-      "the change raises and Enable fails too: both are reported, the original as the cause")
+      "the change raises and Enable fails too: both reported, the original as cause, changed unknown (None)")
 rig = Rig(state_raises=TimeoutError("timed out"), enable_raises=TimeoutError("Enable timed out"))
 base, err = run(rig)
 check(isinstance(err, q.QuiesceError) and "also failed" in str(err) and isinstance(err.__cause__, TimeoutError)
       and any("Enable timed out" in n for n in getattr(err.__cause__, "__notes__", [])),
       "state() raises and Enable raises too: a QuiesceError naming both")
+
+print("\n-- the Windows contract's adapter uses wait_past's attestation, never a second read")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support.source_code import code_of  # noqa: E402
+
+contract = code_of(Path(__file__).resolve().parent / "support" / "windows_ollama_egress_lock_contract.py")
+start = contract.find("def run_task_past(")
+end = contract.find("\n    def ", start + 1)
+body = contract[start:end] if start >= 0 else ""
+check(bool(body) and "wait_past(seen, read=last_run" in body and "last_run()" not in body
+      and "return lease_quiesce.wait_past(" in body,
+      "run_task_past returns wait_past's own attestation: no last_run() call that could fail after the check")
+check(contract.count("run_task_past(seen)") == 5 and "run_task(seen)" not in contract,
+      "all five lease cases go through run_task_past with the baseline from quiesced")
 
 print(f"\n===== EGRESS LEASE QUIESCE: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
