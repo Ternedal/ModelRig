@@ -1277,12 +1277,14 @@ try:
     def stamp(offset_minutes: float) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset_minutes * 60))
 
-    def quiesced(change) -> None:
+    def quiesced(change) -> str | None:
         """Make `change` with no pass in flight. The task also fires every minute (MultipleInstances
         IgnoreNew): a scheduled pass that started BEFORE the change can finish after it, attest the
         old situation, and be taken as the answer by run_task (main 0f6b4f4c, 145/146: 'too far
         ahead' with errors []). Disabled, no new pass can start; we wait out a running one, change,
-        and enable again, so the next attestation comes from a pass that saw the change."""
+        and enable again, so the next attestation comes from a pass that saw the change. Returns
+        the attestation's checked_at as it stood with no pass running: the baseline run_task must
+        move past. An older `r` is not a baseline, since scheduled passes attest in between."""
         ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
         idle = False
         for _ in range(300):
@@ -1292,35 +1294,37 @@ try:
                 break
             time.sleep(0.5)
         check(idle, "no pass is in flight while the lease situation changes")
+        baseline = last_run().get("checked_at")
         change()
         ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")
+        return baseline
 
     def write_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
         (watch_dir / "maintenance.json").write_text(json.dumps({
             "schema": "kaliv-ollama-egress-maintenance/v1", "model": "crashed", "started_at": stamp(-30), "expires_at": expires}))
 
-    def plant_lease(expires: str, then=None) -> None:
-        quiesced(lambda: (write_lease(expires), then and then()))
+    def plant_lease(expires: str, then=None) -> str | None:
+        return quiesced(lambda: (write_lease(expires), then and then()))
 
-    plant_lease(stamp(-1), then=lambda: ps(f"Get-NetFirewallRule -Group '{GROUP}' | Remove-NetFirewallRule"))  # the crash left the window open
-    r = run_task(r.get("checked_at"))
+    seen = plant_lease(stamp(-1), then=lambda: ps(f"Get-NetFirewallRule -Group '{GROUP}' | Remove-NetFirewallRule"))  # the crash left the window open
+    r = run_task(seen)
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and len(rule_names()) > 0
           and not (watch_dir / "maintenance.json").exists() and any("expired" in e for e in r.get("errors", [])),
           f"an EXPIRED lease is removed and the pass re-locks ({r.get('action')}, {r.get('errors')})")
-    plant_lease(stamp(600))
-    r = run_task(r.get("checked_at"))
+    seen = plant_lease(stamp(600))
+    r = run_task(seen)
     check(r.get("state") == "locked" and admitted()[0] and any("too far ahead" in e for e in r.get("errors", [])),
           f"a lease reaching implausibly far ahead is not honoured ({r.get('errors')})")
-    plant_lease(stamp(10), then=lambda: subprocess.run(
+    seen = plant_lease(stamp(10), then=lambda: subprocess.run(
         ["icacls", str(watch_dir / "maintenance.json"), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True))
-    r = run_task(r.get("checked_at"))
+    r = run_task(seen)
     check(r.get("state") == "locked" and admitted()[0] and any("unprotected" in e for e in r.get("errors", [])),
           f"a lease that Users can change is not honoured ({r.get('errors')})")
-    plant_lease(stamp(10))
-    r = run_task(r.get("checked_at"))
+    seen = plant_lease(stamp(10))
+    r = run_task(seen)
     check(r.get("state") == "maintenance" and not admitted()[0], "a valid lease: 'maintenance', Kaliv refuses")
-    quiesced(lambda: (watch_dir / "maintenance.json").unlink())
-    r = run_task(r.get("checked_at"))
+    seen = quiesced(lambda: (watch_dir / "maintenance.json").unlink())
+    r = run_task(seen)
     check(r.get("state") == "locked" and admitted()[0], "lease gone -> locked and admitted")
 
     print("\n-- the rig's real tree (measured 10/12): the tray app's children are not Ollama")
