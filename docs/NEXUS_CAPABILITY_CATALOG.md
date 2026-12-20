@@ -157,7 +157,7 @@ locally before opening a PR that touches a sealed file.
   is the exact body of the worker route's real HTTP response (router and
   FastAPI serialization; only the clock is fixed) for a 500-entry catalog whose
   displayed texts are all at their limits in 4-byte characters and ten long
-  hosts per entry. The snapshot is 4,037,874 bytes (limit 4 MiB) and the
+  hosts per entry. The snapshot is 4,033,374 bytes (limit 4 MiB) and the
   projection about 3.47 MiB (transport limit 4 MiB). The Go test relays it,
   checks that no value changes, and pins its own output in
   `nexus_catalog_backend_v1_near_limit.json.gz`; the desktop test parses that

@@ -757,6 +757,7 @@ class SizeContractTests(unittest.TestCase):
         snapshot = near_limit_snapshot()
         data = as_bytes(snapshot)
         self.assertGreater(len(data), cat.MAX_SNAPSHOT_BYTES - 256 * 1024)  # the snapshot is near its own limit
+        self.assertEqual(len(data), 4_033_374)  # the size docs/NEXUS_CAPABILITY_CATALOG.md states (review N23)
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "c.db")
             CatalogStore(path).import_snapshot(data, now="2026-12-19T17:00:00Z")
