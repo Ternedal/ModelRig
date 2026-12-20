@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,11 +60,14 @@ func mutateNexusProjection(t *testing.T, mutate func(map[string]any)) string {
 		t.Fatal(err)
 	}
 	mutate(payload)
-	out, err := json.Marshal(payload)
-	if err != nil {
+	// Like the worker's compact JSON: no HTML escaping.
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(payload); err != nil {
 		t.Fatal(err)
 	}
-	return string(out)
+	return out.String()
 }
 
 func nexusEntry(p map[string]any, index int) map[string]any {
@@ -308,6 +312,98 @@ func TestControlCenterNexusCatalogValidatesDisplayedFields(t *testing.T) {
 		})
 		assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body))
 	})
+}
+
+// #2648 P2.2a round 3: one display-text rule in all three layers.
+func TestControlCenterNexusCatalogDisplayTextRule(t *testing.T) {
+	refused := map[string]func(map[string]any){
+		"reviewer 100 spaces then x":     func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = strings.Repeat(" ", 100) + "x" },
+		"reviewer only separators":       func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = "\u00a0\u2003 " },
+		"reviewer with line separator":   func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = "anders\u2028x" },
+		"description with paragraph sep": func(p map[string]any) { nexusEntry(p, 1)["description"] = "Vejr\u2029nu" },
+		"empty display_name":             func(p map[string]any) { nexusEntry(p, 1)["display_name"] = "" },
+		"display_name over 100":          func(p map[string]any) { nexusEntry(p, 1)["display_name"] = strings.Repeat("\U0001d538", 101) },
+	}
+	for name, mutate := range refused {
+		t.Run(name, func(t *testing.T) {
+			assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, mutateNexusProjection(t, mutate)))
+		})
+	}
+	for _, reviewer := range []string{"x" + strings.Repeat(" ", 99), "\u00a0anders\u00a0", strings.Repeat("\U0001d538", 100)} {
+		body := mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["reviewer"] = reviewer })
+		if rec := callNexusCatalog(t, http.StatusOK, body); rec.Code != http.StatusOK {
+			t.Fatalf("reviewer %q: status %d", reviewer, rec.Code)
+		}
+	}
+}
+
+// #2648 P2.2b: ASCII digits, years 0001-9999, real dates and times.
+func TestControlCenterNexusCatalogTimeRule(t *testing.T) {
+	for _, value := range []string{"2026-12-19T16:28:33.\u0661Z", "\uff12\uff10\uff12\uff16-12-19T16:28:33Z",
+		"0000-01-01T00:00:00.000Z", "2026-02-29T00:00:00Z", "2026-12-19T16:28:60Z", "2026-12-19T16:28:33.1234567Z"} {
+		body := mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["reviewed_at"] = value })
+		assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body))
+	}
+	for _, key := range []string{"imported_at", "generated_at"} {
+		for _, value := range []string{"0000-12-19T16:30:00Z", "\uff12\uff10\uff12\uff16-12-19T16:30:00Z"} {
+			body := mutateNexusProjection(t, func(p map[string]any) { p[key] = value })
+			assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body))
+		}
+	}
+	for _, value := range []string{"0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z", "2028-02-29T12:00:00.5Z"} {
+		body := mutateNexusProjection(t, func(p map[string]any) { nexusEntry(p, 1)["reviewed_at"] = value })
+		if rec := callNexusCatalog(t, http.StatusOK, body); rec.Code != http.StatusOK {
+			t.Fatalf("reviewed_at %q: status %d", value, rec.Code)
+		}
+	}
+}
+
+// nearLimitNexusProjection: 500 entries, every text at its limit in 4-byte
+// characters or HTML-special characters, ten long hosts each (#2648 P2.2c).
+func nearLimitNexusProjection(t *testing.T) string {
+	return mutateNexusProjection(t, func(p map[string]any) {
+		template := nexusEntry(p, 1)
+		label := strings.Repeat("a", 63)
+		entries := make([]any, 0, 500)
+		for n := 0; n < 500; n++ {
+			entry := map[string]any{}
+			for k, v := range template {
+				entry[k] = v
+			}
+			entry["capability_id"] = fmt.Sprintf("cap.x%04d", n)
+			entry["display_name"] = strings.Repeat("\U0001d538", 100)
+			entry["description"] = strings.Repeat("<&>", 333) + "\U0001d538"
+			entry["reviewer"] = strings.Repeat("\U0001d538", 100)
+			hosts := []any{}
+			for i := 0; i < 10; i++ {
+				hosts = append(hosts, fmt.Sprintf("%s.%s.%s.h%03d.example.com", label, label, label, i))
+			}
+			entry["allowed_hosts"] = hosts
+			entries = append(entries, entry)
+		}
+		p["capabilities"], p["total"] = entries, len(entries)
+	})
+}
+
+func TestControlCenterNexusCatalogSizeContract(t *testing.T) {
+	body := nearLimitNexusProjection(t)
+	if len(body) < 2<<20 {
+		t.Fatalf("near-limit projection is only %d bytes", len(body))
+	}
+	rec := callNexusCatalog(t, http.StatusOK, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if rec.Body.Len() > maxControlCenterNexusCatalogBytes || rec.Body.Len() > len(body)+1 {
+		t.Fatalf("output %d bytes for %d bytes in", rec.Body.Len(), len(body))
+	}
+	if strings.Contains(rec.Body.String(), `\u003c`) || strings.Contains(rec.Body.String(), `\u0026`) {
+		t.Fatal("output is HTML-escaped, so it can grow past the desktop's limit")
+	}
+	saved := nexusCatalogOutputLimit
+	nexusCatalogOutputLimit = rec.Body.Len() - 1
+	defer func() { nexusCatalogOutputLimit = saved }()
+	assertNexusRefused(t, callNexusCatalog(t, http.StatusOK, body))
 }
 
 // P2.3: generations survive unchanged up to 2^63-1.

@@ -207,12 +207,61 @@ class ControlCenterNexusCatalogClientTest {
         cases.forEach { (name, body) -> assertRejected(name, body) }
     }
 
+    // #2648 P2.2a round 3: one display-text rule in all three layers.
     @Test
-    fun plainTextCheckCoversCharactersOutsideTheBmp() {
-        assertFalse(isNexusPlainText("a\u0007b"))
-        assertFalse(isNexusPlainText("a\u202eb"))
-        assertFalse(isNexusPlainText("a\uDB40\uDC01b")) // U+E0001, a format character outside the BMP
-        assertTrue(isNexusPlainText("æøå Kalender: opret aftale"))
+    fun displayTextRuleMatchesTheWorkerAndBackend() {
+        assertFalse(isNexusDisplayText("a\u0007b", 100))
+        assertFalse(isNexusDisplayText("a\u202eb", 100))
+        assertFalse(isNexusDisplayText("a\uDB40\uDC01b", 100)) // U+E0001, a format character outside the BMP
+        assertFalse(isNexusDisplayText("anders\u2028x", 100))
+        assertFalse(isNexusDisplayText("\u00a0\u2003 ", 100))
+        assertFalse(isNexusDisplayText("", 100))
+        assertFalse(isNexusDisplayText(" ".repeat(100) + "x", 100))
+        assertFalse(isNexusDisplayText("\uD835\uDD38".repeat(101), 100))
+        assertTrue(isNexusDisplayText("\uD835\uDD38".repeat(100), 100)) // 100 code points, 200 chars
+        assertTrue(isNexusDisplayText("x" + " ".repeat(99), 100))
+        assertTrue(isNexusDisplayText("\u00a0anders\u00a0", 100))
+        assertTrue(isNexusDisplayText("æøå Kalender: opret aftale", 100))
+        assertRejected("reviewer 100 spaces then x", mutateEntry(1) { it["reviewer"] = JsonPrimitive(" ".repeat(100) + "x") })
+        assertRejected("description with paragraph separator", mutateEntry(1) { it["description"] = JsonPrimitive("Vejr\u2029nu") })
+    }
+
+    // #2648 P2.2b: ASCII digits, years 0001-9999, real dates and times.
+    @Test
+    fun timesUseAsciiDigitsAndRealDates() {
+        for (value in listOf("2026-12-19T16:28:33.\u0661Z", "\uff12\uff10\uff12\uff16-12-19T16:28:33Z", "0000-01-01T00:00:00.000Z", "2026-12-19T16:28:60Z")) {
+            assertRejected("reviewed_at $value", mutateEntry(1) { it["reviewed_at"] = JsonPrimitive(value) })
+        }
+        for (key in listOf("imported_at", "generated_at")) {
+            for (value in listOf("0000-12-19T16:30:00Z", "\uff12\uff10\uff12\uff16-12-19T16:30:00Z")) {
+                assertRejected("$key $value", mutate { it[key] = JsonPrimitive(value) })
+            }
+        }
+        for (value in listOf("0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z", "2028-02-29T12:00:00.5Z")) {
+            assertEquals(value, client.parse(mutateEntry(1) { it["reviewed_at"] = JsonPrimitive(value) }).entries[1].reviewedAt)
+        }
+    }
+
+    // #2648 P2.2c: a large valid catalog passes; the backend sends it unescaped.
+    @Test
+    fun acceptsANearLimitCatalog() {
+        val template = Json.parseToJsonElement(projection).jsonObject.getValue("capabilities").jsonArray[1].jsonObject
+        val label = "a".repeat(63)
+        val entries = (0 until 500).map { n ->
+            JsonObject(template.toMutableMap().also {
+                it["capability_id"] = JsonPrimitive("cap.x%04d".format(n))
+                it["display_name"] = JsonPrimitive("\uD835\uDD38".repeat(100))
+                it["description"] = JsonPrimitive("<&>".repeat(333) + "\uD835\uDD38")
+                it["reviewer"] = JsonPrimitive("\uD835\uDD38".repeat(100))
+                it["allowed_hosts"] = JsonArray((0 until 10).map { i -> JsonPrimitive("$label.$label.$label.h%03d.example.com".format(i)) })
+            })
+        }
+        val body = mutate { top ->
+            top["capabilities"] = JsonArray(entries)
+            top["total"] = JsonPrimitive(entries.size)
+        }
+        assertTrue(body.toByteArray().size in (2 * 1024 * 1024)..ControlCenterNexusCatalogClient.MAX_BODY_BYTES)
+        assertEquals(500, client.parse(body).entries.size)
     }
 
     @Test
@@ -242,6 +291,21 @@ class ControlCenterNexusCatalogClientTest {
             exchange.sendResponseHeaders(302, -1)
             exchange.close()
         }
+        val hugeFullyWritten = java.util.concurrent.atomic.AtomicBoolean(false)
+        server.createContext("/huge/api/v1/control-center/nexus-catalog") { exchange ->
+            // 64 MiB streamed without a length: a client that stops at its limit closes
+            // the connection long before the server gets to write it all (#2648 N13).
+            exchange.sendResponseHeaders(200, 0)
+            try {
+                exchange.responseBody.use { out ->
+                    val chunk = ByteArray(64 * 1024) { ' '.code.toByte() }
+                    repeat(1024) { out.write(chunk) }
+                }
+                hugeFullyWritten.set(true)
+            } catch (exc: java.io.IOException) {
+                // The client stopped reading; expected.
+            }
+        }
         server.start()
         try {
             val base = "http://127.0.0.1:${server.address.port}"
@@ -253,6 +317,12 @@ class ControlCenterNexusCatalogClientTest {
             }
             assertTrue(error.message!!.contains("(302)"), error.message)
             assertEquals(1, seen.size, "the redirect target must not be contacted")
+            val tooLarge = assertFailsWith<ControlCenterException> {
+                ControlCenterNexusCatalogClient("$base/huge", "secret-token").catalog()
+            }
+            assertTrue(tooLarge.message!!.contains("too large"), tooLarge.message)
+            Thread.sleep(500)
+            assertFalse(hugeFullyWritten.get(), "the client read the whole response instead of stopping at its limit")
         } finally {
             server.stop(0)
         }

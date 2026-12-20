@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -50,8 +51,9 @@ var (
 	nexusIPv4Pattern         = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){3}$`)
 	nexusSHA256Pattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	nexusUUIDPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	nexusUTCSecondsPattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
-	nexusReviewedAtPattern   = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?Z$`)
+	// Times (#2648 P2.2b): ASCII digits, years 0001-9999, real dates and times.
+	nexusUTCSecondsPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+	nexusReviewedAtPattern = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,6})?Z$`)
 	// External reasons are reduced to these tokens, per state, exactly as the
 	// worker produces them (#2648 review N14); "store_error:<Type>" and
 	// "provider_error:<Type>" lose their exception type name here.
@@ -60,6 +62,9 @@ var (
 		"unavailable": {"stored_snapshot_invalid": true, "stored_state_inconsistent": true, "store_error": true, "provider_error": true},
 	}
 	errNexusCatalog = errors.New("nexus catalog contract violated")
+	// nexusCatalogOutputLimit is the limit on what the backend sends; a var only so
+	// the test can show that the output check holds on its own.
+	nexusCatalogOutputLimit = maxControlCenterNexusCatalogBytes
 )
 
 type nexusCatalogEntry struct {
@@ -146,8 +151,19 @@ func (s *server) handleControlCenterNexusCatalog(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Same bytes as the worker's compact JSON (#2648 P2.2c): no HTML escaping, and
+	// the 4 MiB limit holds for what is sent, not only for what was received.
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(catalog); err != nil || out.Len() > nexusCatalogOutputLimit {
+		writeErr(w, http.StatusBadGateway, controlCenterNexusCatalogError)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, catalog)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(out.Bytes())
 }
 
 // parseNexusCatalog returns the closed v1 projection, or errNexusCatalog for any
@@ -238,7 +254,7 @@ func parseNexusCatalogEntry(raw json.RawMessage) (*nexusCatalogEntry, error) {
 	var ok bool
 	text := func(key string, limit int) (string, bool) {
 		value, ok := jsonString(fields[key])
-		return value, ok && plainDisplayText(value, limit)
+		return value, ok && validDisplayText(value, limit)
 	}
 	if e.CapabilityID, ok = jsonString(fields["capability_id"]); !ok || len(e.CapabilityID) > 120 || !nexusCapabilityIDPattern.MatchString(e.CapabilityID) {
 		return nil, errNexusCatalog
@@ -246,13 +262,13 @@ func parseNexusCatalogEntry(raw json.RawMessage) (*nexusCatalogEntry, error) {
 	if e.ProviderID, ok = jsonString(fields["provider_id"]); !ok || len(e.ProviderID) > 80 || !nexusProviderIDPattern.MatchString(e.ProviderID) {
 		return nil, errNexusCatalog
 	}
-	if e.DisplayName, ok = text("display_name", 100); !ok || e.DisplayName == "" {
+	if e.DisplayName, ok = text("display_name", 100); !ok {
 		return nil, errNexusCatalog
 	}
-	if e.Description, ok = text("description", 1000); !ok || e.Description == "" {
+	if e.Description, ok = text("description", 1000); !ok {
 		return nil, errNexusCatalog
 	}
-	if e.Reviewer, ok = text("reviewer", 100); !ok || strings.TrimSpace(e.Reviewer) == "" {
+	if e.Reviewer, ok = text("reviewer", 100); !ok {
 		return nil, errNexusCatalog
 	}
 	if e.ReviewedAt, ok = jsonString(fields["reviewed_at"]); !ok || !validReviewedAt(e.ReviewedAt) {
@@ -369,7 +385,7 @@ func nullableInt64(raw json.RawMessage) (*int64, bool) {
 }
 
 func validUTCSeconds(value string) bool {
-	if !nexusUTCSecondsPattern.MatchString(value) {
+	if !nexusUTCSecondsPattern.MatchString(value) || strings.HasPrefix(value, "0000") {
 		return false
 	}
 	_, err := time.Parse("2006-01-02T15:04:05Z", value)
@@ -399,17 +415,19 @@ func validNexusHost(host string) bool {
 	return true
 }
 
-// plainDisplayText: the worker removes control and format characters
-// (including bidi overrides) from free text, so any that arrive here mean the
-// payload did not come from that projection.
-func plainDisplayText(value string, limit int) bool {
-	if utf8.RuneCountInString(value) > limit {
-		return false
-	}
+// validDisplayText is the shared display-text rule (#2648 P2.2a), also in the
+// worker and the desktop: 1..limit code points, no control, format, line or
+// paragraph separator characters, and at least one that is not a separator.
+func validDisplayText(value string, limit int) bool {
+	count, visible := 0, false
 	for _, r := range value {
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+		count++
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return false
 		}
+		if !unicode.In(r, unicode.Z) {
+			visible = true
+		}
 	}
-	return true
+	return count <= limit && visible // visible implies at least one code point
 }

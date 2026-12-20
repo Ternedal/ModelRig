@@ -78,6 +78,27 @@ def edge_snapshot_bytes():
     return as_bytes(rehash(s))
 
 
+def near_limit_snapshot(count=500):
+    """A large valid catalog: 500 entries, every text at its limit in 4-byte
+    characters, and ten long hosts each (#2648 P2.2c)."""
+    template = FIXTURE["capabilities"][1]
+    label = "a" * 63
+    entries = []
+    for n in range(count):
+        e = copy.deepcopy(template)
+        m = e["manifest"]
+        m["capability_id"] = e["capability_id"] = f"cap.x{n:04d}"
+        m["display_name"] = "\U0001d538" * 100
+        m["description"] = "<&>" * 333 + "\U0001d538"
+        m["network"]["allowed_https_hosts"] = [f"{label}.{label}.{label}.h{i:03d}.example.com" for i in range(10)]
+        e["review"]["reviewer"] = "\U0001d538" * 100
+        e["manifest_sha256"] = e["review"]["manifest_sha256"] = cat.sha256_of(m)
+        entries.append(e)
+    s = copy.deepcopy(FIXTURE)
+    s["capabilities"] = entries
+    return rehash(s)
+
+
 def manifest():
     return copy.deepcopy(FIXTURE["capabilities"][1]["manifest"])  # weather.current.read
 
@@ -325,7 +346,62 @@ class VerifyTests(unittest.TestCase):
                 entry = s["capabilities"][1]
                 entry[where][key] = value
                 entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
-                self.refuse(s, "occurred_at must be a UTC time" if key == "occurred_at" else f"{key} has no visible text")
+                self.refuse(s, "occurred_at must be a UTC time" if key == "occurred_at" else f"{key} has no valid display text")
+
+    def test_display_text_follows_one_rule_after_cleaning(self):
+        # #2648 P2.2a (round 3): the text checked at import is exactly the text
+        # shown; no truncation afterwards, and the same rule as Go and Kotlin.
+        refused = {
+            "reviewer of 100 spaces then x": " " * 100 + "x",
+            "reviewer only separators": "\u00a0\u2003 ",
+            "reviewer with a line separator": "anders\u2028x",
+            "reviewer over 100 once cleaned": "x" * 101,
+        }
+        for name, value in refused.items():
+            with self.subTest(name):
+                s = self.fresh()
+                entry = s["capabilities"][1]
+                entry["review"]["reviewer"] = value
+                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+                self.refuse(s, "reviewer has no valid display text")
+        s = self.fresh()
+        s["capabilities"][1]["manifest"]["description"] = "Vejr\u2029nu"
+        entry = s["capabilities"][1]
+        entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+        self.refuse(s, "description has no valid display text")
+        accepted = ("x" + " " * 99, "\u00a0anders\u00a0", "a\u202e" + "b" * 99)  # last: 100 once cleaned
+        for value in accepted:
+            with self.subTest(accepted=value):
+                s = self.fresh()
+                entry = s["capabilities"][1]
+                entry["review"]["reviewer"] = value
+                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+                verify_snapshot(as_bytes(rehash(s)))
+
+    def test_times_use_ascii_digits_and_real_dates(self):
+        # #2648 P2.2b: one ASCII format, years 0001-9999, real dates and times.
+        refused = ["2026-12-19T16:28:33.\u0661Z", "\uff12\uff10\uff12\uff16-12-19T16:28:33Z", "0000-01-01T00:00:00.000Z",
+                   "2026-02-29T00:00:00.000Z", "2026-12-19T24:00:00.000Z", "2026-12-19T16:60:00.000Z",
+                   "2026-12-19T16:28:60.000Z", "2026-12-19T16:28:33.1234567Z", "2026-12-19T16:28:33.Z"]
+        for value in refused:
+            with self.subTest(reviewed_at=value):
+                s = self.fresh()
+                entry = s["capabilities"][1]
+                entry["review"]["occurred_at"] = value
+                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+                self.refuse(s, "occurred_at must be a UTC time")
+        for value in ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z", "2028-02-29T12:00:00.5Z"):
+            with self.subTest(accepted=value):
+                s = self.fresh()
+                entry = s["capabilities"][1]
+                entry["review"]["occurred_at"] = value
+                entry["manifest_sha256"] = entry["review"]["manifest_sha256"] = cat.sha256_of(entry["manifest"])
+                verify_snapshot(as_bytes(rehash(s)))
+        for value in ("\uff12\uff10\uff12\uff16-12-19T16:30:00Z", "0000-12-19T16:30:00Z", "2026-02-29T16:30:00Z"):
+            with self.subTest(generated_at=value):
+                s = self.fresh()
+                s["generated_at"] = value
+                self.refuse(s, "generated_at")
 
     def test_strict_json(self):
         data = FIXTURE_BYTES
@@ -574,6 +650,33 @@ class StoreTests(unittest.TestCase):
                 busy.import_snapshot(FIXTURE_BYTES)
             holder.execute("ROLLBACK")
         self.assertIsNone(self.state()[0])
+
+
+class SizeContractTests(unittest.TestCase):
+    """#2648 P2.2c: one size contract along the chain."""
+
+    def test_a_near_limit_catalog_imports_and_its_projection_fits(self):
+        snapshot = near_limit_snapshot()
+        data = as_bytes(snapshot)
+        self.assertLessEqual(len(data), cat.MAX_SNAPSHOT_BYTES)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "c.db")
+            CatalogStore(path).import_snapshot(data)
+            projection = build_control_center_nexus_catalog(path)
+        self.assertEqual(projection["total"], 500)
+        size = cat.compact_json_bytes(projection)
+        self.assertGreater(size, 2 * 1024 * 1024)  # genuinely large
+        self.assertLessEqual(size, cat.largest_projection_bytes(snapshot))
+        self.assertLessEqual(cat.largest_projection_bytes(snapshot), cat.MAX_PROJECTION_BYTES)
+
+    def test_a_projection_over_the_limit_is_refused_at_import(self):
+        snapshot = near_limit_snapshot(count=50)
+        size = cat.largest_projection_bytes(snapshot)
+        with mock.patch.object(cat, "MAX_PROJECTION_BYTES", size):
+            verify_snapshot(as_bytes(snapshot))
+        with mock.patch.object(cat, "MAX_PROJECTION_BYTES", size - 1), \
+                self.assertRaisesRegex(CatalogError, "Control Center size limit"):
+            verify_snapshot(as_bytes(snapshot))
 
 
 class ProjectionTests(unittest.TestCase):

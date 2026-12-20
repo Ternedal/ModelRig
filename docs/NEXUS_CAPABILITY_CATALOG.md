@@ -70,16 +70,28 @@ The catalog lives in `nexus-capability-catalog.db` under the worker data root
   text, never links.
 - The reviewer's name is shown only in the Control Center section, but any
   paired client can read it from this API: the token is not desktop-specific.
-- **One contract for producer and consumers** (#2648 review P2.2a): the worker
-  refuses at import what the backend and desktop would refuse, so an imported
-  catalog can always be shown. A review time must be a real UTC time in the
-  form KalivNexus writes (`YYYY-MM-DDTHH:MM:SS[.ffffff]Z`), and `display_name`,
-  `description` and `reviewer` must keep visible text once control and format
-  characters are removed. Reasons are tied to their state: `empty` has
-  `no_snapshot_imported` or `catalog_reset_or_empty`; `unavailable` has
-  `stored_snapshot_invalid`, `stored_state_inconsistent`, `store_error` or
-  `provider_error`. The desktop also enforces 4 MiB, 500 entries and a nesting
-  depth of 32 on its own.
+- **One contract for producer and consumers** (#2648 review P2.2a–c): the
+  worker refuses at import what the backend and desktop would refuse, so an
+  imported catalog can always be shown.
+  - *Display text* (`display_name` ≤ 100, `description` ≤ 1000, `reviewer` ≤ 100
+    code points): the worker removes control and format characters, then the
+    same rule applies in all three layers to that exact text, with no
+    truncation afterwards: at most the limit, no control, format, line or
+    paragraph separator characters, and at least one character that is not a
+    separator.
+  - *Times*: ASCII digits only, years 0001–9999, real dates and times;
+    `generated_at`/`imported_at` as `YYYY-MM-DDTHH:MM:SSZ`, `reviewed_at` as
+    KalivNexus writes it, `YYYY-MM-DDTHH:MM:SS[.f…]Z` with 1–6 fraction digits.
+  - *Size*: 4 MiB end to end. The worker refuses a snapshot whose compact
+    projection could exceed 4 MiB − 1 KiB once its metadata is at its largest;
+    the backend serializes without HTML escaping and checks what it sends; the
+    desktop reads at most 4 MiB + 1 byte from the network.
+  - *Reasons* are tied to their state: `empty` has `no_snapshot_imported` or
+    `catalog_reset_or_empty`; `unavailable` has `stored_snapshot_invalid`,
+    `stored_state_inconsistent`, `store_error` or `provider_error`. The desktop
+    also enforces 500 entries and a nesting depth of 32 on its own.
+  - Residual: the three runtimes use their own Unicode tables. A character whose
+    category differs between Unicode versions can still be judged differently.
 - `tests/fixtures/nexus_catalog_projection_v1.json` and
   `nexus_catalog_projection_v1_edge.json` (cleaned text, review times without
   and with six fraction digits) are projections produced by the worker; worker

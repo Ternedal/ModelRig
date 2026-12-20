@@ -82,8 +82,9 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         private val IPV4 = Regex("^[0-9]+(?:\\.[0-9]+){3}$")
         private val SHA256 = Regex("^[0-9a-f]{64}$")
         private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-        private val UTC_SECONDS = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$")
-        private val REVIEWED_AT = Regex("^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(?:\\.\\d{1,6})?Z$")
+        // Times (#2648 P2.2b): ASCII digits, years 0001-9999, real dates and times.
+        private val UTC_SECONDS = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+        private val REVIEWED_AT = Regex("^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.[0-9]{1,6})?Z$")
         private val INTEGER = Regex("^-?(?:0|[1-9][0-9]*)$")
         private val NON_PUBLIC_SUFFIXES = listOf(".localhost", ".internal", ".test", ".local")
         private val UTC_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss'Z'").withResolverStyle(ResolverStyle.STRICT)
@@ -103,14 +104,18 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
             .GET()
             .build()
         val response = try {
-            http.send(request, HttpResponse.BodyHandlers.ofString())
+            http.send(request, HttpResponse.BodyHandlers.ofInputStream())
         } catch (exc: Exception) {
             throw ControlCenterException("Control Center nexus catalog failed: ${exc::class.simpleName}")
         }
-        if (response.statusCode() !in 200..299) {
-            throw ControlCenterException("Control Center nexus catalog failed (${response.statusCode()})")
+        val bytes = response.body().use { stream ->
+            if (response.statusCode() !in 200..299) {
+                throw ControlCenterException("Control Center nexus catalog failed (${response.statusCode()})")
+            }
+            // Never hold more than the limit plus one byte in memory (#2648 N13).
+            stream.readNBytes(MAX_BODY_BYTES + 1)
         }
-        return parse(response.body())
+        return parse(String(bytes, Charsets.UTF_8)) // parse refuses more than MAX_BODY_BYTES
     }
 
     internal fun parse(body: String): NexusCatalog {
@@ -190,7 +195,6 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
             fail("allowed_hosts is invalid")
         }
         val reviewer = text(entry, "reviewer", 100)
-        if (reviewer.isBlank()) fail("reviewer is blank")
         return NexusCatalogEntry(
             capabilityId = capabilityId,
             displayName = text(entry, "display_name", 100),
@@ -252,13 +256,11 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
     /** Free text: the worker removed control and format characters, so any here means another producer. */
     private fun text(obj: JsonObject, key: String, limit: Int): String {
         val value = string(obj, key)
-        if (value.isEmpty() || value.codePointCount(0, value.length) > limit || !isNexusPlainText(value)) {
-            fail("$key is not plain display text")
-        }
+        if (!isNexusDisplayText(value, limit)) fail("$key is not valid display text")
         return value
     }
 
-    private fun utcSeconds(value: String): Boolean = UTC_SECONDS.matches(value) && try {
+    private fun utcSeconds(value: String): Boolean = UTC_SECONDS.matches(value) && !value.startsWith("0000") && try {
         LocalDateTime.parse(value, UTC_FORMAT)
         true
     } catch (exc: DateTimeParseException) {
@@ -274,10 +276,17 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         throw ControlCenterException("Control Center nexus catalog rejected: $message")
 }
 
-/** True if the text has no control or format characters (bidi overrides and tags outside the BMP included). */
-internal fun isNexusPlainText(value: String): Boolean = value.codePoints().allMatch { codePoint ->
-    val type = Character.getType(codePoint).toByte()
-    type != Character.CONTROL && type != Character.FORMAT
+private val HIDDEN_TYPES = setOf(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
+private val SEPARATOR_TYPES = setOf(Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
+
+/**
+ * The shared display-text rule (#2648 P2.2a), also in the worker and the backend:
+ * at most [limit] code points, no control, format, line or paragraph separator
+ * characters (outside the BMP too), and at least one that is not a separator.
+ */
+internal fun isNexusDisplayText(value: String, limit: Int): Boolean {
+    val types = value.codePoints().toArray().map { Character.getType(it).toByte() }
+    return types.size <= limit && types.none { it in HIDDEN_TYPES } && types.any { it !in SEPARATOR_TYPES }
 }
 
 /**
