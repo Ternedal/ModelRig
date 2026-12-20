@@ -125,7 +125,19 @@ def run_contract() -> None:
         ui_transition = ui_handoff["tracked_source_transition"]
         assert ui_transition["path"] == "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/ControlCenterDialog.kt"
         assert ui_transition["from_git_blob_sha"] == "0a9498ac0fe61ea742a47c1d6be1cf7886992321"
-        assert _git_blob_sha(DESKTOP) == ui_transition["to_git_blob_sha"]
+        desktop_sha = _git_blob_sha(DESKTOP)
+        if desktop_sha != ui_transition["to_git_blob_sha"]:
+            # Only the registered X-A05b2 successor (Anders 2026-12-20, #2541 comment
+            # 7887516030) may move the dialog on; exact link, checked here too.
+            nexus_path = ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-control-center-transition.json"
+            assert nexus_path.is_file(), "unregistered change to the sealed Control Center dialog"
+            nexus = json.loads(nexus_path.read_text(encoding="utf-8"))["tracked_source_transition"]
+            assert nexus == {
+                "path": "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/ControlCenterDialog.kt",
+                "from_git_blob_sha": ui_transition["to_git_blob_sha"],
+                "to_git_blob_sha": "c312d87323fcf2738c45b803b604134bd8e32e02",
+            }
+            assert desktop_sha == nexus["to_git_blob_sha"]
         assert ui_handoff["implementation_choice"]["human_pilot_go_verified"] is False
         assert ui_handoff["implementation_choice"]["executor_wired"] is False
         assert ui_handoff["implementation_choice"]["start_control_present"] is False
