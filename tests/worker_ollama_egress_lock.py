@@ -572,6 +572,8 @@ check(_step != _job
       "ci.yml: the worker-package job runs the Windows contract against the frozen exe, and a failure fails the job")
 check("--scope tests/support/windows_ollama_egress_lock_contract.py" in _job,
       "ci.yml: a PR that changes only the contract still runs it against the frozen exe")
+check("--scope tests/support/egress_lease_quiesce.py" in _job,
+      "ci.yml: a PR that changes only the contract's lease-quiesce helper still runs the contract")
 _contract = code_of(_root / "tests" / "support" / "windows_ollama_egress_lock_contract.py")
 check('frozen_state["checks"] == FROZEN_CHECKS' in _contract and "FROZEN_CHECKS = 6" in _contract
       and _contract.count("frozen_check(") == 7  # the definition and six call sites

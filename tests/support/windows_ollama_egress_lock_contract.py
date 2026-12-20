@@ -30,6 +30,7 @@ Policy, IPv6 when the runner has no route.
 from __future__ import annotations
 
 import glob
+import importlib.util
 import http.server
 import json
 import re
@@ -58,6 +59,12 @@ frozen_state: dict = {"checks": 0}
 
 class _FrozenOnlyDone(Exception):
     """The frozen-worker checks are done and only they were asked for."""
+
+
+_QUIESCE_SPEC = importlib.util.spec_from_file_location(
+    "egress_lease_quiesce", Path(__file__).resolve().parent / "egress_lease_quiesce.py")
+lease_quiesce = importlib.util.module_from_spec(_QUIESCE_SPEC)
+_QUIESCE_SPEC.loader.exec_module(lease_quiesce)
 
 
 def check(condition: bool, name: str) -> None:
@@ -1277,27 +1284,39 @@ try:
     def stamp(offset_minutes: float) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset_minutes * 60))
 
+    def task_state() -> str:
+        ok, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        return st.strip() if ok else ""
+
     def quiesced(change) -> str | None:
-        """Make `change` with no pass in flight. The task also fires every minute (MultipleInstances
-        IgnoreNew): a scheduled pass that started BEFORE the change can finish after it, attest the
-        old situation, and be taken as the answer by run_task (main 0f6b4f4c, 145/146: 'too far
-        ahead' with errors []). Disabled, no new pass can start; we wait out a running one, change,
-        and enable again, so the next attestation comes from a pass that saw the change. Returns
-        the attestation's checked_at as it stood with no pass running: the baseline run_task must
-        move past. An older `r` is not a baseline, since scheduled passes attest in between."""
-        ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")
-        idle = False
-        for _ in range(300):
-            ok, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
-            if ok and st.strip() == "Disabled":
-                idle = True
-                break
-            time.sleep(0.5)
-        check(idle, "no pass is in flight while the lease situation changes")
-        baseline = last_run().get("checked_at")
-        change()
-        ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")
+        """Make `change` with no watchdog pass in flight (tests/support/egress_lease_quiesce.py
+        says why). Returns the baseline checked_at, read while paused, or None when a
+        precondition failed: then nothing was changed (or the error says it was), the case
+        is counted as failed, and its pass must not be run."""
+        try:
+            baseline = lease_quiesce.quiesce(
+                disable=lambda: ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")[0],
+                state=task_state,
+                read_checked_at=lambda: last_run().get("checked_at"),
+                enable=lambda: ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")[0]
+                and task_state() not in ("Disabled", ""),
+                change=change,
+                sleep=time.sleep,
+            )
+        except lease_quiesce.QuiesceError as exc:
+            check(False, f"the lease situation changes with the task paused and a baseline read ({exc})")
+            return None
+        check(True, "the lease situation changes with the task paused and a baseline read")
         return baseline
+
+    def run_task_past(seen: str | None) -> dict:
+        """The first pass that started after the change: an attestation newer than `seen`."""
+        if seen is None:
+            return {}
+        ps(f"Start-ScheduledTask -TaskName '{task}'")
+        if not lease_quiesce.wait_past(seen, read_checked_at=lambda: last_run().get("checked_at"), sleep=time.sleep):
+            return {}
+        return last_run()
 
     def write_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
         (watch_dir / "maintenance.json").write_text(json.dumps({
@@ -1307,24 +1326,24 @@ try:
         return quiesced(lambda: (write_lease(expires), then and then()))
 
     seen = plant_lease(stamp(-1), then=lambda: ps(f"Get-NetFirewallRule -Group '{GROUP}' | Remove-NetFirewallRule"))  # the crash left the window open
-    r = run_task(seen)
+    r = run_task_past(seen)
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and len(rule_names()) > 0
           and not (watch_dir / "maintenance.json").exists() and any("expired" in e for e in r.get("errors", [])),
           f"an EXPIRED lease is removed and the pass re-locks ({r.get('action')}, {r.get('errors')})")
     seen = plant_lease(stamp(600))
-    r = run_task(seen)
+    r = run_task_past(seen)
     check(r.get("state") == "locked" and admitted()[0] and any("too far ahead" in e for e in r.get("errors", [])),
           f"a lease reaching implausibly far ahead is not honoured ({r.get('errors')})")
     seen = plant_lease(stamp(10), then=lambda: subprocess.run(
         ["icacls", str(watch_dir / "maintenance.json"), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True))
-    r = run_task(seen)
+    r = run_task_past(seen)
     check(r.get("state") == "locked" and admitted()[0] and any("unprotected" in e for e in r.get("errors", [])),
           f"a lease that Users can change is not honoured ({r.get('errors')})")
     seen = plant_lease(stamp(10))
-    r = run_task(seen)
+    r = run_task_past(seen)
     check(r.get("state") == "maintenance" and not admitted()[0], "a valid lease: 'maintenance', Kaliv refuses")
     seen = quiesced(lambda: (watch_dir / "maintenance.json").unlink())
-    r = run_task(seen)
+    r = run_task_past(seen)
     check(r.get("state") == "locked" and admitted()[0], "lease gone -> locked and admitted")
 
     print("\n-- the rig's real tree (measured 10/12): the tray app's children are not Ollama")
