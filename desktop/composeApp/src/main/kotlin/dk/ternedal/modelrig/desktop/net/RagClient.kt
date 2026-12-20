@@ -219,8 +219,14 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
         // trailing-lambda for deltaerne, og Kotlin binder den til den SIDSTE
         // parameter. Med onPhase sidst bandt deltaerne til fasen.
         onPhase: (String) -> Unit = {},
+        // U1-S3d: the rig records this document turn (#2628, design doc section 13). Null:
+        // unrecorded, exactly as before.
+        record: RecordedTurn? = null,
         onDelta: (String) -> Unit,
     ) {
+        var emitted = false
+        val reply = StringBuilder()
+        try {
         val payload = json.encodeToString(
             RagChatRequest.serializer(),
             RagChatRequest(query = query, model = model, source = sourceFilter),
@@ -231,12 +237,34 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(payload))
         bearer?.let { builder.header("Authorization", "Bearer $it") }
+        // The headers only name the turn; the body is the same either way (as OllamaClient).
+        record?.let {
+            builder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            builder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
 
         val resp = sendLines(builder.build(), "rag chat")
         if (resp.statusCode() !in 200..299) {
-            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))
+            val errorBody = RigRefusal.boundedBody(resp.body())
+            RigRefusal.fromErrorBody(resp.statusCode(), errorBody)
                 ?.let { throw RigRefusedException(it) }
+            if (record != null) {
+                // As the recorded chat turn: only the authority's own 410 is a deletion; every
+                // other answer to a recorded turn is typed and fails closed.
+                if (ConversationClient.isAuthorityGone(resp.statusCode(), errorBody, resp.previousResponse().isPresent)) {
+                    throw ConversationGoneException()
+                }
+                throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
+            }
             throw OllamaException(RagClientErrors.http("rag chat", resp.statusCode()))
+        }
+        // U1-S3d: a rig that records the turn says so before it runs it (#2628). One without
+        // that answers the document turn unrecorded; its answer is not shown (as Android).
+        if (record != null && resp.headers().firstValue(ConversationTurnRefusedException.USER_SEQ_HEADER)
+                .orElse(null)?.toLongOrNull()?.let { it > 0 } != true
+        ) {
+            resp.body().close()
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.NOT_RECORDED)
         }
         // Fail-closed, som OllamaClient.chatStream (F-005) og som Androids
         // ragChatStream: EOF er ikke succes. Et droppet socket eller en
@@ -254,11 +282,15 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
                 is RagStreamParser.Event.Phase -> onPhase(event.name)
                 is RagStreamParser.Event.Delta -> {
                     sawContent = true
+                    if (event.text.isNotEmpty()) emitted = true
+                    reply.append(event.text)
                     onDelta(event.text)
                 }
                 is RagStreamParser.Event.Done -> {
                     if (event.trailingDelta.isNotEmpty()) {
                         sawContent = true
+                        emitted = true
+                        reply.append(event.trailingDelta)
                         onDelta(event.trailingDelta)
                     }
                     sawDone = true
@@ -270,6 +302,22 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
             }
         }
         RagStreamParser.terminalFailure(sawDone, sawContent)?.let { throw OllamaException(it) }
+        // As the recorded chat turn: done without a reply is no answer.
+        if (record != null && reply.isBlank()) {
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+        }
+        } catch (e: Exception) {
+            // As the recorded chat turn (#2610 P2.4b): a recorded turn that ends before any
+            // answer, for a reason that is not the rig's typed decision, has an unknown fate on
+            // the rig. The sources and phase lines are not an answer. After the first words the
+            // failure is the stream's own; the words shown stay (provisional).
+            if (record != null && !emitted && e !is RigRefusedException &&
+                e !is ConversationTurnRefusedException && e !is ConversationGoneException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
+        }
     }
 
     /** Lists ingested RAG source names, for the source-filter picker. */
