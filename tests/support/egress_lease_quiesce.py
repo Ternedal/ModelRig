@@ -35,40 +35,49 @@ def quiesce(
 ) -> str:
     """Pause the task, read the baseline, change, resume. Returns the baseline checked_at.
 
-    Raises QuiesceError, without calling `change`, if the task could not be disabled,
-    a pass is still running at the deadline, or no checked_at could be read. Once paused,
-    the task is enabled again on every exit; if that fails, QuiesceError is raised (or,
-    when `change` itself raised, that exception propagates with the task re-enabled if
-    possible)."""
+    No change without all three: Disable succeeded, the state reached Disabled, and a
+    checked_at was read after that (retried while paused). Once Disable succeeded, Enable
+    runs on every exit, including an exception from state(), the read or change(), and
+    its result is always checked. Errors: QuiesceError (says whether the change was made);
+    any other exception propagates, chained to a QuiesceError if Enable also failed."""
     if not disable():
         raise QuiesceError("the watchdog task could not be disabled; nothing was changed", changed=False)
 
-    def resume_or_raise(reason: str, *, changed: bool) -> None:
-        if not enable():
-            reason += "; enabling the task again also failed"
-        raise QuiesceError(reason, changed=changed)
-
-    for _ in range(pause_attempts):
-        if state() == "Disabled":
-            break
-        sleep(0.5)
-    else:
-        resume_or_raise("a watchdog pass was still running at the deadline; nothing was changed", changed=False)
-
-    baseline = None
-    for _ in range(read_attempts):
-        baseline = read_checked_at()
-        if baseline:
-            break
-        sleep(0.5)
-    if not baseline:
-        resume_or_raise("the attestation's checked_at could not be read while paused; nothing was changed",
-                        changed=False)
-
+    changed = False
     try:
+        for _ in range(pause_attempts):
+            if state() == "Disabled":
+                break
+            sleep(0.5)
+        else:
+            raise QuiesceError("a watchdog pass was still running at the deadline; nothing was changed",
+                               changed=False)
+
+        # Only now, with no pass running: a pass that was in flight has attested by now,
+        # and its checked_at must be the baseline, not an older one.
+        baseline = None
+        for _ in range(read_attempts):
+            baseline = read_checked_at()
+            if baseline:
+                break
+            sleep(0.5)
+        if not baseline:
+            raise QuiesceError("the attestation's checked_at could not be read while paused; nothing was changed",
+                               changed=False)
+
         change()
-    except BaseException:
-        enable()
+        changed = True
+    except BaseException as exc:
+        try:
+            enabled = enable()
+        except Exception as enable_exc:  # noqa: BLE001 - reported with the original
+            enabled = False
+            exc.add_note(f"enabling the watchdog task again raised: {enable_exc!r}")
+        if not enabled:
+            if isinstance(exc, QuiesceError):
+                raise QuiesceError(f"{exc}; enabling the task again also failed", changed=exc.changed) from exc
+            raise QuiesceError(f"{type(exc).__name__}: {exc}; enabling the task again also failed",
+                               changed=changed) from exc
         raise
     if not enable():
         raise QuiesceError("the change was made, but the watchdog task could not be enabled again", changed=True)
@@ -78,17 +87,20 @@ def quiesce(
 def wait_past(
     baseline: str,
     *,
-    read_checked_at: Callable[[], str | None],
+    read: Callable[[], dict],
     sleep: Callable[[float], object],
     attempts: int = 120,
-) -> bool:
-    """True once an attestation newer than `baseline` exists. Refuses an empty baseline:
-    with None, any existing attestation would count as new."""
+) -> dict | None:
+    """The first attestation whose checked_at differs from `baseline`, as it was read: the
+    caller must use this dict, not read the file again (a second read can fail). None if
+    none came. Refuses an empty baseline: with None, any existing attestation would count
+    as new. A failed read ({} or no checked_at) never counts."""
     if not baseline:
         raise ValueError("wait_past needs a non-empty baseline")
     for _ in range(attempts):
-        now = read_checked_at()
-        if now and now != baseline:
-            return True
+        now = read()
+        checked_at = now.get("checked_at") if isinstance(now, dict) else None
+        if checked_at and checked_at != baseline:
+            return now
         sleep(1)
-    return False
+    return None

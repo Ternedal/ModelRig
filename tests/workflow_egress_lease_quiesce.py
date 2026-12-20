@@ -37,9 +37,13 @@ class Rig:
     """A simulated watchdog task. `script` is what happens on each sleep: lets a running
     pass finish, or a scheduled pass write a new attestation."""
 
-    def __init__(self, *, checked_at="A", running_for=0, disable_ok=True, enable_ok=True, reads=None):
+    def __init__(self, *, checked_at="A", running_for=0, disable_ok=True, enable_ok=True, reads=None,
+                 in_flight_writes=None, state_raises=None, enable_raises=None):
         self.checked_at = checked_at
         self.running_for = running_for
+        self.in_flight_writes = in_flight_writes  # what the running pass attests when it ends
+        self.state_raises = state_raises
+        self.enable_raises = enable_raises
         self.disable_ok = disable_ok
         self.enable_ok = enable_ok
         self.enabled = True
@@ -54,12 +58,16 @@ class Rig:
         return self.disable_ok
 
     def state(self) -> str:
+        if self.state_raises:
+            raise self.state_raises
         if self.running_for > 0:
             return "Running"
         return "Disabled" if not self.enabled else "Ready"
 
     def enable(self) -> bool:
         self.log.append("enable")
+        if self.enable_raises:
+            raise self.enable_raises
         if self.enable_ok:
             self.enabled = True
         return self.enable_ok
@@ -72,6 +80,8 @@ class Rig:
     def sleep(self, _seconds) -> None:
         if self.running_for > 0:
             self.running_for -= 1
+            if self.running_for == 0 and self.in_flight_writes:
+                self.checked_at = self.in_flight_writes
         if self.on_sleep:
             (self.on_sleep.pop(0) if len(self.on_sleep) > 1 else self.on_sleep[0])(self)
 
@@ -99,11 +109,22 @@ base, err = run(rig)
 check(base == "B", "the baseline is B, not the previous case's A")
 seen = []
 rig.on_sleep = [lambda r: setattr(r, "checked_at", "C")]
-check(q.wait_past(base, read_checked_at=lambda: (seen.append(rig.checked_at), rig.checked_at)[1], sleep=rig.sleep)
-      and rig.checked_at == "C" and seen[0] == "B",
-      "wait_past ignores B, which is already there, and returns on C")
-check(q.wait_past("A", read_checked_at=lambda: "B", sleep=lambda _s: None),
+got = q.wait_past(base, read=lambda: (seen.append(rig.checked_at), {"checked_at": rig.checked_at, "who": rig.checked_at})[1],
+                  sleep=rig.sleep)
+check(got == {"checked_at": "C", "who": "C"} and seen[0] == "B",
+      "wait_past ignores B, which is already there, and returns C's attestation itself")
+check(q.wait_past("A", read=lambda: {"checked_at": "B"}, sleep=lambda _s: None) == {"checked_at": "B"},
       "with A as baseline (the old way) B is taken at once: the bug the baseline closes")
+
+print("\n-- the baseline is read only after the pass in flight has ended")
+# A is on file; pass B is running when Disable lands and attests B only as it ends, before
+# the change. A baseline read before the wait would be A, and B would then pass for C.
+rig = Rig(checked_at="A", running_for=3, in_flight_writes="B")
+base, err = run(rig)
+check(err is None and base == "B",
+      "a pass in flight at Disable attests B before the change; the baseline is B, not A")
+check(q.wait_past(base, read=lambda: {"checked_at": rig.checked_at}, sleep=lambda _s: None, attempts=3) is None,
+      "so B is not taken as the answer: wait_past still waits for a pass after the change")
 
 print("\n-- P2.1a: a transient read failure does not produce an empty baseline")
 rig = Rig(checked_at="B", reads=[None, None, "B"])
@@ -116,12 +137,16 @@ check(isinstance(err, q.QuiesceError) and err.changed is False and "change" not 
       and rig.log[-1] == "enable" and rig.enabled,
       "reads that keep failing: no change, the task is enabled again, the error says nothing changed")
 try:
-    q.wait_past(None, read_checked_at=lambda: "B", sleep=lambda _s: None)
+    q.wait_past(None, read=lambda: {"checked_at": "B"}, sleep=lambda _s: None)
     check(False, "wait_past refuses an empty baseline")
 except ValueError:
     check(True, "wait_past refuses an empty baseline (None would take any attestation as new)")
-check(not q.wait_past("B", read_checked_at=lambda: None, sleep=lambda _s: None, attempts=5),
-      "wait_past does not take a failed read as a new attestation")
+check(q.wait_past("B", read=lambda: {}, sleep=lambda _s: None, attempts=5) is None,
+      "wait_past does not take a failed read ({}) as a new attestation")
+reads = iter([{"checked_at": "B"}, {"checked_at": "C", "state": "locked"}])
+got = q.wait_past("B", read=lambda: next(reads), sleep=lambda _s: None)
+check(got == {"checked_at": "C", "state": "locked"},
+      "the attestation returned is the one that passed the check: no second read that could fail")
 
 print("\n-- P2.1b: no change without a confirmed pause")
 rig = Rig(running_for=10_000)
@@ -154,6 +179,34 @@ rig = Rig(checked_at="B", enable_ok=False)
 base, err = run(rig)
 check(isinstance(err, q.QuiesceError) and err.changed is True and rig.log == ["disable", "change", "enable"],
       "Enable fails after the change: an error that says the change was made")
+
+print("\n-- P2.1b: Enable on every exit after a successful Disable")
+rig = Rig(state_raises=TimeoutError("Get-ScheduledTask timed out"))
+base, err = run(rig)
+check(isinstance(err, TimeoutError) and rig.log == ["disable", "enable"] and rig.enabled and "change" not in rig.log,
+      "state() raises after Disable: no change, the task is enabled again, the error propagates")
+rig = Rig(checked_at="B")
+rig.read = lambda: (_ for _ in ()).throw(PermissionError("attestation locked"))
+base, err = run(rig)
+check(isinstance(err, PermissionError) and rig.log == ["disable", "enable"] and "change" not in rig.log,
+      "the baseline read raises: no change, the task is enabled again")
+rig = Rig(checked_at="B", enable_ok=False)
+
+
+def boom2():
+    rig.log.append("change")
+    raise OSError("icacls failed")
+
+
+base, err = run(rig, change=boom2)
+check(isinstance(err, q.QuiesceError) and err.changed is False and "enabling the task again also failed" in str(err)
+      and isinstance(err.__cause__, OSError),
+      "the change raises and Enable fails too: both are reported, the original as the cause")
+rig = Rig(state_raises=TimeoutError("timed out"), enable_raises=TimeoutError("Enable timed out"))
+base, err = run(rig)
+check(isinstance(err, q.QuiesceError) and "also failed" in str(err) and isinstance(err.__cause__, TimeoutError)
+      and any("Enable timed out" in n for n in getattr(err.__cause__, "__notes__", [])),
+      "state() raises and Enable raises too: a QuiesceError naming both")
 
 print(f"\n===== EGRESS LEASE QUIESCE: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

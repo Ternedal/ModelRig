@@ -1303,8 +1303,8 @@ try:
                 change=change,
                 sleep=time.sleep,
             )
-        except lease_quiesce.QuiesceError as exc:
-            check(False, f"the lease situation changes with the task paused and a baseline read ({exc})")
+        except Exception as exc:  # noqa: BLE001 - QuiesceError, or a PowerShell timeout/OS error
+            check(False, f"the lease situation changes with the task paused and a baseline read ({exc!r})")
             return None
         check(True, "the lease situation changes with the task paused and a baseline read")
         return baseline
@@ -1314,9 +1314,7 @@ try:
         if seen is None:
             return {}
         ps(f"Start-ScheduledTask -TaskName '{task}'")
-        if not lease_quiesce.wait_past(seen, read_checked_at=lambda: last_run().get("checked_at"), sleep=time.sleep):
-            return {}
-        return last_run()
+        return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
 
     def write_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
         (watch_dir / "maintenance.json").write_text(json.dumps({
