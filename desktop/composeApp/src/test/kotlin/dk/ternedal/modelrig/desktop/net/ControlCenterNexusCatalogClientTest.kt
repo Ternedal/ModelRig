@@ -457,6 +457,102 @@ class ControlCenterNexusCatalogClientTest {
         }
     }
 
+    /**
+     * A bare HTTP/1.1 server for one exchange: full control over what reaches the wire
+     * and when, and it sees the client's side of the connection close.
+     */
+    private fun rawServer(handle: (java.net.Socket) -> Unit): Pair<java.net.ServerSocket, Thread> {
+        val listener = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val thread = Thread {
+            try {
+                listener.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    // Consume the request head.
+                    var last = 0
+                    var run = 0
+                    while (run < 4) {
+                        val b = input.read()
+                        if (b < 0) return@use
+                        run = if ((b == '\r'.code || b == '\n'.code) && b != last) run + 1 else if (b == '\r'.code || b == '\n'.code) 1 else 0
+                        last = b
+                    }
+                    handle(socket)
+                }
+            } catch (_: java.io.IOException) {
+                // listener closed
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+        return listener to thread
+    }
+
+    private fun head(length: Int) =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: $length\r\n\r\n".toByteArray()
+
+    // X-A05c review P2.1: on the deadline the exchange is cancelled and the connection is
+    // actually released, not just the caller unblocked. The server keeps trickling a byte
+    // every 20 ms and records when the client's side is gone.
+    @Test
+    fun releasesTheConnectionWhenTheDeadlineExpires() {
+        val bytes = projection.toByteArray()
+        val closedAt = java.util.concurrent.atomic.AtomicLong(0)
+        val (listener, thread) = rawServer { socket ->
+            val out = socket.getOutputStream()
+            out.write(head(bytes.size))
+            out.flush()
+            try {
+                for (b in bytes) {
+                    out.write(b.toInt())
+                    out.flush()
+                    Thread.sleep(20)
+                }
+            } catch (_: java.io.IOException) {
+                closedAt.set(System.nanoTime())
+            }
+        }
+        try {
+            val base = "http://127.0.0.1:${listener.localPort}"
+            val started = System.nanoTime()
+            val error = assertFailsWith<ControlCenterException> {
+                ControlCenterNexusCatalogClient(base, "secret-token", java.time.Duration.ofMillis(1000)).catalog()
+            }
+            assertTrue(error.message!!.contains("deadline exceeded"), error.message)
+            thread.join(4_000)
+            val released = closedAt.get()
+            assertTrue(released != 0L, "the connection was still open 4 s after the deadline")
+            val afterStartMs = (released - started) / 1_000_000
+            assertTrue(afterStartMs < 3_000, "connection released only after $afterStartMs ms")
+        } finally {
+            listener.close()
+        }
+    }
+
+    // X-A05c review P2.1: complete, valid JSON followed by an early end of the body (less
+    // than the announced Content-Length) is an error. Only the transport says the body
+    // is incomplete here; the bytes received would parse.
+    @Test
+    fun refusesValidJsonWhenTheBodyEndsBeforeItsLength() {
+        val bytes = projection.toByteArray()
+        assertEquals(2, client.parseBytes(bytes).entries.size) // what arrives is a valid catalog
+        val (listener, thread) = rawServer { socket ->
+            val out = socket.getOutputStream()
+            out.write(head(bytes.size + 100))
+            out.write(bytes)
+            out.flush()
+            // Close without the last 100 announced bytes.
+        }
+        try {
+            val base = "http://127.0.0.1:${listener.localPort}"
+            assertFailsWith<ControlCenterException> {
+                ControlCenterNexusCatalogClient(base, "secret-token", java.time.Duration.ofSeconds(5)).catalog()
+            }
+            thread.join(2_000)
+        } finally {
+            listener.close()
+        }
+    }
+
     // X-A05c N19: the desktop's end of the worker -> Go -> desktop chain. The bytes the
     // backend sends (pinned by the Go test) parse, and every displayed text is exactly
     // what the worker produced (pinned by the worker test).
@@ -467,7 +563,7 @@ class ControlCenterNexusCatalogClientTest {
             .let { java.util.zip.GZIPInputStream(it.inputStream()).use { input -> input.readBytes() } }
         val backend = gz("nexus_catalog_backend_v1_near_limit.json.gz")
         val worker = Json.parseToJsonElement(String(gz("nexus_catalog_projection_v1_near_limit.json.gz"), Charsets.UTF_8))
-        assertTrue(backend.size > 2 * 1024 * 1024, "only ${backend.size} bytes")
+        assertTrue(backend.size > 3 * 1024 * 1024, "only ${backend.size} bytes")
         assertTrue(backend.size <= ControlCenterNexusCatalogClient.MAX_BODY_BYTES)
         val catalog = client.parseBytes(backend)
         val expected = worker.jsonObject["capabilities"]!!.jsonArray

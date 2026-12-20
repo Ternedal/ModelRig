@@ -113,26 +113,33 @@ locally before opening a PR that touches a sealed file.
   - *Times*: ASCII digits only, years 0001–9999, real dates and times;
     `generated_at`/`imported_at` as `YYYY-MM-DDTHH:MM:SSZ`, `reviewed_at` as
     KalivNexus writes it, `YYYY-MM-DDTHH:MM:SS[.f…]Z` with 1–6 fraction digits.
-    One validator (`valid_utc_stamp`, X-A05c N16) checks `generated_at`, the
-    stored `imported_at` and the `now=` test seam: an invalid `now=` is refused
+    One validator (`valid_utc_stamp`, X-A05c N16/N20) checks `generated_at`,
+    the stored `imported_at` and the `now=` test seam: an invalid `now=` is refused
     before anything is written, and a corrupted stored `imported_at` makes the
     projection `unavailable` / `stored_state_inconsistent`.
   - *Size*: 4 MiB end to end. The worker refuses a snapshot whose compact
     projection could exceed 4 MiB − 1 KiB once its metadata is at its largest;
     the backend serializes without HTML escaping and checks what it sends; the
-    desktop collects at most 4 MiB of body: a bounded subscriber cancels the
-    exchange the moment the body would exceed it (X-A05c).
+    desktop accepts at most 4 MiB of body bytes: a bounded subscriber cancels
+    the exchange the moment the body would exceed it (X-A05c). That bounds the
+    bytes received, not the process's memory as a whole: buffers, the copy into
+    a string, parsing and TCP prefetch come on top.
   - *Deadline* (X-A05c N17): the desktop gives the whole exchange (connect,
-    headers and body) one deadline of 15 s and cancels the exchange when it
-    expires, so a body that stalls or trickles cannot hold the section or a
-    thread. A non-2xx answer's body is never read: 404 is absence at once. A
-    body cut short is an error, never a catalog.
+    headers and body) one deadline of 15 s; when it expires the caller gets an
+    error at once and the exchange is cancelled. The JDK releases the
+    connection asynchronously and does not promise when: over HTTP/1.1 (the
+    rig's backend) the connection is closed, which a test observes from the
+    server side within about a second; over HTTP/2 only the stream would be
+    reset (not tested). A non-2xx answer's body is never read: 404 is absence at
+    once. A body that ends before its Content-Length is an error even when the
+    bytes received are complete, valid JSON.
   - *UTF-8* (X-A05c N15): the desktop checks the raw byte count, then decodes
     strictly (a malformed sequence is refused, never replaced with U+FFFD). An
     unpaired surrogate can still arrive through a JSON `\u` escape; the worker
-    refuses one anywhere in a snapshot (as a catalog error, not a crash), and the
-    display-text rule refuses one in Kotlin and Python. Go decodes such an
-    escape to U+FFFD, so it cannot pass a surrogate on.
+    refuses one anywhere in a snapshot, keys included (as a catalog error, not a
+    crash), and in an operator's reset reason; the display-text rule refuses one
+    in Kotlin and Python. Go decodes such an escape to U+FFFD, so it cannot
+    pass a surrogate on.
   - *Reasons* are tied to their state: `empty` has `no_snapshot_imported` or
     `catalog_reset_or_empty`; `unavailable` has `stored_snapshot_invalid`,
     `stored_state_inconsistent`, `store_error` or `provider_error`. The desktop
@@ -147,11 +154,12 @@ locally before opening a PR that touches a sealed file.
   tests keep them exact, and the Go and desktop tests must accept both as they
   are.
 - **Chain test** (X-A05c N19): `nexus_catalog_projection_v1_near_limit.json.gz`
-  is the worker's exact output for a 500-entry catalog with every text at its
-  limit in 4-byte characters (about 2.1 MiB; a snapshot is at most 4 MiB and
-  carries the manifests too, so this is near the largest projection a valid
-  snapshot can produce). The Go test relays it, checks that no value changes,
-  and pins its own output in `nexus_catalog_backend_v1_near_limit.json.gz`; the
-  desktop test parses that output and compares every displayed text with the
-  worker's. Regenerate both with `KALIV_REGENERATE_NEXUS_FIXTURES=1`, worker
-  first.
+  is the exact body of the worker route's real HTTP response (router and
+  FastAPI serialization; only the clock is fixed) for a 500-entry catalog whose
+  displayed texts are all at their limits in 4-byte characters and ten long
+  hosts per entry. The snapshot is 4,037,874 bytes (limit 4 MiB) and the
+  projection about 3.47 MiB (transport limit 4 MiB). The Go test relays it,
+  checks that no value changes, and pins its own output in
+  `nexus_catalog_backend_v1_near_limit.json.gz`; the desktop test parses that
+  output and compares every displayed text with the worker's. Regenerate both
+  with `KALIV_REGENERATE_NEXUS_FIXTURES=1`, worker first.

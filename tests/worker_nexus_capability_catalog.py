@@ -80,8 +80,9 @@ def edge_snapshot_bytes():
 
 
 def near_limit_snapshot(count=500):
-    """A large valid catalog: 500 entries, every text at its limit in 4-byte
-    characters, and ten long hosts each (#2648 P2.2c)."""
+    """A large valid catalog: 500 entries, every displayed text at its limit in
+    4-byte characters (X-A05c review P2.3: the description too), and ten long
+    hosts each (#2648 P2.2c)."""
     template = FIXTURE["capabilities"][1]
     label = "a" * 63
     entries = []
@@ -90,7 +91,7 @@ def near_limit_snapshot(count=500):
         m = e["manifest"]
         m["capability_id"] = e["capability_id"] = f"cap.x{n:04d}"
         m["display_name"] = "\U0001d538" * 100
-        m["description"] = "<&>" * 333 + "\U0001d538"
+        m["description"] = "<&>" + "\U0001d538" * 997  # 1000 code points; <&> catches HTML escaping
         m["network"]["allowed_https_hosts"] = [f"{label}.{label}.{label}.h{i:03d}.example.com" for i in range(10)]
         e["review"]["reviewer"] = "\U0001d538" * 100
         e["manifest_sha256"] = e["review"]["manifest_sha256"] = cat.sha256_of(m)
@@ -676,6 +677,27 @@ class SurrogateTests(unittest.TestCase):
         self.assertFalse(cat.valid_display_text("anders\ud800", 100))
         self.assertTrue(cat.valid_display_text("anders\U0001F600", 100))
 
+    def test_a_lone_surrogate_in_an_allowed_key_is_a_catalog_error(self):
+        # X-A05c review P2.2: a key the structure allows (an input_schema property
+        # name), so only the recursive key check stands between it and a
+        # UnicodeEncodeError at hashing time.
+        snapshot = copy.deepcopy(FIXTURE)
+        props = snapshot["capabilities"][1]["manifest"]["input_schema"]["properties"]
+        props["loc\ud800ation"] = props.pop("location")
+        data = json.dumps(snapshot, ensure_ascii=True).encode("ascii")  # \ud800 as an escape
+        self.assertIn(b"\\ud800", data)
+        with self.assertRaisesRegex(CatalogError, "Unpaired surrogate"):
+            verify_snapshot(data)
+
+    def test_a_lone_surrogate_in_a_reset_reason_is_a_catalog_error(self):
+        # X-A05c review N22: the operator's reset reason is stored text too.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CatalogStore(str(Path(tmp) / "c.db"))
+            store.import_snapshot(FIXTURE_BYTES)
+            with self.assertRaises(CatalogError):
+                store.reset("test\ud800")
+            self.assertEqual(build_control_center_nexus_catalog(str(Path(tmp) / "c.db"))["state"], "imported")
+
 
 class TimeSeamTests(unittest.TestCase):
     # X-A05c N16: the now= test seam goes through the same validator as stored times.
@@ -724,23 +746,34 @@ class SizeContractTests(unittest.TestCase):
         self.assertLessEqual(size, cat.largest_projection_bytes(snapshot))
         self.assertLessEqual(cat.largest_projection_bytes(snapshot), cat.MAX_PROJECTION_BYTES)
 
-    def test_the_near_limit_chain_fixture_is_what_the_worker_produces(self):
-        # X-A05c N19: one near-limit, multibyte projection travels worker -> Go -> desktop.
-        # This is the worker's end: the exact bytes its route sends (compact JSON, as
-        # Starlette writes it). The Go test relays these bytes and pins its own output in
-        # nexus_catalog_backend_v1_near_limit.json.gz; the desktop test parses that output
-        # and compares it with this file. Set KALIV_REGENERATE_NEXUS_FIXTURES=1 to rewrite.
+    def test_the_near_limit_chain_fixture_is_what_the_worker_route_sends(self):
+        # X-A05c N19 (review P2.3): one near-maximum, multibyte projection travels
+        # worker -> Go -> desktop. This is the worker's end: the exact bytes of the
+        # real HTTP response of GET /control-center/nexus-catalog (router, FastAPI
+        # serialization), with only the clock fixed. The Go test relays these bytes
+        # and pins its own output in nexus_catalog_backend_v1_near_limit.json.gz; the
+        # desktop test parses that output and compares it with this file.
+        # Set KALIV_REGENERATE_NEXUS_FIXTURES=1 to rewrite.
         snapshot = near_limit_snapshot()
+        data = as_bytes(snapshot)
+        self.assertGreater(len(data), cat.MAX_SNAPSHOT_BYTES - 256 * 1024)  # the snapshot is near its own limit
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "c.db")
-            CatalogStore(path).import_snapshot(as_bytes(snapshot), now="2026-12-19T17:00:00Z")
+            CatalogStore(path).import_snapshot(data, now="2026-12-19T17:00:00Z")
             generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
-            projection = build_control_center_nexus_catalog(path, clock=lambda: generated + 90)
-        body = json.dumps(projection, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            provider = lambda: build_control_center_nexus_catalog(path, clock=lambda: generated + 90)  # noqa: E731
+            app = FastAPI()
+            app.include_router(build_control_center_router(nexus_catalog_provider=provider))
+            response = TestClient(app).get("/control-center/nexus-catalog")
+            projection = provider()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        body = response.content
+        self.assertEqual(json.loads(body), projection)
         self.assertEqual(len(body), cat.compact_json_bytes(projection))
-        self.assertGreater(len(body), 2 * 1024 * 1024)
+        self.assertGreater(len(body), 3 * 1024 * 1024)  # 3.47 MiB: near the 4 MiB transport limit
         self.assertLessEqual(len(body), cat.MAX_PROJECTION_BYTES)
-        self.assertGreater(len(body) - len(body.decode("utf-8")), 256 * 1024)  # 4-byte text in every entry
+        self.assertGreater(len(body) - len(body.decode("utf-8")), 1536 * 1024)  # 1.7 MiB of the size is 4-byte text
         fixture = ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1_near_limit.json.gz"
         if os.environ.get("KALIV_REGENERATE_NEXUS_FIXTURES") == "1":
             fixture.write_bytes(gzip.compress(body, compresslevel=9, mtime=0))

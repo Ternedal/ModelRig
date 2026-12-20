@@ -560,7 +560,7 @@ func TestControlCenterNexusCatalogRouteIsExactDefaultOff(t *testing.T) {
 // KALIV_REGENERATE_NEXUS_FIXTURES=1 to rewrite the backend file.
 func TestControlCenterNexusCatalogNearLimitChain(t *testing.T) {
 	in := readGzipFixture(t, "../../../tests/fixtures/nexus_catalog_projection_v1_near_limit.json.gz")
-	if len(in) < 2<<20 {
+	if len(in) < 3<<20 {
 		t.Fatalf("worker fixture is only %d bytes", len(in))
 	}
 	rec := callNexusCatalog(t, http.StatusOK, string(in))

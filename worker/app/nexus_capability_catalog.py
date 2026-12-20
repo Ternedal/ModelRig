@@ -350,11 +350,9 @@ def _check_now(now: str | None) -> str:
 
 
 def _check_generated_at(value: Any) -> None:
-    match = _GENERATED_AT.fullmatch(value) if isinstance(value, str) else None
-    if match is None:
-        raise CatalogError("generated_at must be YYYY-MM-DDTHH:MM:SSZ")
-    if not _real_utc_seconds(value[:-1]):
-        raise CatalogError("generated_at is not a valid UTC date and time")
+    # X-A05c review N20: the same single validator as imported_at and now=.
+    if not valid_utc_stamp(value):
+        raise CatalogError("generated_at must be a real UTC time as YYYY-MM-DDTHH:MM:SSZ")
 
 
 def _check_source_id(value: Any) -> None:
@@ -608,6 +606,8 @@ class CatalogStore:
         """Clear the catalog and the active source; keep every source's high-water mark."""
         if not isinstance(reason, str) or not reason.strip():
             raise CatalogError("A non-blank reset reason is required")
+        if _SURROGATE.search(reason):
+            raise CatalogError("Unpaired surrogate in the reset reason is not allowed")
         occurred_at = _check_now(now)
         with self._transaction() as db:
             state = db.execute("SELECT source_id, generation, snapshot_sha256 FROM catalog_state").fetchone()
