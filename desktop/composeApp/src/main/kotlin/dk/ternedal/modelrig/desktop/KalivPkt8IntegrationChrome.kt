@@ -10,6 +10,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -193,11 +198,20 @@ internal fun ChatComposer(
     val c = KalivTheme.colors
     val shape = RoundedCornerShape(22.dp)
     var focused by remember { mutableStateOf(false) }
-    val rim = Brush.linearGradient(listOf(if (focused) (if (c.isDark) LaserSignal.core else LaserSignal.deep)
-        else c.Signal.copy(alpha = .5f),
-        c.Border, KalivTokens.Brand.bronze.copy(alpha = if (c.isDark) .8f else .5f)))
-    Column(Modifier.widthIn(max = 744.dp).fillMaxWidth().clip(shape)
-        .background(c.Surface).border(1.dp, rim, shape).padding(13.dp)) {
+    val blue = if (c.isDark) LaserSignal.core else LaserSignal.deep
+    val rim = Brush.linearGradient(listOf(c.Signal, KalivTokens.Brand.bronze, blue.copy(alpha = if (focused) 1f else .7f), c.Signal))
+    Column(Modifier.widthIn(max = 744.dp).fillMaxWidth()
+        .drawBehind {
+            // A halo: Ember on one side, Signal on the other, stronger while typing.
+            val strength = if (focused) 1f else .6f
+            for (k in 1..4) {
+                val grow = k * 3.dp.toPx()
+                drawRoundRect(Brush.linearGradient(listOf(c.Signal, blue)), Offset(-grow, -grow),
+                    Size(size.width + 2 * grow, size.height + 2 * grow), CornerRadius(22.dp.toPx() + grow),
+                    alpha = (if (c.isDark) .10f else .06f) * strength / k, style = Stroke(3.dp.toPx()))
+            }
+        }
+        .clip(shape).background(c.Surface).border(1.5.dp, rim, shape).padding(13.dp)) {
         if (readOnly) Text("Samtalen er slettet på riggen og kan kun læses her.", color = c.Warning,
             modifier = Modifier.padding(8.dp))
         BasicTextField(

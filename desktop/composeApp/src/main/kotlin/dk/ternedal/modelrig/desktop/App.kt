@@ -724,8 +724,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         ) {
                             if (welcome) {
                                 KalivField(Modifier.fillMaxWidth().height(220.dp), motion)
-                                Text("Hvad skal vi arbejde på?", color = c.TextHigh, fontSize = 36.sp,
-                                    fontWeight = FontWeight.Medium, fontFamily = KalivSerif)
+                                Text("Hvad skal vi arbejde på?", fontSize = 40.sp, fontWeight = FontWeight.Medium,
+                                    fontFamily = KalivSerif, style = kalivHeadlineStyle())
                                 Spacer(Modifier.height(32.dp))
                             } else {
                                 val mediaSource: DesktopMediaSource? = remember(localUrl, deviceToken) {
@@ -1295,7 +1295,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
                 Modifier
                     .clip(shape)
                     .background(bg)
-                    .border(1.dp, if (isUser) KalivTheme.colors.Signal else KalivTheme.colors.Border, shape)
+                    .border(1.dp, kalivBubbleRim(isUser), shape)
                     .padding(16.dp),
             ) {
                 Column {
