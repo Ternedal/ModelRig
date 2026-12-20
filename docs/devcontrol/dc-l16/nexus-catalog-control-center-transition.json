@@ -1,0 +1,32 @@
+{
+  "schema": "kaliv-nexus-catalog-control-center-source-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "nexus-catalog-section-insertion-only",
+  "purpose": "Experience X-A05b2: the desktop Control Center shows the KalivNexus capability catalog as a read-only section. The only change to the sealed dialog is one call of DesktopControlCenterNexusCatalogSection, refreshed by the existing operator-driven refresh generation. The section is invisible on 404 (route default-off).",
+  "authorization": {
+    "issue": 2541,
+    "comment_id": 7887516030,
+    "authorized_by": "Ternedal",
+    "decision": "X-A05b2 re-landed through registered DC-L16 transitions for server.go and ControlCenterDialog.kt; route exact default-off behind authMW"
+  },
+  "implementation_choice": {
+    "operator_surface": "desktop.control-center",
+    "route": "GET /api/v1/control-center/nexus-catalog",
+    "section_function": "DesktopControlCenterNexusCatalogSection",
+    "presentation_only": true,
+    "hidden_on_404": true,
+    "manual_refresh_only": true,
+    "entry_controls_present": false,
+    "production_activation": false
+  },
+  "authority_state": {
+    "production_activation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false
+  },
+  "tracked_source_transition": {
+    "path": "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/ControlCenterDialog.kt",
+    "from_git_blob_sha": "ccf605762dfcdf95c9f2f1a60de0986a3c84564c",
+    "to_git_blob_sha": "c312d87323fcf2738c45b803b604134bd8e32e02"
+  }
+}
