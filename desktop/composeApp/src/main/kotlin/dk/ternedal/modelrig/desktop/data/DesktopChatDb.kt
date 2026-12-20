@@ -335,7 +335,7 @@ class DesktopChatDb(
     // Data class instead of Pair so existing two-way destructures
     // `(role, content)` keep compiling while the UI can also read the
     // timestamp for the guide's identity row ("Kaliv · 14:32").
-    data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "")
+    data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "", val clientId: String? = null)
 
     /**
      * U1-S4: binds an unbound conversation to [rigKey] and says whether it is that rig's.
@@ -558,10 +558,11 @@ class DesktopChatDb(
     fun loadMessages(convId: Long): List<MsgRow> {
         return synchronized(persistLock) {
             val out = mutableListOf<MsgRow>()
-            conn.prepareStatement("SELECT role, content, created_at, media_jobs FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
+            // U1-S3c-4: the saved client id comes back, so a retry names the same message.
+            conn.prepareStatement("SELECT role, content, created_at, media_jobs, client_id FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
                 ps.setLong(1, convId)
                 ps.executeQuery().use { rs ->
-                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty()))
+                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty(), rs.getString(5)))
                 }
             }
             return out
