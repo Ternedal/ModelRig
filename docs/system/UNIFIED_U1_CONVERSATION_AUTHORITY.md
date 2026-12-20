@@ -610,3 +610,14 @@ It then reads the mark once more and sends the document turn with the record. `R
 - **N1.** Negative cases: no reference, a reference that throws, no rig key, no confirmation, a read
   that throws, a refused mark and a mark that throws. In each, the screen is not told.
 - Mutants: 9 of 9 caught, including the review's three.
+
+### Codex fix, rev. 2 (ChatGPT delta review 6432620357 on `ee6a0a76`, NO ACCEPT: P2-CD2a)
+
+- **P2-CD2a.** The test now pins the voice turn's whole `catch (e: Exception)` block, line for
+  line (comments aside). An early return on Stop, a condition around the call, or anything else
+  before or after the call fails it. It also pins the turn's start: the conversation comes from
+  the screen (`convId`) at the very top of the turn, and is set nowhere else.
+- **N2.** The cancellation test checks that the screen is told on the caller's own thread, by
+  thread identity.
+- Mutants: 5 of 5 new ones caught, among them an early return on Stop, the call under a condition,
+  the conversation from the database, and the callback moved to `Dispatchers.Default`.

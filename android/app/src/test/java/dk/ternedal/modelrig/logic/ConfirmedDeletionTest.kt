@@ -91,15 +91,17 @@ class ConfirmedDeletionTest {
             val inRead = java.util.concurrent.CountDownLatch(1)
             val release = java.util.concurrent.CountDownLatch(1)
             val calls = Calls()
-            var shownOn: String? = null
+            var shownOn: Thread? = null
             var result: Boolean? = null
+            var callerThread: Thread? = null
+            val caller = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "caller-test").also { callerThread = it } }
             kotlinx.coroutines.runBlocking {
-                val turn = launch {
+                val turn = launch(caller.asCoroutineDispatcher()) {
                     result = ConfirmedDeletion.markAfterFailure(
                         gone, 7L, "rig-a", { ref },
                         confirm = { inRead.countDown(); release.await(); true },
                         markDb = { c, k -> calls.marked += c to k; true },
-                        onMarked = { calls.shown += it; shownOn = Thread.currentThread().name },
+                        onMarked = { calls.shown += it; shownOn = Thread.currentThread() },
                         io = io.asCoroutineDispatcher(),
                     )
                 }
@@ -112,7 +114,9 @@ class ConfirmedDeletionTest {
             assertEquals(listOf(7L to "rig-a"), calls.marked)
             assertEquals("the screen is told, too", listOf(7L), calls.shown)
             assertEquals(true, result)
-            assertFalse("back on the caller's dispatcher", shownOn == "io-test")
+            // Rev. 2 (N2): on the caller's own thread, not merely off the IO one.
+            assertTrue("back on the caller's dispatcher", shownOn != null && shownOn === callerThread)
+            caller.shutdownNow()
         } finally {
             io.shutdownNow()
         }
@@ -132,6 +136,7 @@ class ConfirmedDeletionTest {
         val block = ui.substring(start, ui.indexOf("} finally {", start))
         val call = block.substring(block.indexOf("dk.ternedal.modelrig.logic.ConfirmedDeletion.markAfterFailure("))
         fun norm(t: String) = t.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        fun code(t: String) = t.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }.joinToString("\n")
         assertEquals(
             norm(
                 """
@@ -148,6 +153,37 @@ class ConfirmedDeletionTest {
             ),
             norm(call),
         )
+        // Rev. 2 (P2-CD2a): the whole catch, line for line (comments aside): nothing before the
+        // call can skip it (an early return on Stop, a condition), and nothing after it.
+        val catchStart = ui.lastIndexOf("} catch (e: Exception) {", start)
+        val wholeCatch = ui.substring(catchStart, ui.indexOf("} finally {", start))
+        assertEquals(
+            code(
+                """
+                } catch (e: Exception) {
+                if (!playbackStop.get()) voiceError = safeErrorText(e, "stemme-fejl")
+                audioChan.close()
+                dk.ternedal.modelrig.logic.ConfirmedDeletion.markAfterFailure(
+                err = e,
+                conv = voiceConv,
+                rigKey = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(voiceBaseAtStart, voiceTokenAtStart).key,
+                ref = { c -> db.conversationRef(c) },
+                confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(voiceBaseAtStart, voiceTokenAtStart).confirmGone(ref) },
+                markDb = { c, key -> db.markRigDeleted(c, key) },
+                onMarked = { c -> if (convId == c) rigDeleted = true },
+                )
+                """,
+            ),
+            code(wholeCatch),
+        )
+        // The turn's conversation and rig come from the screen when the turn starts, on the UI
+        // thread, before anything else in the turn.
+        val turn = ui.substring(ui.indexOf("fun runVoiceTurn(wav: ByteArray) {"))
+        assertTrue(
+            code(turn.substring(0, turn.indexOf("val navigationRevisionAtVoiceStart"))) ==
+                code("fun runVoiceTurn(wav: ByteArray) {\nval conversationAtVoiceStart = convId\n"),
+        )
+        assertEquals("one start for the turn's conversation", 1, Regex("""\bconversationAtVoiceStart = """).findAll(ui).count())
         assertEquals("one mark, no second path", 1, Regex("""ConfirmedDeletion\.mark(AfterFailure)?\(""").findAll(ui).count())
         // The turn's own conversation and rig: fixed when the turn starts, and only the turn sets them.
         assertTrue(ui.contains("val voiceBaseAtStart = store.baseUrl ?: \"\"\n        val voiceTokenAtStart = store.token\n"))
