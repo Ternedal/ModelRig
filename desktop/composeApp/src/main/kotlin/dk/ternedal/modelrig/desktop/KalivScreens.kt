@@ -150,7 +150,7 @@ internal fun KalivCard(
         modifier
             .clip(shape)
             .background(KalivTheme.colors.Surface)
-            .border(1.dp, Color(0x4D785A37), shape) // rgba(120,90,55,.3)
+            .border(1.dp, KalivTheme.colors.Border, shape)
             .padding(padding.dp),
         content = content,
     )
@@ -166,19 +166,10 @@ enum class RiskLevel { READ, WRITE, DESTRUCTIVE }
 @Composable
 internal fun RiskBadge(risk: RiskLevel, modifier: Modifier = Modifier) {
     val c = KalivTheme.colors
-    // Preserve the handoff palette in dark mode; light mode uses semantic roles.
-    val (bg, fg, label) = if (c.isDark) {
-        when (risk) {
-            RiskLevel.READ -> Triple(Color(0x33785A37), Color(0xFFB8AC9C), "READ")
-            RiskLevel.WRITE -> Triple(Color(0x38B9823F), Color(0xFFD09A55), "WRITE")
-            RiskLevel.DESTRUCTIVE -> Triple(Color(0x339C564C), Color(0xFFC47B70), "DESTRUCTIVE")
-        }
-    } else {
-        when (risk) {
-            RiskLevel.READ -> Triple(c.Success.copy(alpha = 0.12f), c.TextHigh, "READ")
-            RiskLevel.WRITE -> Triple(c.Warning.copy(alpha = 0.12f), c.TextHigh, "WRITE")
-            RiskLevel.DESTRUCTIVE -> Triple(c.Danger.copy(alpha = 0.12f), c.TextHigh, "DESTRUCTIVE")
-        }
+    val (bg, fg, label) = when (risk) {
+        RiskLevel.READ -> Triple(c.Success.copy(alpha = 0.12f), c.TextHigh, "READ")
+        RiskLevel.WRITE -> Triple(c.Warning.copy(alpha = 0.12f), c.TextHigh, "WRITE")
+        RiskLevel.DESTRUCTIVE -> Triple(c.Danger.copy(alpha = 0.12f), c.TextHigh, "DESTRUCTIVE")
     }
     Box(
         modifier
@@ -694,10 +685,7 @@ internal fun riskOf(risk: String, tool: String, impact: String = ""): RiskLevel 
 }
 
 /**
- * The 1b agent-cockpit. Four columns: slim icon-rail (provided by the shared
- * KalivNavRail on the left of App), chat column (360dp), plan panel (flex),
- * action log (264dp).
- *
+ * The shell keeps navigation visible while the centre of the plan can grow.
  * This composable renders the plan/chat/log columns; the nav-rail is drawn by
  * App() as with 1a. Task lifecycle (idle -> running -> done) is driven by
  * ToolsClient.toolsChat + toolsConfirm, exactly like the chat tools loop.
@@ -711,10 +699,10 @@ fun KalivAgentCockpit(
     modifier: Modifier = Modifier,
 ) {
     val c = KalivTheme.colors
-    val divider = if (c.isDark) Color(0x33785A37) else c.Border
-    val actionLogBackground = if (c.isDark) Color(0x8014110E) else c.Surface
-    val gateBackground = if (c.isDark) Color(0x1A9A7136) else c.Signal.copy(alpha = 0.08f)
-    val gateBorder = if (c.isDark) Color(0x339A7136) else c.Signal.copy(alpha = 0.24f)
+    val divider = c.Border
+    val actionLogBackground = c.ShellPanel
+    val gateBackground = c.Signal.copy(alpha = 0.08f)
+    val gateBorder = c.Signal.copy(alpha = 0.24f)
     val scope = rememberCoroutineScope()
     // Conversation for the agent task (its own, separate from chat).
     val turns = remember { mutableStateListOf<Pair<String, String>>() } // role to text
@@ -726,10 +714,27 @@ fun KalivAgentCockpit(
     val log = remember { mutableStateListOf<AuditEntry>() }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    fun desktopAgentError(raw: String?): String =
+        when (val message = ClientErrorCopy.boundedOrNeutral(raw.orEmpty())) {
+            "tools chat unavailable", "tools confirm unavailable" ->
+                "Riggen svarer ikke. Kontrollér forbindelsen og parringen."
+            else -> message
+        }
+
+    var logMessage by remember { mutableStateOf<String?>("Her vises handlinger fra riggen efter et svar.") }
+    var logRevision by remember { mutableStateOf(0) }
+
     fun refreshLog() {
+        val revision = ++logRevision
+        logMessage = "Henter handlinger …"
         scope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { ToolsClient(baseUrl, bearer).toolsAudit(50) } }
-            res.onSuccess { log.clear(); log.addAll(it) }
+            if (logRevision != revision) return@launch
+            res.onSuccess {
+                log.clear()
+                log.addAll(it)
+                logMessage = if (it.isEmpty()) "Ingen handlinger endnu" else null
+            }.onFailure { logMessage = "Kunne ikke hente handlinger fra riggen." }
         }
     }
 
@@ -772,7 +777,7 @@ fun KalivAgentCockpit(
             val res = withContext(Dispatchers.IO) {
                 runCatching { ToolsClient(baseUrl, bearer).toolsChat(text, model, turns.dropLast(1), system) }
             }
-            res.onSuccess { applyTurn(it) }.onFailure { errorText = ClientErrorCopy.boundedOrNeutral(it.message.orEmpty()) }
+            res.onSuccess { applyTurn(it) }.onFailure { errorText = desktopAgentError(it.message) }
             busy = false
         }
     }
@@ -813,7 +818,7 @@ fun KalivAgentCockpit(
                 if (outcome.keepPending) {
                     // Unknown outcome: the worker may still hold the confirmation, so
                     // the card stays for a retry (a consumed id answers 409 next time).
-                    errorText = ClientErrorCopy.boundedOrNeutral(err.message.orEmpty())
+                    errorText = desktopAgentError(err.message)
                 } else {
                     // The rig no longer holds this confirmation; release the cockpit
                     // without claiming the action ran.
@@ -842,9 +847,9 @@ fun KalivAgentCockpit(
     }
 
     Row(modifier.fillMaxSize()) {
-        // --- Chat column (360dp) ---
+        // Task
         Column(
-            Modifier.width(360.dp).fillMaxHeight()
+            Modifier.width(288.dp).fillMaxHeight()
                 .background(KalivTheme.colors.Graphite)
                 .border(1.dp, divider, RoundedCornerShape(0.dp))
                 .padding(18.dp),
@@ -860,7 +865,7 @@ fun KalivAgentCockpit(
             Spacer(Modifier.height(14.dp))
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                 if (!taskStarted) {
-                    AgentIdlePrompt()
+                    AgentIdlePrompt(input.isEmpty()) { input = it }
                 } else {
                     turns.forEach { (role, text) -> AgentBubble(role, text) }
                 }
@@ -882,38 +887,28 @@ fun KalivAgentCockpit(
                 .padding(horizontal = 22.dp, vertical = 18.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Agent-plan",
-                    color = KalivTheme.colors.TextHigh,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    // Never let a squeezed panel break this one letter per
-                    // line, which is what happened at the old 1000dp window.
-                    softWrap = false,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(10.dp))
-                val done = plan.count { it.status == StepStatus.DONE }
-                if (plan.isNotEmpty()) {
-                    Text("$done af ${plan.size} trin", color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
-                }
+                Text("Plan", color = c.TextHigh, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "\uD83D\uDD12 Menneske godkender hver skrivning",
-                    color = KalivTheme.colors.TextMuted,
-                    fontSize = 11.5.sp,
-                    softWrap = false,
-                    maxLines = 1,
-                )
+                if (plan.isNotEmpty()) {
+                    val done = plan.count { it.status == StepStatus.DONE }
+                    Text("$done af ${plan.size} trin", color = c.TextMuted, fontSize = 13.sp)
+                }
+            }
+            Text("Du godkender hver skrivning.", color = c.TextMuted, fontSize = 13.sp)
+            if (busy) {
+                Spacer(Modifier.height(10.dp))
+                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Afventer svar fra riggen …", color = c.TextMuted, fontSize = 13.sp)
             }
             Spacer(Modifier.height(16.dp))
             errorText?.let { Text("Fejl: $it", color = KalivTheme.colors.Danger, fontSize = 12.sp) }
-            if (plan.isEmpty() && !taskStarted) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "Start en opgave til venstre.\nKaliv l\u00e6gger en plan, k\u00f8rer l\u00e6setrin selv,\nog stopper ved hver skrivning for din godkendelse.",
-                        color = KalivTheme.colors.TextMuted, fontSize = 13.sp, lineHeight = 21.sp,
-                    )
+            if (plan.isEmpty() && !busy && errorText == null) {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    LineIcon(StudioIcon.Agent, c.Signal, Modifier.size(36.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Text(if (taskStarted) "Svaret står under Opgave." else "Her vises opgavens trin.",
+                        color = c.TextMuted, fontSize = 14.sp)
                 }
             } else {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -932,17 +927,17 @@ fun KalivAgentCockpit(
             }
         }
 
-        // --- Action log (264dp) ---
+        // Action log
         Column(
-            Modifier.width(264.dp).fillMaxHeight()
+            Modifier.width(204.dp).fillMaxHeight()
                 .background(actionLogBackground)
                 .padding(16.dp),
         ) {
             SectionLabel("Handlingslog")
             Spacer(Modifier.height(12.dp))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                if (log.isEmpty()) {
-                    Text("(ingen handlinger endnu)", color = KalivTheme.colors.TextMuted, fontSize = 11.5.sp)
+                if (logMessage != null) {
+                    Text(logMessage.orEmpty(), color = c.TextMuted, fontSize = 13.sp, lineHeight = 19.sp)
                 } else {
                     log.forEach { e -> LogEntry(e) }
                 }
@@ -955,8 +950,8 @@ fun KalivAgentCockpit(
                     .padding(11.dp),
             ) {
                 Text(
-                    "Porten ligger i workeren. En \u00e6ndret klient kan ikke springe den over.",
-                    color = KalivTheme.colors.TextMuted, fontSize = 10.5.sp, lineHeight = 15.sp,
+                    "Riggen kontrollerer tilladelserne, før en handling udføres.",
+                    color = KalivTheme.colors.TextMuted, fontSize = 12.sp, lineHeight = 17.sp,
                 )
             }
         }
@@ -964,34 +959,20 @@ fun KalivAgentCockpit(
 }
 
 @Composable
-private fun AgentIdlePrompt() {
+private fun AgentIdlePrompt(enabled: Boolean, onExample: (String) -> Unit) {
     val c = KalivTheme.colors
-    val suggestionInk = if (c.isDark) Color(0xFFC3B8A8) else c.TextMuted
-    Column {
-        Text(
-            "Beskriv en opgave, s\u00e5 l\u00e6gger Kaliv en plan.",
-            color = KalivTheme.colors.TextMuted, fontSize = 13.sp, lineHeight = 20.sp,
-        )
-        Spacer(Modifier.height(12.dp))
-        SectionLabel("Forslag")
-        Spacer(Modifier.height(8.dp))
-        listOf(
-            "Ryd op i mine downloads og skriv en kort note",
-            "Tjek riggens status og list de indl\u00e6ste modeller",
-            "Find dubletter i mine dokumenter",
-        ).forEach {
-            Box(Modifier.padding(vertical = 3.dp)) {
-                Text("\u2022 $it", color = suggestionInk, fontSize = 12.5.sp)
-            }
-        }
-    }
+    Text("Beskriv, hvad du vil have gjort. Du kan også vælge et forslag og redigere det først.",
+        color = c.TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
+    Spacer(Modifier.height(18.dp))
+    StudioAction("Tjek riggens status", StudioIcon.Log, enabled = enabled) { onExample("Tjek riggens status og vis de indlæste modeller.") }
+    StudioAction("Find dubletter", StudioIcon.Documents, enabled = enabled) { onExample("Find dubletter i mine dokumenter.") }
 }
 
 @Composable
 private fun AgentBubble(role: String, text: String) {
     val c = KalivTheme.colors
     val isUser = role == "user"
-    val assistantBorder = if (c.isDark) Color(0x4D785A37) else c.Border
+    val assistantBorder = c.Border
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         if (!isUser) {
             Text("Kaliv", color = KalivTheme.colors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -999,11 +980,11 @@ private fun AgentBubble(role: String, text: String) {
         }
         Box(
             Modifier.clip(RoundedCornerShape(13.dp))
-                .background(if (isUser) KalivTheme.colors.Signal else KalivTheme.colors.Surface)
+                .background(if (isUser) c.SurfaceHigh else c.Surface)
                 .border(1.dp, if (isUser) c.Signal else assistantBorder, RoundedCornerShape(13.dp))
                 .padding(horizontal = 13.dp, vertical = 10.dp),
         ) {
-            Text(text, color = if (isUser) kalivPrimaryInk else KalivTheme.colors.TextHigh, fontSize = 13.sp, lineHeight = 20.sp)
+            Text(text, color = c.TextHigh, fontSize = 13.sp, lineHeight = 20.sp)
         }
     }
 }
@@ -1049,7 +1030,7 @@ internal fun AgentComposer(value: String, onValue: (String) -> Unit, enabled: Bo
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Text("\u2794", color = if (canSend) kalivPrimaryInk else KalivTheme.colors.TextMuted, fontSize = 16.sp)
+            LineIcon(StudioIcon.Arrow, if (canSend) KalivTheme.colors.Graphite else KalivTheme.colors.TextMuted)
         }
     }
 }
@@ -1070,7 +1051,7 @@ private fun PlanRow(
     onDeny: () -> Unit,
 ) {
     val c = KalivTheme.colors
-    val connector = if (c.isDark) Color(0x4D785A37) else c.Border
+    val connector = c.Border
     Row(Modifier.fillMaxWidth()) {
         // Gutter: status circle + connector.
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(26.dp)) {
@@ -1083,7 +1064,7 @@ private fun PlanRow(
         Column(Modifier.weight(1f).padding(bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    step.tool,
+                    step.tool, modifier = Modifier.weight(1f),
                     color = if (step.status == StepStatus.PENDING || step.status == StepStatus.CANCELLED) {
                         KalivTheme.colors.TextMuted
                     } else {
@@ -1113,13 +1094,13 @@ private fun PlanRow(
 internal fun StatusCircle(index: Int, status: StepStatus) {
     val c = KalivTheme.colors
     val size = 26
-    val doneBackground = if (c.isDark) Color(0x336F8A63) else c.Success.copy(alpha = 0.12f)
-    val activeBackground = if (c.isDark) Color(0xFF8A6530) else c.Signal
-    val activeBorder = if (c.isDark) Color(0x2E9A7136) else c.Signal.copy(alpha = 0.18f)
-    val pendingBorder = if (c.isDark) Color(0x4D785A37) else c.Border
-    val cancelledBackground = if (c.isDark) Color(0x22000000) else c.Danger.copy(alpha = 0.08f)
-    val cancelledBorder = if (c.isDark) Color(0x4D9C564C) else c.Danger.copy(alpha = 0.35f)
-    val cancelledInk = if (c.isDark) Color(0xFFC47B70) else c.Danger
+    val doneBackground = c.Success.copy(alpha = 0.12f)
+    val activeBackground = c.Signal
+    val activeBorder = c.Signal.copy(alpha = 0.18f)
+    val pendingBorder = c.Border
+    val cancelledBackground = c.Danger.copy(alpha = 0.08f)
+    val cancelledBorder = c.Danger.copy(alpha = 0.35f)
+    val cancelledInk = c.Danger
     when (status) {
         StepStatus.DONE -> Box(
             Modifier.size(size.dp).clip(RoundedCornerShape(999.dp))
@@ -1132,7 +1113,7 @@ internal fun StatusCircle(index: Int, status: StepStatus) {
                 .background(activeBackground)
                 .border(4.dp, activeBorder, RoundedCornerShape(999.dp)),
             contentAlignment = Alignment.Center,
-        ) { Text("$index", color = kalivPrimaryInk, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        ) { Text("$index", color = c.Graphite, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         StepStatus.PENDING -> Box(
             Modifier.size(size.dp).clip(RoundedCornerShape(999.dp))
                 .background(c.SurfaceHigh)
@@ -1163,15 +1144,11 @@ internal fun StatusCircle(index: Int, status: StepStatus) {
 internal fun ApprovalCard(card: ToolTurn, onApprove: () -> Unit, onDeny: () -> Unit, enabled: Boolean = true) {
     val c = KalivTheme.colors
     val shape = RoundedCornerShape(14.dp)
-    val surface = if (c.isDark) {
-        Brush.verticalGradient(listOf(Color(0xFF241A10), Color(0xFF1B140D)))
-    } else {
-        Brush.verticalGradient(listOf(c.SurfaceHigh, c.Surface))
-    }
-    val border = if (c.isDark) Color(0x73C69A4B) else c.Signal.copy(alpha = 0.32f)
-    val codeSurface = if (c.isDark) Color(0xFF100C09) else c.Graphite
-    val rejectBorder = if (c.isDark) Color(0x4D785A37) else c.Border
-    val approveSurface = if (c.isDark) kalivPrimaryGradient else Brush.verticalGradient(listOf(c.Signal, c.Signal))
+    val surface = Brush.verticalGradient(listOf(c.SurfaceHigh, c.Surface))
+    val border = c.Signal.copy(alpha = 0.32f)
+    val codeSurface = c.Graphite
+    val rejectBorder = c.Border
+    val approveSurface = Brush.verticalGradient(listOf(c.Signal, c.Signal))
     Column(
         Modifier.fillMaxWidth().clip(shape)
             .background(surface)
@@ -1209,7 +1186,7 @@ internal fun ApprovalCard(card: ToolTurn, onApprove: () -> Unit, onDeny: () -> U
                     .clickable(enabled = enabled, onClick = onApprove)
                     .padding(vertical = 11.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text("Godkend", color = kalivPrimaryInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+            ) { Text("Godkend", color = c.Graphite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
             Spacer(Modifier.width(10.dp))
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))

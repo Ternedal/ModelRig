@@ -1,11 +1,12 @@
 package dk.ternedal.modelrig.desktop
 
 import androidx.compose.foundation.background
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.key
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.border
-import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
@@ -36,13 +36,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -58,7 +56,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -84,7 +81,6 @@ import dk.ternedal.modelrig.desktop.net.ToolsClient
 import dk.ternedal.modelrig.desktop.net.ToolTurn
 import dk.ternedal.modelrig.desktop.net.AuditEntry
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -156,17 +152,19 @@ private const val DEFAULT_SYSTEM =
 
 @Composable
 fun App() {
-    // The DB comes FIRST now: settings persist across launches (v1.35.0).
-    // Before this, the desktop forgot everything -- URL, token, systems --
-    // unless supplied via env vars every start. Env still wins as an
-    // explicit override; the DB remembers what you typed.
+    // Environment overrides persisted settings. Tests supply an isolated profile.
     val db = remember { DesktopChatDb() }
+    DesktopWorkspace(db) { System.getenv(it) }
+}
+
+@Composable
+internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String?) {
     fun setting(key: String, env: String?, default: String): String =
-        System.getenv(env ?: "")?.takeIf { it.isNotBlank() }
+        env?.let(environment)?.takeIf { it.isNotBlank() }
             ?: db.getSetting(key) ?: default
 
     var darkMode by remember { mutableStateOf(db.getSetting("darkMode") != "false") }
-    KalivTheme(dark = darkMode) {
+    DesktopExperienceTheme(dark = darkMode) {
         var localUrl by remember { mutableStateOf(setting("localUrl", "MODELRIG_LOCAL_URL", "http://localhost:11434")) }
         var localPath by remember { mutableStateOf(setting("localPath", null, "/api/chat")) }
         var localModel by remember { mutableStateOf(setting("localModel", null, "hermes3:8b")) }
@@ -178,7 +176,8 @@ fun App() {
         var preferLocal by remember { mutableStateOf(db.getSetting("preferLocal") != "false") }
         // Off by default: a local failure does not auto-send the conversation to cloud.
         var autoCloudFallback by remember { mutableStateOf(db.getSetting("autoCloudFallback") == "true") }
-        var showSettings by remember { mutableStateOf(true) }
+        var motion by remember { mutableStateOf(db.getSetting("desktopMotion") != "false") }
+        var page by remember { mutableStateOf(WorkspacePage.Chat) }
         var toolsMode by remember { mutableStateOf(db.getSetting("toolsMode") == "true") }
         var pendingCard by remember { mutableStateOf<ToolTurn?>(null) }
         // In-memory only: a confirmation continues under the exact endpoint/auth
@@ -190,9 +189,8 @@ fun App() {
         var pendingCardError by remember { mutableStateOf<String?>(null) }
         var showAudit by remember { mutableStateOf(false) }
         var showControlCenter by remember { mutableStateOf(false) }
-        var auditRows by remember { mutableStateOf(listOf<AuditEntry>()) }
-        var auditError by remember { mutableStateOf<String?>(null) }
-        var pairStatus by remember { mutableStateOf<String?>(null) }
+        var pairStatus by remember(localUrl) { mutableStateOf<String?>(null) }
+        var pairing by remember { mutableStateOf(false) }
         var settingsError by remember { mutableStateOf<String?>(null) }
         fun persist(key: String, value: String, onSaved: () -> Unit): Boolean =
             when (val result = DesktopSettingPersistence.save(key, value, db::putSetting)) {
@@ -219,22 +217,16 @@ fun App() {
             hasPendingConfirmation = pendingCard != null,
         )
         var lastSource by remember { mutableStateOf<ChatResult.Source?>(null) }
-        var models by remember { mutableStateOf(listOf<String>()) }
         var modelMenuOpen by remember { mutableStateOf(false) }
-        var modelError by remember { mutableStateOf<String?>(null) }
+        var modelRefresh by remember { mutableStateOf(0) }
+        var models by remember(modelMenuOpen, localUrl, localPath, deviceToken) { mutableStateOf<List<String>?>(null) }
+        var modelError by remember(modelMenuOpen) { mutableStateOf(false) }
         var ragMode by remember { mutableStateOf(false) }
-        var ragSources by remember { mutableStateOf(listOf<String>()) }
         var ragSourceFilter by remember { mutableStateOf<String?>(null) }
-        var ragSourceMenuOpen by remember { mutableStateOf(false) }
-        var ragError by remember { mutableStateOf<String?>(null) }
-        var showModels by remember { mutableStateOf(false) }
-        var showConvos by remember { mutableStateOf(false) }
-        // Which of the three design directions (1a/1b/1c) is showing. CHAT is
-        // the evolved App(); AGENT/COMPUTER are the new cockpit/computer-use
-        // screens; MODELS/DOCS/SETTINGS route to the existing panels.
-        var activeScreen by remember { mutableStateOf(KalivScreen.CHAT) }
-        // Lifted so the title bar can show the mockup's live badge (1c).
-        var computerRunning by remember { mutableStateOf(false) }
+        var selectionCurrent by remember(localUrl, deviceToken) { mutableStateOf(false) }
+        var documentState by remember(page, localUrl, deviceToken) { mutableStateOf<DocumentList>(DocumentList.Loading) }
+        var documentRefresh by remember { mutableStateOf(0) }
+
         // Developer opt-in, persisted, default OFF: routes the AGENT screen to
         // the Agent 3 cockpit instead of the V2 tools loop.
         var agent3Cockpit by remember { mutableStateOf(db.getSetting("agent3Cockpit") == "true") }
@@ -291,26 +283,27 @@ fun App() {
             }
         }
 
-        fun loadModels() {
-            scope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val path = if (localPath.contains("/api/v1/")) "/api/v1/models" else "/api/tags"
-                        OllamaClient(baseUrl = localUrl, chatPath = localPath, bearer = deviceToken.ifBlank { null })
-                            .listModels(path)
-                    }
-                }
-                res.onSuccess { models = it; modelError = null }.onFailure { modelError = apiErrorHint(it.message) }
+        // Only fetch lists when requested. An old request must not publish after a switch.
+        LaunchedEffect(modelMenuOpen, modelRefresh, localUrl, localPath, deviceToken) {
+            if (!modelMenuOpen) return@LaunchedEffect
+            modelError = false
+            models = null
+            val path = if (localPath.contains("/api/v1/")) "/api/v1/models" else "/api/tags"
+            val address = localUrl
+            val chatPath = localPath
+            val token = deviceToken.ifBlank { null }
+            models = withContext(Dispatchers.IO) {
+                runCatching { OllamaClient(baseUrl = address, chatPath = chatPath, bearer = token).listModels(path) }.getOrNull()
             }
+            modelError = models == null
         }
-
-        fun loadRagSources() {
-            scope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching { RagClient(localUrl, deviceToken.ifBlank { null }).listSources() }
-                }
-                res.onSuccess { ragSources = it; ragError = null }.onFailure { ragError = apiErrorHint(it.message) }
-            }
+        LaunchedEffect(page, documentRefresh, localUrl, deviceToken) {
+            if (page != WorkspacePage.Documents) return@LaunchedEffect
+            documentState = DocumentList.Loading
+            val address = localUrl
+            val token = deviceToken.ifBlank { null }
+            val names = withContext(Dispatchers.IO) { runCatching { RagClient(address, token).listSources() }.getOrNull() }
+            documentState = if (names == null) DocumentList.Failed else DocumentList.Ready(names)
         }
 
         fun send() {
@@ -642,427 +635,273 @@ fun App() {
             cloudModel = cloudModel,
         )
 
-        // Shell from the mockup: a 40dp custom title bar spans the FULL width,
-        // and the three columns live below it. Each direction carries its own
-        // chrome -- 1a a 246dp labelled rail, 1b/1c the 70dp icon rail -- and
-        // App.kt's old tall Header is gone (it duplicated the KALIV wordmark
-        // and was the reason none of the three screens read like the design).
-        Column(Modifier.fillMaxSize().background(KalivTheme.colors.Graphite)) {
-        KalivTitleBar(
-            subtitle = when (activeScreen) {
-                KalivScreen.AGENT -> "\u2014 agent"
-                KalivScreen.COMPUTER -> "\u2014 computer-use"
-                else -> chatRouteStatus.titleSubtitle
-            },
-            // Mockup 1c: an amber "Kaliv styrer skærmen" badge sits next to the
-            // subtitle while a computer-use task is actually running.
-            live = if (activeScreen == KalivScreen.COMPUTER && computerRunning) {
-                "Kaliv styrer sk\u00e6rmen"
-            } else {
-                null
-            },
-        )
-        Row(Modifier.fillMaxWidth().weight(1f)) {
-            if (activeScreen == KalivScreen.CHAT) {
-            KalivNavRail(
-                active = desktopNavigationSelection(activeScreen, showSettings, showModels),
-                onSelect = { screen ->
-                    activeScreen = screen
-                    // MODELS/DOCS/SETTINGS reuse the existing panels rather than
-                    // being separate screens; toggle them and stay on CHAT so the
-                    // chat surface (and its panel area) remains the host.
-                    when (screen) {
-                        KalivScreen.MODELS -> { showModels = true; showConvos = false; showSettings = false; activeScreen = KalivScreen.CHAT }
-                        KalivScreen.DOCS -> { ragMode = true; loadRagSources(); activeScreen = KalivScreen.CHAT }
-                        KalivScreen.SETTINGS -> { showSettings = true; showModels = false; showConvos = false; activeScreen = KalivScreen.CHAT }
-                        // Chat must always be reachable: close every panel. Without
-                        // this case the panels never closed and the chat surface was
-                        // unreachable from the sidebar (#779 item 1).
-                        KalivScreen.CHAT -> { showSettings = false; showModels = false; showConvos = false }
-                        else -> {}
-                    }
-                },
-                status = chatRouteStatus,
-                // No live VRAM authority is wired into the desktop shell yet.
-                // Missing measurement stays explicit instead of using reference data.
-                vram = KalivVramTelemetry.Unavailable,
-            )
-            } else {
-                KalivIconRail(
-                    active = desktopNavigationSelection(activeScreen, showSettings, showModels),
-                    onSelect = { screen ->
-                        activeScreen = screen
-                        when (screen) {
-                            KalivScreen.MODELS -> { showModels = true; activeScreen = KalivScreen.CHAT }
-                            KalivScreen.SETTINGS -> { showSettings = true; activeScreen = KalivScreen.CHAT }
-                            KalivScreen.CHAT -> { showSettings = false; showModels = false; showConvos = false }
-                            else -> {}
-                        }
-                    },
-                )
-            }
-        // 1b/1c run their columns flush against the rail (each column carries
-        // its own inner padding in the mockup). Only the 1a chat surface gets
-        // the outer gutter.
-        val flush = activeScreen == KalivScreen.AGENT || activeScreen == KalivScreen.COMPUTER
-        Column(
-            Modifier.weight(1f).fillMaxHeight().background(KalivTheme.colors.Graphite)
-                .padding(
-                    horizontal = if (flush) 0.dp else 24.dp,
-                    vertical = if (flush) 0.dp else 16.dp,
-                ),
-        ) {
-            // The tall Header is gone: the 40dp KalivTitleBar above now owns
-            // the brand, and the rail owns navigation. Keeping both put the
-            // wordmark on screen twice.
+        val c = KalivTheme.colors
+        val toolsReady = localPath.contains("/api/v1/") && deviceToken.isNotBlank()
+        val chatScroll = key(convId) { rememberLazyListState() }
+        // Follow a newly submitted turn. Navigating away and back keeps the reading position.
+        LaunchedEffect(busy, convId, messages.size) {
+            if (page == WorkspacePage.Chat && busy && messages.isNotEmpty()) chatScroll.scrollToItem(messages.lastIndex)
+        }
 
-            // The AGENT (1b) and COMPUTER (1c) screens replace the chat surface
-            // entirely; they carry their own composers and lifecycle. The chat
-            // screen (1a) keeps the existing toolbar + message list + composer.
-            if (activeScreen == KalivScreen.AGENT) {
-                // Two cockpits, one screen. The Agent 3 one is the surface the
-                // design actually describes -- it is the only one that can know
-                // a plan's total up front -- but Agent 3 is still served behind
-                // KALIV_AGENT3_ENABLED, sits under /experimental/, and the
-                // readiness page refuses activation without a physical report.
-                // So it is opt-in per Sol's line: build 1b against Agent 3 now,
-                // as a developer cockpit; do not move normal chat off V2 until
-                // the rig has validated it and Anders activates it explicitly.
-                if (agent3Cockpit) {
-                    KalivAgentCockpitA3(
-                        baseUrl = localUrl,
-                        bearer = deviceToken.ifBlank { null },
-                    )
-                } else {
-                    KalivAgentCockpit(
-                        baseUrl = localUrl,
-                        bearer = deviceToken.ifBlank { null },
-                        model = localModel,
-                        system = localSystem.trim().takeIf { it.isNotEmpty() },
-                    )
-                }
-            } else if (activeScreen == KalivScreen.COMPUTER) {
-                KalivComputerUse(
-                    onRunningChange = { computerRunning = it },
-                )
-            } else {
-            // Panel toggles live ABOVE the panels and are never pushed out of
-            // view. The original layout put the settings card first and its
-            // close-button below it -- once the card grew taller than the
-            // window (no scrolling existed), the close-button and everything
-            // else became unreachable. Found by Anders on Windows (v0.20.9
-            // jar, 980x720 default window): a genuine soft-lock this
-            // session's headless smoke tests could never catch.
-            // Compact toolbar: same state and behavior as the four old rows
-            // (nav links, model row, RAG switch, tools switch) -- only the chrome
-            // changed, mirroring the Android header's chips.
-            val toolsReady = localPath.contains("/api/v1/") && deviceToken.isNotBlank()
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                ToolbarChip(CONVERSATION_BROWSER_LABEL, active = showConvos, filled = false) {
-                    showConvos = true
-                    showSettings = false
-                    showModels = false
-                }
-                Spacer(Modifier.width(6.dp))
-                Box {
-                    ToolbarChip(presentLocalModelSelectorLabel(localModel), filled = false) { modelMenuOpen = true }
-                    DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("\u21bb Genindl\u00e6s modeller", color = KalivTheme.colors.Signal, fontSize = 13.sp) },
-                            onClick = { loadModels() },
-                        )
-                        if (models.isNotEmpty()) HorizontalDivider()
-                        models.forEach { m ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        (if (m == localModel) "\u25c8  " else "     ") + m,
-                                        color = if (m == localModel) KalivTheme.colors.Signal else KalivTheme.colors.TextHigh,
-                                    )
-                                },
-                                onClick = { persist("localModel", m) { localModel = m }; modelMenuOpen = false },
-                            )
+        fun navigate(next: WorkspacePage) {
+            if (page == WorkspacePage.Conversations && page != next) conversationPublicationEpoch.advance()
+            modelMenuOpen = false
+            page = next
+        }
+        fun newConversation() {
+            if (!presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) return
+            conversationPublicationEpoch.advance()
+            lastSource = null
+            messages.clear()
+            convId = null
+            rigDeleted = false
+            navigate(WorkspacePage.Chat)
+        }
+
+        Row(Modifier.fillMaxSize().background(c.Graphite)) {
+            KalivNavRail(
+                page, chatRouteStatus, ::navigate, conversationBrowserPresentation.contextMutationEnabled,
+                onNew = ::newConversation,
+                onAudit = { showAudit = true },
+                onControl = { showControlCenter = true },
+                onTheme = {
+                    val next = !darkMode
+                    persist("darkMode", next.toString()) { darkMode = next }
+                },
+            )
+            Box(Modifier.width(1.dp).fillMaxHeight().background(c.Border))
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                KalivTitleBar(page, chatRouteStatus) {
+                    if (page == WorkspacePage.Chat) {
+                        lastSource?.let {
+                            val where = if (it == ChatResult.Source.LOCAL) "lokalt" else "cloud"
+                            Text("Seneste svar · $where", fontSize = 13.sp, color = c.TextMuted, maxLines = 1)
                         }
+                        Box {
+                            StudioAction("Lokal model", StudioIcon.Models, dropdown = true) { modelMenuOpen = true }
+                            DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
+                                when {
+                                    modelError -> DropdownMenuItem(text = { Text("Kunne ikke hente modeller. Prøv igen") },
+                                        onClick = { modelRefresh++ })
+                                    models == null -> DropdownMenuItem(text = { Text("Henter modeller …") }, enabled = false, onClick = {})
+                                    models.isNullOrEmpty() -> DropdownMenuItem(text = { Text("Ingen lokale modeller") },
+                                        enabled = false, onClick = {})
+                                    else -> models.orEmpty().forEach { m ->
+                                        DropdownMenuItem(text = {
+                                            Text(m, color = if (m == localModel) c.Signal else c.TextHigh,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }, onClick = {
+                                            persist("localModel", m) { localModel = m }
+                                            modelMenuOpen = false
+                                        })
+                                    }
+                                }
+                                HorizontalDivider(color = c.Border)
+                                DropdownMenuItem(text = { Text("Administrér modeller") },
+                                    onClick = { navigate(WorkspacePage.Models) })
+                            }
+                        }
+                    } else {
+                        StudioAction("Til chat", StudioIcon.Chat) { navigate(WorkspacePage.Chat) }
                     }
                 }
-                Spacer(Modifier.width(6.dp))
-                ToolbarChip(if (ragMode) "RAG: Til" else "RAG: Fra", active = ragMode, filled = false) { ragMode = !ragMode; if (ragMode) loadRagSources() }
-                if (ragMode) {
-                    Spacer(Modifier.width(6.dp))
-                    Box {
-                        ToolbarChip(ragSourceFilter?.let { "Kilde: $it \u25be" } ?: "Alle kilder \u25be") { ragSourceMenuOpen = true }
-                        DropdownMenu(expanded = ragSourceMenuOpen, onDismissRequest = { ragSourceMenuOpen = false }) {
-                            DropdownMenuItem(text = { Text("\u21bb Genindl\u00e6s kilder", color = KalivTheme.colors.Signal, fontSize = 13.sp) }, onClick = { loadRagSources() })
-                            HorizontalDivider()
-                            DropdownMenuItem(text = { Text("Alle kilder") }, onClick = { ragSourceFilter = null; ragSourceMenuOpen = false })
-                            if (ragSources.isNotEmpty()) {
-                                ragSources.forEach { src ->
-                                    DropdownMenuItem(text = { Text(src) }, onClick = { ragSourceFilter = src; ragSourceMenuOpen = false })
-                                }
+                settingsError?.let { Text(it, color = c.Danger, modifier = Modifier.padding(horizontal = 24.dp)) }
+                when (page) {
+                    WorkspacePage.Agent -> if (agent3Cockpit) {
+                        KalivAgentCockpitA3(baseUrl = localUrl, bearer = deviceToken.ifBlank { null })
+                    } else {
+                        KalivAgentCockpit(baseUrl = localUrl, bearer = deviceToken.ifBlank { null },
+                            model = localModel, system = localSystem.trim().takeIf { it.isNotEmpty() })
+                    }
+                    WorkspacePage.Chat -> {
+                        val welcome = messages.isEmpty() && !rigDeleted
+                        val body = Modifier.weight(1f).fillMaxWidth()
+                        Column(
+                            modifier = (if (welcome) body.verticalScroll(rememberScrollState()) else body)
+                                .padding(horizontal = 30.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            if (welcome) {
+                                KalivField(Modifier.fillMaxWidth().height(220.dp), motion)
+                                Text("Hvad skal vi arbejde på?", color = c.TextHigh, fontSize = 32.sp,
+                                    fontWeight = FontWeight.SemiBold, letterSpacing = (-.7).sp)
+                                Spacer(Modifier.height(32.dp))
                             } else {
-                                DropdownMenuItem(text = { Text("(ingen kilder ingesteret endnu)") }, onClick = { ragSourceMenuOpen = false })
+                                val mediaSource: DesktopMediaSource? = remember(localUrl, deviceToken) {
+                                    runCatching { DesktopMediaClient(localUrl, deviceToken.ifBlank { null }) }.getOrNull()
+                                }
+                                LazyColumn(Modifier.weight(1f).widthIn(max = 780.dp).fillMaxWidth(), state = chatScroll) {
+                                    items(messages) { m -> MessageBubble(m, mediaSource) }
+                                }
+                                Spacer(Modifier.height(16.dp))
+                            }
+                            if (ragMode && selectionCurrent) {
+                                Text("Dokumentsøgning på riggen · Fravælg kilder for at bruge værktøjer",
+                                    color = c.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            }
+                            if (ragMode && !selectionCurrent) {
+                                Text("Forbindelsen er ændret. Vælg dokumenter igen, eller fravælg dem.",
+                                    color = c.Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            }
+                            if (toolsMode && !toolsReady) {
+                                Text("Værktøjer kræver parring og en forbindelse til riggen. Slå dem fra eller åbn Indstillinger.",
+                                    color = c.Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            }
+                            ChatComposer(
+                                input, { input = it },
+                                enabled = chatConfirmationPresentation.newTurnEnabled && !rigDeleted,
+                                canSend = chatConfirmationPresentation.newTurnEnabled && input.isNotBlank() && !rigDeleted &&
+                                    (!toolsMode || toolsReady) && (!ragMode || selectionCurrent),
+                                readOnly = rigDeleted, ragOn = ragMode, source = ragSourceFilter,
+                                onDocuments = { navigate(WorkspacePage.Documents) },
+                                onClearDocuments = { ragSourceFilter = null; ragMode = false },
+                                toolsOn = toolsMode, toolsReady = toolsReady,
+                                onTools = {
+                                    val next = !toolsMode
+                                    persist("toolsMode", next.toString()) { toolsMode = next }
+                                },
+                                onSettings = { navigate(WorkspacePage.Settings) }, onSend = ::send,
+                            )
+                            if (welcome) {
+                                Spacer(Modifier.height(14.dp))
+                                Row(Modifier.height(46.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (input.isEmpty() && chatConfirmationPresentation.newTurnEnabled) {
+                                        StudioAction("Få idéer", StudioIcon.Agent) { input = "Giv mig tre idéer til " }
+                                        StudioAction("Lav en plan", StudioIcon.Log) { input = "Lav en trinvis plan for " }
+                                        StudioAction("Skriv en tekst", StudioIcon.Chat) { input = "Hjælp mig med at skrive " }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> key(page) {
+                        Column(Modifier.weight(1f).widthIn(max = 904.dp).fillMaxWidth()
+                            .verticalScroll(rememberScrollState()).padding(horizontal = 30.dp, vertical = 20.dp)) {
+                            if (page == WorkspacePage.Conversations) {
+                                ConversationsPanel(
+                                    db = db,
+                                    syncClient = if (localPath == "/api/v1/chat") {
+                                        dk.ternedal.modelrig.desktop.net.ConversationClient(localUrl, deviceToken.ifBlank { null })
+                                    } else null,
+                                    syncRigKey = DesktopChatTurn.rigKeyFor(localPath, deviceToken),
+                                    activeConvId = convId,
+                                    presentation = conversationBrowserPresentation,
+                                    onMarked = {
+                                        val shown = convId
+                                        scope.launch {
+                                            val marked = withContext(Dispatchers.IO) { runCatching { db.isRigDeleted(shown) }.getOrDefault(false) }
+                                            if (convId == shown) rigDeleted = marked
+                                        }
+                                    },
+                                    onDeleted = { deletedId ->
+                                        if (presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) {
+                                            // Any successful delete may target a conversation whose
+                                            // DB load is still in flight. Invalidate it even when the
+                                            // deleted row has not become active yet.
+                                            conversationPublicationEpoch.advance()
+                                            if (convId == deletedId) {
+                                                lastSource = null
+                                                convId = null
+                                                messages.clear()
+                                            }
+                                        }
+                                    },
+                                    onOpen = { id ->
+                                        if (presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) {
+                                            val openEpoch = conversationPublicationEpoch.advance()
+                                            scope.launch {
+                                                val loaded = withContext(Dispatchers.IO) { db.loadMessages(id) }
+                                                if (
+                                                    conversationPublicationEpoch.mayPublish(openEpoch) &&
+                                                    presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled
+                                                ) {
+                                                    // Only the winning publication may clear the old
+                                                    // reply-source badge; stale loads leave UI state alone.
+                                                    lastSource = null
+                                                    messages.clear()
+                                                    loaded.forEach { (role, content, at, media) ->
+                                                        messages.add(
+                                                            UiMessage(role, content, at = at, mediaJobs = DesktopMediaContract.decodeRefs(media)),
+                                                        )
+                                                    }
+                                                    convId = id
+                                                    page = WorkspacePage.Chat
+                                                    restoreMissingMedia(id)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onNew = ::newConversation,
+                                )
+                            }
+                            if (page == WorkspacePage.Settings) {
+                                SettingsCard(
+                                    localUrl, { value -> persist("localUrl", value) { localUrl = value } },
+                                    localPath, { value -> persist("localPath", value) { localPath = value } },
+                                    localModel, { value -> persist("localModel", value) { localModel = value } },
+                                    deviceToken, { value -> persist("deviceToken", value) { deviceToken = value } },
+                                    localSystem, { value -> persist("localSystem", value) { localSystem = value } },
+                                    cloudKey, { value -> persist("cloudKey", value) { cloudKey = value } },
+                                    cloudModel, { value -> persist("cloudModel", value) { cloudModel = value } },
+                                    cloudSystem, { value -> persist("cloudSystem", value) { cloudSystem = value } },
+                                    preferLocal, { value -> persist("preferLocal", value.toString()) { preferLocal = value } },
+                                    db,
+                                    onPair = {
+                                        if (!pairing) {
+                                            val address = localUrl
+                                            val previous = deviceToken
+                                            pairing = true
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching { ToolsClient(address, null).pair("Kaliv Desktop") }
+                                                }
+                                                pairing = false
+                                                if (address != localUrl || previous != deviceToken) return@launch
+                                                res.onSuccess { token ->
+                                                    pairStatus = if (persist("deviceToken", token) { deviceToken = token }) {
+                                                        "Parret med riggen"
+                                                    } else {
+                                                        "Parret, men tokenet kunne ikke gemmes sikkert"
+                                                    }
+                                                }.onFailure {
+                                                    pairStatus = "Parring fejlede: ${apiErrorHint(it.message)}"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    pairStatus = if (pairing) "Parrer …" else pairStatus,
+                                    motion = motion,
+                                    onMotion = { value -> persist("desktopMotion", value.toString()) { motion = value } },
+                                    agent3Cockpit = agent3Cockpit,
+                                    onAgent3Cockpit = {
+                                        value -> persist("agent3Cockpit", value.toString()) { agent3Cockpit = value }
+                                    },
+                                )
+                            }
+                            if (page == WorkspacePage.Models) {
+                                ModelsPanel(localUrl, localPath.contains("/api/v1/"), deviceToken.ifBlank { null },
+                                    onSettings = { navigate(WorkspacePage.Settings) })
+                            }
+                            if (page == WorkspacePage.Documents) {
+                                KalivContextPanel(documentState, ragSourceFilter, ragMode, toolsMode,
+                                    selectionCurrent = selectionCurrent,
+                                    onRefresh = { documentRefresh++ },
+                                    onSettings = { navigate(WorkspacePage.Settings) },
+                                    onSelect = {
+                                        ragSourceFilter = it
+                                        ragMode = true
+                                        selectionCurrent = true
+                                        navigate(WorkspacePage.Chat)
+                                    },
+                                    onDisable = { ragMode = false; ragSourceFilter = null },
+                                    onChat = { navigate(WorkspacePage.Chat) })
                             }
                         }
                     }
                 }
-                Spacer(Modifier.width(6.dp))
-                ToolbarChip(
-                    if (toolsMode && toolsReady) "Tools: Til" else "Tools: Fra",
-                    active = toolsMode && toolsReady, enabled = toolsReady, filled = false,
-                ) {
-                    val next = !toolsMode; persist("toolsMode", next.toString()) { toolsMode = next }
-                }
-                Spacer(Modifier.weight(1f))
-                // Mockup 1a puts a status readout at the right end of the
-                // toolbar ("● RIG · 512 tok/s"). The dot + backend is a real
-                // signal (which side served the last reply), so it is shown;
-                // the throughput figure is NOT -- the app does not measure it
-                // yet, and printing the mockup's 512 would be a made-up number
-                // sitting where a live one belongs.
-                lastSource?.let { src ->
-                    val onRig = src == ChatResult.Source.LOCAL
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(7.dp).clip(CircleShape)
-                                .background(if (onRig) KalivTheme.colors.Success else KalivTheme.colors.Amber),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (onRig) "RIG" else "CLOUD",
-                            color = KalivTheme.colors.TextMuted,
-                            fontSize = 11.5.sp,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                }
-                ToolbarChip(
-                    "Control Center",
-                    enabled = deviceToken.isNotBlank(),
-                    filled = false,
-                ) { showControlCenter = true }
-                Spacer(Modifier.width(8.dp))
-                ToolbarChip("Handlingslog", filled = false) { showAudit = true }
-                Spacer(Modifier.width(8.dp))
-                ToolbarChip(if (darkMode) "Lys tilstand" else "M\u00f8rk tilstand", filled = false) {
-                    val next = !darkMode; persist("darkMode", next.toString()) { darkMode = next }
-                }
             }
-            modelError?.let { Text("Modeller: $it", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
-            ragError?.let { Text("RAG-kilder: $it", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
-            settingsError?.let { Text("Indstillinger: $it", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
-            if (!toolsReady) {
-                Text(
-                    "Tools kr\u00e6ver backend-sti (/api/v1/\u2026) og parring \u2014 se \u2699 Indstillinger",
-                    color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-
-            // Exactly one weighted child at a time: either the (scrollable)
-            // panel area or the chat list. Panels can grow to any height at
-            // any window size without pushing the input row or their own
-            // close-buttons out of reach; verticalScroll never wraps the
-            // LazyColumn, so there's no same-direction nested-scroll conflict.
-            val panelsOpen = showSettings || showConvos || showModels
-            if (panelsOpen) {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    if (showConvos) {
-                        ConversationsPanel(
-                            db = db,
-                            syncClient = if (localPath == "/api/v1/chat") {
-                                dk.ternedal.modelrig.desktop.net.ConversationClient(localUrl, deviceToken.ifBlank { null })
-                            } else null,
-                            syncRigKey = DesktopChatTurn.rigKeyFor(localPath, deviceToken),
-                            activeConvId = convId,
-                            presentation = conversationBrowserPresentation,
-                            onMarked = {
-                                val shown = convId
-                                scope.launch {
-                                    val marked = withContext(Dispatchers.IO) { runCatching { db.isRigDeleted(shown) }.getOrDefault(false) }
-                                    if (convId == shown) rigDeleted = marked
-                                }
-                            },
-                            onDeleted = { deletedId ->
-                                if (presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) {
-                                    // Any successful delete may target a conversation whose
-                                    // DB load is still in flight. Invalidate it even when the
-                                    // deleted row has not become active yet.
-                                    conversationPublicationEpoch.advance()
-                                    if (convId == deletedId) {
-                                        lastSource = null
-                                        convId = null
-                                        messages.clear()
-                                    }
-                                }
-                            },
-                            onOpen = { id ->
-                                if (presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) {
-                                    val openEpoch = conversationPublicationEpoch.advance()
-                                    scope.launch {
-                                        val loaded = withContext(Dispatchers.IO) { db.loadMessages(id) }
-                                        if (
-                                            conversationPublicationEpoch.mayPublish(openEpoch) &&
-                                            presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled
-                                        ) {
-                                            // Only the winning publication may clear the old
-                                            // reply-source badge; stale loads leave UI state alone.
-                                            lastSource = null
-                                            messages.clear()
-                                            loaded.forEach { (role, content, at, media) ->
-                                                messages.add(
-                                                    UiMessage(role, content, at = at, mediaJobs = DesktopMediaContract.decodeRefs(media)),
-                                                )
-                                            }
-                                            convId = id
-                                            showConvos = false
-                                            restoreMissingMedia(id)
-                                        }
-                                    }
-                                }
-                            },
-                            onNew = {
-                                if (presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled) {
-                                    conversationPublicationEpoch.advance()
-                                    lastSource = null
-                                    messages.clear()
-                                    convId = null
-                                    showConvos = false
-                                }
-                            },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    if (showSettings) {
-                        SettingsCard(
-                            localUrl, { value -> persist("localUrl", value) { localUrl = value } },
-                            localPath, { value -> persist("localPath", value) { localPath = value } },
-                            localModel, { value -> persist("localModel", value) { localModel = value } },
-                            deviceToken, { value -> persist("deviceToken", value) { deviceToken = value } },
-                            localSystem, { value -> persist("localSystem", value) { localSystem = value } },
-                            cloudKey, { value -> persist("cloudKey", value) { cloudKey = value } },
-                            cloudModel, { value -> persist("cloudModel", value) { cloudModel = value } },
-                            cloudSystem, { value -> persist("cloudSystem", value) { cloudSystem = value } },
-                            preferLocal, { value -> persist("preferLocal", value.toString()) { preferLocal = value } },
-                            db,
-                            onPair = {
-                                pairStatus = "parrer…"
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        runCatching { ToolsClient(localUrl, null).pair("Kaliv Desktop") }
-                                    }
-                                    res.onSuccess { token ->
-                                        pairStatus = if (persist("deviceToken", token) { deviceToken = token }) {
-                                            "Parret ✓ — token gemt"
-                                        } else {
-                                            "Parret, men tokenet kunne ikke gemmes sikkert"
-                                        }
-                                    }.onFailure {
-                                        pairStatus = "Parring fejlede: ${apiErrorHint(it.message)}"
-                                    }
-                                }
-                            },
-                            pairStatus = pairStatus,
-                            agent3Cockpit = agent3Cockpit,
-                            onAgent3Cockpit = {
-                                agent3Cockpit = it
-                                db.putSetting("agent3Cockpit", it.toString())
-                            },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    if (showModels) {
-                        ModelsPanel(
-                            baseUrl = localUrl,
-                            isBackend = localPath.contains("/api/v1/"),
-                            bearer = deviceToken.ifBlank { null },
-                            onModelsChanged = { models = it },
-                        )
-                    }
-                }
-            } else {
-                // Center the conversation in wide windows instead of letting it
-                // sprawl edge-to-edge -- the single biggest "designed vs form"
-                // signal at desktop sizes.
-                // #2419: the media bubbles ask the same rig, with the same device token, as
-                // the tools turn that queued the job. No usable address -> no client; the
-                // bubble says so instead of guessing.
-                val mediaSource: DesktopMediaSource? = remember(localUrl, deviceToken) {
-                    runCatching { DesktopMediaClient(localUrl, deviceToken.ifBlank { null }) }.getOrNull()
-                }
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    LazyColumn(Modifier.fillMaxHeight().widthIn(max = 920.dp).fillMaxWidth()) {
-                        items(messages) { m -> MessageBubble(m, mediaSource) }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            // Composer per the design guide: min-88dp, radius 20, 1dp border via
-            // the field shape, multi-line, placeholder "Skriv til Kaliv …"
-            // (checklist requirement), 44dp send control (radius 16). NOTE:
-            // v1.57.0's release notes claimed a pill input, but that patch
-            // silently failed to apply (escape-vs-real-char mismatch in the
-            // search anchor) -- THIS is the first shipped composer redesign.
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    modifier = Modifier.widthIn(max = 920.dp).fillMaxWidth(),
-                ) {
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        modifier = Modifier.weight(1f).heightIn(min = 88.dp),
-                        placeholder = {
-                            Text(
-                                if (rigDeleted) "Samtalen er slettet på rig'en. Den kan læses her, men ikke skrives i."
-                                else "Skriv til Kaliv …",
-                                color = KalivTheme.colors.TextMuted,
-                            )
-                        },
-                        enabled = chatConfirmationPresentation.newTurnEnabled && !rigDeleted,
-                        maxLines = 5,
-                        shape = RoundedCornerShape(20.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    val canSend = chatConfirmationPresentation.newTurnEnabled && input.isNotBlank() && !rigDeleted
-                    Box(
-                        Modifier.size(44.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (canSend) KalivTheme.colors.Signal else KalivTheme.colors.SurfaceHigh)
-                            .border(1.dp, if (canSend) KalivTheme.colors.Signal else KalivTheme.colors.Border, RoundedCornerShape(16.dp))
-                            .clickable(
-                                enabled = canSend,
-                                onClickLabel = if (busy) "Sender" else "Send",
-                                role = Role.Button,
-                            ) { send() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (busy) Text("…", color = KalivTheme.colors.TextMuted)
-                        else SendGlyphDesktop(if (canSend) Color(0xFFF3EFE6) else KalivTheme.colors.TextMuted)
-                    }
-                }
-            }
-            } // end else (chat screen 1a)
         }
-            // 1a right-hand context panel: only on the chat screen, and only
-            // when no full-width panel (settings/models/convos) is open, so it
-            // never fights the scrollable panel area for width.
-            if (activeScreen == KalivScreen.CHAT && !(showSettings || showConvos || showModels)) {
-                KalivContextPanel(
-                    ragOn = ragMode,
-                    onToggleRag = { ragMode = !ragMode; if (ragMode) loadRagSources() },
-                    docs = ragSources.map { s ->
-                        val kind = s.substringAfterLast('.', "").uppercase().take(3).ifBlank { "DOC" }
-                        RagDocRow(kind = kind, name = s, size = "")
-                    },
-                    onAddDocument = { ragMode = true; loadRagSources() },
-                    // There is no response-performance measurement pipeline yet.
-                    // Missing evidence is an explicit state, never demo telemetry.
-                    performance = KalivPerformanceTelemetry.Unavailable,
-                )
-            }
-        } // end Row (three columns)
-        } // end Column (title bar + columns)
 
         // #2166 A: a ringing timer or one that ran out while Kaliv was closed.
         KalivTimerOverlay(DesktopTimersHost.shared)
@@ -1218,15 +1057,21 @@ fun App() {
         }
 
         if (showAudit) {
-            LaunchedEffect(Unit) {
+            var auditRows by remember { mutableStateOf<List<AuditEntry>?>(null) }
+            var auditError by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(localUrl, deviceToken) {
+                val url = localUrl
+                val token = deviceToken.ifBlank { null }
                 val res = withContext(Dispatchers.IO) {
-                    runCatching { ToolsClient(localUrl, deviceToken.ifBlank { null }).toolsAudit(50) }
+                    runCatching { ToolsClient(url, token).toolsAudit(50) }
                 }
-                res.onSuccess { auditRows = it; auditError = null }
-                    .onFailure { auditError = apiErrorHint(it.message) }
+                res.onSuccess { auditRows = it }.onFailure {
+                    auditError = "Kunne ikke hente handlingsloggen. Kontrollér forbindelsen og parringen i Indstillinger."
+                }
             }
             DesktopAuditDialog(
-                rows = auditRows,
+                rows = auditRows.orEmpty(),
+                loading = auditRows == null && auditError == null,
                 error = auditError,
                 onDismiss = { showAudit = false },
             )
@@ -1234,16 +1079,6 @@ fun App() {
     }
 }
 
-/**
- * Conversation browser: list, open, start new, delete. Deliberately scoped to
- * ONLY this confirmed-safe feature set (matches Android's original 0.16.0
- * conversation list, not the newer 0.20.6 search/rename/share) -- that newer
- * feature hasn't been on-device confirmed yet, and copying an unconfirmed UI
- * pattern to a second client is exactly the mistake the preset saga taught
- * to avoid. Closes desktop's only remaining gap versus Android: previously
- * this client only silently resumed the latest conversation with no way to
- * browse, switch, or clean up older ones.
- */
 @Composable
 private fun ConversationsPanel(
     db: DesktopChatDb,
@@ -1277,6 +1112,7 @@ private fun ConversationsPanel(
         mutableStateOf(if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null)
     }
     var query by remember { mutableStateOf("") }
+    var deletingId by remember { mutableStateOf<Long?>(null) }
     var renamingId by remember { mutableStateOf<Long?>(null) }
     var renameText by remember { mutableStateOf("") }
     var copiedId by remember { mutableStateOf<Long?>(null) }
@@ -1289,10 +1125,10 @@ private fun ConversationsPanel(
         else convos.filter { it.title.contains(query, ignoreCase = true) }
     }
 
-    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(KalivTheme.colors.Surface).fillMaxWidth().padding(14.dp)) {
+    PanelSurface {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Samtaler", color = KalivTheme.colors.TextHigh, fontWeight = FontWeight.SemiBold)
+                Text("Historik", color = KalivTheme.colors.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     enabled = presentation.contextMutationEnabled,
@@ -1306,17 +1142,19 @@ private fun ConversationsPanel(
                 Spacer(Modifier.height(4.dp))
                 Text(it, color = KalivTheme.colors.TextMuted, fontSize = 11.sp)
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                placeholder = { Text("Søg i titler…", fontSize = 12.sp, color = KalivTheme.colors.TextMuted) },
-                singleLine = true, modifier = Modifier.fillMaxWidth(),
-            )
+            if (convos.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = { Text("Søg i samtaler", color = KalivTheme.colors.TextMuted) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                )
+            }
             Spacer(Modifier.height(8.dp))
             if (listState is ConversationListState.Failed) {
                 // The error line above already says what happened; no "none yet" on top of it.
             } else if (convos.isEmpty()) {
-                Text("Ingen samtaler endnu", color = KalivTheme.colors.TextMuted, fontSize = 13.sp)
+                EmptyPanel(StudioIcon.History, "Ingen samtaler endnu", "Din historik vises her, når du starter en samtale.")
             } else if (shown.isEmpty()) {
                 Text("Ingen match på \"$query\"", color = KalivTheme.colors.TextMuted, fontSize = 13.sp)
             } else {
@@ -1352,7 +1190,7 @@ private fun ConversationsPanel(
                                     if (presentation.contextMutationEnabled) onOpen(c.id)
                                 }.padding(vertical = 4.dp),
                             ) {
-                                Text(c.title.ifBlank { "(uden titel)" }, color = KalivTheme.colors.TextHigh, fontSize = 13.sp, maxLines = 1)
+                                Text(c.title.ifBlank { "(uden titel)" }, color = KalivTheme.colors.TextHigh, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     "${presentConversationSource(c.source)} · ${fmt.format(Date(c.updatedAt))}" +
                                         (if (c.rigDeletedAt != null) " · slettet på rig'en (kun læsning)" else ""),
@@ -1360,7 +1198,7 @@ private fun ConversationsPanel(
                                 )
                             }
                             TextButton(onClick = { renamingId = c.id; renameText = c.title }) {
-                                Text("✎", color = KalivTheme.colors.Signal, fontSize = 13.sp)
+                                Text("Omdøb", color = KalivTheme.colors.Signal, fontSize = 13.sp)
                             }
                             TextButton(onClick = {
                                 runCatching {
@@ -1374,23 +1212,35 @@ private fun ConversationsPanel(
                             }) {
                                 Text(if (copiedId == c.id) "Kopieret" else "Kopiér", color = KalivTheme.colors.Signal, fontSize = 12.sp)
                             }
+                            if (deletingId == c.id) {
+                                AlertDialog(
+                                    onDismissRequest = { deletingId = null },
+                                    title = { Text("Slet samtalen her?") },
+                                    text = { Text("Den lokale kopi af “${c.title}” slettes fra denne computer.") },
+                                    dismissButton = { TextButton(onClick = { deletingId = null }) { Text("Annullér") } },
+                                    confirmButton = {
+                                        TextButton(enabled = presentation.contextMutationEnabled, onClick = {
+                                            deletingId = null
+                                            if (presentation.contextMutationEnabled) {
+                                                runCatching {
+                                                    db.deleteConversation(c.id)
+                                                    // Every successful delete invalidates pending conversation
+                                                    // loads; the parent clears the view as well when this was active.
+                                                    onDeleted(c.id)
+                                                    listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
+                                                    panelError = if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null
+                                                }.onFailure {
+                                                    DesktopDiagnostics.record(ConversationStoreOperation.DELETE.diagnosticName, it)
+                                                    panelError = presentConversationStoreError(ConversationStoreOperation.DELETE)
+                                                }
+                                            }
+                                        }) { Text("Slet", color = KalivTheme.colors.Danger) }
+                                    },
+                                )
+                            }
                             TextButton(
                                 enabled = presentation.contextMutationEnabled,
-                                onClick = {
-                                    if (presentation.contextMutationEnabled) {
-                                        runCatching {
-                                            db.deleteConversation(c.id)
-                                            // Every successful delete invalidates pending conversation
-                                            // loads; the parent clears the view as well when this was active.
-                                            onDeleted(c.id)
-                                            listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
-                                            panelError = if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null
-                                        }.onFailure {
-                                            DesktopDiagnostics.record(ConversationStoreOperation.DELETE.diagnosticName, it)
-                                            panelError = presentConversationStoreError(ConversationStoreOperation.DELETE)
-                                        }
-                                    }
-                                },
+                                onClick = { deletingId = c.id },
                             ) {
                                 Text(
                                     "Slet",
@@ -1407,111 +1257,13 @@ private fun ConversationsPanel(
 }
 
 @Composable
-private fun Header(
-    dark: Boolean,
-    showConvos: Boolean, onConvos: () -> Unit,
-    showModels: Boolean, onModels: () -> Unit,
-    showSettings: Boolean, onSettings: () -> Unit,
-) {
-    // Brand row per the design guide: ankh in a bordered 40dp chip + the serif
-    // letter-spaced KALIV wordmark (EB Garamond isn't shipped as a file, so
-    // platform serif approximates it) left; primary navigation as pills right.
-    // Handlingslog/dark-mode moved DOWN to the context bar (guide's row 2).
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Box(
-            Modifier.size(40.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(KalivTheme.colors.SurfaceHigh)
-                .border(1.dp, KalivTheme.colors.Border, RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            kalivSymbolPainter(dark)?.let {
-                Image(painter = it, contentDescription = null, modifier = Modifier.size(24.dp))
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            "KALIV",
-            color = KalivTheme.colors.TextHigh,
-            fontSize = 28.sp,
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 6.sp,
-        )
-        Spacer(Modifier.weight(1f))
-        ToolbarChip("Samtaler", active = showConvos, onClick = onConvos)
-        Spacer(Modifier.width(8.dp))
-        ToolbarChip("Modelstyring", active = showModels, onClick = onModels)
-        Spacer(Modifier.width(8.dp))
-        ToolbarChip("Indstillinger", active = showSettings, onClick = onSettings)
-    }
-}
-
-
-// A compact pill chip -- the desktop counterpart of the Android header chips.
-// One row of these replaces the four stacked rows of raw switches and text
-// links that made the window read as a 2005 settings form.
-@Composable
-private fun ToolbarChip(
-    label: String,
-    active: Boolean = false,
-    enabled: Boolean = true,
-    // Guide distinction: primary nav fills bronze when active; context chips
-    // (Model/RAG/Tools/utilities) stay outlined and mark "on" with bronze text.
-    filled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    val bg = if (active && filled) KalivTheme.colors.Signal else KalivTheme.colors.SurfaceHigh
-    Box(
-        Modifier.clip(shape)
-            .background(bg)
-            .border(1.dp, if (active && filled) KalivTheme.colors.Signal else KalivTheme.colors.Border, shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-        Text(
-            label,
-            color = when {
-                active && filled -> Color(0xFFF3EFE6)
-                active -> KalivTheme.colors.Signal
-                enabled -> KalivTheme.colors.TextHigh
-                else -> KalivTheme.colors.TextMuted
-            },
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
-private fun SendGlyphDesktop(color: Color) {
-    Canvas(Modifier.size(18.dp)) {
-        val path = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(size.width, size.height / 2f)
-            lineTo(0f, size.height)
-            lineTo(size.width * 0.22f, size.height / 2f)
-            close()
-        }
-        drawPath(path, color = color)
-    }
-}
-
-@Composable
 private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null) {
     val isUser = m.role == "user"
-    // Design guide (assets/design/kaliv-ui-guide): assistant messages carry an
-    // identity row ("ankh Kaliv · 14:32", meta 12sp muted) above a SURFACE
-    // bubble with a 1dp border, uniform radius 16, max 780dp; the user's is
-    // bronze with ivory ink, max 620dp, right-aligned, no identity row. Body
-    // is 16sp at 1.55 line-height (25sp). The old ankh-tail corner and the
-    // 640dp shared cap are replaced by the guide's values.
-    val bg = if (isUser) KalivTheme.colors.Signal else KalivTheme.colors.Surface
-    val fg = if (isUser) Color(0xFFF3EFE6) else KalivTheme.colors.TextHigh
+    val bg = if (isUser) KalivTheme.colors.SurfaceHigh else KalivTheme.colors.Surface
+    val fg = KalivTheme.colors.TextHigh
     val srcBit = when (m.source) {
-        ChatResult.Source.CLOUD -> "☁ cloud · "
-        ChatResult.Source.LOCAL -> "◈ rig · "
+        ChatResult.Source.CLOUD -> "Cloud · "
+        ChatResult.Source.LOCAL -> "Lokalt · "
         else -> ""
     }
     val timeStr = remember(m.at) { java.text.SimpleDateFormat("HH:mm").format(java.util.Date(m.at)) }
@@ -1529,10 +1281,8 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
         ) {
             if (!isUser) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    kalivSymbolPainter(KalivTheme.colors.isDark)?.let {
-                        Image(painter = it, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(5.dp))
-                    }
+                    WorkspaceMark(20)
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         "Kaliv · $srcBit$timeStr",
                         color = KalivTheme.colors.TextMuted,
@@ -1550,7 +1300,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
             ) {
                 Column {
                     if (!isUser && m.ragSources.isNotEmpty()) {
-                        Row(Modifier.padding(bottom = 6.dp)) {
+                        Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             m.ragSources.distinct().take(4).forEach { s ->
                                 Box(
                                     Modifier.clip(RoundedCornerShape(999.dp))
@@ -1558,7 +1308,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
                                         .border(1.dp, KalivTheme.colors.Border, RoundedCornerShape(999.dp))
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                 ) {
-                                    Text(s, fontSize = 10.sp, color = KalivTheme.colors.TextMuted)
+                                    Text(s, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = KalivTheme.colors.TextMuted)
                                 }
                                 Spacer(Modifier.width(4.dp))
                             }
@@ -1586,19 +1336,8 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
     }
 }
 
-// The Kaliv thinking animation in the assistant bubble while the reply is still
-// empty -- the desktop counterpart of the mobile ThinkingIndicator. The asset is
-// an animated WebP; painterResource draws only the first frame, so on desktop we
-// decode the frames and drive them with a small timer.
 @Composable
 private fun DesktopThinking(status: String = KalivStatus.THINKING) {
-    // Compose Desktop's painterResource only draws the FIRST frame of an animated
-    // WebP, so the old version sat frozen. Instead of fighting the image decoder,
-    // draw the animation natively: the still Kaliv ankh with 12 bronze/gold
-    // particles orbiting as a loading ring (the source design), on a 1.28s loop.
-    // This is guaranteed to animate on the JVM and is crisp at any size.
-    val ankh = kalivSymbolPainter(KalivTheme.colors.isDark)
-
     val transition = rememberInfiniteTransition(label = "thinking")
     val angle by transition.animateFloat(
         initialValue = 0f, targetValue = 360f,
@@ -1609,8 +1348,8 @@ private fun DesktopThinking(status: String = KalivStatus.THINKING) {
         label = "orbit",
     )
 
-    val bronze = KalivTheme.colors.Signal
-    val gold = KalivTheme.colors.Amber
+    val signal = KalivTheme.colors.Signal
+    val highlight = KalivTheme.colors.Highlight
     // Guiden, afsnit 08: "Kaliv thinking-animation + kort status." Teksten
     // staar ved siden af animationen, ikke som en ekstra spinner.
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1629,15 +1368,13 @@ private fun DesktopThinking(status: String = KalivStatus.THINKING) {
                     val alpha = 0.25f + 0.75f * ((1f - phase))
                     val dotR = size.minDimension * (0.03f + 0.05f * (1f - phase))
                     drawCircle(
-                        color = (if (i % 2 == 0) bronze else gold).copy(alpha = alpha),
+                        color = (if (i % 2 == 0) signal else highlight).copy(alpha = alpha),
                         radius = dotR,
                         center = Offset(px, py),
                     )
                 }
             }
-            if (ankh != null) {
-                Image(ankh, contentDescription = "tænker", modifier = Modifier.size(22.dp))
-            }
+            WorkspaceMark(22)
         }
         Spacer(Modifier.width(8.dp))
         Text(status, color = KalivTheme.colors.TextMuted, fontSize = 15.sp, lineHeight = 21.sp)
@@ -1658,50 +1395,83 @@ private fun SettingsCard(
     db: DesktopChatDb,
     onPair: () -> Unit,
     pairStatus: String?,
+    motion: Boolean, onMotion: (Boolean) -> Unit,
     agent3Cockpit: Boolean, onAgent3Cockpit: (Boolean) -> Unit,
 ) {
-    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(KalivTheme.colors.Surface).fillMaxWidth().padding(14.dp)) {
-        Column {
-            Text("Forbindelse", color = KalivTheme.colors.TextHigh, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Field("Base-URL (Ollama direkte, eller rig'ens backend :8080)", localUrl, onLocalUrl)
-            Field("Lokal chat-sti (/api/chat direkte · /api/v1/chat via backend)", localPath, onLocalPath)
-            Field("Lokal model", localModel, onLocalModel)
-            SecretField("Enhedstoken (kun ved brug af backenden)", token, onToken)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onPair) { Text("Par med rig (dev-mode)", color = KalivTheme.colors.Signal, fontSize = 12.sp) }
-                pairStatus?.let { Spacer(Modifier.width(8.dp)); Text(it, color = KalivTheme.colors.TextMuted, fontSize = 11.sp) }
-            }
-            Spacer(Modifier.height(8.dp))
-            PhonePairingQrRow(localUrl)
-            Field("System-instruktion, lokal (valgfri)", localSystem, onLocalSystem)
-            PresetRow(db, "rig", localSystem, onLocalSystem)
-            Spacer(Modifier.height(8.dp))
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PillToggle(agent3Cockpit, label = "Agent 3-cockpit") { onAgent3Cockpit(!agent3Cockpit) }
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("Agent-skaerm bruger Agent 3 (udvikler)", color = KalivTheme.colors.TextHigh, fontSize = 13.sp)
-                    Text(
-                        "Agent 3 kender hele planen paa forhaand. Kraever KALIV_AGENT3_ENABLED=1 " +
-                            "paa riggen; normal chat bliver paa V2 uanset.",
-                        color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
-                    )
+    val c = KalivTheme.colors
+    val sections = listOf("Forbindelse", "Instruktioner", "Cloud", "Avanceret")
+    var tab by remember { mutableStateOf(0) }
+    Row(Modifier.fillMaxWidth().padding(bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        sections.forEachIndexed { index, label -> StudioAction(label, active = index == tab) { tab = index } }
+    }
+    PanelSurface {
+        when (tab) {
+            0 -> {
+                Text("Lokal model og rig", color = c.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text("Vælg hvordan Kaliv skal forbinde, og tjek serveradressen. Værktøjer kræver en parret rig.",
+                    color = c.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StudioAction("Direkte til Ollama", StudioIcon.Models, active = localPath == "/api/chat") {
+                        onLocalPath("/api/chat")
+                    }
+                    StudioAction("Via riggen", StudioIcon.Control, active = localPath == "/api/v1/chat") {
+                        onLocalPath("/api/v1/chat")
+                    }
                 }
+                Spacer(Modifier.height(8.dp))
+                Field("Serveradresse", localUrl, onLocalUrl)
+                Text(if (localPath == "/api/v1/chat") "Riggen bruger normalt port 8080."
+                    else if (localPath == "/api/chat") "Ollama bruger normalt port 11434." else "Bruger en tilpasset sti.",
+                    color = c.TextMuted, fontSize = 13.sp)
+                var customPath by remember { mutableStateOf(localPath !in setOf("/api/chat", "/api/v1/chat")) }
+                StudioAction("Tilpas sti", dropdown = true, active = customPath) { customPath = !customPath }
+                if (customPath) Field("Sti til chat", localPath, onLocalPath)
+                Field("Lokal model", localModel, onLocalModel)
+                SecretField("Enhedstoken", token, onToken)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onPair) { Text("Par med rig (udvikler)") }
+                    pairStatus?.let { Text(it, color = c.TextMuted, fontSize = 13.sp) }
+                }
+                var phonePairing by remember { mutableStateOf(false) }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = c.Border)
+                StudioAction("Par en telefon", dropdown = true, active = phonePairing) { phonePairing = !phonePairing }
+                if (phonePairing) key(localUrl) { PhonePairingQrRow(localUrl) }
             }
-            Spacer(Modifier.height(10.dp))
-            Text("Ollama Cloud-fallback", color = KalivTheme.colors.Amber, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Field("OLLAMA_API_KEY", cloudKey, onCloudKey)
-            Field("Cloud-model (fx gpt-oss:120b-cloud)", cloudModel, onCloudModel)
-            Field("System-instruktion, cloud (valgfri)", cloudSystem, onCloudSystem)
-            PresetRow(db, "cloud", cloudSystem, onCloudSystem)
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = preferLocal, onCheckedChange = onPreferLocal)
-                Spacer(Modifier.width(8.dp))
-                Text("Foretræk lokal, brug cloud som fallback", color = KalivTheme.colors.TextMuted, fontSize = 13.sp)
+            1 -> {
+                Text("Lokal model", color = c.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Field("Sådan skal Kaliv svare", localSystem, onLocalSystem, multiline = true)
+                PresetRow(db, "rig", localSystem, onLocalSystem)
+            }
+            2 -> {
+                Text("Ollama Cloud", color = c.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = preferLocal, onCheckedChange = onPreferLocal)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Foretræk den lokale model", color = c.TextHigh)
+                }
+                SecretField("API-nøgle til Ollama Cloud", cloudKey, onCloudKey)
+                Field("Cloudmodel", cloudModel, onCloudModel)
+                Field("Instruktioner til cloudmodellen", cloudSystem, onCloudSystem, multiline = true)
+                PresetRow(db, "cloud", cloudSystem, onCloudSystem)
+            }
+            3 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = motion, onCheckedChange = onMotion)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Bevægelse på startsiden", color = c.TextHigh)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 14.dp), color = c.Border)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = agent3Cockpit, onCheckedChange = onAgent3Cockpit)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Agent 3 (udvikler)", color = c.TextHigh)
+                }
+                Text("Kræver KALIV_AGENT3_ENABLED=1 på riggen. Almindelig chat fortsætter på V2.",
+                    color = c.TextMuted, fontSize = 14.sp)
+                HorizontalDivider(Modifier.padding(vertical = 20.dp), color = c.Border)
+                Text(presentComputerUse().title, color = c.TextHigh)
+                Text("Styring af browseren er endnu ikke forbundet til desktopappen.", color = c.TextMuted, fontSize = 14.sp)
             }
         }
     }
@@ -1822,6 +1592,10 @@ private fun PresetRow(db: DesktopChatDb, source: String, currentPrompt: String, 
  */
 private fun apiErrorHint(raw: String?): String {
     val msg = raw.orEmpty()
+    val known = ClientErrorCopy.safeOrNull(msg)
+    if (known != null && known.endsWith(" unavailable")) {
+        return "Kunne ikke få forbindelse. Kontrollér serveradressen i Indstillinger, og prøv igen."
+    }
     return when {
         // Ported from Android's friendlyError (v1.34.9): name the REAL cause.
         // "Tool layer disabled" masquerading as a timeout cost a whole hunt.
@@ -1834,7 +1608,7 @@ private fun apiErrorHint(raw: String?): String {
         msg.contains("(502)") || msg.contains("(503)") ->
             "Rig'en/Ollama svarer ikke (502/503). Tjek at stakken kører — start-kaliv.bat viser /health/full."
         msg.contains("timed out", ignoreCase = true) || msg.contains("HttpTimeout", ignoreCase = true) ->
-            "Tidsudløb — modellen svarede ikke i tide. Første kolde load kan tage tid; prøv igen."
+            "Modellen svarede ikke i tide. Første opstart kan tage lidt tid. Prøv igen."
         msg.contains("Connection refused", ignoreCase = true) || msg.contains("ConnectException") ->
             "Kan ikke nå adressen. Kører serveren, og er URL'en rigtig (Tailscale-IP hvis WiFi er slået fra)?"
         msg.isEmpty() -> "ukendt fejl"
@@ -1844,7 +1618,7 @@ private fun apiErrorHint(raw: String?): String {
 }
 
 @Composable
-private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, onModelsChanged: (List<String>) -> Unit) {
+private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, onSettings: () -> Unit) {
     val scope = rememberCoroutineScope()
     val runningPath = if (isBackend) "/api/v1/models/running" else "/api/ps"
     val pullPath = if (isBackend) "/api/v1/models/pull" else "/api/pull"
@@ -1860,46 +1634,42 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
     var pullErr by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
 
-    fun refresh() {
-        scope.launch {
-            val client = OllamaClient(baseUrl = baseUrl, bearer = bearer)
-            val res = withContext(Dispatchers.IO) {
-                runCatching { client.listModelsDetailed(tagsPath) to client.listRunningModels(runningPath) }
+    var loading by remember { mutableStateOf(true) }
+    var revision by remember { mutableStateOf(0) }
+    fun refresh() { revision++ }
+    LaunchedEffect(baseUrl, isBackend, bearer, revision) {
+        loading = true
+        loadError = null
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                val client = OllamaClient(baseUrl = baseUrl, bearer = bearer)
+                client.listModelsDetailed(tagsPath) to client.listRunningModels(runningPath)
             }
-            res.onSuccess { (i, r) ->
-                installed = i; running = r; loadError = null
-                onModelsChanged(i.map { it.name })
-            }.onFailure { loadError = apiErrorHint(it.message) }
         }
-    }
-    // Re-fetch when the connection settings change -- keyed on the actual
-    // inputs instead of Unit, so a token pasted AFTER the panel was opened
-    // clears the stale 401 by itself (bit Anders live 6/7-2026: the panel
-    // kept showing its first, pre-token failure until a manual refresh).
-    // The 400 ms delay is a debounce: these params change per KEYSTROKE
-    // while typing in settings, and LaunchedEffect cancels the previous
-    // block on every key change, so only the settled value fires a request.
-    LaunchedEffect(baseUrl, isBackend, bearer) {
-        delay(400)
-        refresh()
+        res.onSuccess { (i, r) ->
+            installed = i
+            running = r
+        }.onFailure { loadError = "Kunne ikke hente modeller. Kontrollér serveradressen og forbindelsen." }
+        loading = false
     }
 
-    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(KalivTheme.colors.Surface).fillMaxWidth().padding(14.dp)) {
+    PanelSurface {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Modelstyring", color = KalivTheme.colors.TextHigh, fontWeight = FontWeight.SemiBold)
+                Text("Lokale modeller", color = KalivTheme.colors.TextHigh, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { refresh() }) { Text("Genindlæs", color = KalivTheme.colors.Signal, fontSize = 12.sp) }
+                TextButton(enabled = !loading, onClick = ::refresh) { Text("Genindlæs", color = KalivTheme.colors.Signal, fontSize = 12.sp) }
             }
-            loadError?.let { Spacer(Modifier.height(4.dp)); Text("Fejl: $it", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            loadError?.let { ConnectionHint(it, onSettings) }
+            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = KalivTheme.colors.Border)
+            Text("Hent ny model", color = KalivTheme.colors.TextHigh, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
-
-            Text("Hent ny model", color = KalivTheme.colors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = pullName, onValueChange = { pullName = it },
                     placeholder = { Text("fx llama3.2:3b", fontSize = 12.sp) },
-                    singleLine = true, enabled = !pulling,
+                    singleLine = true, enabled = !pulling, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -1930,20 +1700,29 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
             pullErr?.let { Text("Fejl: $it", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
 
             Spacer(Modifier.height(10.dp))
-            Text("Kører nu", color = KalivTheme.colors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            if (loading || loadError != null) return@Column
+            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = KalivTheme.colors.Border)
+            Text("Kører nu", color = KalivTheme.colors.TextHigh, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             if (running.isEmpty()) {
                 Text("Ingen modeller i hukommelsen", color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
             } else {
                 running.forEach { m ->
-                    Text("${m.name} — ${m.sizeVramBytes / 1_000_000_000.0} GB VRAM", color = KalivTheme.colors.TextHigh, fontSize = 12.sp)
+                    Text(m.name + " · %.1f GB VRAM".format(m.sizeVramBytes / 1_000_000_000.0), color = KalivTheme.colors.TextMuted, fontSize = 14.sp)
                 }
             }
 
             Spacer(Modifier.height(10.dp))
-            Text("Installeret", color = KalivTheme.colors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = KalivTheme.colors.Border)
+            Text("Installeret", color = KalivTheme.colors.TextHigh, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (installed.isEmpty()) Text("Ingen modeller installeret", color = KalivTheme.colors.TextMuted)
             installed.forEach { m ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${m.name} — ${m.sizeBytes / 1_000_000_000.0} GB", color = KalivTheme.colors.TextHigh, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LineIcon(StudioIcon.Models, KalivTheme.colors.Signal)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(m.name, color = KalivTheme.colors.TextHigh, fontSize = 14.sp)
+                        Text("%.1f GB".format(m.sizeBytes / 1_000_000_000.0), color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
+                    }
                     TextButton(onClick = { confirmDelete = m.name }) { Text("Slet", color = KalivTheme.colors.Danger, fontSize = 11.sp) }
                 }
             }
@@ -1961,7 +1740,7 @@ private fun ModelsPanel(baseUrl: String, isBackend: Boolean, bearer: String?, on
                     scope.launch {
                         val client = OllamaClient(baseUrl = baseUrl, bearer = bearer)
                         val err = withContext(Dispatchers.IO) { runCatching { client.deleteModel(name, deletePath) }.exceptionOrNull() }
-                        if (err == null) refresh() else loadError = apiErrorHint(err.message)
+                        if (err == null) refresh() else loadError = "Modellen kunne ikke slettes. Genindlæs og prøv igen."
                     }
                 }) { Text("Slet", color = KalivTheme.colors.Danger) }
             },
@@ -1992,33 +1771,26 @@ private fun PhonePairingQrRow(localUrl: String) {
     var busy by remember { mutableStateOf(false) }
 
     Column {
-        Text("Par en telefon", color = KalivTheme.colors.TextHigh, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         if (hosts.isEmpty()) {
             Text(
-                "Fandt ingen netvaerksadresse telefonen kan naa. Kun loopback er tilgaengelig \u2014 " +
-                    "indtast koden i haanden i stedet.",
+                "Der er ingen tilgængelig netværksadresse. Du kan " +
+                    "indtaste koden manuelt i stedet.",
                 color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
             )
             return
         }
         Text(
-            "Telefonen skal bruge en adresse den kan naa \u2014 ikke 127.0.0.1.",
+            "Vælg en adresse, som telefonen kan nå på netværket.",
             color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
         )
         Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Column {
             hosts.forEach { h ->
-                // PillToggle's label is accessibility-only; without visible
-                // text the address choices were three blank pills (#779 item 3).
-                PillToggle(h == host, label = "$h:$port") { host = h; link = null }
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    "$h:$port",
-                    color = if (h == host) KalivTheme.colors.TextHigh else KalivTheme.colors.TextMuted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.clickable { host = h; link = null },
-                )
-                Spacer(Modifier.width(6.dp))
+                StudioAction("$h:$port", active = h == host, enabled = !busy) {
+                    host = h
+                    link = null
+                    status = null
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -2035,7 +1807,7 @@ private fun PhonePairingQrRow(localUrl: String) {
                         busy = false
                         res.onSuccess { code ->
                             link = PairingQr.buildLink("http://$host:$port", code)
-                            status = "Kode: $code \u2014 engangsbrug, udloeber af sig selv"
+                            status = "Kode: $code \u2014 kan kun bruges én gang"
                         }.onFailure { status = "Kunne ikke lave kode: ${apiErrorHint(it.message)}" }
                     }
                 },
@@ -2053,7 +1825,7 @@ private fun PhonePairingQrRow(localUrl: String) {
             Image(bitmap = bitmap, contentDescription = "QR til parring", modifier = Modifier.size(200.dp))
             Spacer(Modifier.height(4.dp))
             Text(
-                "Skan i Kaliv > Par med rig > Skan QR fra riggen. Telefonen viser vaerten og venter paa dit tryk.",
+                "Skan i Kaliv > Par med rig > Skan QR fra riggen. Tjek adressen på telefonen og bekræft.",
                 color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
             )
         }
@@ -2061,13 +1833,14 @@ private fun PhonePairingQrRow(localUrl: String) {
 }
 
 @Composable
-private fun Field(label: String, value: String, onChange: (String) -> Unit) {
+private fun Field(label: String, value: String, onChange: (String) -> Unit, multiline: Boolean = false) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label, fontSize = 12.sp) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        singleLine = !multiline, minLines = if (multiline) 4 else 1, maxLines = if (multiline) 8 else 1,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
     )
 }
 
@@ -2081,6 +1854,7 @@ private fun SecretField(label: String, value: String, onChange: (String) -> Unit
         onValueChange = onChange,
         label = { Text(label, fontSize = 12.sp) },
         singleLine = true,
+        shape = RoundedCornerShape(12.dp),
         visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             TextButton(onClick = { reveal = !reveal }) {

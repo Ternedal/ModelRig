@@ -170,7 +170,7 @@ fun DesktopControlCenterDialog(
     onDismiss: () -> Unit,
 ) {
     var refreshGeneration by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf<ControlCenterStatus?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var capabilityInventory by remember { mutableStateOf<ControlCenterCapabilityInventory?>(null) }
@@ -216,9 +216,9 @@ fun DesktopControlCenterDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Control Center", fontWeight = FontWeight.SemiBold)
+                Text("Kontrolcenter", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Serverens aktuelle driftssandhed",
+                    "Status og funktioner på riggen",
                     color = KalivTheme.colors.TextMuted,
                     fontSize = 12.sp,
                 )
@@ -250,7 +250,7 @@ fun DesktopControlCenterDialog(
                         )
                     }
                     Text(
-                        "Ingen automatisk polling",
+                        "Opdateres manuelt",
                         color = KalivTheme.colors.TextMuted,
                         fontSize = 10.sp,
                         modifier = Modifier.padding(start = 8.dp),

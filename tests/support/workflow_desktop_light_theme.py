@@ -67,7 +67,7 @@ def shell_light_boundary(src: str) -> bool:
 
 
 brand = BRAND.read_text(encoding="utf-8")
-app = APP.read_text(encoding="utf-8")
+app = code_of(APP)
 color = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
 
 light_start = brand.index("val KalivLight = KalivColors(")
@@ -154,20 +154,26 @@ check("else c.Border" in shell, "light shell borders bruger Kaliv Border")
 check("c.Signal.copy(alpha = 0.12f)" in shell, "light aktiv navigation bruger themed Signal-wash")
 check("LiveViewport" not in shell, "L2a roerer ikke den simulerede browser/page-flade")
 
-title_start = app.index("KalivTitleBar(")
-title_end = app.index("\n        Row(Modifier.fillMaxWidth().weight(1f))", title_start)
-title_call = app[title_start:title_end]
-check("onClose =" not in title_call, "App titlebar call bliver paa L2a exact arity")
-
-nav_start = app.index("KalivNavRail(")
-nav_end = app.index("\n            } else {", nav_start)
-nav_call = app[nav_start:nav_end]
-check("modifier =" not in nav_call, "App chat-nav call bliver paa L2a exact arity")
-
-context_start = app.index("KalivContextPanel(")
-context_end = app.index("\n                )", context_start) + len("\n                )")
-context_call = app[context_start:context_end]
-check("modifier =" not in context_call, "App context-panel call bliver paa L2a exact arity")
+# #2646 keeps L2a's compatibility overloads above. Verify the actual workspace
+# overloads too, including the route authority and the single chat composer.
+workspace = code_of(DESKTOP / "KalivPkt8IntegrationChrome.kt")
+theme = code_of(DESKTOP / "DesktopExperience.kt")
+check("DesktopExperienceTheme(dark = darkMode)" in app
+      and "if (dark) midnight else daylight" in theme
+      and "LocalKalivColors provides c" in theme, "desktop selects both workspace palettes")
+check("KalivTitleBar(page, chatRouteStatus)" in app and "Text(status.modelAuthority" in workspace
+      and "Text(status.modelName" in workspace, "workspace title uses route authority")
+check("page, chatRouteStatus, ::navigate" in app and "Text(status.privacyTitle" in workspace
+      and "Text(status.privacyDetail" in workspace and ".background(c.ShellRail)" in workspace,
+      "workspace rail shows policy and uses theme")
+check("KalivContextPanel(documentState, ragSourceFilter, ragMode, toolsMode" in app
+      and "DocumentList.Failed -> ConnectionHint" in workspace,
+      "document list failure has its own recovery action")
+check(app.count("ChatComposer(") == 1
+      and "ChatComposer(" in app.partition("WorkspacePage.Chat -> {")[2].partition("else -> key(page)")[0]
+      and "KalivComputerUse(" not in app, "only chat has the normal composer and no simulated browser")
+check("onPrimary = c.Graphite" in theme and "if (canSend) c.Graphite" in workspace,
+      "primary controls use the contrasting foreground measured in DesktopExperienceTest")
 
 sabotaged = shell.replace(
     "if (c.isDark) Color(0x990B0A09) else c.Surface",
@@ -191,7 +197,7 @@ def _block(start: str, end: str | None = None) -> str:
 icon = _block("fun KalivIconRail(", "@Composable\nprivate fun IconRailItem")
 icon_item = _block("private fun IconRailItem(", "@Composable\nfun KalivNavRail(")
 agent = _block("fun KalivAgentCockpit(", "@Composable\nprivate fun AgentIdlePrompt")
-agent_idle = _block("private fun AgentIdlePrompt()", "@Composable\nprivate fun AgentBubble")
+agent_idle = _block("private fun AgentIdlePrompt(", "@Composable\nprivate fun AgentBubble")
 agent_bubble = _block("private fun AgentBubble(", "@Composable\ninternal fun AgentComposer")
 plan_row = _block("private fun PlanRow(", "@Composable\ninternal fun StatusCircle")
 status = _block("internal fun StatusCircle(", "@Composable\ninternal fun ApprovalCard")
@@ -212,21 +218,21 @@ check(
     "L2b icon-state chrome bruger Signal/TextMuted i light",
 )
 check(
-    "if (c.isDark) Color(0x8014110E) else c.Surface" in agent,
-    "L2b Agent handlingslog bruger Surface i light",
+    "val actionLogBackground = c.ShellPanel" in agent and ".background(actionLogBackground)" in agent,
+    "Agent handlingslog bruger ShellPanel i begge temaer",
 )
 check(
-    "else c.Border" in agent_bubble and "else c.TextMuted" in agent_idle,
+    "val assistantBorder = c.Border" in agent_bubble and "color = c.TextMuted" in agent_idle,
     "L2b Agent bubble/forslag bruger theme border/ink",
 )
 check(
-    "else c.Border" in plan_row and "c.Danger.copy(alpha = 0.08f)" in status,
+    "val connector = c.Border" in plan_row and "c.Danger.copy(alpha = 0.08f)" in status,
     "L2b Agent timeline/status bruger theme roller",
 )
 check(
     "Brush.verticalGradient(listOf(c.SurfaceHigh, c.Surface))" in approval
     and "Brush.verticalGradient(listOf(c.Signal, c.Signal))" in approval
-    and "else c.Graphite" in approval,
+    and "val codeSurface = c.Graphite" in approval and 'Text("Godkend", color = c.Graphite' in approval,
     "L2b Agent approval surface/code/approve er theme-aware",
 )
 check(
