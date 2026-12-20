@@ -10,6 +10,15 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -52,7 +61,12 @@ data class NexusCatalog(
  * JSON types other than the contract's are refused, and identifiers, times and
  * text follow the producer's rules (#2648 review P2.1, P2.2).
  */
-class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: String) {
+class ControlCenterNexusCatalogClient(
+    baseUrl: String,
+    private val bearer: String,
+    /** Whole exchange: connect, headers and body (X-A05c N17). */
+    private val totalDeadline: Duration = Duration.ofSeconds(15),
+) {
     companion object {
         const val SCHEMA = "kaliv-control-center-nexus-catalog/v1"
         private val TOP_KEYS = setOf(
@@ -91,6 +105,7 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
     }
 
     private val base = baseUrl.trimEnd('/')
+    private val requestTimeout = Duration.ofSeconds(10)
     private val http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -105,23 +120,54 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         val request = HttpRequest.newBuilder(URI.create(base + "/api/v1/control-center/nexus-catalog"))
             .header("Accept", "application/json")
             .header("Authorization", "Bearer $bearer")
-            .timeout(Duration.ofSeconds(10))
+            .timeout(requestTimeout)
             .GET()
             .build()
+        // One deadline for the whole exchange, body included (X-A05c N17): the request
+        // timeout alone stops at the headers. On expiry the exchange is cancelled, so no
+        // thread or connection outlives the call. The body is collected by a bounded
+        // subscriber: never more than MAX_BODY_BYTES in memory, and a non-2xx body is
+        // never read at all.
+        val exchange = http.sendAsync(request) { info ->
+            if (info.statusCode() in 200..299) BoundedBodySubscriber(MAX_BODY_BYTES) else DiscardingBodySubscriber()
+        }
         val response = try {
-            http.send(request, HttpResponse.BodyHandlers.ofInputStream())
-        } catch (exc: Exception) {
-            throw ControlCenterException("Control Center nexus catalog failed: ${exc::class.simpleName}")
+            exchange.get(totalDeadline.toMillis(), TimeUnit.MILLISECONDS)
+        } catch (exc: TimeoutException) {
+            exchange.cancel(true)
+            throw ControlCenterException("Control Center nexus catalog failed: deadline exceeded")
+        } catch (exc: ExecutionException) {
+            val cause = exc.cause
+            if (cause is BodyTooLargeException) fail("payload is too large")
+            throw ControlCenterException("Control Center nexus catalog failed: ${(cause ?: exc)::class.simpleName}")
+        } catch (exc: InterruptedException) {
+            exchange.cancel(true)
+            Thread.currentThread().interrupt()
+            throw ControlCenterException("Control Center nexus catalog failed: interrupted")
         }
-        val bytes = response.body().use { stream ->
-            if (response.statusCode() == 404) return null
-            if (response.statusCode() !in 200..299) {
-                throw ControlCenterException("Control Center nexus catalog failed (${response.statusCode()})")
-            }
-            // Never hold more than the limit plus one byte in memory (#2648 N13).
-            stream.readNBytes(MAX_BODY_BYTES + 1)
+        if (response.statusCode() == 404) return null
+        if (response.statusCode() !in 200..299) {
+            throw ControlCenterException("Control Center nexus catalog failed (${response.statusCode()})")
         }
-        return parse(String(bytes, Charsets.UTF_8)) // parse refuses more than MAX_BODY_BYTES
+        return parseBytes(response.body() ?: fail("empty body"))
+    }
+
+    /**
+     * Strict UTF-8 (X-A05c N15): the raw byte count is checked before decoding, and a
+     * malformed or unmappable sequence is refused instead of being replaced with U+FFFD.
+     */
+    internal fun parseBytes(bytes: ByteArray): NexusCatalog {
+        if (bytes.size > MAX_BODY_BYTES) fail("payload is too large")
+        val text = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (exc: CharacterCodingException) {
+            fail("payload is not valid UTF-8")
+        }
+        return parse(text)
     }
 
     internal fun parse(body: String): NexusCatalog {
@@ -282,13 +328,18 @@ class ControlCenterNexusCatalogClient(baseUrl: String, private val bearer: Strin
         throw ControlCenterException("Control Center nexus catalog rejected: $message")
 }
 
-private val HIDDEN_TYPES = setOf(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
+// SURROGATE (X-A05c N15): codePoints() joins valid pairs, so only an unpaired
+// surrogate (possible through a JSON \\u escape) has this type, and it is refused.
+private val HIDDEN_TYPES = setOf(
+    Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR, Character.SURROGATE,
+)
 private val SEPARATOR_TYPES = setOf(Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
 
 /**
  * The shared display-text rule (#2648 P2.2a), also in the worker and the backend:
  * at most [limit] code points, no control, format, line or paragraph separator
- * characters (outside the BMP too), and at least one that is not a separator.
+ * characters (outside the BMP too), no unpaired surrogate (X-A05c N15), and at
+ * least one that is not a separator.
  */
 internal fun isNexusDisplayText(value: String, limit: Int): Boolean {
     val types = value.codePoints().toArray().map { Character.getType(it).toByte() }
@@ -431,5 +482,74 @@ internal class StrictJsonScanner(private val text: String, private val maxDepth:
 
     private companion object {
         val NUMBER = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+    }
+}
+
+
+internal class BodyTooLargeException : RuntimeException("body exceeds the limit")
+
+/**
+ * Collects at most [limit] bytes. The moment the body would exceed it, the
+ * subscription is cancelled (the connection is released) and the result fails:
+ * the limit plus one batch is the most that is ever buffered by this subscriber.
+ */
+internal class BoundedBodySubscriber(private val limit: Int) : HttpResponse.BodySubscriber<ByteArray?> {
+    private val result = CompletableFuture<ByteArray?>()
+    private val buffer = java.io.ByteArrayOutputStream()
+    private var subscription: Flow.Subscription? = null
+    private var size = 0L
+
+    override fun getBody(): CompletionStage<ByteArray?> = result
+
+    override fun onSubscribe(subscription: Flow.Subscription) {
+        this.subscription = subscription
+        subscription.request(1)
+    }
+
+    override fun onNext(item: List<ByteBuffer>) {
+        if (result.isDone) return
+        val incoming = item.sumOf { it.remaining().toLong() }
+        if (size + incoming > limit) {
+            subscription?.cancel()
+            result.completeExceptionally(BodyTooLargeException())
+            return
+        }
+        for (chunk in item) {
+            val bytes = ByteArray(chunk.remaining())
+            chunk.get(bytes)
+            buffer.write(bytes)
+        }
+        size += incoming
+        subscription?.request(1)
+    }
+
+    override fun onError(throwable: Throwable) {
+        result.completeExceptionally(throwable)
+    }
+
+    override fun onComplete() {
+        result.complete(buffer.toByteArray())
+    }
+}
+
+/** A non-2xx answer: the body is never read; the subscription is cancelled at once. */
+internal class DiscardingBodySubscriber : HttpResponse.BodySubscriber<ByteArray?> {
+    private val result = CompletableFuture<ByteArray?>()
+
+    override fun getBody(): CompletionStage<ByteArray?> = result
+
+    override fun onSubscribe(subscription: Flow.Subscription) {
+        subscription.cancel()
+        result.complete(null)
+    }
+
+    override fun onNext(item: List<ByteBuffer>) = Unit
+
+    override fun onError(throwable: Throwable) {
+        result.complete(null)
+    }
+
+    override fun onComplete() {
+        result.complete(null)
     }
 }

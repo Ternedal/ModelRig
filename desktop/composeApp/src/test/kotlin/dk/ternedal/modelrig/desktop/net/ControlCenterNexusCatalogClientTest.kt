@@ -345,4 +345,240 @@ class ControlCenterNexusCatalogClientTest {
             server.stop(0)
         }
     }
+
+    // X-A05c N15: strict UTF-8 and no unpaired surrogate in any displayed text.
+    @Test
+    fun refusesInvalidUtf8AndUnpairedSurrogates() {
+        val good = projection.toByteArray(Charsets.UTF_8)
+        assertEquals(2, client.parseBytes(good).entries.size)
+        val invalidSequences = listOf(
+            byteArrayOf(0xC3.toByte()), // truncated two-byte sequence
+            byteArrayOf(0xC0.toByte(), 0xAF.toByte()), // overlong "/"
+            byteArrayOf(0xED.toByte(), 0xA0.toByte(), 0x80.toByte()), // UTF-8-encoded surrogate U+D800
+            byteArrayOf(0xF4.toByte(), 0x90.toByte(), 0x80.toByte(), 0x80.toByte()), // above U+10FFFF
+            byteArrayOf(0xFF.toByte()),
+        )
+        val marker = "\"anders\"".toByteArray(Charsets.UTF_8)
+        val at = (0..good.size - marker.size).first { i -> marker.indices.all { good[i + it] == marker[it] } }
+        for (bad in invalidSequences) {
+            val body = good.copyOfRange(0, at) + bad + good.copyOfRange(at, good.size)
+            val error = assertFailsWith<ControlCenterException> { client.parseBytes(body) }
+            assertTrue(error.message!!.contains("not valid UTF-8"), error.message)
+        }
+        // A lone surrogate can still arrive through a JSON escape; the display rule refuses it.
+        assertFalse(isNexusDisplayText("a\uD800b", 100))
+        assertFalse(isNexusDisplayText("a\uDC00", 100))
+        assertTrue(isNexusDisplayText("a\uD83D\uDE00b", 100)) // a valid pair is one code point
+        assertRejected("description with escaped lone surrogate", mutateEntry(1) { it["description"] = JsonPrimitive("Vejr\uD800nu") })
+        // The raw byte count is checked before decoding.
+        val tooLarge = ByteArray(ControlCenterNexusCatalogClient.MAX_BODY_BYTES + 1) { ' '.code.toByte() }
+        val error = assertFailsWith<ControlCenterException> { client.parseBytes(tooLarge) }
+        assertTrue(error.message!!.contains("too large"), error.message)
+    }
+
+    // X-A05c N17: one deadline for the whole exchange, the body included.
+    @Test
+    fun enforcesADeadlineOnTheBody() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.createContext("/slow/api/v1/control-center/nexus-catalog") { exchange ->
+            // Headers and the first bytes at once, then the body stalls.
+            val bytes = projection.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.write(bytes, 0, 64)
+            exchange.responseBody.flush()
+            release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            exchange.close()
+        }
+        server.createContext("/off/api/v1/control-center/nexus-catalog") { exchange ->
+            // Default-off answered with a body that never ends: 404 must not wait for it.
+            exchange.sendResponseHeaders(404, 0)
+            exchange.responseBody.write("x".toByteArray())
+            exchange.responseBody.flush()
+            release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            exchange.close()
+        }
+        server.createContext("/trickle/api/v1/control-center/nexus-catalog") { exchange ->
+            // Every byte arrives well within any per-read timeout, but the whole body never
+            // finishes inside the deadline: only an end-to-end deadline stops this.
+            val bytes = projection.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            try {
+                for (b in bytes) {
+                    exchange.responseBody.write(b.toInt())
+                    exchange.responseBody.flush()
+                    if (release.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+                }
+            } catch (_: java.io.IOException) {
+                // The client cancelled the exchange.
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val deadline = java.time.Duration.ofMillis(1500)
+            for (path in listOf("/slow", "/trickle")) {
+                val started = System.nanoTime()
+                val error = assertFailsWith<ControlCenterException> {
+                    ControlCenterNexusCatalogClient("$base$path", "secret-token", deadline).catalog()
+                }
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                assertTrue(error.message!!.contains("deadline exceeded"), "$path: ${error.message}")
+                assertTrue(elapsedMs < 5_000, "$path: deadline not enforced, took $elapsedMs ms")
+            }
+            val started = System.nanoTime()
+            assertNull(ControlCenterNexusCatalogClient("$base/off", "secret-token", deadline).catalog())
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue(elapsedMs < 1_000, "404 waited for its body: $elapsedMs ms")
+        } finally {
+            release.countDown()
+            server.stop(0)
+        }
+    }
+
+    // X-A05c N17: an I/O failure while the body is read is an error, never a catalog.
+    @Test
+    fun reportsABodyCutShortAsAnError() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/control-center/nexus-catalog") { exchange ->
+            val bytes = projection.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.write(bytes, 0, bytes.size / 2)
+            exchange.responseBody.flush()
+            // Drop the connection mid-body.
+            exchange.httpContext.server.stop(0)
+        }
+        server.start()
+        val base = "http://127.0.0.1:${server.address.port}"
+        assertFailsWith<ControlCenterException> {
+            ControlCenterNexusCatalogClient(base, "secret-token", java.time.Duration.ofSeconds(5)).catalog()
+        }
+    }
+
+    /**
+     * A bare HTTP/1.1 server for one exchange: full control over what reaches the wire
+     * and when, and it sees the client's side of the connection close.
+     */
+    private fun rawServer(handle: (java.net.Socket) -> Unit): Pair<java.net.ServerSocket, Thread> {
+        val listener = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val thread = Thread {
+            try {
+                listener.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    // Consume the request head.
+                    var last = 0
+                    var run = 0
+                    while (run < 4) {
+                        val b = input.read()
+                        if (b < 0) return@use
+                        run = if ((b == '\r'.code || b == '\n'.code) && b != last) run + 1 else if (b == '\r'.code || b == '\n'.code) 1 else 0
+                        last = b
+                    }
+                    handle(socket)
+                }
+            } catch (_: java.io.IOException) {
+                // listener closed
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+        return listener to thread
+    }
+
+    private fun head(length: Int) =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: $length\r\n\r\n".toByteArray()
+
+    // X-A05c review P2.1: on the deadline the exchange is cancelled and the connection is
+    // actually released, not just the caller unblocked. The server keeps trickling a byte
+    // every 20 ms and records when the client's side is gone.
+    @Test
+    fun releasesTheConnectionWhenTheDeadlineExpires() {
+        val bytes = projection.toByteArray()
+        val closedAt = java.util.concurrent.atomic.AtomicLong(0)
+        val (listener, thread) = rawServer { socket ->
+            val out = socket.getOutputStream()
+            out.write(head(bytes.size))
+            out.flush()
+            try {
+                for (b in bytes) {
+                    out.write(b.toInt())
+                    out.flush()
+                    Thread.sleep(20)
+                }
+            } catch (_: java.io.IOException) {
+                closedAt.set(System.nanoTime())
+            }
+        }
+        try {
+            val base = "http://127.0.0.1:${listener.localPort}"
+            val started = System.nanoTime()
+            val error = assertFailsWith<ControlCenterException> {
+                ControlCenterNexusCatalogClient(base, "secret-token", java.time.Duration.ofMillis(1000)).catalog()
+            }
+            assertTrue(error.message!!.contains("deadline exceeded"), error.message)
+            thread.join(4_000)
+            val released = closedAt.get()
+            assertTrue(released != 0L, "the connection was still open 4 s after the deadline")
+            val afterStartMs = (released - started) / 1_000_000
+            assertTrue(afterStartMs < 3_000, "connection released only after $afterStartMs ms")
+        } finally {
+            listener.close()
+        }
+    }
+
+    // X-A05c review P2.1: complete, valid JSON followed by an early end of the body (less
+    // than the announced Content-Length) is an error. Only the transport says the body
+    // is incomplete here; the bytes received would parse.
+    @Test
+    fun refusesValidJsonWhenTheBodyEndsBeforeItsLength() {
+        val bytes = projection.toByteArray()
+        assertEquals(2, client.parseBytes(bytes).entries.size) // what arrives is a valid catalog
+        val (listener, thread) = rawServer { socket ->
+            val out = socket.getOutputStream()
+            out.write(head(bytes.size + 100))
+            out.write(bytes)
+            out.flush()
+            // Close without the last 100 announced bytes.
+        }
+        try {
+            val base = "http://127.0.0.1:${listener.localPort}"
+            assertFailsWith<ControlCenterException> {
+                ControlCenterNexusCatalogClient(base, "secret-token", java.time.Duration.ofSeconds(5)).catalog()
+            }
+            thread.join(2_000)
+        } finally {
+            listener.close()
+        }
+    }
+
+    // X-A05c N19: the desktop's end of the worker -> Go -> desktop chain. The bytes the
+    // backend sends (pinned by the Go test) parse, and every displayed text is exactly
+    // what the worker produced (pinned by the worker test).
+    @Test
+    fun parsesTheBackendsNearLimitOutputOfTheWorkersProjection() {
+        fun gz(name: String): ByteArray = listOf("../../tests/fixtures/$name", "../tests/fixtures/$name")
+            .map { File(it) }.first { it.isFile }
+            .let { java.util.zip.GZIPInputStream(it.inputStream()).use { input -> input.readBytes() } }
+        val backend = gz("nexus_catalog_backend_v1_near_limit.json.gz")
+        val worker = Json.parseToJsonElement(String(gz("nexus_catalog_projection_v1_near_limit.json.gz"), Charsets.UTF_8))
+        assertTrue(backend.size > 3 * 1024 * 1024, "only ${backend.size} bytes")
+        assertTrue(backend.size <= ControlCenterNexusCatalogClient.MAX_BODY_BYTES)
+        val catalog = client.parseBytes(backend)
+        val expected = worker.jsonObject["capabilities"]!!.jsonArray
+        assertEquals(500, catalog.entries.size)
+        assertEquals(expected.size, catalog.entries.size)
+        for ((entry, raw) in catalog.entries.zip(expected)) {
+            val e = raw.jsonObject
+            fun text(key: String) = (e[key] as JsonPrimitive).content
+            assertEquals(text("capability_id"), entry.capabilityId)
+            assertEquals(text("display_name"), entry.displayName)
+            assertEquals(text("description"), entry.description)
+            assertEquals(text("reviewer"), entry.reviewer)
+            assertEquals(e["allowed_hosts"]!!.jsonArray.map { (it as JsonPrimitive).content }, entry.allowedHosts)
+        }
+        assertTrue(catalog.entries.first().displayName.codePointAt(0) > 0xFFFF, "multibyte text expected")
+    }
 }
+
