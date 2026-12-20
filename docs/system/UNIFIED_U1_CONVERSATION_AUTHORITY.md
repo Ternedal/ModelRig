@@ -542,3 +542,28 @@ It then reads the mark once more and sends the document turn with the record. `R
   - the card without its record.
 
   The survivor, committing despite a false result, is equivalent: both rows go to one conversation under the persist lock, so the note can only fail after the reply by throwing, and that rolls back (tested).
+
+## 24. Slice 3c-4: the Windows desktop offers "Prøv igen"
+
+Owner decision 20/12 (#2541 comment 7886754545): build retry as on Android. It builds on the
+desktop's recorded tool turns (section 23), so a retried tool message is recorded with its id.
+
+- **During the session.** A turn that gave nothing (tools, document or chat) leaves an error
+  bubble with "Prøv igen". A cut-off reply is kept (provisional) and the sync brings the rig's
+  whole one, so it offers no retry.
+- **After a reopen.** `DesktopRetry.restore` shows the saved rows. User messages keep their
+  saved client ids (`loadMessages` now returns `client_id`). An unanswered last message with a
+  saved id gets an error bubble that offers "Prøv igen". A conversation deleted on the rig gets
+  none, and a failed read of that mark counts as deleted.
+- **One path.** `send(retry)` runs a retry on the same path as a new message. A retry drops its
+  error bubble, keeps the composer, and sends under the message's saved id on every route. The
+  history is what came before the message. Storing the user message again is the same row
+  (`addMessage` is idempotent by client id). The rig refuses an answer it already has
+  (`turn_already_recorded`), and the sync brings that answer.
+- **Error bubbles are never history.** This holds for a first send too (Android parity).
+- **Deliberate limits (fail-closed).** Only the last bubble offers a retry, so a retry never
+  runs under a later turn. A message saved before U1 has no client id and is not retried,
+  because a new id could make the rig record it twice. A refused retry keeps the message, and its
+  bubble offers the retry again unless the conversation is now read-only.
+- Tests: `DesktopRetryTest` (5, including the chain on the real `DesktopChatDb`). Mutants: 7 of 7
+  caught. Full desktop suite green.

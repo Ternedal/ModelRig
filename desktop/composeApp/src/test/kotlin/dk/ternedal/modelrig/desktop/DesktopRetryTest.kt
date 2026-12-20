@@ -1,0 +1,94 @@
+package dk.ternedal.modelrig.desktop
+
+import dk.ternedal.modelrig.desktop.data.DesktopChatDb
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** U1-S3c-4 (owner decision 20/12): "Prøv igen" on the desktop, as on Android. */
+class DesktopRetryTest {
+    private val id = "aaaaaaaa-0000-4000-8000-000000000001"
+    private fun user(cid: String? = id) = DesktopRetry.Row("user", "Hej", false, cid)
+    private val failed = DesktopRetry.Row("assistant", "Fejl: x", true, null)
+    private val answer = DesktopRetry.Row("assistant", "Goddag", false, null)
+
+    @Test
+    fun aFailedLastAnswerRetriesItsMessageUnderTheSavedId() {
+        assertEquals(DesktopRetry.Target(1, "Hej", id), DesktopRetry.target(listOf(user(), failed), 1, false, false, false))
+    }
+
+    @Test
+    fun noRetryWhereItCouldNotBeSafe() {
+        val rows = listOf(user(), failed)
+        assertNull(DesktopRetry.target(rows, 1, busy = true, cardOpen = false, rigDeleted = false), "a turn runs")
+        assertNull(DesktopRetry.target(rows, 1, busy = false, cardOpen = true, rigDeleted = false), "a card waits")
+        assertNull(DesktopRetry.target(rows, 1, busy = false, cardOpen = false, rigDeleted = true), "read-only")
+        assertNull(DesktopRetry.target(listOf(user(), failed, user(), answer), 1, false, false, false), "not the last bubble")
+        assertNull(DesktopRetry.target(listOf(user(), answer), 1, false, false, false), "not an error")
+        assertNull(DesktopRetry.target(listOf(answer, failed), 1, false, false, false), "no message before it")
+        assertNull(DesktopRetry.target(listOf(user(null), failed), 1, false, false, false), "no saved id")
+        assertNull(DesktopRetry.target(listOf(user("not-a-uuid"), failed), 1, false, false, false), "no valid id")
+        assertNull(DesktopRetry.target(listOf(failed), 0, false, false, false))
+        assertNull(DesktopRetry.target(listOf(user(), failed), 5, false, false, false))
+    }
+
+    /** From the saved rows on the real database to the retry's id. */
+    @Test
+    fun aReopenedUnansweredMessageIsOfferedUnderItsSavedId() {
+        val path = Files.createTempFile("modelrig-retry-", ".db").toString()
+        DesktopChatDb(path).use { db ->
+            val conv = db.newConversation("chat", "m", "t")
+            db.addMessage(conv, "user", "Hej", clientId = "aaaaaaaa-0000-4000-8000-000000000003")
+            db.addMessage(conv, "assistant", "Goddag", clientId = "aaaaaaaa-0000-4000-8000-000000000004")
+            db.addMessage(conv, "user", "Slet model x", clientId = id)
+            val shown = DesktopRetry.restore(db.loadMessages(conv), db.isRigDeleted(conv), now = 7)
+            assertEquals(listOf("user", "assistant", "user", "assistant"), shown.map { it.role })
+            assertEquals(listOf("aaaaaaaa-0000-4000-8000-000000000003", null, id, null), shown.map { it.clientMessageId })
+            assertEquals(DesktopRetry.REOPEN_TEXT, shown.last().text)
+            val rows = shown.map { DesktopRetry.Row(it.role, it.text, it.error, it.clientMessageId) }
+            assertEquals(DesktopRetry.Target(3, "Slet model x", id), DesktopRetry.target(rows, 3, false, false, false))
+            // The retry's store of the message is the same row, not a second one.
+            assertTrue(db.addMessage(conv, "user", "Slet model x", clientId = id))
+            assertEquals(2, db.loadMessages(conv).count { it.role == "user" })
+            // Deleted on the rig: no offer.
+            assertTrue(db.bindRig(conv, "rig-a"))
+            assertTrue(db.markRigDeleted(conv, "rig-a"))
+            assertEquals(false, DesktopRetry.restore(db.loadMessages(conv), db.isRigDeleted(conv), 7).last().error)
+        }
+    }
+
+    @Test
+    fun noOfferWithoutASavedIdOrAfterAnAnswer() {
+        val path = Files.createTempFile("modelrig-retry-", ".db").toString()
+        DesktopChatDb(path).use { db ->
+            val conv = db.newConversation("chat", "m", "t")
+            db.addMessage(conv, "user", "Gammel besked")
+            assertEquals(false, DesktopRetry.restore(db.loadMessages(conv), false, 7).last().error, "no saved id")
+            db.addMessage(conv, "assistant", "Svar")
+            assertEquals(2, DesktopRetry.restore(db.loadMessages(conv), false, 7).size, "answered")
+        }
+    }
+
+    /** The screen: one path for send and retry, the saved id on both routes, errors never history. */
+    @Test
+    fun theChatScreenRetriesOnTheSendPath() {
+        val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
+        assertTrue(src.contains("fun send(retry: DesktopRetry.Target? = null) {"))
+        assertTrue(src.contains("if (retry != null && DesktopRetry.target(retryRows(messages), retry.errorIndex, busy, pendingCard != null, rigDeleted) != retry) return"))
+        assertTrue(src.contains("val turnMessageId = retry?.clientMessageId ?: dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()"))
+        assertEquals(1, Regex("""ConversationClient\.newMessageId\(\)""").findAll(src).count(), "one fresh id, in send only")
+        assertTrue(src.contains("val toolUserMessageId = turnMessageId"), "tools")
+        assertTrue(src.contains("val userMessageId = turnMessageId"), "chat and document")
+        assertTrue(src.contains("messages.add(UiMessage(\"user\", text, clientMessageId = turnMessageId))"))
+        assertTrue(src.contains("if (retry != null) messages.removeAt(retry.errorIndex)"))
+        assertEquals(2, Regex("""&& !it\.error\b""").findAll(src).count(), "no error bubble as history, on either route")
+        assertTrue(src.contains("streaming = false, error = true,"), "a failed tool turn offers it")
+        assertTrue(src.contains("streaming = false, error = err != null && cur.text.isEmpty())"), "a failed chat turn offers it")
+        assertTrue(src.contains("MessageBubble(m, mediaSource, onRetry = target?.let { t -> { send(t) } })"))
+        assertEquals(2, Regex("""restoredMessages\(loaded, """).findAll(src).count(), "startup and open")
+        assertEquals(2, Regex("""runCatching \{ db\.isRigDeleted\((latest|id)\) \}\.getOrDefault\(true\)""").findAll(src).count())
+    }
+}

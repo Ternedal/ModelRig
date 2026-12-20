@@ -405,7 +405,7 @@ class ConversationRigDeletionTest {
     @Test
     fun theChatScreenIsWiredThroughTheseRules() {
         val ui = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
-        val send = ui.substring(ui.indexOf("fun send() {"), ui.indexOf("val chatRouteStatus"))
+        val send = ui.substring(ui.indexOf("fun send(retry: DesktopRetry.Target? = null) {"), ui.indexOf("val chatRouteStatus"))
         assertTrue(send.contains("if (text.isEmpty() || busy || pendingCard != null || rigDeleted) return"))
         assertEquals(2, Regex("""DesktopTurnAdmission\.admit\(""").findAll(send).count(), "tools and chat paths")
         assertEquals(2, Regex("""if \(admission !is DesktopTurnAdmission\.Result\.Admitted\) \{\s*refuse\(""").findAll(send).count())
