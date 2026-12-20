@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import gzip
 import io
 import json
 import os
@@ -79,8 +80,9 @@ def edge_snapshot_bytes():
 
 
 def near_limit_snapshot(count=500):
-    """A large valid catalog: 500 entries, every text at its limit in 4-byte
-    characters, and ten long hosts each (#2648 P2.2c)."""
+    """A large valid catalog: 500 entries, every displayed text at its limit in
+    4-byte characters (X-A05c review P2.3: the description too), and ten long
+    hosts each (#2648 P2.2c)."""
     template = FIXTURE["capabilities"][1]
     label = "a" * 63
     entries = []
@@ -89,7 +91,7 @@ def near_limit_snapshot(count=500):
         m = e["manifest"]
         m["capability_id"] = e["capability_id"] = f"cap.x{n:04d}"
         m["display_name"] = "\U0001d538" * 100
-        m["description"] = "<&>" * 333 + "\U0001d538"
+        m["description"] = "<&>" + "\U0001d538" * 997  # 1000 code points; <&> catches HTML escaping
         m["network"]["allowed_https_hosts"] = [f"{label}.{label}.{label}.h{i:03d}.example.com" for i in range(10)]
         e["review"]["reviewer"] = "\U0001d538" * 100
         e["manifest_sha256"] = e["review"]["manifest_sha256"] = cat.sha256_of(m)
@@ -652,6 +654,81 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(self.state()[0])
 
 
+class SurrogateTests(unittest.TestCase):
+    # X-A05c N15: a JSON \\u escape can carry an unpaired surrogate past strict UTF-8.
+    def test_escaped_lone_surrogates_are_a_catalog_error(self):
+        raw = FIXTURE_BYTES
+        for target in (b'"anders"', b'"weather.current.read"'):
+            for escape in (b"\\ud800", b"\\udfff", b"x\\udc00"):
+                with self.subTest(target=target, escape=escape):
+                    i = raw.find(target)
+                    self.assertGreater(i, 0)
+                    bad = raw[:i] + target[:-1] + escape + b'"' + raw[i + len(target):]
+                    with self.assertRaises(CatalogError):
+                        verify_snapshot(bad)
+        # A key may carry one too.
+        with self.assertRaises(CatalogError):
+            verify_snapshot(raw.replace(b'"format"', b'"format\\ud800"', 1))
+        # A valid escaped pair is one character and passes the surrogate check.
+        self.assertEqual(json.loads('"\\ud83d\\ude00"'), "\U0001F600")
+        cat._check_finite("\U0001F600")
+
+    def test_the_display_rule_refuses_an_unpaired_surrogate(self):
+        self.assertFalse(cat.valid_display_text("anders\ud800", 100))
+        self.assertTrue(cat.valid_display_text("anders\U0001F600", 100))
+
+    def test_a_lone_surrogate_in_an_allowed_key_is_a_catalog_error(self):
+        # X-A05c review P2.2: a key the structure allows (an input_schema property
+        # name), so only the recursive key check stands between it and a
+        # UnicodeEncodeError at hashing time.
+        snapshot = copy.deepcopy(FIXTURE)
+        props = snapshot["capabilities"][1]["manifest"]["input_schema"]["properties"]
+        props["loc\ud800ation"] = props.pop("location")
+        data = json.dumps(snapshot, ensure_ascii=True).encode("ascii")  # \ud800 as an escape
+        self.assertIn(b"\\ud800", data)
+        with self.assertRaisesRegex(CatalogError, "Unpaired surrogate"):
+            verify_snapshot(data)
+
+    def test_a_lone_surrogate_in_a_reset_reason_is_a_catalog_error(self):
+        # X-A05c review N22: the operator's reset reason is stored text too.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CatalogStore(str(Path(tmp) / "c.db"))
+            store.import_snapshot(FIXTURE_BYTES)
+            with self.assertRaises(CatalogError):
+                store.reset("test\ud800")
+            self.assertEqual(build_control_center_nexus_catalog(str(Path(tmp) / "c.db"))["state"], "imported")
+
+
+class TimeSeamTests(unittest.TestCase):
+    # X-A05c N16: the now= test seam goes through the same validator as stored times.
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(Path(self.tmp.name) / "catalog.db")
+
+    def test_invalid_now_is_refused_and_nothing_is_written(self):
+        for bad in ("", "2026-12-19", "2026-02-30T00:00:00Z", "0000-01-01T00:00:00Z", "2026-12-19T17:00:00+00:00",
+                    "2026-12-19T17:00:00.5Z", "٢٠٢٦-12-19T17:00:00Z", 1734627600):
+            with self.subTest(bad=bad):
+                store = CatalogStore(self.path)
+                with self.assertRaises(CatalogError):
+                    store.import_snapshot(FIXTURE_BYTES, now=bad)
+                self.assertEqual(build_control_center_nexus_catalog(self.path)["state"], "empty")
+                store.import_snapshot(FIXTURE_BYTES, now="2026-12-19T17:00:00Z")
+                with self.assertRaises(CatalogError):
+                    store.reset("test", now=bad)
+                self.assertEqual(build_control_center_nexus_catalog(self.path)["state"], "imported")
+                store.reset("test", now="2026-12-19T18:00:00Z")
+                with closing(sqlite3.connect(self.path)) as db:
+                    db.execute("DELETE FROM source_marks")
+                    db.commit()
+
+    def test_default_now_is_a_valid_stamp(self):
+        self.assertTrue(cat.valid_utc_stamp(cat._utc_now()))
+        CatalogStore(self.path).import_snapshot(FIXTURE_BYTES)
+        self.assertTrue(cat.valid_utc_stamp(build_control_center_nexus_catalog(self.path)["imported_at"]))
+
+
 class SizeContractTests(unittest.TestCase):
     """#2648 P2.2c: one size contract along the chain."""
 
@@ -668,6 +745,40 @@ class SizeContractTests(unittest.TestCase):
         self.assertGreater(size, 2 * 1024 * 1024)  # genuinely large
         self.assertLessEqual(size, cat.largest_projection_bytes(snapshot))
         self.assertLessEqual(cat.largest_projection_bytes(snapshot), cat.MAX_PROJECTION_BYTES)
+
+    def test_the_near_limit_chain_fixture_is_what_the_worker_route_sends(self):
+        # X-A05c N19 (review P2.3): one near-maximum, multibyte projection travels
+        # worker -> Go -> desktop. This is the worker's end: the exact bytes of the
+        # real HTTP response of GET /control-center/nexus-catalog (router, FastAPI
+        # serialization), with only the clock fixed. The Go test relays these bytes
+        # and pins its own output in nexus_catalog_backend_v1_near_limit.json.gz; the
+        # desktop test parses that output and compares it with this file.
+        # Set KALIV_REGENERATE_NEXUS_FIXTURES=1 to rewrite.
+        snapshot = near_limit_snapshot()
+        data = as_bytes(snapshot)
+        self.assertGreater(len(data), cat.MAX_SNAPSHOT_BYTES - 256 * 1024)  # the snapshot is near its own limit
+        self.assertEqual(len(data), 4_033_374)  # the size docs/NEXUS_CAPABILITY_CATALOG.md states (review N23)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "c.db")
+            CatalogStore(path).import_snapshot(data, now="2026-12-19T17:00:00Z")
+            generated = datetime(2026, 12, 19, 16, 30, tzinfo=timezone.utc).timestamp()
+            provider = lambda: build_control_center_nexus_catalog(path, clock=lambda: generated + 90)  # noqa: E731
+            app = FastAPI()
+            app.include_router(build_control_center_router(nexus_catalog_provider=provider))
+            response = TestClient(app).get("/control-center/nexus-catalog")
+            projection = provider()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        body = response.content
+        self.assertEqual(json.loads(body), projection)
+        self.assertEqual(len(body), cat.compact_json_bytes(projection))
+        self.assertGreater(len(body), 3 * 1024 * 1024)  # 3.47 MiB: near the 4 MiB transport limit
+        self.assertLessEqual(len(body), cat.MAX_PROJECTION_BYTES)
+        self.assertGreater(len(body) - len(body.decode("utf-8")), 1536 * 1024)  # 1.7 MiB of the size is 4-byte text
+        fixture = ROOT / "tests" / "fixtures" / "nexus_catalog_projection_v1_near_limit.json.gz"
+        if os.environ.get("KALIV_REGENERATE_NEXUS_FIXTURES") == "1":
+            fixture.write_bytes(gzip.compress(body, compresslevel=9, mtime=0))
+        self.assertEqual(gzip.decompress(fixture.read_bytes()), body)
 
     def test_a_projection_over_the_limit_is_refused_at_import(self):
         snapshot = near_limit_snapshot(count=50)
@@ -754,6 +865,20 @@ class ProjectionTests(unittest.TestCase):
             db.execute("UPDATE source_marks SET high_water=2")
         p = build_control_center_nexus_catalog(self.path)
         self.assertEqual((p["state"], p["reason"], p["capabilities"]), ("unavailable", "stored_state_inconsistent", []))
+
+    def test_a_corrupted_import_time_fails_closed(self):
+        # X-A05c N16: the stored imported_at passes the same UTC validator as at import.
+        for bad in ("", "2026-12-19 17:00:00Z", "2026-02-30T00:00:00Z", "0000-01-01T00:00:00Z",
+                    "2026-12-19T17:00:00", "２０２６-12-19T17:00:00Z", "2026-12-19T24:00:00Z", "x"):
+            with self.subTest(bad=bad):
+                if os.path.exists(self.path):
+                    os.remove(self.path)
+                CatalogStore(self.path).import_snapshot(FIXTURE_BYTES, now="2026-12-19T17:00:00Z")
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("UPDATE catalog_state SET imported_at=?", (bad,))
+                p = build_control_center_nexus_catalog(self.path)
+                self.assertEqual((p["state"], p["reason"], p["capabilities"], p["imported_at"]),
+                                 ("unavailable", "stored_state_inconsistent", [], None))
 
     def test_the_shared_projection_fixture_is_what_the_worker_produces(self):
         # #2648 review N9: Go and desktop tests read this file; keep it honest.
