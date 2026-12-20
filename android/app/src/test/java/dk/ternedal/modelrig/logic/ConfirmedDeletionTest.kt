@@ -196,7 +196,9 @@ class ConfirmedDeletionTest {
         val turnBody = turn.substring(0, turn.indexOf("\n    fun ", 1).let { if (it < 0) turn.length else it })
         assertEquals(
             listOf("CancellationException", "Exception"),
-            Regex("""catch \(\w+: ([\w.]+)\)""").findAll(turnBody).map { it.groupValues[1] }.toList(),
+            // N5 (review 6432702273): any valid layout (`catch (e : X)`, line breaks, a type with
+            // a package or generics) is read, so a catch cannot hide behind formatting.
+            catchTypes(turnBody),
         )
         assertEquals("one start for the turn's conversation", 1, Regex("""\bconversationAtVoiceStart = """).findAll(ui).count())
         assertEquals("one mark, no second path", 1, Regex("""ConfirmedDeletion\.mark(AfterFailure)?\(""").findAll(ui).count())
@@ -204,5 +206,23 @@ class ConfirmedDeletionTest {
         assertTrue(ui.contains("val voiceBaseAtStart = store.baseUrl ?: \"\"\n        val voiceTokenAtStart = store.token\n"))
         assertTrue(ui.contains("var voiceConv = conversationAtVoiceStart\n"))
         assertEquals(listOf("voiceConv = made"), Regex("""(?<!var )\bvoiceConv = \w+""").findAll(ui).map { it.value }.toList())
+    }
+
+    /** The types a source's `catch` clauses name, in order, whatever their layout (N5). */
+    private fun catchTypes(src: String): List<String> =
+        Regex("""\bcatch\s*\(\s*\w+\s*:\s*([\w.<>?, ]+?)\s*\)""").findAll(src).map { it.groupValues[1].substringAfterLast('.') }.toList()
+
+    /** N5: the reader of catch clauses is not fooled by layout. */
+    @Test
+    fun catchClausesAreReadWhateverTheirLayout() {
+        val src = """
+            } catch (e: CancellationException) {
+            } catch (e : dk.ternedal.modelrig.net.ConversationGoneException) {
+            } catch(
+                e:RuntimeException
+            ) {
+            } catch (e: Exception) {
+        """
+        assertEquals(listOf("CancellationException", "ConversationGoneException", "RuntimeException", "Exception"), catchTypes(src))
     }
 }
