@@ -43,3 +43,10 @@ python modelrig-cli.py devices
 Exercised end to end by `tests/e2e.py` against the real backend + worker: pair →
 models → streaming chat → rag-ingest → rag-query (matches + synthesis) → devices →
 revoke → post-revoke auth failure (12/12).
+
+## `nexus_schema_subset_differential.py` — development evidence (X-A05b1)
+
+Not part of the worker and not run by CI. It needs `jsonschema`, which the
+worker deliberately does not depend on. It checks that the worker's fail-closed
+JSON Schema subset validator never accepts a schema that KalivNexus refuses
+(`Draft202012Validator.check_schema`). Fixed seed; see the script's docstring.
