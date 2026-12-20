@@ -848,7 +848,31 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 19/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 20/12)
+
+### 20/12: Stage A kan ikke køres på 2.0.22 — V1 kræver en ny kandidat
+
+**[20/12. Retter 19/12- og 15–18/12-blokkene nedenfor, som sagde, at de
+fysiske V1-gates på 2.0.22 venter på næste rigsession. Det var forkert, så
+snart `main` flyttede med kode.]**
+
+- **Verificeret 19/12** (isoleret klon, ingen ref ændret; #2390, kommentar
+  7876098736): `v2.0.22` = `physical-proof/2.0.22` = `5382e8eb`, ren tree,
+  `VERSION` 2.0.22. Kandidatens egen `candidate_freeze_check.py
+  --expected-sha 5382e8eb…` giver exit 1, `NOT FROZEN`: `origin/main` var
+  flyttet 213 commits med ikke-docs-ændringer (første sti
+  `.github/workflows/_tests.yml`). Blok 0 afviser derfor; start ikke Blok 0
+  på 2.0.22. Kontrollen må ikke omgås.
+- `RIGDAG_SIMPEL.md` (på `5382e8eb`) siger selv, at når `main` har flyttet
+  sig, valideres næste release på sin egen SHA. Gate 2 på `5382e8eb` står som
+  historisk evidens, men genbruges ikke.
+- **Foreslået vej (ikke besluttet):** efter Unified-vinduet (#2642, #2643)
+  → Anders' beslutning om kodestop fra kandidat-SHA til Stage A/B er bestået
+  → Anders' release-go for 2.0.23 på den frosne SHA → på riggen: Blok 0,
+  Stage A, soak-smoke og start af soak før Stage B, Stage B, gate 2 igen,
+  9, 4, 3, 8, 10 og til sidst gate 1. Operatørrækkefølge med stopkriterier:
+  #2390, kommentar 7876153939.
+- Rig-listen (#2390, kommentar 7836505622) er rettet tilsvarende.
 
 ### 19/12: #2584 landet; Foundation-sporet uden åbne PR'er
 
@@ -878,8 +902,8 @@ nedenfor står, med rettelserne her.]**
   gren af ejertjekket er ikke afprøvet.
 - **Rettet i forhold til 15–18/12-blokken:** #2540 er erstattet af #2633
   (landet), og #2584 er landet (ikke længere "venter på Anders").
-- **Åbent på Foundation-sporet:** kun rigarbejde (fysiske V1-gates på
-  2.0.22, første dev-appliance `-Stop`, #2281 APK-digest, egress-aktivering
+- **Åbent på Foundation-sporet:** kun rigarbejde (fysiske V1-gates — *rettet
+  20/12: på en ny kandidat, ikke 2.0.22*, første dev-appliance `-Stop`, #2281 APK-digest, egress-aktivering
   med `Pull`, sletning af 15 merged branches). Samlet på rig-listen: #2390,
   kommentar 7836505622. Ingen åbne PR'er fra Foundation.
 - **Uændret:** `KALIV_OLLAMA_EGRESS_LOCK` er slået fra, indtil de otte
@@ -898,7 +922,7 @@ står uændret.]**
 - **Gate 2** (`consciousness_live_lifecycle`) er QUALIFIED på `5382e8eb`. Anders
   kørte den 15/12 kl. 18:55 (#2390, kommentar 7744605561). De øvrige fysiske
   V1-gates på 2.0.22 (9, 4, 3, 8 og gate 10 for søsterrepoerne) venter på næste
-  rigsession. Gate 1 kræver ikke riggen: den tages til sidst, når de fire pins
+  rigsession. *Rettet 20/12: kan ikke køres på 2.0.22, se 20/12-blokken.* Gate 1 kræver ikke riggen: den tages til sidst, når de fire pins
   er valgt (#2390, kommentar 7836505622).
 - **Anders 15/12 (i Foundation-sessionen, gengivet):** der udvikles stadig;
   det er ikke freeze. Arbejde på riggen venter til freeze, og der landes
