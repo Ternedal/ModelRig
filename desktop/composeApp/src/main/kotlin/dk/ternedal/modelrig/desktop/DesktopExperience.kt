@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -26,25 +27,27 @@ import kotlin.math.*
 
 /** Normal desktop only. Generated mobile tokens and developer surfaces keep their own palettes. */
 internal val midnight = KalivDark.copy(
-    Graphite = Color(0xFF080D19), Surface = Color(0xFF0F1728), SurfaceHigh = Color(0xFF19253B),
-    CodeSurface = Color(0xFF060C16), Border = Color(0xFF293950),
-    Signal = Color(0xFF61E4DC), Highlight = Color(0xFF92F5ED), Amber = Color(0xFFFFCE86),
-    TextHigh = Color(0xFFF0F5FF), TextMuted = Color(0xFFA6B7CD),
+    // "Vildere" (Anders 20/12): surfaces are tinted glass over KalivBackdrop. Text sits on
+    // the glass, whose alpha keeps the darkest backdrop dominant, so contrast holds.
+    Graphite = Color(0xFF04060F), Surface = Color(0xD90C1428), SurfaceHigh = Color(0xE6172440),
+    CodeSurface = Color(0xF0050A16), Border = Color(0x6B5CF2E6),
+    Signal = Color(0xFF5CF2E6), Highlight = Color(0xFFA5FFF8), Amber = Color(0xFFFFCE86),
+    TextHigh = Color(0xFFF4F8FF), TextMuted = Color(0xFFAEC0D8),
     Danger = Color(0xFFFF939E), Success = Color(0xFF76E7B8), Warning = Color(0xFFFFCF86),
-    ShellTitleBar = Color(0xFF0B1221), ShellRail = Color(0xFF0B1221), ShellPanel = Color(0xFF0F1728),
-    ShellTitleText = Color(0xFFF0F5FF), ShellSubtitleText = Color(0xFFA6B7CD),
-    ShellInactiveText = Color(0xFFB7C7DE), ShellLiveText = Color(0xFFFFCF86),
+    ShellTitleBar = Color(0x00000000), ShellRail = Color(0xB3070C1C), ShellPanel = Color(0xD90C1428),
+    ShellTitleText = Color(0xFFF4F8FF), ShellSubtitleText = Color(0xFFAEC0D8),
+    ShellInactiveText = Color(0xFFC3D2E8), ShellLiveText = Color(0xFFFFCF86),
 )
 
 internal val daylight = KalivLight.copy(
-    Graphite = Color(0xFFF3F7FC), Surface = Color.White, SurfaceHigh = Color(0xFFE6EFF8),
-    CodeSurface = Color(0xFFE5EEF5), Border = Color(0xFFC9D8E9),
+    Graphite = Color(0xFFF2F6FD), Surface = Color(0xE6FFFFFF), SurfaceHigh = Color(0xEDE7EFFA),
+    CodeSurface = Color(0xF2E5EEF5), Border = Color(0x8C7FA6C9),
     Signal = Color(0xFF00665F), Highlight = Color(0xFF005E65), Amber = Color(0xFF83530C),
-    TextHigh = Color(0xFF12223A), TextMuted = Color(0xFF475B74),
+    TextHigh = Color(0xFF0F1E36), TextMuted = Color(0xFF41566F),
     Danger = Color(0xFFA12A40), Success = Color(0xFF126644), Warning = Color(0xFF805308),
-    ShellTitleBar = Color(0xFFFDFEFF), ShellRail = Color(0xFFFDFEFF), ShellPanel = Color.White,
-    ShellTitleText = Color(0xFF12223A), ShellSubtitleText = Color(0xFF475B74),
-    ShellInactiveText = Color(0xFF3F5773), ShellLiveText = Color(0xFF805308),
+    ShellTitleBar = Color(0x00FFFFFF), ShellRail = Color(0xB8FFFFFF), ShellPanel = Color(0xE6FFFFFF),
+    ShellTitleText = Color(0xFF0F1E36), ShellSubtitleText = Color(0xFF41566F),
+    ShellInactiveText = Color(0xFF3B526E), ShellLiveText = Color(0xFF805308),
 )
 
 @Composable
@@ -137,9 +140,16 @@ internal fun StudioAction(
 ) {
     val c = KalivTheme.colors
     val ink = if (active) c.Signal else c.ShellInactiveText
+    val glow = if (c.isDark) Brush.horizontalGradient(listOf(c.Signal.copy(alpha = .26f), Color(0x339680FF), Color.Transparent))
+        else Brush.horizontalGradient(listOf(c.Signal.copy(alpha = .16f), Color(0x147061D9), Color.Transparent))
     Row(
         modifier.clip(RoundedCornerShape(10.dp))
-            .background(if (active) c.Signal.copy(alpha = 0.11f) else Color.Transparent)
+            .then(if (active) Modifier.background(glow).drawBehind {
+                drawRoundRect(c.Signal, Offset(0f, size.height * .2f), Size(3.dp.toPx(), size.height * .6f),
+                    CornerRadius(2.dp.toPx()))
+                if (c.isDark) drawRoundRect(c.Signal.copy(alpha = .35f), Offset(0f, size.height * .1f),
+                    Size(7.dp.toPx(), size.height * .8f), CornerRadius(4.dp.toPx()))
+            } else Modifier)
             .semantics { selected = active }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -223,4 +233,96 @@ internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
             WorkspaceMark((maxHeight.value * .42f).roundToInt())
         }
     }
+}
+
+
+/**
+ * The whole-window backdrop behind the glass surfaces ("vildere", Anders 20/12): deep space
+ * with drifting aurora, a star field and a neon horizon grid in the dark theme; pearl with
+ * holographic light in the light theme. Decorative only: no state is implied. Motion stops
+ * with the same switch as KalivField and whenever the window is not focused.
+ */
+@Composable
+internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val c = KalivTheme.colors
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val phase = if (motion && focused) {
+        rememberInfiniteTransition(label = "Backdrop").animateFloat(
+            0f, 1f, infiniteRepeatable(tween(60000, easing = LinearEasing)), label = "Drift",
+        ).value
+    } else .18f
+    val stars = remember {
+        val rnd = java.util.Random(2646)
+        List(240) { floatArrayOf(rnd.nextFloat(), rnd.nextFloat() * .78f, .4f + rnd.nextFloat() * 1.3f, rnd.nextFloat()) }
+    }
+    Box(modifier.fillMaxSize().drawBehind {
+        val w = size.width
+        val h = size.height
+        val t = (2 * PI * phase).toFloat()
+        if (c.isDark) {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF02030A), Color(0xFF060B1E), Color(0xFF0B0724))))
+            fun aurora(color: Color, x: Float, y: Float, r: Float) =
+                drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(x, y), r), r, Offset(x, y))
+            aurora(Color(0x5534F5E8), w * (.18f + .05f * sin(t)), h * (.16f + .04f * cos(t)), w * .42f)
+            aurora(Color(0x4D8A5CFF), w * (.82f + .04f * cos(t * 2)), h * (.22f + .05f * sin(t)), w * .38f)
+            aurora(Color(0x33FF4FD8), w * (.58f + .06f * sin(t * 3)), h * (.96f), w * .35f)
+            aurora(Color(0x2238A8FF), w * .4f, h * .45f, w * .5f)
+            // Aurora ribbons.
+            for (band in 0..2) {
+                val ribbon = Path()
+                for (i in 0..120) {
+                    val x = i / 120f
+                    val y = h * (.12f + band * .06f) + h * .05f * sin(x * 7f + t + band) + h * .025f * cos(x * 13f - t * 2)
+                    if (i == 0) ribbon.moveTo(0f, y) else ribbon.lineTo(x * w, y)
+                }
+                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF48FAEF), Color(0xFF9680FF),
+                    Color(0xFFFF5FD2), Color.Transparent)), alpha = .10f, style = Stroke((18 - band * 5).dp.toPx(),
+                    cap = StrokeCap.Round))
+            }
+            // Stars, twinkling.
+            for (s in stars) {
+                val a = (.25f + .55f * (.5f + .5f * sin(t * 6 + s[3] * 40f))).coerceIn(0f, 1f)
+                drawCircle(if (s[3] > .85f) Color(0xFFB9A8FF) else Color(0xFFDDFBFF), s[2], Offset(s[0] * w, s[1] * h), alpha = a)
+            }
+            // Neon horizon grid in perspective.
+            val horizon = h * .74f
+            val grid = Color(0xFF5CF2E6)
+            for (i in 0..10) {
+                val k = ((i + phase * 10f) % 10f) / 10f
+                val y = horizon + (h - horizon) * k * k
+                drawLine(grid, Offset(0f, y), Offset(w, y), 1f, alpha = .05f + .16f * k)
+            }
+            for (i in -14..14) {
+                val x0 = w / 2 + i * w * .018f
+                val x1 = w / 2 + i * w * .16f
+                drawLine(grid, Offset(x0, horizon), Offset(x1, h), 1f, alpha = .10f)
+            }
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0x9902030A)), horizon, h), Offset(0f, horizon),
+                Size(w, h - horizon))
+        } else {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFFF7FAFF), Color(0xFFEEF3FD), Color(0xFFF5F0FF))))
+            fun glow(color: Color, x: Float, y: Float, r: Float) =
+                drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(x, y), r), r, Offset(x, y))
+            glow(Color(0x5C7BEFE6), w * (.16f + .05f * sin(t)), h * .14f, w * .42f)
+            glow(Color(0x4DB8A6FF), w * (.86f + .04f * cos(t)), h * .2f, w * .38f)
+            glow(Color(0x40FFB8E6), w * (.6f + .05f * sin(t * 2)), h * .98f, w * .36f)
+            for (band in 0..2) {
+                val ribbon = Path()
+                for (i in 0..120) {
+                    val x = i / 120f
+                    val y = h * (.1f + band * .07f) + h * .05f * sin(x * 6f + t + band)
+                    if (i == 0) ribbon.moveTo(0f, y) else ribbon.lineTo(x * w, y)
+                }
+                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF00B8B0), Color(0xFF8D7BFF),
+                    Color(0xFFFF7AC8), Color.Transparent)), alpha = .08f, style = Stroke((16 - band * 4).dp.toPx(),
+                    cap = StrokeCap.Round))
+            }
+            val horizon = h * .76f
+            for (i in 0..8) {
+                val k = ((i + phase * 8f) % 8f) / 8f
+                drawLine(Color(0xFF7061D9), Offset(0f, horizon + (h - horizon) * k * k), Offset(w, horizon + (h - horizon) * k * k),
+                    1f, alpha = .04f + .08f * k)
+            }
+        }
+    }) { content() }
 }

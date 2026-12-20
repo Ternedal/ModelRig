@@ -658,7 +658,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             navigate(WorkspacePage.Chat)
         }
 
-        Row(Modifier.fillMaxSize().background(c.Graphite)) {
+        KalivBackdrop(motion) { Row(Modifier.fillMaxSize()) {
             KalivNavRail(
                 page, chatRouteStatus, ::navigate, conversationBrowserPresentation.contextMutationEnabled,
                 onNew = ::newConversation,
@@ -901,7 +901,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     }
                 }
             }
-        }
+        } }
 
         // #2166 A: a ringing timer or one that ran out while Kaliv was closed.
         KalivTimerOverlay(DesktopTimersHost.shared)
