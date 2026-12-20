@@ -262,6 +262,6 @@ class RecordedRagTurnTest {
         // U1-S3f rev. 1: the reply id comes through RecordedToolSave.plan, which gives it unchanged
         // for a document turn (no card, not a recorded tool turn).
         assertEquals(2, Regex("""replyId = dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(userMessageId\), clean = ::stripEmojis,""").findAll(ui).count())
-        assertEquals(2, Regex("""clientId = plan\.replyId, provisional = err != null""").findAll(ui).count())
+        assertEquals(2, Regex("""plan\.replyText else null, jobs, plan\.replyId, err != null, plan\.note\)""").findAll(ui).count())
     }
 }

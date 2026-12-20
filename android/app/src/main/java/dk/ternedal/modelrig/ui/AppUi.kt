@@ -1996,9 +1996,9 @@ private fun ChatScreen(
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
             withContext(Dispatchers.IO) {
                 // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
-                // the same id replaces it on the next sync.
-                if (saved) db.addMessage(cid, "assistant", plan.replyText, jobs, clientId = plan.replyId, provisional = err != null)
-                plan.note?.let { db.addMessage(cid, "assistant", it) }
+                // the same id replaces it on the next sync. Rev. 2 (P2.2a): reply and note in one
+                // transaction.
+                db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
             }
             if (proposal != null && shown()) {
                 // Nothing to show yet -- unless the turn queued media: then its bubble stays.
@@ -2251,14 +2251,17 @@ private fun ChatScreen(
                 answer = toolAnswer, followUp = toolFollowUp,
                 replyId = dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), clean = ::stripEmojis,
             )
-            if (cidNow != null && (err == null || cancelled) &&
-                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)) {
-                if (proposal != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
+            val savedReply = (err == null || cancelled) &&
+                dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
+            if (cidNow != null && savedReply && proposal != null && shown()) {
+                messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
+            }
+            if (cidNow != null && (savedReply || plan.note != null)) {
+                // Rev. 2 (P2.2a): reply and note in one transaction, as the send path.
                 withContext(Dispatchers.IO) {
-                    db.addMessage(cidNow, "assistant", plan.replyText, jobs, clientId = plan.replyId, provisional = err != null)
+                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
                 }
             }
-            if (cidNow != null) plan.note?.let { note -> withContext(Dispatchers.IO) { db.addMessage(cidNow, "assistant", note) } }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
             // rig only. In the background: the answer is already on screen and saved here.
             if (err == null && !useTools && !useRag && (useCloud || retryFellBack)) {

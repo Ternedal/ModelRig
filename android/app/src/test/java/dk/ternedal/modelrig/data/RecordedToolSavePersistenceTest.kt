@@ -80,9 +80,33 @@ class RecordedToolSavePersistenceTest {
 
     /** What the screen saves for a finished turn (the send path's block). */
     private fun saveTurn(id: Long, p: RecordedToolSave.Plan, jobs: List<MediaJobRef>) {
-        if (p.replyText.isNotBlank() || jobs.isNotEmpty()) chatDb.addMessage(id, "assistant", p.replyText, jobs, clientId = p.replyId)
-        p.note?.let { chatDb.addMessage(id, "assistant", it) }
+        val reply = if (p.replyText.isNotBlank() || jobs.isNotEmpty()) p.replyText else null
+        chatDb.addReplyAndNote(id, reply, jobs, p.replyId, false, p.note)
     }
+
+    /** Rev. 2 (P2.2a): the reply and its note are written together or not at all. */
+    @Test
+    fun theReplyAndItsNoteAreOneWrite() {
+        val id = bound()
+        // A note whose write fails (an SQLite trigger) takes the reply with it.
+        chatDb.writableDatabase.execSQL(
+            "CREATE TEMP TRIGGER refuse_note BEFORE INSERT ON message WHEN NEW.content = 'Linje' " +
+                "BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        runCatching { chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje") }
+        assertEquals("neither row", emptyList<Triple<String, String, Int>>(), assistant(id))
+        chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
+        assert(chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje"))
+        assertEquals(listOf(Triple(reply, "Svar", 0), Triple("", "Linje", 0)), assistant(id))
+        // A conversation that is gone: nothing written, false.
+        assertEquals(false, chatDb.addReplyAndNote(987654L, "Svar", emptyList(), reply, false, "Linje"))
+        // Only a note (no reply row): the note alone.
+        val other = bound2()
+        assert(chatDb.addReplyAndNote(other, null, emptyList(), null, false, "Linje"))
+        assertEquals(listOf(Triple("", "Linje", 0)), assistant(other))
+    }
+
+    private fun bound2(): Long = chatDb.newConversation("tools", "qwen", "t")
 
     @Test
     fun mediaBeforeACardNeverTakeTheFinalAnswersId() {

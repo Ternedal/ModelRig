@@ -428,6 +428,32 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         provisional: Boolean = false,
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
+    /**
+     * U1-S3f rev. 2 (P2.2a on #2649): a finished tool turn's reply row ([replyText] null: none)
+     * and this device's [note] under it, in one transaction: both are kept or neither, so the
+     * note cannot be lost between two writes. Returns false (nothing written) when either
+     * cannot be written, e.g. the conversation is gone or read-only.
+     */
+    fun addReplyAndNote(
+        convId: Long,
+        replyText: String?,
+        mediaJobs: List<MediaJobRef>,
+        clientId: String?,
+        provisional: Boolean,
+        note: String?,
+    ): Boolean = synchronized(persistLock) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val ok = (replyText == null || addMessageLocked(convId, "assistant", replyText, mediaJobs, clientId, provisional)) &&
+                (note == null || addMessageLocked(convId, "assistant", note, emptyList(), null, false))
+            if (ok) db.setTransactionSuccessful()
+            ok
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun addMessageLocked(
         convId: Long,
         role: String,

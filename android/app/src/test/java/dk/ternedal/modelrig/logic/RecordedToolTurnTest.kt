@@ -301,9 +301,10 @@ class RecordedToolTurnTest {
         // Rev. 1 (P2.1, P2.2): both routes save by the plan; the reply id only from it.
         assertEquals(2, Regex("""RecordedToolSave\.plan\(\s*finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,\s*answer = toolAnswer, followUp = toolFollowUp,""").findAll(ui).count())
         assertEquals(2, Regex("""\.also \{ toolAnswer = turn\.answer; toolFollowUp = dk\.ternedal\.modelrig\.ui\.chat\.TurnNotices\.followUp\(turn\) \}""").findAll(ui).count())
-        assertTrue(ui.contains("db.addMessage(cid, \"assistant\", plan.replyText, jobs, clientId = plan.replyId, provisional = err != null)"))
-        assertTrue(ui.contains("db.addMessage(cidNow, \"assistant\", plan.replyText, jobs, clientId = plan.replyId, provisional = err != null)"))
-        assertTrue(ui.contains("plan.note?.let { db.addMessage(cid, \"assistant\", it) }"))
-        assertTrue(ui.contains("plan.note?.let { note -> withContext(Dispatchers.IO) { db.addMessage(cidNow, \"assistant\", note) } }"))
+        // Rev. 2 (P2.2a): reply and note in one transaction on both routes; no separate writes.
+        assertTrue(ui.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
+        assertTrue(ui.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
+        assertFalse("no separate note write", ui.contains("plan.note?.let"))
+        assertFalse("no separate reply write", ui.contains("clientId = plan.replyId, provisional"))
     }
 }

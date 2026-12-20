@@ -278,8 +278,8 @@ class ToolsPathRefusalTest {
         // which is the bubble's text unless a recorded turn's refusal line is kept as its own
         // note (RecordedToolSavePersistenceTest): the full words are saved either way.
         assertEquals(2, Regex(Regex.escape("RecordedToolSave.plan(\n                finalText,")).findAll(source).count())
-        assertTrue(source.contains("db.addMessage(cid, \"assistant\", plan.replyText, jobs,"))
-        assertTrue(source.contains("db.addMessage(cidNow, \"assistant\", plan.replyText, jobs,"))
+        assertTrue(source.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs,"))
+        assertTrue(source.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs,"))
         assertEquals(
             "the media notice stays beside the answer on both turns",
             2, Regex(Regex.escape("MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->")).findAll(source).count(),

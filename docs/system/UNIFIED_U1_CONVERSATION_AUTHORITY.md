@@ -530,6 +530,8 @@ It then reads the mark once more and sends the document turn with the record. `R
 
   The source checks pin both routes to the plan. Mutation check, each caught: the parked row taking the id, the line inside the reply, the answer not cleaned, either note dropped, the id not from the plan, and `confirmation_in_progress` untyped.
 
+**Rev. 2 after ChatGPT's review 6429338013 on #2649 (P2.2a).** The reply and its note were two writes; on the retry path there were even two IO blocks with a suspension between them, so leaving the chat or a crash could keep the answer and lose the refusal line. `ChatDb.addReplyAndNote` now writes the reply row and the note in one transaction under the persist lock, on both send and retry: both are kept or neither. Evidence: `theReplyAndItsNoteAreOneWrite` (real ChatDb). A note refused by an SQLite trigger takes the reply with it; written again, both are there once; a gone conversation writes nothing; a note alone is written. The source checks pin the single call on both routes and that no separate reply or note write is left. Mutation check, each caught: committing despite a failed write, the note dropped in the transaction, the retry's note dropped.
+
 **Known limits.**
 - **Phone rows the rig never journaled.** A reply the phone saved under the reply id may never have been journaled by the rig, for example a stopped turn, or one whose result the rig's observer refused. Chat and document turns share this class (#2641). Voice closed it with the journal receipt (section 20); a follow-up slice can do the same for all recorded turn types.
 - **Not marked deleted locally.** The authority's 410 on a confirmation resolves the card, but the conversation is not marked deleted there; the next sync marks it.
