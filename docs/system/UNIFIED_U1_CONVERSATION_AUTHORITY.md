@@ -621,3 +621,16 @@ It then reads the mark once more and sends the document turn with the record. `R
   thread identity.
 - Mutants: 5 of 5 new ones caught, among them an early return on Stop, the call under a condition,
   the conversation from the database, and the callback moved to `Dispatchers.Default`.
+
+### Codex fix, rev. 3 (ChatGPT delta review 6432665825 on `ef6d8997`, NO ACCEPT: P2-CD2b)
+
+- **P2-CD2b.** The cancellation test records the thread of every step. The reference, the read and
+  the mark must run on the IO executor's own thread; the screen's update must run on the caller's.
+  Moving the blocking work off IO (`withContext(io)` replaced by `run`) fails the test again.
+- **N3.** The voice turn catches exactly `CancellationException` and then `Exception`. An earlier
+  catch for `ConversationGoneException` or a supertype fails the test. A behavioural integration
+  test of the voice screen would replace the source pinning later. It needs a testable voice
+  turn, which is out of this slice.
+- **N4.** Both test executors are shut down in `finally`.
+- Mutants: 4 of 4 caught: no IO context, no `NonCancellable`, a catch for
+  `ConversationGoneException` and one for `RuntimeException`.

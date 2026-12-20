@@ -86,21 +86,26 @@ class ConfirmedDeletionTest {
      */
     @Test(timeout = 30_000)
     fun aStopDuringTheConfirmationStillTellsTheScreen() {
-        val io = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "io-test") }
+        var ioThread: Thread? = null
+        var callerThread: Thread? = null
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "io-test").also { ioThread = it } }
+        val caller = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "caller-test").also { callerThread = it } }
         try {
             val inRead = java.util.concurrent.CountDownLatch(1)
             val release = java.util.concurrent.CountDownLatch(1)
             val calls = Calls()
+            // Rev. 3 (P2-CD2b): where each step ran. The reference, the read and the mark block
+            // (database, network), so they run on IO; only the screen's update runs on the caller.
+            val ranOn = java.util.concurrent.ConcurrentHashMap<String, Thread>()
             var shownOn: Thread? = null
             var result: Boolean? = null
-            var callerThread: Thread? = null
-            val caller = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "caller-test").also { callerThread = it } }
             kotlinx.coroutines.runBlocking {
                 val turn = launch(caller.asCoroutineDispatcher()) {
                     result = ConfirmedDeletion.markAfterFailure(
-                        gone, 7L, "rig-a", { ref },
-                        confirm = { inRead.countDown(); release.await(); true },
-                        markDb = { c, k -> calls.marked += c to k; true },
+                        gone, 7L, "rig-a",
+                        ref = { ranOn["ref"] = Thread.currentThread(); ref },
+                        confirm = { ranOn["confirm"] = Thread.currentThread(); inRead.countDown(); release.await(); true },
+                        markDb = { c, k -> ranOn["markDb"] = Thread.currentThread(); calls.marked += c to k; true },
                         onMarked = { calls.shown += it; shownOn = Thread.currentThread() },
                         io = io.asCoroutineDispatcher(),
                     )
@@ -114,10 +119,13 @@ class ConfirmedDeletionTest {
             assertEquals(listOf(7L to "rig-a"), calls.marked)
             assertEquals("the screen is told, too", listOf(7L), calls.shown)
             assertEquals(true, result)
+            assertEquals(setOf("ref", "confirm", "markDb"), ranOn.keys)
+            ranOn.forEach { (step, t) -> assertTrue("$step on the IO thread, not ${t.name}", ioThread != null && t === ioThread) }
             // Rev. 2 (N2): on the caller's own thread, not merely off the IO one.
             assertTrue("back on the caller's dispatcher", shownOn != null && shownOn === callerThread)
-            caller.shutdownNow()
         } finally {
+            // Rev. 3 (N4): both executors go, whatever failed above.
+            caller.shutdownNow()
             io.shutdownNow()
         }
     }
@@ -182,6 +190,13 @@ class ConfirmedDeletionTest {
         assertTrue(
             code(turn.substring(0, turn.indexOf("val navigationRevisionAtVoiceStart"))) ==
                 code("fun runVoiceTurn(wav: ByteArray) {\nval conversationAtVoiceStart = convId\n"),
+        )
+        // Rev. 3 (N3): the turn catches exactly these, in this order: no earlier catch (for a
+        // ConversationGoneException or a supertype) can take the error past the pinned one.
+        val turnBody = turn.substring(0, turn.indexOf("\n    fun ", 1).let { if (it < 0) turn.length else it })
+        assertEquals(
+            listOf("CancellationException", "Exception"),
+            Regex("""catch \(\w+: ([\w.]+)\)""").findAll(turnBody).map { it.groupValues[1] }.toList(),
         )
         assertEquals("one start for the turn's conversation", 1, Regex("""\bconversationAtVoiceStart = """).findAll(ui).count())
         assertEquals("one mark, no second path", 1, Regex("""ConfirmedDeletion\.mark(AfterFailure)?\(""").findAll(ui).count())
