@@ -82,6 +82,7 @@ internal fun KalivNavRail(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun KalivTitleBar(page: WorkspacePage, status: KalivSidebarStatus, trailing: @Composable () -> Unit) {
     val c = KalivTheme.colors
@@ -90,8 +91,14 @@ internal fun KalivTitleBar(page: WorkspacePage, status: KalivSidebarStatus, trai
         if (page == WorkspacePage.Chat) {
             Column(Modifier.weight(1f)) {
                 Text(status.modelAuthority, color = c.TextMuted, fontSize = 12.sp)
-                Text(status.modelName.ifBlank { "Ingen model valgt" }, color = c.TextHigh, fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val full = status.modelName.ifBlank { "Ingen model valgt" }
+                androidx.compose.foundation.TooltipArea(tooltip = {
+                    Text(full, color = c.TextHigh, fontSize = 12.sp,
+                        modifier = Modifier.background(c.SurfaceHigh, RoundedCornerShape(8.dp)).padding(8.dp))
+                }) {
+                    Text(friendlyModelName(full), color = c.TextHigh, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         } else {
             Text(page.title, color = c.TextHigh, fontSize = 26.sp, fontWeight = FontWeight.Medium,

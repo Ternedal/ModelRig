@@ -1,6 +1,7 @@
 package dk.ternedal.modelrig.desktop
 
 import androidx.compose.animation.core.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -306,10 +307,15 @@ internal fun KalivField(modifier: Modifier = Modifier, motion: Boolean = true) {
  * with the same switch as KalivField and whenever the window is not focused.
  */
 @Composable
-internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun KalivBackdrop(motion: Boolean, calm: Boolean = false, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val c = KalivTheme.colors
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val animating = motion && focused
+    // Calm (a conversation is open, or another page): the backdrop steps back to a still,
+    // dimmed version of itself, so long work is easy on the eyes and the GPU is left to
+    // inference. Full motion only on the start screen, with motion on and the window focused
+    // (an unfocused or minimised window never animates).
+    val animating = motion && focused && !calm
+    val dim by animateFloatAsState(if (calm) .38f else 1f, tween(KalivTokens.Motion.panelMs * 3), label = "Calm")
     val phase = if (animating) {
         rememberInfiniteTransition(label = "Backdrop").animateFloat(
             0f, 1f, infiniteRepeatable(tween(60000, easing = LinearEasing)), label = "Drift",
@@ -428,6 +434,8 @@ internal fun KalivBackdrop(motion: Boolean, modifier: Modifier = Modifier, conte
                     1f, alpha = .02f + .05f * k)
             }
         }
+            // The calm veil: the same scene, stepped back.
+            if (dim < 1f) drawRect((if (c.isDark) KalivTokens.Dark.canvas else KalivTokens.Light.canvas).copy(alpha = 1f - dim))
         }
     }) { content() }
 }
@@ -450,4 +458,21 @@ internal fun kalivBubbleRim(isUser: Boolean): Brush {
     val blue = if (c.isDark) LaserSignal.core else LaserSignal.deep
     return if (isUser) Brush.linearGradient(listOf(c.Signal, KalivTokens.Brand.bronze))
     else Brush.linearGradient(listOf(blue.copy(alpha = .75f), c.Border, blue.copy(alpha = .35f)))
+}
+
+
+/**
+ * A readable model name for the title bar: family and size, without tag, quantisation or
+ * build suffixes ("qwen3-30b-a3b-instruct-2507-q4_K_M" -> "Qwen3 30B"; "hermes3:8b" ->
+ * "Hermes3 8B"). The full technical name stays one hover away and in the model picker.
+ * Anything it cannot read is shown as given, never guessed.
+ */
+internal fun friendlyModelName(raw: String): String {
+    val name = raw.substringAfterLast('/').trim()
+    if (name.isEmpty()) return raw
+    val parts = name.split(':', '-', '_').filter { it.isNotBlank() }
+    val at = parts.indexOfFirst { Regex("^[0-9]+(\\.[0-9]+)?[bBmM]$").matches(it) }
+    if (at < 1) return if (name.length <= 28) name else parts.first().replaceFirstChar { it.uppercase() }
+    val family = parts.subList(0, at).joinToString("-").replaceFirstChar { it.uppercase() }
+    return "$family ${parts[at].uppercase()}"
 }

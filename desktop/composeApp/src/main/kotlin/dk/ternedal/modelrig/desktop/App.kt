@@ -658,7 +658,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             navigate(WorkspacePage.Chat)
         }
 
-        KalivBackdrop(motion) { Row(Modifier.fillMaxSize()) {
+        KalivBackdrop(motion, calm = page != WorkspacePage.Chat || messages.isNotEmpty() || rigDeleted) { Row(Modifier.fillMaxSize()) {
             KalivNavRail(
                 page, chatRouteStatus, ::navigate, conversationBrowserPresentation.contextMutationEnabled,
                 onNew = ::newConversation,
@@ -731,7 +731,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 val mediaSource: DesktopMediaSource? = remember(localUrl, deviceToken) {
                                     runCatching { DesktopMediaClient(localUrl, deviceToken.ifBlank { null }) }.getOrNull()
                                 }
-                                LazyColumn(Modifier.weight(1f).widthIn(max = 780.dp).fillMaxWidth(), state = chatScroll) {
+                                LazyColumn(Modifier.weight(1f).widthIn(max = 880.dp).fillMaxWidth(), state = chatScroll) {
                                     items(messages) { m -> MessageBubble(m, mediaSource) }
                                 }
                                 Spacer(Modifier.height(16.dp))
@@ -1276,7 +1276,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
             // Mockup 1a: user bubble caps at 460, assistant at 620. The app
             // ran 620/780, which let lines stretch far wider than the design
             // and made the chat column read much denser than the handoff.
-            Modifier.widthIn(max = if (isUser) 460.dp else 620.dp),
+            Modifier.widthIn(max = if (isUser) KalivTokens.Layout.userMaxWidth else KalivTokens.Layout.assistantMaxWidth),
             horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
         ) {
             if (!isUser) {
