@@ -307,6 +307,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                         if (added + replaced == 0) arrayOf<Any>(lastSeq, id) else arrayOf<Any>(lastSeq, now, id),
                     )
                 }
+                syncWriteHook?.invoke() // tests: a sync holding its transaction (and the lock)
                 db.setTransactionSuccessful()
                 dk.ternedal.modelrig.logic.ConversationSync.Applied(true, created, added, replaced)
             } finally {
@@ -351,6 +352,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     }
 
     private val persistLock = Any()
+
+    /** Tests only: runs inside a sync page's open transaction, under the lock. */
+    @androidx.annotation.VisibleForTesting
+    internal var syncWriteHook: (() -> Unit)? = null
 
     /**
      * #2475: decide what [recent] adds to this conversation and save it, in one serialized
@@ -539,8 +544,23 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * A failed second insert rolls back the first; a removed conversation gets
      * no orphan records. Empty turns do not update conversation recency.
      */
-    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String): Unit = synchronized(persistLock) {
-        if (transcript.isBlank() && reply.isBlank()) return
+    /**
+     * U1-S3e: [userMessageId] names the transcript as the rig records it (the client's id) and
+     * the reply under its derived id, so the next sync finds both under the same ids. Null:
+     * unrecorded, as before.
+     */
+    /** What [addCompletedVoiceTurn] did (U1-S3e rev. 1, review P2.2). */
+    enum class VoiceSave {
+        /** At least one of the turn's messages is stored now. */
+        SAVED,
+        /** Every message of the turn was already there (a sync brought it from the rig). */
+        ALREADY_THERE,
+        /** Nothing stored: nothing to store, the conversation is gone or deleted on the rig. */
+        NOT_SAVED,
+    }
+
+    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String, userMessageId: String? = null): VoiceSave = synchronized(persistLock) {
+        if (transcript.isBlank() && reply.isBlank()) return VoiceSave.NOT_SAVED
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -548,18 +568,27 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             db.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString())).use {
                 if (!it.moveToFirst()) {
                     db.setTransactionSuccessful()
-                    return
+                    return VoiceSave.NOT_SAVED
                 }
             }
             val now = System.currentTimeMillis()
             var inserted = 0
+            var present = 0
+            val ids = userMessageId?.let { it to dk.ternedal.modelrig.net.ConversationClient.replyMessageId(it) }
             for ((role, content) in listOf("user" to transcript, "assistant" to reply)) {
                 if (content.isBlank()) continue
+                val clientId = ids?.let { if (role == "user") it.first else it.second }
+                // A sync that already brought this message from the rig keeps it (same id).
+                if (clientId != null && db.rawQuery(
+                        "SELECT 1 FROM message WHERE conv_id=? AND client_id=?", arrayOf(convId.toString(), clientId),
+                    ).use { it.moveToFirst() }
+                ) { present++; continue }
                 db.insertOrThrow("message", null, ContentValues().apply {
                     put("conv_id", convId)
                     put("role", role)
                     put("content", content)
                     put("created_at", now)
+                    if (clientId != null) put("client_id", clientId)
                 })
                 inserted++
             }
@@ -567,8 +596,34 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                 db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
             }
             db.setTransactionSuccessful()
+            when {
+                inserted > 0 -> VoiceSave.SAVED
+                present > 0 -> VoiceSave.ALREADY_THERE
+                else -> VoiceSave.NOT_SAVED
+            }
         } finally {
             db.endTransaction()
+        }
+    }
+
+    /**
+     * U1-S3e rev. 1 (review P2.1): removes [convId] only if it holds no message, in one
+     * statement under the lock every write takes, so a sync that brings the rig's messages
+     * cannot land between the check and the delete. True if it was removed.
+     */
+    /** U1-S3e rev. 4: whether [convId] holds a message with [clientId] (a receipt's check). */
+    fun hasClientMessage(convId: Long, clientId: String): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM message WHERE conv_id=? AND client_id=? LIMIT 1", arrayOf(convId.toString(), clientId),
+        ).use { it.moveToFirst() }
+
+    fun deleteConversationIfEmpty(convId: Long): Boolean = synchronized(persistLock) {
+        writableDatabase.compileStatement(
+            "DELETE FROM conversation WHERE id=? AND NOT EXISTS (SELECT 1 FROM message WHERE conv_id=?)",
+        ).use { st ->
+            st.bindLong(1, convId)
+            st.bindLong(2, convId)
+            st.executeUpdateDelete() > 0
         }
     }
 
