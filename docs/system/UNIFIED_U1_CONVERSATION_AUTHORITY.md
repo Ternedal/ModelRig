@@ -635,6 +635,12 @@ It then reads the mark once more and sends the document turn with the record. `R
 - Mutants: 4 of 4 caught: no IO context, no `NonCancellable`, a catch for
   `ConversationGoneException` and one for `RuntimeException`.
 
+### Follow-up after #2643 (N5 of review 6432702273)
+
+- The check of the voice turn's catches reads any valid layout: `catch (e : X)`, line breaks, and
+  a type with a package. Its own test feeds it each layout. The review's mutant (`catch (e :
+  ConversationGoneException)` before the pinned catch) is caught.
+
 ## 21. Slice 3f: Android records tool turns
 
 **What changes.** The phone's tool turns (`/api/v1/tools/chat/stream`, on the rig's model or a cloud model through the rig) now carry the two U1-S2 headers, so the rig records them (section 14). Their cards are confirmed with the same headers (`/api/v1/tools/confirm`).
