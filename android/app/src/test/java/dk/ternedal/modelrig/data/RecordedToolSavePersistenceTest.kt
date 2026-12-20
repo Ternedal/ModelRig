@@ -108,6 +108,39 @@ class RecordedToolSavePersistenceTest {
 
     private fun bound2(): Long = chatDb.newConversation("tools", "qwen", "t")
 
+    /**
+     * N6 (ChatGPT review 6429559827 on #2649): the rollback also with media, and with the rig's
+     * copy already synced before the local save. N7: a refused write answers false, explicitly.
+     */
+    @Test
+    fun aRefusedNoteRollsBackMediaToo() {
+        for (syncFirst in listOf(false, true)) {
+            fresh()
+            val id = bound()
+            val rigReply = RemoteMessage(2, "assistant", "Billedet er bestilt.", "phone", reply, listOf(image))
+            if (syncFirst) sync(rigReply)
+            val before = assistant(id)
+            chatDb.writableDatabase.execSQL(
+                "CREATE TEMP TRIGGER refuse_note BEFORE INSERT ON message WHEN NEW.content = 'Linje' " +
+                    "BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            val r = runCatching { chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje") }
+            // N7: refused either way: an exception after the rollback, or false; never true.
+            assertEquals("sync first: $syncFirst", false, r.getOrDefault(false))
+            assertEquals("unchanged, sync first: $syncFirst", before, assistant(id))
+            chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
+            assertEquals(true, chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje"))
+            sync(rigReply)
+            assertEquals(
+                "sync first: $syncFirst",
+                listOf(Triple(reply, "Billedet er bestilt.", 1), Triple("", "Linje", 0)),
+                assistant(id),
+            )
+        }
+        // N7: a gone conversation answers false and writes nothing.
+        assertEquals(false, chatDb.addReplyAndNote(424242L, "x", listOf(image), reply, false, "y"))
+    }
+
     @Test
     fun mediaBeforeACardNeverTakeTheFinalAnswersId() {
         for (syncFirst in listOf(false, true)) {
