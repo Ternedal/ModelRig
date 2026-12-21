@@ -265,7 +265,7 @@ class ToolsPathRefusalTest {
         assertTrue(confirmed >= 0, "the answer to a confirm takes its words from answerText")
         val confirmedBlock = app.substring(confirmed, app.indexOf("}.onFailure { e ->", confirmed))
         assertTrue(confirmedBlock.contains("messages.add(UiMessage(\"assistant\", text, mediaJobs = jobs,"), "shown")
-        assertTrue(confirmedBlock.contains("shown = text, recorded = cardRecord != null, answer = next.answer,"), "and saved")
+        assertTrue(confirmedBlock.contains("DesktopCardChain.finalPlan(cardRecord, shown = text, answer = next.answer, followUp = next.refusalNotice())"), "and saved")
         assertTrue(confirmedBlock.contains("db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)"), "in one write")
         assertEquals(0, Regex("""\.answer\.ifBlank""").findAll(app).count(), "no tools answer bypasses answerText")
         val screens = File(root, "KalivScreens.kt").readText()

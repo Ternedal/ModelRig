@@ -832,3 +832,41 @@ It then reads the mark once more and sends the document turn with the record. `R
   - the card without its record.
 
   The survivor, committing despite a false result, is equivalent: both rows go to one conversation under the persist lock, so the note can only fail after the reply by throwing, and that rolls back (tested).
+
+### Rev. 1 (ChatGPT review on `1b5e5736`, NO ACCEPT: P2.1-P2.4)
+
+- **P2.1: a card's 410 marks the conversation.** `DesktopConfirmedDeletion.mark` is shared by the
+  tool turn and the card's decision. Only the rig's own 410
+  (`ConversationGoneException.fromRig`), confirmed by the authority's read, marks the
+  conversation read-only. The card's decision confirms on the card's own rig
+  (`rigKeyFor(confirmationConfig…)`) with the record captured with the card, and marks the
+  conversation that proposed it (`ownerConv`). A worker's 410, an expired card, is a different
+  error and marks nothing.
+  *Same gap on Android (#2649): a card's 410 does not mark. That is a follow-up.*
+- **P2.2: a refused save is a failure.** `addReplyAndNote` answers false when the conversation
+  is gone or read-only on this pc. `requireSaved` turns that into an error, on both saves:
+  - the tool turn's save ends in `endTurnAfterFailure`, so the answer stays shown and is marked
+    "ikke gemt på denne pc";
+  - the card's save goes through `save {}`, which reports it once.
+
+  Neither sends anything again, and neither reopens a card.
+- **P2.3: the card chain is a class with its own behaviour.** `DesktopCardChain` holds the
+  record:
+  - `park` (the first card);
+  - `answered(anotherCard)`: a chained card keeps the record, and the final answer takes it and
+    lets it go;
+  - `release` (a released card);
+  - `finalPlan` (saved under the turn's reply id, with the refusal line as a note).
+
+  A test follows a recorded turn → a card → a chained card → the final answer. The answer is
+  saved on the real database under the reply id, with the note without one, and the record is
+  released. The screen's wiring is read argument by argument from `send` and `decide`, without
+  comments, with whole values (`SourceReader`).
+- **P2.4: tools on the rig's route only.** `DesktopToolTurn.run` refuses a turn outside the
+  rig's own route (`ToolsNeedRigException`) before anything is sent. The tools switch is
+  offered only on that route (`toolsReady`). A rig that keeps no conversations still answers,
+  unrecorded (O6 compatibility).
+- **N1 (follow-up, RAG and tools).** A failed read of the mark is reported as a deletion here,
+  as on the document route. `STORE_UNAVAILABLE` would be truer; both routes change together.
+- Mutants: 14 of 14 caught. They include the review's: the card's record always null, and the
+  refusal line not passed on.
