@@ -1,48 +1,110 @@
-"""A process tree from a Windows process table, safe against reused parent PIDs.
+"""A process tree from a Windows process table, safe against reused PIDs.
 
 Pure logic, so it runs on any OS (tests/workflow_process_tree.py); the Windows egress-lock
-contract feeds it Win32_Process rows.
+contract feeds it Win32_Process rows: {pid: parent pid} and {pid: creation time in ticks}.
 
 Windows keeps a process's ParentProcessId after the parent has exited, and PIDs are reused.
 A process started long ago can therefore name, as its parent, a PID that now belongs to a
-process started much later. Following ParentProcessId alone then pulls unrelated processes
-into the tree: on #2662 (cc0652b9, job 157076394915) the frozen worker's "tree" was 123
-system processes, and the cleanup check reported all of them as survivors. A real child is
-started after its parent, so a link counts only when the child's creation time is not
-earlier than the parent's. A process whose creation time is unknown is not linked.
+process started much later. Following ParentProcessId alone pulled unrelated processes into
+the tree: on #2662 (cc0652b9, job 157076394915) the frozen worker's "tree" was 123 system
+processes, and the cleanup check named them all survivors.
+
+Two rules:
+- A process is identified by (PID, creation time), never by PID alone. A recorded tree member
+  survives only while a process with the same PID AND the same creation time is there.
+- A link from a child to a parent counts only when the child was created no earlier than that
+  parent was. Where a time is missing and the answer depends on it, the result is
+  undetermined (None): missing information is not evidence that a process is unrelated, and
+  a cleanup check must not pass on it (ChatGPT review 6449307213, P2.1).
 """
 from __future__ import annotations
 
 
-def is_child(pid: int, parent: int, parents: dict[int, int], created: dict[int, int]) -> bool:
-    """`pid` was started by the process that now has PID `parent`."""
-    if parents.get(pid) != parent or pid == parent:
-        return False
-    child_at, parent_at = created.get(pid), created.get(parent)
-    return child_at is not None and parent_at is not None and child_at >= parent_at
+def parse_snapshot(line: str) -> tuple[dict[int, int], set[int], dict[int, int]] | None:
+    """Parse the contract's PowerShell line "pid:ppid:ticks,...|pid,..." into
+    ({pid: parent pid}, {pids running the frozen exe}, {pid: creation ticks}). A row with an
+    empty ticks field (Windows gave no CreationDate) has no creation time; it is kept as a
+    process, so the tree logic can say "undetermined" instead of ignoring it. None if the line
+    is malformed."""
+    if line.count("|") != 1:
+        return None
+    rows, same = line.split("|")
+    parents: dict[int, int] = {}
+    created: dict[int, int] = {}
+    try:
+        for row in (r for r in rows.split(",") if r):
+            pid, parent, ticks = row.split(":")
+            parents[int(pid)] = int(parent)
+            if ticks:
+                created[int(pid)] = int(ticks)
+        return parents, {int(x) for x in same.split(",") if x}, created
+    except ValueError:
+        return None
 
 
-def tree_of(root: int, parents: dict[int, int], created: dict[int, int]) -> set[int]:
-    """`root` and every process it started, directly or not."""
+class Undetermined(Exception):
+    """A process's relation to the tree depends on a creation time that is not known."""
+
+
+def _started_by(pid: int, parent_at: int | None, created: dict[int, int]) -> bool:
+    """`pid` could have been started by a parent created at `parent_at`. Raises Undetermined
+    when either time is unknown."""
+    child_at = created.get(pid)
+    if child_at is None or parent_at is None:
+        raise Undetermined(pid)
+    return child_at >= parent_at
+
+
+def tree_of(root: int, parents: dict[int, int], created: dict[int, int]) -> set[int] | None:
+    """`root` and every process it started, directly or not; None when a process naming a tree
+    member as its parent has no known creation time (or the root has none)."""
+    if created.get(root) is None:
+        return None
     tree = {root}
-    while True:
-        more = {pid for pid, parent in parents.items()
-                if parent in tree and pid not in tree and is_child(pid, parent, parents, created)}
-        if not more:
-            return tree
-        tree |= more
+    try:
+        while True:
+            more = {pid for pid, parent in parents.items()
+                    if parent in tree and pid not in tree and pid != parent
+                    and _started_by(pid, created.get(parent), created)}
+            if not more:
+                return tree
+            tree |= more
+    except Undetermined:
+        return None
 
 
-def survivors(tree: set[int], recorded: dict[int, int], parents: dict[int, int],
-              created: dict[int, int], same: set[int], baseline: set[int]) -> list[int]:
-    """Processes of a recorded tree, or running the same image, that are still there.
+def survivors(recorded: dict[int, int], parents: dict[int, int], created: dict[int, int],
+              same: set[int], baseline: set[int]) -> list[int] | None:
+    """What is left of a recorded tree, plus anything running the same image that was not
+    there before; None when that cannot be decided from the table.
 
-    `recorded` holds the tree's creation times as they were when the tree was taken, and they
-    win over the table's: the root may be gone (an orphan keeps its dead parent's PID, and the
-    parent has no row any more), or its PID may belong to a newer process. A recorded PID
-    counts only while its parent is a recorded PID that really started it, so a reused PID is
-    not mistaken for a survivor."""
-    times = {**created, **recorded}
-    linked = {pid for pid in tree
-              if pid in parents and parents[pid] in tree and is_child(pid, parents[pid], parents, times)}
-    return sorted((same - baseline) | linked)
+    `recorded` is the tree as it was taken: {pid: creation time}. A recorded member is still
+    there only if the same PID has the same creation time now; a different time means the PID
+    was reused by another process (P2.2). A process that was not recorded is a descendant if it
+    names a recorded member as parent and was created after that member, and, where the
+    member's PID now belongs to a newer process, before that newer process was created: a child
+    of the reuser is not ours. Descendants of descendants follow the same rule."""
+    if any(pid in parents and pid not in created for pid in recorded):
+        return None  # a recorded PID is there, but whether it is the same process is unknown
+    alive = {pid for pid, at in recorded.items() if created.get(pid) == at}
+    found: dict[int, int] = dict(recorded)  # members and descendants with their creation times
+    try:
+        while True:
+            more: dict[int, int] = {}
+            for pid, parent in parents.items():
+                if pid in found or pid == parent or parent not in found:
+                    continue
+                if not _started_by(pid, found[parent], created):
+                    continue
+                reuser_at = created.get(parent)
+                if parent in parents and reuser_at is not None and reuser_at != found[parent] \
+                        and created[pid] >= reuser_at:
+                    continue  # the parent PID now belongs to a newer process, and this is its child
+                more[pid] = created[pid]
+            if not more:
+                break
+            found.update(more)
+    except Undetermined:
+        return None
+    descendants = set(found) - set(recorded)
+    return sorted((same - baseline) | alive | descendants)

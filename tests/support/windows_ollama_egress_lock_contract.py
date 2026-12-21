@@ -345,18 +345,7 @@ def process_snapshot() -> tuple[dict[int, int], set[int], dict[int, int]] | None
                  "$pairs + '|' + $same")
     if not ok or "|" not in out:
         return None
-    try:
-        rows, same = out.strip().splitlines()[-1].split("|")
-        parents: dict[int, int] = {}
-        created: dict[int, int] = {}
-        for row in (r for r in rows.split(",") if r):
-            pid, parent, ticks = row.split(":")
-            parents[int(pid)] = int(parent)
-            if ticks:
-                created[int(pid)] = int(ticks)
-        return parents, {int(x) for x in same.split(",") if x}, created
-    except ValueError:
-        return None
+    return process_tree.parse_snapshot(out.strip().splitlines()[-1])
 
 
 def listening_pids(port: int) -> set[int] | None:
@@ -426,21 +415,23 @@ def frozen_tree_binding() -> tuple[bool, str]:
         return False, "Windows could not be asked for the process table or the listener"
     parents, same, created = snap
     tree = process_tree.tree_of(frozen_state["proc"].pid, parents, created)
+    if tree is None:
+        return False, "the tree could not be determined: a process in it has no known creation time"
     frozen_state["tree"] = tree
-    frozen_state["tree_created"] = {pid: created[pid] for pid in tree if pid in created}
+    frozen_state["tree_created"] = {pid: created[pid] for pid in tree}
     return bool(owners) and owners <= tree and owners <= same, f"listener {sorted(owners)}, tree {sorted(tree)}"
 
 
 def frozen_survivors() -> list[int] | None:
     """Processes of the started tree, or running the frozen exe, that are still there; None if
-    Windows could not be asked. tests/support/process_tree.py says how a reused PID is told apart."""
+    Windows could not be asked or the answer depends on an unknown creation time.
+    tests/support/process_tree.py says how a reused PID is told apart."""
     snap = process_snapshot()
     if snap is None:
         return None
     parents, same, created = snap
-    tree = frozen_state.get("tree") or set()
     baseline = frozen_state.get("baseline") or set()
-    return process_tree.survivors(tree, frozen_state.get("tree_created") or {}, parents, created, same, baseline)
+    return process_tree.survivors(frozen_state.get("tree_created") or {}, parents, created, same, baseline)
 
 
 def stop_frozen_worker() -> None:
