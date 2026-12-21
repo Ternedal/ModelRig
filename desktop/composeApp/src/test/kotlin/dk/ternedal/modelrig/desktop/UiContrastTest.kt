@@ -115,26 +115,31 @@ class UiContrastTest {
      */
     private fun glyphCoverage(result: TextLayoutResult, node: SemanticsNode, colors: Array<Color>,
                               x0: Int, y0: Int, w: Int, h: Int): FloatArray? {
-        val lw = maxOf(1, result.size.width); val lh = maxOf(1, result.size.height)
-        val surface = Surface.makeRasterN32Premul(lw, lh)
-        val glyphs = try {
-            @Suppress("DEPRECATION")
-            result.multiParagraph.paint(surface.canvas.asComposeCanvas(), Color.Black)
-            val pixels = Bitmap().apply { allocN32Pixels(lw, lh) }
-            check(surface.readPixels(pixels, 0, 0)) { "could not read the glyph coverage" }
-            FloatArray(lw * lh) { (pixels.getColor(it % lw, it / lw) ushr 24) / 255f }
-        } finally {
-            surface.close()
+        // The paragraph is painted where it is drawn, fractional position included: a text at
+        // x = 56.5 is masked at 56.5, not 56 (fonts and metrics differ per platform).
+        val px = node.positionInRoot.x - x0; val py = node.positionInRoot.y - y0
+        fun paint(dx: Float, dy: Float, mw: Int, mh: Int): FloatArray {
+            val surface = Surface.makeRasterN32Premul(mw, mh)
+            try {
+                surface.canvas.translate(dx, dy)
+                @Suppress("DEPRECATION")
+                result.multiParagraph.paint(surface.canvas.asComposeCanvas(), Color.Black)
+                val pixels = Bitmap().apply { allocN32Pixels(mw, mh) }
+                check(surface.readPixels(pixels, 0, 0)) { "could not read the glyph coverage" }
+                return FloatArray(mw * mh) { (pixels.getColor(it % mw, it / mw) ushr 24) / 255f }
+            } finally {
+                surface.close()
+            }
         }
-        val ox = (node.positionInRoot.x - x0).toInt(); val oy = (node.positionInRoot.y - y0).toInt()
-        fun place(dx: Int, dy: Int) = FloatArray(w * h) { i ->
-            val gx = i % w - ox - dx; val gy = i / w - oy - dy
-            if (gx in 0 until lw && gy in 0 until lh) glyphs[gy * lw + gx] else 0f
-        }
-        if (node.config.getOrNull(SemanticsProperties.EditableText) == null) return place(0, 0)
+        if (node.config.getOrNull(SemanticsProperties.EditableText) == null) return paint(px, py, w, h)
         val declared = result.layoutInput.style.color
         if (!declared.isSpecified) return null
-        // Within the field's padding horizontally; vertically a wrapped text may start above its top.
+        // A field: the paragraph's own glyphs (at its fractional position) are located inside the
+        // field's decoration, then painted there exactly.
+        val lw = maxOf(1, result.size.width); val lh = maxOf(1, result.size.height)
+        val fx = px - kotlin.math.floor(px); val fy = py - kotlin.math.floor(py)
+        val glyphs = paint(fx, fy, lw, lh)
+        val ox = kotlin.math.floor(px).toInt(); val oy = kotlin.math.floor(py).toInt()
         val at = alignGlyphs(colors, w, h, glyphs, lw, lh, ox, oy, 0..64, minOf(0, h - oy - lh)..64, declared)
             ?: return null
         // Lines of a long text that are in the box but not shown in the field: left out, counted.
@@ -142,11 +147,12 @@ class UiContrastTest {
         val shown = shownLines(colors, w, h, glyphs, lw, at, ox, oy, declared, lines)
         if (shown.none { it }) return null
         hiddenLines += shown.count { !it }
-        lines.forEachIndexed { i, rows -> if (!shown[i]) for (gy in rows) for (gx in 0 until lw) {
-            val g = gy * lw + gx
-            if (g in glyphs.indices) glyphs[g] = 0f
+        val mask = paint(px + at.first, py + at.second, w, h)
+        lines.forEachIndexed { i, rows -> if (!shown[i]) {
+            val top = (py + at.second + rows.first).toInt(); val bottom = (py + at.second + rows.last + 1).toInt()
+            for (y in maxOf(0, top) until minOf(h, bottom + 1)) for (x in 0 until w) mask[y * w + x] = 0f
         } }
-        return place(at.first, at.second)
+        return mask
     }
 
     private var noticeSeen = false

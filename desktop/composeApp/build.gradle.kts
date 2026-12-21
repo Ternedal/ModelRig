@@ -55,3 +55,9 @@ compose.desktop {
 kotlin {
     jvmToolchain(21)
 }
+
+// CI shows why a test failed, not only where (#2657: a Windows-only UiContrastTest failure was
+// reported as "AssertionError at UiContrastTest.kt:209" with its list of texts hidden).
+tasks.withType<Test>().configureEach {
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+}
