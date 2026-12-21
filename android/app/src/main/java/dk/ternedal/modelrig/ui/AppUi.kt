@@ -3496,6 +3496,21 @@ private fun ChatScreen(
                                                     }
                                                 },
                                             )
+                                            // U1-S3f follow-up (parity with #2663 P2.1): the rig's own 410 for the
+                                            // card's conversation, confirmed by the authority on the card's rig,
+                                            // marks the conversation that proposed the card read-only. A worker's
+                                            // 410 (an expired card) is not this exception and marks nothing.
+                                            r.exceptionOrNull()?.let { err ->
+                                                dk.ternedal.modelrig.logic.ConfirmedDeletion.markAfterFailure(
+                                                    err = err,
+                                                    conv = ownerConv,
+                                                    rigKey = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(cardOwner.rigBase, cardOwner.rigToken).key,
+                                                    ref = { c -> db.conversationRef(c) },
+                                                    confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(cardOwner.rigBase, cardOwner.rigToken).confirmGone(ref) },
+                                                    markDb = { c, key -> db.markRigDeleted(c, key) },
+                                                    onMarked = { c -> if (convId == c) rigDeleted = true },
+                                                )
+                                            }
                                         } finally {
                                             // Released only after the transition and its persistence.
                                             if (toolInFlightFor == cid) toolInFlightFor = null

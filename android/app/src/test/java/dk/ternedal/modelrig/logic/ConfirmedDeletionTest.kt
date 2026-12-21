@@ -199,10 +199,47 @@ class ConfirmedDeletionTest {
             Regex("""catch \(\w+: ([\w.]+)\)""").findAll(turnBody).map { it.groupValues[1] }.toList(),
         )
         assertEquals("one start for the turn's conversation", 1, Regex("""\bconversationAtVoiceStart = """).findAll(ui).count())
-        assertEquals("one mark, no second path", 1, Regex("""ConfirmedDeletion\.mark(AfterFailure)?\(""").findAll(ui).count())
+        // Two marks: the voice turn (above) and the tool card's decision (below); no third path.
+        assertEquals("two marks, no third path", 2, Regex("""ConfirmedDeletion\.mark(AfterFailure)?\(""").findAll(ui).count())
         // The turn's own conversation and rig: fixed when the turn starts, and only the turn sets them.
         assertTrue(ui.contains("val voiceBaseAtStart = store.baseUrl ?: \"\"\n        val voiceTokenAtStart = store.token\n"))
         assertTrue(ui.contains("var voiceConv = conversationAtVoiceStart\n"))
         assertEquals(listOf("voiceConv = made"), Regex("""(?<!var )\bvoiceConv = \w+""").findAll(ui).map { it.value }.toList())
+    }
+
+    /**
+     * U1-S3f follow-up (parity with #2663 P2.1): the tool card's decision marks a confirmed
+     * deletion of the conversation that proposed the card, on the card's own rig. Pinned exactly,
+     * comments aside, so the error, the conversation or the rig cannot be swapped.
+     */
+    @Test
+    fun theCardsDecisionMarksAConfirmedDeletion() {
+        val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
+        val confirm = ui.indexOf(".toolsConfirm(cid, approve, record = cardOwner.record)")
+        assertTrue(confirm > 0)
+        val start = ui.indexOf("r.exceptionOrNull()?.let { err ->", confirm)
+        assertTrue("right after the decision", start > 0 && start < ui.indexOf("} finally {", confirm))
+        val block = ui.substring(start, ui.indexOf("} finally {", start))
+        fun code(t: String) = t.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }.joinToString("\n")
+        assertEquals(
+            code(
+                """
+                r.exceptionOrNull()?.let { err ->
+                dk.ternedal.modelrig.logic.ConfirmedDeletion.markAfterFailure(
+                err = err,
+                conv = ownerConv,
+                rigKey = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(cardOwner.rigBase, cardOwner.rigToken).key,
+                ref = { c -> db.conversationRef(c) },
+                confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(cardOwner.rigBase, cardOwner.rigToken).confirmGone(ref) },
+                markDb = { c, key -> db.markRigDeleted(c, key) },
+                onMarked = { c -> if (convId == c) rigDeleted = true },
+                )
+                }
+                """,
+            ),
+            code(block),
+        )
+        // The card's conversation: the owner fixed when the decision starts.
+        assertTrue(ui.contains("val ownerConv = cardOwner.conversation\n"))
     }
 }

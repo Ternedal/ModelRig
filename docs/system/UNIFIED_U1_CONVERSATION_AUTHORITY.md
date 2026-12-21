@@ -697,6 +697,15 @@ It then reads the mark once more and sends the document turn with the record. `R
   - the wrong source;
   - the screen's confirmation without the record.
 
+### Follow-up: a card's 410 marks the conversation (parity with #2663 P2.1)
+
+- When the rig itself answers 410 to a tool card's decision, the conversation that proposed the
+  card is now marked read-only on Android too. It is marked only when the authority confirms
+  the deletion on the card's own rig (`ConfirmedDeletion.markAfterFailure`, as for voice). A
+  worker's 410, which means an expired card, is a different error and marks nothing.
+- The call is pinned exactly: the error, the card's conversation (`ownerConv`) and the card's
+  rig. Mutants: 4 of 4 caught.
+
 ## 22. Slice 3c-3: Android offers a retry for an unanswered message after a reopen
 
 **Owner decision.** Anders, 19/12 (#2541 comment 7876084291): show "Prøv igen". Until now (section 9, "Retry"), a message's client id was saved but not restored onto the screen, and error bubbles are not saved. So after a reopen or restart, an unanswered last message offered no retry, and writing it again became a second user message on the rig.
