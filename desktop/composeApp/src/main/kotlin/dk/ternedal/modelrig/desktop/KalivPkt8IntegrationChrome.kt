@@ -41,14 +41,16 @@ internal fun KalivNavRail(
     page: WorkspacePage, status: KalivSidebarStatus,
     onSelect: (WorkspacePage) -> Unit, canStart: Boolean, onNew: () -> Unit,
     onAudit: () -> Unit, onControl: () -> Unit, onTheme: () -> Unit,
+    presence: KalivPresence, motion: Boolean,
 ) {
     val c = KalivTheme.colors
     val wide = Modifier.fillMaxWidth()
     Column(Modifier.width(224.dp).fillMaxHeight().background(c.ShellRail)
         .verticalScroll(rememberScrollState()).padding(horizontal = 15.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.padding(start = 5.dp, bottom = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            WorkspaceMark(36)
+        Row(Modifier.padding(start = 1.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            // #2646 Opfølgning A: the ankh shows what Kaliv is doing, in every page and turn.
+            KalivPresenceMark(48, presence, motion)
             Spacer(Modifier.width(10.dp))
             Text("KALIV", color = c.TextHigh, letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
                 fontFamily = KalivSerif)

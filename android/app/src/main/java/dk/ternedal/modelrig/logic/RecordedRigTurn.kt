@@ -80,14 +80,25 @@ object RecordedRigTurn {
      * The tools route (P2.5a.1/P2.5b): same pinned [target], same binding and sticky Stop as
      * the plain chat. In cloud mode the rig's reachability is probed first (stop-aware);
      * [call] gets the pinned client and is the only way the route reaches the rig.
+     *
+     * U1-S3f: the rig records the tool turn (#2628 section 14), as a chat turn: the same
+     * preflight (O6: the conversation bound to this rig and created there, source "tools")
+     * and the binding again after it. [call] gets the record for the turn's headers (null:
+     * the rig keeps no conversations now; the turn is unrecorded, exactly as before). A turn
+     * on a cloud model passes the rig too, so it is recorded on the rig only.
      */
     fun <T> tools(
         target: Target,
+        conversationRef: String?,
+        userMessageId: String,
+        userText: String,
+        model: String,
         binding: () -> Binding,
+        bind: () -> Boolean,
         stop: Stop,
         viaCloud: Boolean,
         unreachable: () -> Exception,
-        call: (dk.ternedal.modelrig.net.ModelRigClient) -> T,
+        call: (dk.ternedal.modelrig.net.ModelRigClient, dk.ternedal.modelrig.net.RecordedTurn?) -> T,
     ): T {
         stop.check()
         checkBinding(binding(), target.key)
@@ -99,7 +110,16 @@ object RecordedRigTurn {
         }
         stop.check()
         checkBinding(binding(), target.key)
-        return call(client)
+        val recorded = ConversationRecording.forRigTurn(
+            target.conversations(), conversationRef, userMessageId, userText, title = userText, source = "tools", model = model,
+            boundToThisRig = { target.key != null && bind() },
+            register = stop::register,
+            stopped = { stop.stopped },
+        )
+        stop.check()
+        // The binding again after the preflight: a sync may have bound or marked it meanwhile.
+        checkBinding(binding(), target.key)
+        return call(client, recorded)
     }
 
     /**
@@ -137,6 +157,42 @@ object RecordedRigTurn {
         checkBinding(binding(), target.key)
         call(target.client(), recorded, stop::register)
     }
+
+    /**
+     * U1-S3e: the preflight of a voice turn (section 15). The binding before and after, and O6
+     * (the conversation bound to this rig and created there, as source "rig", which is what
+     * a voice conversation is locally). The user's words exist only after the rig's speech
+     * recognition, so nothing of them is sent here. [stopped] is the voice turn's own Stop;
+     * [register] reaches the probe and the create. Returns the record for the stream, or null
+     * while the rig keeps no conversations (the turn is then unrecorded, as before).
+     */
+    fun prepareVoice(
+        target: Target,
+        conversationRef: String?,
+        userMessageId: String,
+        model: String,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+        register: (Call) -> Unit,
+        stopped: () -> Boolean,
+    ): dk.ternedal.modelrig.net.RecordedTurn? {
+        if (stopped()) throw java.io.IOException("Canceled")
+        checkBinding(binding(), target.key)
+        val recorded = ConversationRecording.forRigTurn(
+            target.conversations(), conversationRef, userMessageId, userText = VOICE_PLACEHOLDER,
+            title = VOICE_PLACEHOLDER, source = "rig", model = model,
+            boundToThisRig = { target.key != null && bind() },
+            register = register,
+            stopped = stopped,
+        )
+        if (stopped()) throw java.io.IOException("Canceled")
+        // The binding again after the preflight: a sync may have bound or marked it meanwhile.
+        checkBinding(binding(), target.key)
+        return recorded
+    }
+
+    /** The title a voice conversation gets before its words are known (as before this slice). */
+    const val VOICE_PLACEHOLDER = "tale"
 
     /**
      * Runs the turn. Returns true when the cloud answered (the fallback). [chat] sends the rig
