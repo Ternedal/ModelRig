@@ -99,12 +99,116 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
         found.append("a status line on the backdrop lost its glass backing (kalivReadingBacking)")
     if "c.Signal.copy(alpha" not in experience:
         found.append("active state no longer derives from Signal")
+    # 5. #2646 Opfølgning A: one lifecycle (ChatGPT 6439849536/6439908603/6440059147/6440338800).
+    #    The rail's ankh comes from AnswerTurn.answering and the newest message. Exactly the
+    #    answering requests run in it, after the binding check, preflight and marks: the tools
+    #    turn and a confirmation's continuation (Codex 6439721799) in answerTurn.during; the chat
+    #    request in ChatRouter's answering wrapper (local and cloud); the RAG request in
+    #    DesktopRagTurn's. Each turn coroutine ends in catch (failure) and finally (busy); the
+    #    rig's answer decides the card before anything is stored (P2-A3b). P2-A5: deterministic
+    #    checks on whitespace-collapsed code (substrings, brace scanning), no backtracking
+    #    patterns; the behaviour is KalivPresenceTest's.
+    found += presence_violations(sources)
+    marks = [n for n, t in sources.items() for _ in re.finditer(r"\bKalivPresenceMark\s*\(", t)]
+    if sorted(marks) != ["KalivPkt8IntegrationChrome.kt", "KalivPresence.kt"]:
+        found.append(f"KalivPresenceMark used outside the rail: {marks}")
     return found
 
 
 def load() -> tuple[dict[str, str], str]:
     sources = {p.name: code_of(p) for p in sorted(DESKTOP.rglob("*.kt"))}
     return sources, code_of(TESTS / "KalivComputerUsePolicyTest.kt")
+
+
+def collapse(text: str) -> str:
+    """Code with every run of whitespace one space, around punctuation none: spacing never matters."""
+    out = " ".join(text.split())
+    for p in "(){}[],.=:;<>?!+-*/&|":
+        out = out.replace(" " + p, p).replace(p + " ", p)
+    return out
+
+
+def enclosing_block_head(text: str, at: int) -> str:
+    """The text just before the innermost unclosed { that contains position at (strings skipped)."""
+    depth, i = 0, at - 1
+    while i >= 0:
+        ch = text[i]
+        if ch == '"':
+            j = text.rfind('"', 0, i)
+            i = j - 1 if j >= 0 else -1
+            continue
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                return text[max(0, i - 40):i]
+            depth -= 1
+        i -= 1
+    return ""
+
+
+def presence_violations(sources: dict[str, str]) -> list[str]:
+    found = []
+    app = collapse(sources.get("App.kt", ""))
+    router = collapse(sources.get("ChatRouter.kt", ""))
+    authority = collapse(sources.get("ConversationAuthority.kt", ""))
+    presence = collapse(sources.get("KalivPresence.kt", ""))
+    if "presence=messages.lastOrNull().let{kalivPresenceOf(answerTurn.answering,it?.role,it?.streaming==true,it?.text.orEmpty())}" not in app:
+        found.append("the rail's presence is not derived from the answering request and the newest message")
+    if app.count("AnswerTurn()") != 1:
+        found.append("the answering lifecycle is not the one AnswerTurn")
+    if ("synchronized(lock){active++;state.value=true}" not in presence
+            or "finally{synchronized(lock){active--;state.value=active>0}}" not in presence):
+        found.append("AnswerTurn does not change its count and state together under one lock")
+    for call, n in ((".toolsChatStream(", 1), (".toolsConfirm(", 1)):
+        hits = [i for i in range(len(app)) if app.startswith(call, i)]
+        wrapped = [i for i in hits if enclosing_block_head(app, i).endswith("answerTurn.during")]
+        if len(hits) != n or len(wrapped) != n:
+            found.append(f"{call} {len(wrapped)} of {len(hits)} calls in answerTurn.during (expected {n})")
+    if app.count("answering={answerTurn.during(it)}") != 2:
+        found.append("the chat and RAG turns are not given answerTurn.during as their answering wrapper")
+    if "val record=if(t==Target.LOCAL)localRecordNow()else null answering{client.chatStream(" not in router:
+        found.append("ChatRouter's answering wrapper is not exactly around the request, after the preflight")
+    if "if(!stillWritable())throw ConversationGoneException(fromRig=false)answering{client.chatStream(" not in authority:
+        found.append("DesktopRagTurn's answering wrapper is not exactly around the request, after the marks")
+    ending = ("}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e endTurnAfterFailure(",
+              ")}finally{busy=false}")
+    turns = 0
+    at = app.find(ending[0])
+    while at >= 0:
+        close = app.find(")", at + len(ending[0]))
+        if close >= 0 and app.startswith(ending[1], close):
+            turns += 1
+        at = app.find(ending[0], at + 1)
+    if turns != 3:
+        found.append(f"{turns} of 3 turns end in catch (failure) and finally (busy)")
+    # P2-A3b: the card follows the rig's answer before any save of the same branch.
+    first = app.find("pendingCard=turn")
+    if first < 0 or app.find("QUEUED_BEFORE_CARD_TEXT", app.rfind("val queued=turn.mediaJobRefs()", 0, first)) < first:
+        found.append("the first card is not set before its media is saved")
+    timers = app.find("TimerConfirmLine.deliver(")
+    if timers < 0 or not (0 <= app.find("pendingCard=next") < timers and 0 <= app.find("pendingCard=null", app.find("pendingCard=next")) < timers):
+        found.append("a confirmation's card is not decided before its timer line is saved")
+    released = app.find("val jobs=failure.jobs")
+    if released < 0 or app.find("pendingCard=null", released) > app.find("messages.add(", released):
+        found.append("a card the rig no longer holds is not released before its line is saved")
+    return found
+
+
+def without_busy_after(sources: dict[str, str], anchor: str) -> dict[str, str]:
+    """The first `busy = false` after anchor in App.kt removed (comments are not in sources)."""
+    app = sources["App.kt"]
+    at = app.index("busy = false", app.index(anchor))
+    return dict(sources, **{"App.kt": app[:at] + app[at + len("busy = false"):]})
+
+
+def first_card_after_save(sources: dict[str, str]) -> dict[str, str]:
+    """The first card's media saved before the card is set (the order before ChatGPT 6440338800)."""
+    app = sources["App.kt"]
+    store = app.index("if (queued.isNotEmpty()) withContext(Dispatchers.IO) {")
+    end = app.index("}", app.index("encodeRefs(queued))", store)) + 1
+    state = app.rindex("pendingCardError = null", 0, store)
+    return dict(sources, **{"App.kt": app[:state] + app[store:end] + "\n" + app[state:store] + app[end:]})
 
 
 def mutate(sources: dict[str, str], name: str, old: str, new: str) -> dict[str, str]:
@@ -144,6 +248,47 @@ cases = {
     "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
                                                        "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
                                                        "MeasuredGigabytes.fromRigTelemetry(24.0)"),
+    # Codex 6439721799, ChatGPT 6439849536, 6439908603 and 6440059147 on #2658: one lifecycle
+    "presence from busy (shows a turn before admission)": mutate(sources, "App.kt", "kalivPresenceOf(answerTurn.answering, it?.role", "kalivPresenceOf(busy, it?.role"),
+    "presence fixed in the rail": mutate(sources, "App.kt",
+                                         "presence = messages.lastOrNull().let { kalivPresenceOf(answerTurn.answering, it?.role, it?.streaming == true, it?.text.orEmpty()) },",
+                                         "presence = KalivPresence.Thinking,"),
+    "a confirmation's continuation outside the lifecycle": mutate(sources, "App.kt", """                                answerTurn.during {
+                                    ToolsClient(""", """                                run {
+                                    ToolsClient("""),
+    "a second lifecycle": mutate(sources, "App.kt", "        val answerTurn = remember { AnswerTurn() }\n",
+                                 "        val answerTurn = remember { AnswerTurn() }\n        val otherTurn = remember { AnswerTurn() }\n"),
+    "the chat turn without the answering wrapper": mutate(sources, "App.kt", """                                    answering = { answerTurn.during(it) },
+                                ) { src, delta ->""", """                                ) { src, delta ->"""),
+    "the preflight inside the answering phase": mutate(sources, "ChatRouter.kt", """val record = if (t == Target.LOCAL) localRecordNow() else null
+                answering {""", """answering {
+                val record = if (t == Target.LOCAL) localRecordNow() else null"""),
+    "the RAG mark inside the answering phase": mutate(sources, "ConversationAuthority.kt", """        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        answering { client.chatStream(""", """        answering { if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        client.chatStream("""),
+    # N-A5: a valid Kotlin spelling with a space before the call's parenthesis is no way around it
+    "a spaced continuation outside the lifecycle": mutate(mutate(sources, "App.kt", """                                answerTurn.during {
+                                    ToolsClient(""", """                                run {
+                                    ToolsClient("""), "App.kt", ").toolsConfirm(id, approve)", ").toolsConfirm (id, approve)"),
+    "a turn without its failure catch": mutate(sources, "App.kt", "endTurnAfterFailure(assistantIdx, e)", "Unit"),
+    "a turn without busy in finally": without_busy_after(sources, "endTurnAfterFailure(assistantIdx, e)"),
+    # ChatGPT 6440338800: the card before the save (P2-A3b), one lock (P2-A4)
+    "the first card set after its media is saved": first_card_after_save(sources),
+    "a released card kept until its line is saved": mutate(sources, "App.kt", """                                pendingCard = null
+                                pendingCardTurnConfig = null
+                                pendingCardError = null
+                                pendingCardJobs = emptyList()
+                                messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))""",
+                                """                                messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
+                                pendingCard = null
+                                pendingCardTurnConfig = null
+                                pendingCardError = null
+                                pendingCardJobs = emptyList()"""),
+    "a timer line saved before the card is decided": mutate(sources, "App.kt", "val timerActions = next.clientActions()",
+                                                            "val timerActions = next.clientActions(); TimerConfirmLine.deliver(early)"),
+    "AnswerTurn's state set outside its lock": mutate(sources, "KalivPresence.kt",
+                                                      "synchronized(lock) { active++; state.value = true }",
+                                                      "synchronized(lock) { active++ }; state.value = true"),
     "title bar glass removed": mutate(sources, "KalivPkt8IntegrationChrome.kt", ".background(c.ShellTitleBar)", ""),
     "notice backing removed": mutate(sources, "App.kt", "modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())",
                                      "modifier = Modifier.padding(bottom = 8.dp))"),
