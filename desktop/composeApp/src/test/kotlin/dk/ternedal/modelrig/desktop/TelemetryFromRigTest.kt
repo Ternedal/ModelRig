@@ -18,8 +18,8 @@ import kotlin.test.assertTrue
 /**
  * #2656 review N1, behavioural side: every gigabyte figure the desktop shows is one the rig
  * reported. A simulated rig (a local fake Ollama on 127.0.0.1) answers the Modeller page with
- * sizes chosen for this test, twice with different values, and the figures on screen must be
- * exactly those, and nothing else. A figure written into the code, however it is spelled (a
+ * sizes chosen for this test, twice with different values; the figures on screen must be exactly
+ * those, nothing else, and each next to the model it belongs to (#2657 review 6437695152). A figure written into the code, however it is spelled (a
  * named argument, a constant, arithmetic), shows up as a figure the rig did not send.
  */
 class TelemetryFromRigTest {
@@ -43,8 +43,8 @@ class TelemetryFromRigTest {
 
     private data class Rig(val installed: Map<String, Long>, val running: Map<String, Long>)
 
-    /** The GB figures the Modeller page shows while [rig] answers. */
-    private fun shownFigures(rig: Rig): List<String> {
+    /** The Modeller page's texts, in order, while [rig] answers, once every row has loaded. */
+    private fun shownTexts(rig: Rig): List<String> {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex ->
             val body = when (ex.requestURI.path) {
@@ -67,13 +67,13 @@ class TelemetryFromRigTest {
                 try {
                     scene.settle()
                     assertTrue(scene.click("Modeller"), "Modeller not reachable")
-                    // The page loads on an IO thread: wait until every model the rig sent is listed.
-                    val names = rig.installed.keys + rig.running.keys
+                    // The page loads on an IO thread: wait until every row is complete, i.e. as
+                    // many figures as the rig sent models are on screen (not just the names).
+                    val rows = rig.installed.size + rig.running.size
+                    fun figures(texts: List<String>) = texts.sumOf { t -> figure.findAll(t).count() }
                     val deadline = System.nanoTime() + 10_000_000_000
-                    while (System.nanoTime() < deadline && names.any { n -> scene.texts().none { n in it } }) scene.settle()
-                    val texts = scene.texts()
-                    assertTrue(names.all { n -> texts.any { n in it } }, "the rig's models were not shown: $texts")
-                    return texts.flatMap { t -> figure.findAll(t).map { it.groupValues[1].replace(',', '.') } }.sorted()
+                    while (System.nanoTime() < deadline && figures(scene.texts()) < rows) scene.settle()
+                    return scene.texts()
                 } finally {
                     scene.close()
                 }
@@ -86,14 +86,31 @@ class TelemetryFromRigTest {
     private fun gb(bytes: Long) = String.format(java.util.Locale.US, "%.1f", bytes / 1_000_000_000.0)
 
     @Test
-    fun theModelPageShowsTheFiguresTheRigSentAndNoOthers() {
+    fun theModelPageShowsEachModelWithTheFigureTheRigSentForIt() {
+        // Sizes chosen so that swapping two models' figures, or any figure written into the code,
+        // gives a different screen.
         val rigs = listOf(
             Rig(mapOf("alpha:7b" to 13_700_000_000, "beta:3b" to 2_300_000_000), mapOf("alpha:7b" to 9_100_000_000)),
             Rig(mapOf("gamma:14b" to 27_300_000_000, "delta:1b" to 800_000_000), mapOf("gamma:14b" to 21_600_000_000)),
         )
         for (rig in rigs) {
+            val texts = shownTexts(rig)
+            fun figuresIn(t: String) = figure.findAll(t).map { it.groupValues[1].replace(',', '.') }.toList()
+            // No figure the rig did not send, anywhere on the page.
             val expected = (rig.installed.values + rig.running.values).map(::gb).sorted()
-            assertEquals(expected, shownFigures(rig), "figures shown for $rig")
+            assertEquals(expected, texts.flatMap(::figuresIn).sorted(), "figures shown for $rig")
+            // Running: "name · X GB VRAM" carries that model's VRAM.
+            for ((name, vram) in rig.running) {
+                val row = texts.singleOrNull { name in it && "VRAM" in it } ?: error("no running row for $name in $texts")
+                assertEquals(listOf(gb(vram)), figuresIn(row), "VRAM shown for $name")
+            }
+            // Installed: the name, then the first figure after it is that model's size.
+            for ((name, size) in rig.installed) {
+                val at = texts.indexOf(name)
+                assertTrue(at >= 0, "installed $name not listed in $texts")
+                val next = texts.drop(at + 1).first { figuresIn(it).isNotEmpty() }
+                assertEquals(listOf(gb(size)), figuresIn(next), "size shown for $name")
+            }
         }
     }
 
