@@ -211,7 +211,7 @@ private fun LightShellActiveModelCard(
         LightShellMetaBar(fraction)
         Spacer(Modifier.height(5.dp))
         Text(
-            "VRAM ${lightShellFmtGb(usedGb)} / ${lightShellFmtGb(totalGb)} GB",
+            vramUsageText(MeasuredGigabytes.fromRigTelemetry(usedGb), MeasuredGigabytes.fromRigTelemetry(totalGb), ::lightShellFmtGb),
             color = c.TextMuted,
             fontSize = 10.5.sp,
             fontFamily = FontFamily.Monospace,
