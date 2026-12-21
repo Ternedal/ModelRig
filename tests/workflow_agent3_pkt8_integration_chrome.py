@@ -269,19 +269,22 @@ cases = {
     # N-A5: a valid Kotlin spelling with a space before the call's parenthesis is no way around it
     "a spaced continuation outside the lifecycle": mutate(mutate(sources, "App.kt", """                                answerTurn.during {
                                     ToolsClient(""", """                                run {
-                                    ToolsClient("""), "App.kt", ").toolsConfirm(id, approve)", ").toolsConfirm (id, approve)"),
+                                    ToolsClient("""), "App.kt", ").toolsConfirm(id, approve,", ").toolsConfirm (id, approve,"),
     "a turn without its failure catch": mutate(sources, "App.kt", "endTurnAfterFailure(assistantIdx, e)", "Unit"),
     "a turn without busy in finally": without_busy_after(sources, "endTurnAfterFailure(assistantIdx, e)"),
     # ChatGPT 6440338800: the card before the save (P2-A3b), one lock (P2-A4)
     "the first card set after its media is saved": first_card_after_save(sources),
+    # U1-S3f-2 (#2663 rev. 1): the released card also lets go of its record (cardChain.release()).
     "a released card kept until its line is saved": mutate(sources, "App.kt", """                                pendingCard = null
                                 pendingCardTurnConfig = null
+                                cardChain.release()
                                 pendingCardError = null
                                 pendingCardJobs = emptyList()
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))""",
                                 """                                messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
                                 pendingCard = null
                                 pendingCardTurnConfig = null
+                                cardChain.release()
                                 pendingCardError = null
                                 pendingCardJobs = emptyList()"""),
     "a timer line saved before the card is decided": mutate(sources, "App.kt", "val timerActions = next.clientActions()",
