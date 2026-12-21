@@ -9,22 +9,24 @@ package dk.ternedal.modelrig.desktop
  * real run state, viewport evidence and confirmation outcomes, every execution
  * affordance stays fail-closed.
  */
-internal data class KalivComputerUsePresentation(
+internal class KalivComputerUsePresentation private constructor(
     val title: String,
     val detail: String,
-    val executionEnabled: Boolean,
-    val showLiveViewport: Boolean,
-    val showApproval: Boolean,
-    val claimsLiveControl: Boolean,
-)
+) {
+    // Fixed, not parameters (#2656 review P2-N1b): no constructor, copy() or caller can set
+    // them. The class is not a data class and has one instance, below.
+    val executionEnabled: Boolean get() = false
+    val showLiveViewport: Boolean get() = false
+    val showApproval: Boolean get() = false
+    val claimsLiveControl: Boolean get() = false
 
-internal fun presentComputerUse(): KalivComputerUsePresentation =
-    KalivComputerUsePresentation(
-        title = "Computer-use er ikke tilgængelig endnu",
-        detail = "Desktop er endnu ikke koblet til den rigtige browser-kørsel. " +
-            "Kaliv viser derfor ikke en simuleret kørsel som om den var live.",
-        executionEnabled = false,
-        showLiveViewport = false,
-        showApproval = false,
-        claimsLiveControl = false,
-    )
+    internal companion object {
+        val Unavailable = KalivComputerUsePresentation(
+            title = "Computer-use er ikke tilgængelig endnu",
+            detail = "Desktop er endnu ikke koblet til den rigtige browser-kørsel. " +
+                "Kaliv viser derfor ikke en simuleret kørsel som om den var live.",
+        )
+    }
+}
+
+internal fun presentComputerUse(): KalivComputerUsePresentation = KalivComputerUsePresentation.Unavailable

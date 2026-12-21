@@ -373,4 +373,47 @@ class ConversationSyncPersistenceTest {
         val none = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(id), false, chatDb.isRigDeleted(id)) { it }
         assertEquals(false, none.last().error)
     }
+
+    /**
+     * U1-S3e rev. 8 (P2.4h): the stored rig_seq in ChatDb never moves past journal rows the
+     * phone could not process, so the next read (the receipt's or the sync's) fetches them.
+     */
+    @Test
+    fun theStoredPositionNeverPassesARowThePhoneCouldNotProcess() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val ref = "eeeeeeee-0000-4000-8000-000000000001"
+        val u1 = "eeeeeeee-0000-4000-8000-0000000000a1"
+        val u2 = "eeeeeeee-0000-4000-8000-0000000000a2"
+        val u3 = "eeeeeeee-0000-4000-8000-0000000000a3"
+        fun row(seq: Int, cid: String, role: String) =
+            """{"seq":$seq,"role":"$role","content":"m$seq","device_id":"pc","client_message_id":"$cid"}"""
+        var body = ""
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) =
+                okhttp3.mockwebserver.MockResponse().setBody(body)
+        }
+        server.start()
+        try {
+            val conv = chatDb.newConversation("rig", "m", "tale")
+            chatDb.readableDatabase // the conversation is bound to rig A under ref
+            chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=?, rig_key=? WHERE id=?", arrayOf<Any>(ref, rigA, conv))
+            val client = dk.ternedal.modelrig.net.ConversationClient(server.url("/").toString(), "t")
+            val remote = RemoteConversation(ref, "tale", "rig", "m", 0)
+            // The voice turn at 1 and 2 with ids the phone cannot read, then another message at 3.
+            body = """{"messages":[${row(1, "nope", "user")},${row(2, "nope", "assistant")},${row(3, u3, "user")}],"next_after_seq":3,"has_more":false}"""
+            val first = dk.ternedal.modelrig.logic.ConversationSync.pullOne(client, chatDb.syncLocal(), rigA, remote)
+            assertFalse(first.complete)
+            assertEquals("stored position unmoved", 0L, chatDb.syncLocal().rigSeq(ref, rigA))
+            assertTrue(chatDb.hasClientMessage(conv, u3))
+            // The rig's journal read again, now readable: the turn arrives and the read is complete.
+            body = """{"messages":[${row(1, u1, "user")},${row(2, u2, "assistant")},${row(3, u3, "user")}],"next_after_seq":3,"has_more":false}"""
+            val second = dk.ternedal.modelrig.logic.ConversationSync.pullOne(client, chatDb.syncLocal(), rigA, remote)
+            assertTrue(second.complete)
+            assertEquals(3L, chatDb.syncLocal().rigSeq(ref, rigA))
+            assertTrue(chatDb.hasClientMessage(conv, u1) && chatDb.hasClientMessage(conv, u2))
+            assertEquals(3, rows(conv).size)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
