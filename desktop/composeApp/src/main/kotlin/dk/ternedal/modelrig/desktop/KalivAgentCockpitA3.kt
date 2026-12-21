@@ -473,8 +473,8 @@ fun KalivAgentCockpitA3(
     Row(modifier.fillMaxSize()) {
         // ---------------------------------------------------------- task
         Column(
-            Modifier.width(360.dp).fillMaxHeight()
-                .border(1.dp, Color(0x33785A37))
+            Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState())
+                .border(1.dp, KalivTheme.colors.Border)
                 .padding(24.dp),
         ) {
             Text("Opgave", color = KalivTheme.colors.TextHigh, fontSize = 17.sp,
@@ -563,11 +563,10 @@ fun KalivAgentCockpitA3(
             Modifier.weight(1f).fillMaxHeight().padding(24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("Agent-plan", color = KalivTheme.colors.TextHigh, fontSize = 16.sp,
+            Column(Modifier.fillMaxWidth()) {
+                Text("Plan", color = KalivTheme.colors.TextHigh, fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
                 if (steps.isNotEmpty()) {
-                    Spacer(Modifier.width(10.dp))
                     // Revision is shown as soon as one exists: a replan changes
                     // the total, and the header must not keep claiming the
                     // original plan is still what will happen.
@@ -575,9 +574,8 @@ fun KalivAgentCockpitA3(
                     Text("$prefix$doneCount af ${steps.size} trin",
                         color = KalivTheme.colors.TextMuted, fontSize = 12.sp)
                 }
-                Spacer(Modifier.weight(1f))
                 run?.let {
-                    Text("run: ${it.state}", color = KalivTheme.colors.TextMuted,
+                    Text("Status · ${it.state}", color = KalivTheme.colors.TextMuted,
                         fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                         softWrap = false, maxLines = 1)
                 }
@@ -614,7 +612,7 @@ fun KalivAgentCockpitA3(
 
         // ----------------------------------------------------------- log
         Column(
-            Modifier.width(264.dp).fillMaxHeight()
+            Modifier.width(204.dp).fillMaxHeight()
                 .background(KalivTheme.colors.ShellPanel).padding(20.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -715,7 +713,7 @@ private fun A3StepRow(
             StatusCircle(index, statusOf(step, isCurrent))
         }
         Column(Modifier.weight(1f).padding(bottom = 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
                 Text(
                     step.tool,
                     color = if (statusOf(step, isCurrent) == StepStatus.PENDING)
@@ -723,12 +721,12 @@ private fun A3StepRow(
                     fontSize = 13.5.sp, fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.height(4.dp))
                 // Agent 3 owns the FINE vocabulary (destructive/admin), so its
                 // risk string is passed through as impact -- no name table.
                 RiskBadge(riskOf(step.risk, step.tool, step.risk))
                 step.state?.let {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     // The server's own word, verbatim. If the icon mapping does
                     // not recognise a state, this is what tells the truth.
                     Text(it, color = KalivTheme.colors.TextMuted, fontSize = 10.5.sp,
@@ -792,10 +790,10 @@ private fun PrimaryButton(label: String, enabled: Boolean, onClick: () -> Unit) 
     val shape = RoundedCornerShape(10.dp)
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.clip(shape).background(kalivPrimaryGradient)
+        modifier = Modifier.clip(shape).background(KalivTheme.colors.Signal)
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 18.dp, vertical = 11.dp),
-    ) { Text(label, color = kalivPrimaryInk, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+    ) { Text(label, color = KalivTheme.colors.Graphite, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -803,7 +801,7 @@ private fun OutlineButton(label: String, enabled: Boolean = true, onClick: () ->
     val shape = RoundedCornerShape(10.dp)
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.clip(shape).border(1.dp, Color(0x4D785A37), shape)
+        modifier = Modifier.clip(shape).border(1.dp, KalivTheme.colors.Border, shape)
             .clickable(enabled = enabled) { onClick() }.padding(horizontal = 18.dp, vertical = 11.dp),
     ) {
         Text(
@@ -834,10 +832,10 @@ private fun A3ApprovalCard(
         Modifier.fillMaxWidth().clip(shape)
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
-                    listOf(Color(0xFF241A10), Color(0xFF1B140D)),
+                    listOf(KalivTheme.colors.SurfaceHigh, KalivTheme.colors.Surface),
                 ),
             )
-            .border(1.dp, Color(0x73C69A4B), shape)
+            .border(1.dp, KalivTheme.colors.Signal.copy(alpha = .4f), shape)
             .padding(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -849,7 +847,7 @@ private fun A3ApprovalCard(
         Spacer(Modifier.height(10.dp))
         Box(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF100C09)).padding(10.dp),
+                .background(KalivTheme.colors.Graphite).padding(10.dp),
         ) {
             Text(argsPreview, color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace)
@@ -859,15 +857,15 @@ private fun A3ApprovalCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                    .background(kalivPrimaryGradient)
+                    .background(KalivTheme.colors.Signal)
                     .clickable(enabled = enabled) { onApprove() }
                     .padding(vertical = 11.dp),
-            ) { Text("Godkend", color = kalivPrimaryInk, fontSize = 13.sp,
+            ) { Text("Godkend", color = KalivTheme.colors.Graphite, fontSize = 13.sp,
                 fontWeight = FontWeight.Medium) }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, Color(0x4D785A37), RoundedCornerShape(10.dp))
+                    .border(1.dp, KalivTheme.colors.Border, RoundedCornerShape(10.dp))
                     .clickable(enabled = enabled) { onReject() }
                     .padding(vertical = 11.dp),
             ) { Text("Afvis", color = KalivTheme.colors.TextHigh, fontSize = 13.sp) }
