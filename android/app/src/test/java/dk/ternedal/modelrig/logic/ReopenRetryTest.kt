@@ -87,6 +87,29 @@ class ReopenRetryTest {
         assertEquals(listOf("x = 1, g(y = 2)", "z = 3"), callArgs(src, "a.f("))
     }
 
+    /**
+     * Rev. 4 (P2.1b): a commented-out argument is not read, a string's parenthesis, quote or
+     * comma is not structure, and a name given twice fails.
+     */
+    @Test
+    fun theReaderIsNotFooledByCommentsStringsOrDuplicates() {
+        val src = withoutComments(
+            """a.f(
+                // userMessageId = userMessageId,
+                /* userMessageId = userMessageId, */
+                userMessageId = userMessageId.uppercase(), s = "x) // \" (y", t = "${'$'}{n}"
+            )""",
+        )
+        val args = callArgs(src, "a.f(")
+        assertEquals(1, args.size)
+        val named = namedArgs(args.single())
+        assertEquals("userMessageId.uppercase()", named["userMessageId"])
+        assertEquals("\"x) // \\\" (y\"", named["s"])
+        val twice = runCatching { namedArgs("userMessageId = userMessageId, userMessageId = other") }
+        assertTrue("a name given twice fails", twice.isFailure)
+        assertTrue("a raw string is refused", runCatching { withoutComments("x = \"\"\"a\"\"\"") }.isFailure)
+    }
+
     /** Rev. 3: named arguments with their whole values, split only at top-level commas. */
     @Test
     fun namedArgsReadsWholeValues() {
@@ -98,40 +121,96 @@ class ReopenRetryTest {
         assertEquals(null, named["t"])
     }
 
+    /** Named arguments with their whole values; a name given twice fails (rev. 4, P2.1b). */
     private fun namedArgs(args: String): Map<String, String> {
         val parts = mutableListOf<String>()
         var depth = 0
-        var inString = false
-        val cur = StringBuilder()
-        for (c in args) {
+        var k = 0
+        var from = 0
+        while (k < args.length) {
+            val c = args[k]
             when {
-                c == '"' -> inString = !inString
-                inString -> {}
+                c == '"' || c == '\'' -> { k = endOfLiteral(args, k); continue }
                 c == '(' || c == '{' || c == '[' -> depth++
                 c == ')' || c == '}' || c == ']' -> depth--
-                c == ',' && depth == 0 -> { parts += cur.toString(); cur.clear(); continue }
+                c == ',' && depth == 0 -> { parts += args.substring(from, k); from = k + 1 }
             }
-            cur.append(c)
+            k++
         }
-        parts += cur.toString()
-        return parts.mapNotNull { part ->
+        parts += args.substring(from)
+        val pairs = parts.mapNotNull { part ->
             val m = Regex("""^\s*(\w+)\s*=(?!=)\s*(.*?)\s*$""", RegexOption.DOT_MATCHES_ALL).find(part) ?: return@mapNotNull null
             m.groupValues[1] to m.groupValues[2].trim()
-        }.toMap()
+        }
+        val names = pairs.map { it.first }
+        assertEquals("a named argument given twice: $names", names.distinct(), names)
+        return pairs.toMap()
     }
 
+    /**
+     * Rev. 4 (P2.1b): the retry's code without its comments. A commented-out argument can never
+     * stand in for the real one.
+     */
     private fun retryBody(ui: String): String {
         val start = ui.indexOf("val retry: (Int) -> Unit = retry@{ i ->")
         assertTrue(start > 0)
+        // Read from the retry's start to its closing brace only, comments blanked out.
+        val out = StringBuilder()
         var depth = 0
-        var k = ui.indexOf('{', start)
+        var k = start
         while (k < ui.length) {
-            when (ui[k]) { '{' -> depth++; '}' -> { depth--; if (depth == 0) return ui.substring(start, k + 1) } }
-            k++
+            when {
+                ui.startsWith("//", k) -> { val e = ui.indexOf('\n', k); repeat(e - k) { out.append(' ') }; k = e }
+                ui.startsWith("/*", k) -> { val e = ui.indexOf("*/", k + 2) + 2; check(e >= 2) { "comment not closed" }; repeat(e - k) { out.append(' ') }; k = e }
+                ui[k] == '"' || ui[k] == '\'' -> { val e = endOfLiteral(ui, k); out.append(ui, k, e); k = e }
+                else -> {
+                    val c = ui[k]
+                    out.append(c)
+                    k++
+                    if (c == '{') depth++
+                    if (c == '}') { depth--; if (depth == 0) return out.toString() }
+                }
+            }
         }
         error("retry not closed")
     }
 
+    /**
+     * The source with every `//` and `/* */` comment blanked out, literals kept. Bounded on
+     * purpose: raw strings (three quotes) and a template with a quote inside are refused, not
+     * guessed (the retry has neither).
+     */
+    private fun withoutComments(src: String): String {
+        val out = StringBuilder(src.length)
+        var k = 0
+        while (k < src.length) {
+            when {
+                src.startsWith("//", k) -> { val e = src.indexOf('\n', k).let { if (it < 0) src.length else it }; repeat(e - k) { out.append(' ') }; k = e }
+                src.startsWith("/*", k) -> { val e = src.indexOf("*/", k + 2) + 2; check(e >= 2) { "comment not closed" }; repeat(e - k) { out.append(' ') }; k = e }
+                src[k] == '"' || src[k] == '\'' -> { val e = endOfLiteral(src, k); out.append(src, k, e); k = e }
+                else -> { out.append(src[k]); k++ }
+            }
+        }
+        return out.toString()
+    }
+
+    /** Index just past the string or char literal that starts at [k]; escapes and simple templates. */
+    private fun endOfLiteral(src: String, k: Int): Int {
+        val q = src[k]
+        if (q == '"') check(!src.startsWith("\"\"\"", k)) { "raw strings are not read here" }
+        var i = k + 1
+        while (src[i] != q) {
+            when {
+                src[i] == '\\' -> i += 2
+                q == '"' && src.startsWith("\${", i) -> { val e = src.indexOf('}', i); check(src.substring(i, e).none { it == '"' || it == '\'' }) { "template with a literal" }; i = e + 1 }
+                src[i] == '\n' -> error("literal not closed on its line")
+                else -> i++
+            }
+        }
+        return i + 1
+    }
+
+    /** Each call's own arguments, read past literals (a parenthesis in a string is not one). */
     private fun callArgs(src: String, call: String): List<String> {
         val out = mutableListOf<String>()
         var from = 0
@@ -140,7 +219,11 @@ class ReopenRetryTest {
             if (at < 0) return out
             var depth = 1
             var k = at + call.length
-            while (depth > 0) { when (src[k]) { '(' -> depth++; ')' -> depth-- }; k++ }
+            while (depth > 0) {
+                if (src[k] == '"' || src[k] == '\'') { k = endOfLiteral(src, k); continue }
+                when (src[k]) { '(' -> depth++; ')' -> depth-- }
+                k++
+            }
             out += src.substring(at + call.length, k - 1)
             from = k
         }

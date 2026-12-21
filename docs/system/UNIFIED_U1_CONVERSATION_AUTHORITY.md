@@ -749,12 +749,28 @@ It then reads the mark once more and sends the document turn with the record. `R
   nested calls, lambdas and strings. It requires the *whole* value of `userMessageId` to be
   exactly `userMessageId`, and of `conversationRef` to be exactly `convRef`. An expression built
   from the id (for example `userMessageId.uppercase()`) fails it on every route.
-- **N5.** The rev. 0 line about a fresh id for a message without one is marked as superseded.
+- **N6 (second review; N5 in the first).** The rev. 0 line about a fresh id for a message without one is marked as superseded.
 - **N7 (second review on `51d82cb8`; follow-up, not in this PR).** The arrow can show while a
   retry is temporarily blocked (a running turn, a card waiting, or a deletion on the rig). The
   retry itself refuses in each case, so this is UX only.
 - Mutants: 7 of 7 caught: `userMessageId.uppercase()` and `userMessageId.take(0)` on each of the
   three routes, and `convRef?.trim()` on the document route.
+
+### Rev. 4 (ChatGPT review on `5d9e203b`, NO ACCEPT: P2.1b; N8, N9)
+
+- **P2.1b.** The route test reads the retry's code with its comments blanked out, so a
+  commented-out argument can never stand in for the real one. A named argument given twice
+  fails the test instead of silently overwriting the first. Both readers (call arguments and
+  named arguments) step over string and char literals, escapes included, so a parenthesis, a
+  quote or a comma inside a string is not structure.
+- **N8 (bounded on purpose).** The reader does not try to be a Kotlin parser. It reads only
+  from the retry's start to its closing brace. It refuses, rather than guesses, a raw string, a
+  template that holds a literal, and a literal that does not close on its own line; the retry
+  has none of these. Generic type arguments are not read; a comma in them could only make the
+  test fail, not pass.
+- **N9.** The doc-line finding is numbered as in both reviews.
+- Mutants: 6 of 6 caught. On each route, a changed id (`uppercase()` / `take(0)`) next to a
+  commented copy of the old value, once as a block comment and once as a line comment.
 - **N3 (limitation).** A parked tool turn whose media were saved as a local assistant note
   (#2649, `RecordedToolSave`) ends in an assistant row, so the reopen offers no retry for it.
   The rig still holds the turn, and its answer comes with the sync; restoring a parked
