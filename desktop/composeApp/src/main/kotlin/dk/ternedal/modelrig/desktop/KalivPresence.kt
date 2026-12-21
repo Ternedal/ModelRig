@@ -28,13 +28,14 @@ import kotlin.math.sin
 /**
  * What Kaliv is doing, as the rail's ankh shows it (#2646 Opfølgning A).
  *
- * Every state has a real source in the conversation's own turn, and no state is shown without
- * one (the dead-button rule):
- *  - [Thinking]: a turn is in flight and no answer text is streaming: a sent message waiting for
- *    its answer, a tools turn, and the rig working on after an approved tool confirmation
- *    (Codex review 6439721799);
- *  - [Speaking]: answer text is streaming in;
- *  - [Rest]: no turn is in flight, also while a tool confirmation waits for the user.
+ * Every state has a real source in the turn, and no state is shown without one (the dead-button
+ * rule). The source is the admitted turn's request at the rig (ChatGPT 6439849536 P2-A2): not the
+ * bubble the chat shows at once, which also stands for a turn that admission may still refuse.
+ *  - [Thinking]: a request is at the rig and no answer text is streaming: a sent turn waiting for
+ *    its answer, a tools turn, and an approved tool confirmation's continuation (Codex 6439721799);
+ *  - [Speaking]: a request is at the rig and answer text is streaming in;
+ *  - [Rest]: no request at the rig: before admission, after a refusal, while storing, while a
+ *    confirmation waits for the user, and when nothing happens.
  * "Listening" from the design is left out: the desktop has no microphone path, so it would be a
  * state without a source.
  */
@@ -45,18 +46,13 @@ internal enum class KalivPresence(val description: String) {
 }
 
 /**
- * The presence while the workspace's turn flag is [busy] (set for the whole of a send and of a
- * tool confirmation's continuation) and its newest message is ([role], [streaming], [text]),
- * role null when there is none. A streaming assistant message is a turn in flight too. Without
- * either, it is rest: a user message alone, a finished answer, an error, a waiting confirmation.
+ * The presence while [atRig] (an admitted turn's request is at the rig) and the newest message is
+ * ([role], [streaming], [text]), role null when there is none.
  */
-internal fun kalivPresenceOf(busy: Boolean, role: String?, streaming: Boolean, text: String): KalivPresence {
-    val answering = role == "assistant" && streaming
-    return when {
-        answering && text.isNotEmpty() -> KalivPresence.Speaking
-        busy || answering -> KalivPresence.Thinking
-        else -> KalivPresence.Rest
-    }
+internal fun kalivPresenceOf(atRig: Boolean, role: String?, streaming: Boolean, text: String): KalivPresence = when {
+    !atRig -> KalivPresence.Rest
+    role == "assistant" && streaming && text.isNotEmpty() -> KalivPresence.Speaking
+    else -> KalivPresence.Thinking
 }
 
 /**
@@ -77,14 +73,17 @@ internal fun KalivPresenceMark(
     val gold = if (c.isDark) Ember.gold else KalivTokens.Light.accent
     val blue = if (c.isDark) LaserSignal.core else LaserSignal.deep
     val animate = motion && focused && presence != KalivPresence.Rest
-    val phase = if (animate) {
+    // The phase is read in the draw phase only (ChatGPT 6439849536): an active state redraws the
+    // mark each frame without recomposing it.
+    val phaseState = if (animate) {
         rememberInfiniteTransition(label = "presence").animateFloat(
             0f, 1f, infiniteRepeatable(tween(if (presence == KalivPresence.Thinking) 1400 else 2200, easing = LinearEasing)),
             label = "presence-phase",
-        ).value
+        )
     } else null
     Box(Modifier.size(size.dp).semantics { contentDescription = presence.description }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
+            val phase = phaseState?.value
             val r = this.size.minDimension / 2f
             val ring = 1.6.dp.toPx()
             when (presence) {

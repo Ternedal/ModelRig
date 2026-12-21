@@ -99,13 +99,23 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
         found.append("a status line on the backdrop lost its glass backing (kalivReadingBacking)")
     if "c.Signal.copy(alpha" not in experience:
         found.append("active state no longer derives from Signal")
-    # 5. #2646 Opfølgning A: the rail's ankh comes from the turn flag and the newest message
-    #    (Codex review 6439721799: a tool confirmation's continuation is only visible through
-    #    busy), and only the rail draws the presence mark.
+    # 5. #2646 Opfølgning A: the rail's ankh comes from the admitted turn's request at the rig
+    #    (ChatGPT 6439849536 P2-A2: not the bubble, not busy) and the newest message; every
+    #    request to the rig runs inside atRig (Codex 6439721799: also a confirmation's
+    #    continuation); only the rail draws the presence mark.
     app = sources.get("App.kt", "")
-    if not re.search(r"presence\s*=\s*messages\.lastOrNull\(\)\.let\s*\{\s*kalivPresenceOf\(\s*busy\s*,\s*it\?\.role\s*,"
+    if not re.search(r"presence\s*=\s*messages\.lastOrNull\(\)\.let\s*\{\s*kalivPresenceOf\(\s*atRigTurn\s*,\s*it\?\.role\s*,"
                      r"\s*it\?\.streaming\s*==\s*true\s*,\s*it\?\.text\.orEmpty\(\)\s*\)\s*\}", app):
-        found.append("the rail's presence is not derived from busy and the newest message")
+        found.append("the rail's presence is not derived from the request at the rig and the newest message")
+    if not re.search(r"fun\s*<T>\s*atRig\(request:\s*\(\)\s*->\s*T\):\s*T\s*\{\s*atRigTurn\s*=\s*true\s*"
+                     r"try\s*\{\s*return\s+request\(\)\s*\}\s*finally\s*\{\s*atRigTurn\s*=\s*false\s*\}", app):
+        found.append("atRig no longer sets and always clears atRigTurn around the request")
+    if len(re.findall(r"\batRigTurn\s*=", app)) != 2:
+        found.append("atRigTurn is set outside atRig")
+    for call in (r"\.toolsChatStream\(", r"\.toolsConfirm\(", r"\bDesktopRagTurn\.run\(", r"\bDesktopChatTurn\.run\("):
+        for m in re.finditer(call, app):
+            if not re.search(r"atRig\s*\{[^{}]*(?:\([^()]*\)[^{}]*)*$", app[max(0, m.start() - 240):m.start()]):
+                found.append(f"a request to the rig outside atRig: {call}")
     marks = [n for n, t in sources.items() for _ in re.finditer(r"\bKalivPresenceMark\s*\(", t)]
     if sorted(marks) != ["KalivPkt8IntegrationChrome.kt", "KalivPresence.kt"]:
         found.append(f"KalivPresenceMark used outside the rail: {marks}")
@@ -154,11 +164,18 @@ cases = {
     "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
                                                        "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
                                                        "MeasuredGigabytes.fromRigTelemetry(24.0)"),
-    # Codex review 6439721799 on #2658: the presence must see a tool confirmation's continuation
-    "presence without the turn flag": mutate(sources, "App.kt", "kalivPresenceOf(busy, it?.role", "kalivPresenceOf(false, it?.role"),
+    # Codex 6439721799 and ChatGPT 6439849536 on #2658: presence from the request at the rig
+    "presence from busy (shows a turn before admission)": mutate(sources, "App.kt", "kalivPresenceOf(atRigTurn, it?.role", "kalivPresenceOf(busy, it?.role"),
     "presence fixed in the rail": mutate(sources, "App.kt",
-                                         "presence = messages.lastOrNull().let { kalivPresenceOf(busy, it?.role, it?.streaming == true, it?.text.orEmpty()) },",
+                                         "presence = messages.lastOrNull().let { kalivPresenceOf(atRigTurn, it?.role, it?.streaming == true, it?.text.orEmpty()) },",
                                          "presence = KalivPresence.Thinking,"),
+    "a confirmation's continuation outside atRig": mutate(mutate(sources, "App.kt", """                            atRig {
+                                ToolsClient(""", """                            run {
+                                ToolsClient("""), "App.kt", "x", "x"),
+    "atRig does not clear on failure": mutate(sources, "App.kt", "try { return request() } finally { atRigTurn = false }",
+                                              "val r = request(); atRigTurn = false; return r"),
+    "thinking set before admission": mutate(sources, "App.kt", "            busy = true\n            if (turnConfig.toolsMode) {",
+                                            "            busy = true\n            atRigTurn = true\n            if (turnConfig.toolsMode) {"),
     "title bar glass removed": mutate(sources, "KalivPkt8IntegrationChrome.kt", ".background(c.ShellTitleBar)", ""),
     "notice backing removed": mutate(sources, "App.kt", "modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())",
                                      "modifier = Modifier.padding(bottom = 8.dp))"),

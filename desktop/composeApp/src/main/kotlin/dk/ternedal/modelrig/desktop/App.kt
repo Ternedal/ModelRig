@@ -208,6 +208,14 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
         val messages = remember { mutableStateListOf<UiMessage>() }
         var input by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
+        // #2646 Opfølgning A (ChatGPT 6439849536 P2-A2): true only while an admitted turn's
+        // request is at the rig -- not during admission or local storing. The rail's ankh
+        // shows thinking or speaking only then.
+        var atRigTurn by remember { mutableStateOf(false) }
+        fun <T> atRig(request: () -> T): T {
+            atRigTurn = true
+            try { return request() } finally { atRigTurn = false }
+        }
         val chatConfirmationPresentation = presentChatConfirmation(
             hasPendingConfirmation = pendingCard != null,
             busy = busy,
@@ -389,7 +397,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             ConversationRecording.checkBinding(
                                 db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
                             )
-                            ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
+                            atRig { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                 .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
                                     conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
                                     // Riggens egen fase undervejs. En vaerktoejstur
@@ -403,7 +411,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                             }
                                         }
                                     }
-                                }
+                                } }
                         }
                     }
                     res.onSuccess { turn ->
@@ -534,7 +542,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             // may have marked the conversation since admission); a failed read refuses.
                             // U1-S3d: the rig records the document turn (O6), as a chat turn.
                             convRef = db.conversationRef(cid)
-                            DesktopRagTurn.run(
+                            atRig { DesktopRagTurn.run(
                                 RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
                                 text, turnConfig.localModel, srcFilter,
                                 stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
@@ -549,12 +557,12 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                         val cur = messages[assistantIdx]
                                         messages[assistantIdx] = cur.copy(text = cur.text + delta, source = ChatResult.Source.LOCAL)
                                     }
-                                }
+                                } }
                         } else {
                             convRef = db.conversationRef(cid)
                             // U1-S4: the shared turn -- binding (route-aware), recording (O6),
                             // routing and fallback (DesktopChatTurn).
-                            answeredSource = DesktopChatTurn.run(
+                            answeredSource = atRig { DesktopChatTurn.run(
                                 turnConfig, convRef, userMessageId, text, history,
                                 binding = { db.bindingOf(cid) },
                                 bind = { key -> db.bindRig(cid, key) },
@@ -565,7 +573,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     val cur = messages[assistantIdx]
                                     messages[assistantIdx] = cur.copy(text = cur.text + delta, source = src)
                                 }
-                            }
+                            } }
                         }
                     }.exceptionOrNull()
                 }
@@ -668,7 +676,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     val next = !darkMode
                     persist("darkMode", next.toString()) { darkMode = next }
                 },
-                presence = messages.lastOrNull().let { kalivPresenceOf(busy, it?.role, it?.streaming == true, it?.text.orEmpty()) },
+                presence = messages.lastOrNull().let { kalivPresenceOf(atRigTurn, it?.role, it?.streaming == true, it?.text.orEmpty()) },
                 motion = motion,
             )
             Box(Modifier.width(1.dp).fillMaxHeight().background(c.Border))
@@ -934,10 +942,12 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 scope.launch {
                     val res = withContext(Dispatchers.IO) {
                         runCatching {
-                            ToolsClient(
-                                confirmationConfig.localUrl,
-                                confirmationConfig.deviceToken.ifBlank { null },
-                            ).toolsConfirm(id, approve)
+                            atRig {
+                                ToolsClient(
+                                    confirmationConfig.localUrl,
+                                    confirmationConfig.deviceToken.ifBlank { null },
+                                ).toolsConfirm(id, approve)
+                            }
                         }
                     }
                     res.onSuccess { next ->

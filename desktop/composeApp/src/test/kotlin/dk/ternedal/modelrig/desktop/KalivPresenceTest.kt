@@ -25,21 +25,22 @@ import kotlin.test.assertTrue
 class KalivPresenceTest {
 
     @Test
-    fun eachStateComesFromTheTurn() {
-        // No turn in flight: rest, whatever the newest message is.
+    fun eachStateComesFromTheRequestAtTheRig() {
+        // No request at the rig: rest, whatever the chat shows. The streaming bubble alone (a turn
+        // admission may still refuse) is not a turn (ChatGPT 6439849536 P2-A2).
         assertEquals(KalivPresence.Rest, kalivPresenceOf(false, null, false, ""))
-        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "user", false, "Hej")) // never "thinking" without a turn
-        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", false, "Hej"))
-        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", false, "")) // a turn that ended in an error
-        // Sent, nothing back yet (the user message is still the newest).
-        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "user", false, "Hej"))
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "user", false, "Hej"))
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", true, ""))
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", true, "Hej")) // storing after the rig answered
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", false, "Fejl: …"))
+        // At the rig, no answer text streaming: thinking. Also a tools turn and an approved
+        // confirmation's continuation, whose newest message is the answer before the card
+        // (Codex 6439721799).
         assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "assistant", true, ""))
-        // Codex review 6439721799: an approved tool confirmation; the rig works on while the
-        // newest message is the finished answer before the card.
-        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "assistant", false, "Jeg vil gerne køre …"))
-        // Answer text streaming in.
+        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "user", false, "Hej"))
+        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "assistant", false, "⚙ Kaliv foreslår: …"))
+        // At the rig with answer text streaming in: speaking.
         assertEquals(KalivPresence.Speaking, kalivPresenceOf(true, "assistant", true, "Hej"))
-        assertEquals(KalivPresence.Speaking, kalivPresenceOf(false, "assistant", true, "Hej"))
     }
 
     private var clock = 0L
@@ -110,59 +111,116 @@ class KalivPresenceTest {
         assertEquals(setOf(p.description), presenceShown(), "the rail's ankh")
     }
 
-    @Test
-    fun theRailFollowsATurnFromTheRig() {
+    /** The database's write lock: held by the test, it holds a turn's admission back. */
+    private fun persistLock(db: DesktopChatDb): Any =
+        DesktopChatDb::class.java.getDeclaredField("persistLock").apply { isAccessible = true }.get(db)
+
+    private class FakeRig : AutoCloseable {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val received = CountDownLatch(1)
         val firstWords = CountDownLatch(1)
         val finish = CountDownLatch(1)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/api/chat") { ex ->
-            ex.requestBody.readAllBytes()
-            ex.responseHeaders.add("Content-Type", "application/x-ndjson")
-            ex.sendResponseHeaders(200, 0)
-            ex.responseBody.use { out ->
-                firstWords.await(20, TimeUnit.SECONDS)
-                out.write("""{"model":"m","message":{"role":"assistant","content":"Hej "},"done":false}""".toByteArray() + 10)
-                out.flush()
-                finish.await(20, TimeUnit.SECONDS)
-                out.write("""{"model":"m","message":{"role":"assistant","content":"der."},"done":true}""".toByteArray() + 10)
-                out.flush()
+        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/chat") { ex ->
+                ex.requestBody.readAllBytes()
+                requests.incrementAndGet()
+                received.countDown()
+                ex.responseHeaders.add("Content-Type", "application/x-ndjson")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { out ->
+                    firstWords.await(20, TimeUnit.SECONDS)
+                    out.write("""{"model":"m","message":{"role":"assistant","content":"Hej "},"done":false}""".toByteArray() + 10)
+                    out.flush()
+                    finish.await(20, TimeUnit.SECONDS)
+                    out.write("""{"model":"m","message":{"role":"assistant","content":"der."},"done":true}""".toByteArray() + 10)
+                    out.flush()
+                }
             }
+            createContext("/") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }
+            start()
         }
-        server.createContext("/") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }
-        server.start()
-        try {
+        val url get() = "http://127.0.0.1:${server.address.port}"
+        override fun close() { firstWords.countDown(); finish.countDown(); server.stop(0) }
+    }
+
+    private fun ImageComposeScene.send(text: String) {
+        val input = nodes().first {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
+                it.config.getOrNull(SemanticsActions.SetText) != null
+        }
+        input.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
+        settle()
+        nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true }
+            .config[SemanticsActions.OnClick].action!!.invoke()
+    }
+
+    private fun ImageComposeScene.texts() = nodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
+
+    @Test
+    fun theRailFollowsATurnFromTheRigAndNotBeforeItIsAdmitted() {
+        FakeRig().use { rig ->
             DesktopChatDb(":memory:").use { db ->
-                db.putSetting("localUrl", "http://127.0.0.1:${server.address.port}")
+                db.putSetting("localUrl", rig.url)
                 val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
                 try {
                     scene.settle()
                     scene.awaitPresence(KalivPresence.Rest)
-                    val input = scene.nodes().first {
-                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
-                            it.config.getOrNull(SemanticsActions.SetText) != null
+                    // Admission held back: the chat shows its bubble, the rig has nothing, the ankh rests.
+                    synchronized(persistLock(db)) {
+                        scene.send("Hej Kaliv")
+                        repeat(4) { scene.settle() }
+                        assertEquals(0, rig.requests.get(), "a request reached the rig before admission")
+                        assertEquals(setOf(KalivPresence.Rest.description), scene.presenceShown(), "the ankh before admission")
                     }
-                    input.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Hej Kaliv"))
-                    scene.settle()
-                    val send = scene.nodes().first {
-                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true
-                    }
-                    send.config[SemanticsActions.OnClick].action!!.invoke()
-                    // Sent, nothing back yet: thinking.
+                    // Admitted, and the rig has the request: thinking.
+                    assertTrue(rig.received.await(10, TimeUnit.SECONDS), "the rig never received the turn")
                     scene.awaitPresence(KalivPresence.Thinking)
-                    firstWords.countDown()
-                    // Words streaming in: speaking.
+                    rig.firstWords.countDown()
                     scene.awaitPresence(KalivPresence.Speaking)
-                    finish.countDown()
-                    // The answer is done: rest.
+                    rig.finish.countDown()
                     scene.awaitPresence(KalivPresence.Rest)
-                    assertNotEquals(emptySet(), scene.presenceShown())
                 } finally {
-                    firstWords.countDown(); finish.countDown()
                     scene.close()
                 }
             }
-        } finally {
-            server.stop(0)
+        }
+    }
+
+    @Test
+    fun aRefusedTurnNeverShowsThinking() {
+        FakeRig().use { rig ->
+            DesktopChatDb(":memory:").use { db ->
+                db.putSetting("localUrl", rig.url)
+                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                try {
+                    scene.settle()
+                    // A first turn makes the conversation.
+                    rig.firstWords.countDown(); rig.finish.countDown()
+                    scene.send("Hej Kaliv")
+                    assertTrue(rig.received.await(10, TimeUnit.SECONDS))
+                    scene.awaitPresence(KalivPresence.Rest)
+                    val deadline = System.nanoTime() + 10_000_000_000
+                    while (System.nanoTime() < deadline && scene.texts().none { "der." in it }) scene.settle()
+                    // The second turn's admission is held while its conversation is deleted on this
+                    // pc: the turn is refused (not stored, not sent).
+                    val seen = mutableSetOf<String>()
+                    synchronized(persistLock(db)) {
+                        scene.send("Og en til")
+                        repeat(3) { scene.settle(); seen += scene.presenceShown() }
+                        db.listConversations().forEach { db.deleteConversation(it.id) }
+                    }
+                    val until = System.nanoTime() + 5_000_000_000
+                    while (System.nanoTime() < until && scene.texts().none { "kunne ikke gemmes" in it }) {
+                        scene.settle(); seen += scene.presenceShown()
+                    }
+                    assertTrue(scene.texts().any { "kunne ikke gemmes" in it }, "the turn was not refused: ${scene.texts()}")
+                    repeat(4) { scene.settle(); seen += scene.presenceShown() }
+                    assertEquals(1, rig.requests.get(), "the refused turn reached the rig")
+                    assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused turn")
+                } finally {
+                    scene.close()
+                }
+            }
         }
     }
 }
