@@ -49,6 +49,7 @@ internal object ClientErrorCopy {
         RagStreamParser.INTERRUPTED,
         RagStreamParser.EMPTY,
         ToolsClientErrors.INTERRUPTED,
+        ToolsClientErrors.PAIR_START_NEEDS_ADMIN_KEY,
         RigRefusalText.EGRESS_LOCK,
         RigRefusalText.EGRESS_LOCK_INTERRUPTED,
     )
