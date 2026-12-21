@@ -595,6 +595,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_ed25519_runtime.py`
+- `tests/workflow_egress_lease_quiesce.py`
 - `tests/workflow_egress_probe_semantics.py`
 - `tests/workflow_era_pins.py`
 - `tests/workflow_exact_head_concurrency.py`
