@@ -1,0 +1,310 @@
+package dk.ternedal.modelrig.logic
+
+import dk.ternedal.modelrig.net.ConversationClient
+import dk.ternedal.modelrig.net.ConversationGoneException
+import dk.ternedal.modelrig.net.ConversationTurnRefusedException
+import dk.ternedal.modelrig.net.ModelRigClient
+import dk.ternedal.modelrig.net.ModelRigClientException
+import dk.ternedal.modelrig.net.ModelRigException
+import dk.ternedal.modelrig.net.RecordedTurn
+import dk.ternedal.modelrig.net.ToolTurn
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import java.util.Collections
+
+/**
+ * U1-S3f: the phone's tool turn is recorded by the rig (#2628, design doc section 14) with the
+ * same binding, preflight, Stop and typed answers as a chat turn, and its card is confirmed
+ * with the turn's headers. What goes out is read off the wire (MockWebServer).
+ */
+class RecordedToolTurnTest {
+    private lateinit var rig: MockWebServer
+    private val conv = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    private val idA = "11111111-2222-4333-8444-555555555555"
+    private val card = "99999999-8888-4777-8666-555555555555"
+    private val gone = """{"error":"conversation deleted"}"""
+    private val seen = Collections.synchronizedList(mutableListOf<String>())
+    private val toolRequests = Collections.synchronizedList(mutableListOf<RecordedRequest>())
+    private val confirmRequests = Collections.synchronizedList(mutableListOf<RecordedRequest>())
+    private val creates = Collections.synchronizedList(mutableListOf<String>())
+    private var probe: MockResponse = MockResponse().setBody("""{"conversations":[],"has_more":false,"next_cursor":""}""")
+    private var health: MockResponse = MockResponse().setBody("""{"status":"ok"}""")
+    private var tools: () -> MockResponse = { recorded(answered("Lampen er tændt.")) }
+    private var confirm: () -> MockResponse = { MockResponse().setBody(result("executed", "Slettet.")) }
+    private var onCreate: () -> Unit = {}
+
+    private fun result(status: String, answer: String = "", extra: String = "") =
+        """{"status":"$status","answer":"$answer"$extra}"""
+
+    private fun answered(text: String) = """{"phase":"thinking"}""" + "\n" + """{"result":${result("answered", text)}}""" + "\n"
+
+    private fun parked() = """{"phase":"thinking"}""" + "\n" +
+        """{"result":${result("confirmation_required", extra = ",\"confirmation_id\":\"$card\",\"summary\":\"Slet model x\",\"expires_in_seconds\":60")}}""" + "\n"
+
+    // A rig with #2628 says it recorded the user message before it runs the turn.
+    private fun recorded(body: String) = MockResponse().setHeader(ConversationTurnRefusedException.USER_SEQ_HEADER, "1").setBody(body)
+
+    @Before
+    fun setUp() {
+        rig = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    seen.add("${request.method} ${path.substringBefore('?')}")
+                    return when {
+                        request.method == "GET" && path.startsWith("/api/v1/conversations?") -> probe
+                        request.method == "PUT" -> { creates.add(request.body.readUtf8()); onCreate(); MockResponse().setResponseCode(201).setBody("{}") }
+                        path == "/api/v1/tools/chat/stream" -> { toolRequests.add(request); tools() }
+                        path == "/api/v1/tools/confirm" -> { confirmRequests.add(request); confirm() }
+                        path.startsWith("/api/v1/health") || path.startsWith("/health") -> health
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            start()
+        }
+    }
+
+    @After
+    fun tearDown() = rig.shutdown()
+
+    private var lastRecord: RecordedTurn? = null
+
+    private fun turn(
+        binding: () -> RecordedRigTurn.Binding = { RecordedRigTurn.Binding.Unbound },
+        bind: () -> Boolean = { true },
+        stop: RecordedRigTurn.Stop = RecordedRigTurn.Stop(),
+        viaCloud: Boolean = false,
+    ): ToolTurn = RecordedRigTurn.tools(
+        target = RecordedRigTurn.Target(rig.url("/").toString(), "t"),
+        conversationRef = conv, userMessageId = idA, userText = "Tænd lampen", model = "qwen",
+        binding = binding, bind = bind, stop = stop, viaCloud = viaCloud,
+        unreachable = { ModelRigException("unreachable") },
+    ) { client, recorded ->
+        lastRecord = recorded
+        client.toolsChatStream("Tænd lampen", model = "qwen", registerCall = stop::register, record = recorded)
+    }
+
+    private fun refused(reason: String, block: () -> Unit) {
+        try {
+            block(); fail("expected $reason")
+        } catch (e: ConversationTurnRefusedException) {
+            assertEquals(reason, e.reason)
+        }
+    }
+
+    @Test
+    fun aToolTurnIsRecordedWithTheSameBody() {
+        assertEquals("Lampen er tændt.", turn().answer)
+        val sent = toolRequests.single()
+        assertEquals(conv, sent.getHeader(ConversationClient.CONVERSATION_HEADER))
+        assertEquals(idA, sent.getHeader(ConversationClient.MESSAGE_HEADER))
+        assertEquals("tools", JSONObject(creates.single()).getString("source"))
+        assertEquals(RecordedTurn(conv, idA), lastRecord)
+        // The same body as an unrecorded tool turn: the headers only name the turn.
+        probe = MockResponse().setResponseCode(404)
+        tools = { MockResponse().setBody(answered("Lampen er tændt.")) }
+        assertEquals("Lampen er tændt.", turn().answer)
+        val plain = toolRequests.last()
+        assertNull(plain.getHeader(ConversationClient.CONVERSATION_HEADER))
+        assertNull(plain.getHeader(ConversationClient.MESSAGE_HEADER))
+        assertNull(lastRecord)
+        assertEquals(JSONObject(sent.body.readUtf8()).toString(), JSONObject(plain.body.readUtf8()).toString())
+    }
+
+    @Test
+    fun aRigThatDoesNotSayItRecordedTheTurnShowsNothing() {
+        tools = { MockResponse().setBody(answered("Lampen er tændt.")) }
+        refused(ConversationTurnRefusedException.NOT_RECORDED) { turn() }
+        for (seq in listOf("0", "-1", "x")) {
+            tools = { MockResponse().setHeader(ConversationTurnRefusedException.USER_SEQ_HEADER, seq).setBody(answered("Ja")) }
+            refused(ConversationTurnRefusedException.NOT_RECORDED) { turn() }
+        }
+    }
+
+    @Test
+    fun theRigsAnswersBeforeTheWorkerAreTyped() {
+        val cases = listOf(
+            MockResponse().setResponseCode(409).setBody("""{"reason":"turn_already_recorded"}""") to ConversationTurnRefusedException.ALREADY_RECORDED,
+            MockResponse().setResponseCode(409).setBody("""{"reason":"turn_in_progress"}""") to ConversationTurnRefusedException.IN_PROGRESS,
+            MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_in_progress"}""") to ConversationTurnRefusedException.CONFIRMING,
+            MockResponse().setResponseCode(409).setBody("""{"reason":"something_else"}""") to ConversationTurnRefusedException.CONFLICT,
+            MockResponse().setResponseCode(400).setBody("""{"reason":"unrecordable_turn"}""") to ConversationTurnRefusedException.UNRECORDABLE,
+            MockResponse().setResponseCode(503).setBody("{}") to ConversationTurnRefusedException.STORE_UNAVAILABLE,
+            MockResponse().setResponseCode(502).setBody("{}") to ConversationTurnRefusedException.UNCERTAIN,
+            MockResponse().setResponseCode(410).setBody("""{"error":"gone elsewhere"}""") to ConversationTurnRefusedException.REFUSED,
+        )
+        for ((answer, reason) in cases) {
+            tools = { answer }
+            refused(reason) { turn() }
+        }
+        tools = { MockResponse().setResponseCode(410).setBody(gone) }
+        try {
+            turn(); fail("the authority's own 410")
+        } catch (e: ConversationGoneException) {
+            assertTrue(e.fromRig)
+        }
+    }
+
+    @Test
+    fun aStreamWithoutItsResultIsUncertainButAnErrorLineKeepsItsText() {
+        for (body in listOf("", """{"phase":"thinking"}""" + "\n", """{"phase":"thinking"}""" + "\n" + "not json\n")) {
+            tools = { recorded(body) }
+            refused(ConversationTurnRefusedException.UNCERTAIN) { turn() }
+        }
+        // The worker's own failure: the rig records nothing (section 14); not an unknown fate.
+        tools = { recorded("""{"phase":"thinking"}""" + "\n" + """{"error":"boom"}""" + "\n") }
+        try {
+            turn(); fail("an error line")
+        } catch (e: ConversationTurnRefusedException) {
+            fail("an error line is not typed as uncertain: ${e.reason}")
+        } catch (e: ModelRigException) {
+            // its own text
+        }
+    }
+
+    @Test
+    fun anUnrecordedToolTurnFailsAsBefore() {
+        probe = MockResponse().setResponseCode(404)
+        tools = { MockResponse().setResponseCode(502).setBody("{}") }
+        try {
+            turn(); fail("expected the old error")
+        } catch (e: ConversationTurnRefusedException) {
+            fail("an unrecorded turn is not typed: ${e.reason}")
+        } catch (e: ModelRigException) {
+            assertTrue(e.message.orEmpty().contains("tools chat failed (502)"))
+        }
+        tools = { MockResponse().setBody("""{"phase":"thinking"}""" + "\n") }
+        try {
+            turn(); fail("a cut stream")
+        } catch (e: ConversationTurnRefusedException) {
+            fail("an unrecorded turn is not typed: ${e.reason}")
+        } catch (e: ModelRigException) {
+            assertTrue(e.message.orEmpty().contains("afbrudt"))
+        }
+    }
+
+    @Test
+    fun theBindingAndThePreflightComeBeforeTheTurn() {
+        // Another rig's conversation, or one deleted on the rig: nothing is sent.
+        refused(ConversationTurnRefusedException.OTHER_RIG) { turn(binding = { RecordedRigTurn.Binding.Bound("rig-b") }) }
+        try {
+            turn(binding = { RecordedRigTurn.Binding.DeletedOnRig }); fail("deleted on the rig")
+        } catch (e: ConversationGoneException) {
+            assertFalse(e.fromRig)
+        }
+        // The conversation cannot be bound to this rig: refused after the probe, before the turn.
+        refused(ConversationTurnRefusedException.OTHER_RIG) { turn(bind = { false }) }
+        assertTrue(toolRequests.isEmpty())
+        // Bound to another rig while the preflight ran: the binding is read again after it.
+        var bound: RecordedRigTurn.Binding = RecordedRigTurn.Binding.Unbound
+        onCreate = { bound = RecordedRigTurn.Binding.Bound("rig-b") }
+        refused(ConversationTurnRefusedException.OTHER_RIG) { turn(binding = { bound }) }
+        assertTrue("no turn after the second binding check", toolRequests.isEmpty())
+        // Stop during the preflight: no turn.
+        onCreate = {}
+        val stop = RecordedRigTurn.Stop()
+        onCreate = { stop.stop() }
+        try {
+            turn(stop = stop); fail("stopped")
+        } catch (e: Exception) {
+        }
+        assertTrue(toolRequests.isEmpty())
+    }
+
+    @Test
+    fun aParkedTurnsCardIsConfirmedWithTheTurnsHeaders() {
+        tools = { recorded(parked()) }
+        val proposal = turn()
+        assertEquals("confirmation_required", proposal.status)
+        val record = lastRecord!!
+        val client = ModelRigClient(rig.url("/").toString(), "t")
+        assertEquals("Slettet.", client.toolsConfirm(card, approve = true, record = record).answer)
+        val sent = confirmRequests.single()
+        assertEquals(conv, sent.getHeader(ConversationClient.CONVERSATION_HEADER))
+        assertEquals(idA, sent.getHeader(ConversationClient.MESSAGE_HEADER))
+        assertEquals(card, JSONObject(sent.body.readUtf8()).getString("confirmation_id"))
+        // An unrecorded turn's card: no headers, as before.
+        client.toolsConfirm(card, approve = false)
+        assertNull(confirmRequests.last().getHeader(ConversationClient.CONVERSATION_HEADER))
+    }
+
+    @Test
+    fun theRigsRefusalsOfACardAreTypedAndTheWorkersKeepTheirStatus() {
+        val client = ModelRigClient(rig.url("/").toString(), "t")
+        val record = RecordedTurn(conv, idA)
+        val typed = listOf(
+            MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_not_bound"}""") to ConversationTurnRefusedException.CARD_NOT_BOUND,
+            MockResponse().setResponseCode(409).setBody("""{"reason":"turn_already_recorded","assistant_seq":4}""") to ConversationTurnRefusedException.ALREADY_RECORDED,
+            MockResponse().setResponseCode(409).setBody("""{"reason":"turn_in_progress"}""") to ConversationTurnRefusedException.IN_PROGRESS,
+            // N2: a confirmation of this turn under way, through the confirmation itself.
+            MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_in_progress"}""") to ConversationTurnRefusedException.CONFIRMING,
+            MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_bound_to_turn"}""") to ConversationTurnRefusedException.CARD_BOUND_TO_TURN,
+            MockResponse().setResponseCode(503).setBody("""{"reason":"confirmation_capacity"}""") to ConversationTurnRefusedException.CARD_UNAVAILABLE,
+            MockResponse().setResponseCode(503).setBody("""{"reason":"confirmation_unverifiable"}""") to ConversationTurnRefusedException.CARD_UNAVAILABLE,
+            MockResponse().setResponseCode(503).setBody("{}") to ConversationTurnRefusedException.STORE_UNAVAILABLE,
+            MockResponse().setResponseCode(400).setBody("""{"reason":"unrecordable_turn"}""") to ConversationTurnRefusedException.UNRECORDABLE,
+        )
+        for ((answer, reason) in typed) {
+            confirm = { answer }
+            refused(reason) { client.toolsConfirm(card, approve = true, record = record) }
+        }
+        // N2: busy on the rig keeps the card for a retry, with the app's own sentence.
+        confirm = { MockResponse().setResponseCode(409).setBody("""{"reason":"confirmation_in_progress"}""") }
+        val busy = runCatching { client.toolsConfirm(card, approve = true, record = record) }.exceptionOrNull()!!
+        val outcome = ToolConfirmationPolicy.outcome(ToolConfirmationPolicy.classify(busy))
+        assertTrue(outcome.keepCard)
+        assertEquals(ConversationTurnRefusedException.textFor(ConversationTurnRefusedException.CONFIRMING), busy.message)
+        assertTrue(busy.message.orEmpty().contains("bekræftelse af denne tur er i gang"))
+        confirm = { MockResponse().setResponseCode(410).setBody(gone) }
+        try {
+            client.toolsConfirm(card, approve = true, record = record); fail("the authority's own 410")
+        } catch (e: ConversationGoneException) {
+            assertTrue(e.fromRig)
+        }
+        // The worker's answers (expired, no longer active) keep their status for the policy.
+        for (status in listOf(410, 409)) {
+            confirm = { MockResponse().setResponseCode(status).setBody("""{"detail":"x"}""") }
+            try {
+                client.toolsConfirm(card, approve = true, record = record); fail("worker $status")
+            } catch (e: ConversationTurnRefusedException) {
+                fail("the worker's $status is not the rig's refusal: ${e.reason}")
+            } catch (e: ModelRigClientException) {
+                assertEquals(status, e.status)
+            }
+        }
+    }
+
+    /** The screen's wiring: both routes record, the card keeps the record, the answer's id. */
+    @Test
+    fun theChatScreenRecordsToolTurnsAndTheirCards() {
+        val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
+        assertEquals("send and retry", 2, Regex("""RecordedRigTurn\.tools\((?:\s*//[^\n]*)?\s*rigTarget,\s*conversationRef = convRef, userMessageId = userMessageId, userText = t,""").findAll(ui).count())
+        assertEquals("both streams carry the record", 2, Regex("""\{ rigClient, recorded -> toolRecord = recorded; rigClient\s*\.toolsChatStream\(""").findAll(ui).count())
+        assertEquals(2, Regex("""conversationId = convRef,\s*record = recorded,""").findAll(ui).count())
+        assertEquals("both cards keep it", 2, Regex("""CardOwner\([^)]*record = toolRecord\)""").findAll(ui).count())
+        assertTrue(ui.contains(".toolsConfirm(cid, approve, record = cardOwner.record)"))
+        assertTrue(Regex("""replyId = cardOwner\.record\?\.let \{\s*dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(it\.clientMessageId\)""").containsMatchIn(ui))
+        assertTrue(ui.contains("db.addMessage(conv, \"assistant\", text, media, clientId = clientId)"))
+        assertEquals("no unrecorded tools call is left", 0, Regex("""\{ rigClient -> rigClient\s*\.toolsChatStream""").findAll(ui).count())
+        // Rev. 1 (P2.1, P2.2): both routes save by the plan; the reply id only from it.
+        assertEquals(2, Regex("""RecordedToolSave\.plan\(\s*finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,\s*answer = toolAnswer, followUp = toolFollowUp,""").findAll(ui).count())
+        assertEquals(2, Regex("""\.also \{ toolAnswer = turn\.answer; toolFollowUp = dk\.ternedal\.modelrig\.ui\.chat\.TurnNotices\.followUp\(turn\) \}""").findAll(ui).count())
+        // Rev. 2 (P2.2a): reply and note in one transaction on both routes; no separate writes.
+        assertTrue(ui.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
+        assertTrue(ui.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
+        assertFalse("no separate note write", ui.contains("plan.note?.let"))
+        assertFalse("no separate reply write", ui.contains("clientId = plan.replyId, provisional"))
+    }
+}
