@@ -73,8 +73,10 @@ class ReopenRetryTest {
         for (route in listOf("tools", "rag", "run")) {
             val calls = callArgs(body, "dk.ternedal.modelrig.logic.RecordedRigTurn.$route(")
             assertEquals("one $route call in the retry", 1, calls.size)
-            assertTrue("$route: ${calls[0].take(160)}", Regex("""\buserMessageId = userMessageId\b""").containsMatchIn(calls[0]))
-            assertTrue("$route: the same conversation", calls[0].contains("conversationRef = convRef"))
+            // Rev. 3 (P2.1a): the whole value of each named argument, up to its end.
+            val named = namedArgs(calls[0])
+            assertEquals("$route: the id, unchanged", "userMessageId", named["userMessageId"])
+            assertEquals("$route: the same conversation", "convRef", named["conversationRef"])
         }
     }
 
@@ -83,6 +85,39 @@ class ReopenRetryTest {
     fun callArgsReadsOneCallsOwnArguments() {
         val src = "a.f(x = 1, g(y = 2)) ; a.f(z = 3)\n a.h(userMessageId = q)"
         assertEquals(listOf("x = 1, g(y = 2)", "z = 3"), callArgs(src, "a.f("))
+    }
+
+    /** Rev. 3: named arguments with their whole values, split only at top-level commas. */
+    @Test
+    fun namedArgsReadsWholeValues() {
+        val named = namedArgs(" t, userMessageId = userMessageId.uppercase(), ref = f(a, b), s = \"x, y\" , last = { c -> c }\n")
+        assertEquals("userMessageId.uppercase()", named["userMessageId"])
+        assertEquals("f(a, b)", named["ref"])
+        assertEquals("\"x, y\"", named["s"])
+        assertEquals("{ c -> c }", named["last"])
+        assertEquals(null, named["t"])
+    }
+
+    private fun namedArgs(args: String): Map<String, String> {
+        val parts = mutableListOf<String>()
+        var depth = 0
+        var inString = false
+        val cur = StringBuilder()
+        for (c in args) {
+            when {
+                c == '"' -> inString = !inString
+                inString -> {}
+                c == '(' || c == '{' || c == '[' -> depth++
+                c == ')' || c == '}' || c == ']' -> depth--
+                c == ',' && depth == 0 -> { parts += cur.toString(); cur.clear(); continue }
+            }
+            cur.append(c)
+        }
+        parts += cur.toString()
+        return parts.mapNotNull { part ->
+            val m = Regex("""^\s*(\w+)\s*=(?!=)\s*(.*?)\s*$""", RegexOption.DOT_MATCHES_ALL).find(part) ?: return@mapNotNull null
+            m.groupValues[1] to m.groupValues[2].trim()
+        }.toMap()
     }
 
     private fun retryBody(ui: String): String {

@@ -707,7 +707,7 @@ It then reads the mark once more and sends the document turn with the record. `R
 - An answer the rig already holds is refused before the model (`turn_already_recorded`, the app's own sentence), and the sync brings it.
 - No bubble is offered while a turn is running (it may still answer the message), or for a conversation deleted on the rig.
 
-**Not changed.** The retry itself, the routes and their checks; a message saved without an id (an older one) gets a new id on retry, as before.
+**Not changed.** The retry itself, the routes and their checks. ~~A message saved without an id (an older one) gets a new id on retry, as before.~~ *Superseded by rev. 2 (P2.2): a message without a saved id is not retried at all.*
 
 **Evidence (JVM; the database test runs on Robolectric).**
 - `ReopenRetryTest`: only an unanswered last message is offered (answered, empty, while busy, and deleted on the rig are not). The screen's wiring is pinned: ids restored for user rows only; the bubble only from the rule, once, as an error bubble; the retry's reuse of the id; the deletion mark read in the load on IO.
@@ -742,6 +742,19 @@ It then reads the mark once more and sends the document turn with the record. `R
   own call (`RecordedRigTurn.tools`, `.rag`, `.run`; balanced parentheses) and requires
   `userMessageId = userMessageId` and `conversationRef = convRef` there. The id is set once in
   the retry and never reassigned. Giving any one route a fresh id fails the test.
+
+### Rev. 3 (ChatGPT review on `51d82cb8`, NO ACCEPT: P2.1a; N5)
+
+- **P2.1a.** The route test now splits each call's arguments at top-level commas, which handles
+  nested calls, lambdas and strings. It requires the *whole* value of `userMessageId` to be
+  exactly `userMessageId`, and of `conversationRef` to be exactly `convRef`. An expression built
+  from the id (for example `userMessageId.uppercase()`) fails it on every route.
+- **N5.** The rev. 0 line about a fresh id for a message without one is marked as superseded.
+- **N7 (second review on `51d82cb8`; follow-up, not in this PR).** The arrow can show while a
+  retry is temporarily blocked (a running turn, a card waiting, or a deletion on the rig). The
+  retry itself refuses in each case, so this is UX only.
+- Mutants: 7 of 7 caught: `userMessageId.uppercase()` and `userMessageId.take(0)` on each of the
+  three routes, and `convRef?.trim()` on the document route.
 - **N3 (limitation).** A parked tool turn whose media were saved as a local assistant note
   (#2649, `RecordedToolSave`) ends in an assistant row, so the reopen offers no retry for it.
   The rig still holds the turn, and its answer comes with the sync; restoring a parked
