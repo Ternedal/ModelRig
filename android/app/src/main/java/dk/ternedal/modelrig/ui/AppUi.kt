@@ -706,8 +706,8 @@ private data class Msg(
     val text: String,
     val streaming: Boolean = false,
     // U1-S3a: a user message's client id in the rig's conversation authority. A retry
-    // reuses it, so the rig sees the same message again, not a second one. Not saved:
-    // a reopened conversation's old messages have none, and a retry of those gets a new one.
+    // reuses it, so the rig sees the same message again, not a second one. U1-S3c-3: saved
+    // with the message and restored when the conversation is reopened.
     val clientMessageId: String? = null,
     // Designguiden afsnit 08: "Loading: Kaliv thinking-animation + kort status."
     // Stemplet naar pladsholderen oprettes, hvor turens plan er kendt.
@@ -1689,19 +1689,18 @@ private fun ChatScreen(
         convId = openConvId
         if (openConvId != null) {
             val loaded = withContext(Dispatchers.IO) {
-                db.conversationMeta(openConvId) to db.loadMessagesWithMedia(openConvId)
+                Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))
             }
-            val (meta, msgs) = loaded
+            val (meta, msgs, deletedOnRig) = loaded
             // Strip emojis from OLD assistant replies on load too. The finalize-time
             // strip only cleans new replies; without this, opening a conversation
             // made before the persona/strip landed still shows the old 🌟✨ filler.
             // #2419: stored image-job ids come back as bubbles, which re-poll the rig.
-            msgs.forEach { m ->
+            // U1-S3c-3: saved ids come back, so a retry names the same message; an unanswered
+            // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
+            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(
-                        m.role, if (m.role == "assistant") stripEmojis(m.content) else m.content,
-                        at = null, mediaJobs = m.mediaJobs,
-                    ),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error),
                 )
             }
             if (meta != null) {
@@ -2141,8 +2140,8 @@ private fun ChatScreen(
         if (userMsg.role != "user") return@retry
         val t = userMsg.text
         // U1-S3a: the same message again for the rig, so it is not recorded twice.
-        val userMessageId = userMsg.clientMessageId ?: dk.ternedal.modelrig.net.ConversationClient.newMessageId()
-        if (userMsg.clientMessageId == null) messages[i - 1] = userMsg.copy(clientMessageId = userMessageId)
+        // Rev. 2 (P2.2 on #2650): only a saved id is sent again, never a fresh one.
+        val userMessageId = dk.ternedal.modelrig.logic.ReopenRetry.retryId(userMsg.clientMessageId) ?: return@retry
         // ONE router for send + retry (audit P1-1 -> 1.58.38): the retry can
         // no longer diverge from the original turn's route -- the decision
         // lives in TurnRouter and is table-tested on the JVM. Only the image
@@ -3101,7 +3100,8 @@ private fun ChatScreen(
                             ),
                             thinking = { ThinkingIndicator(m.status) },
                             body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
-                            onRetry = if (m.error) ({ retry(i) }) else null,
+                            // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
+                            onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
                         )
                         m.mediaNotice?.let { notice ->
                             dk.ternedal.modelrig.ui.chat.ImageJobBubbleContent(
