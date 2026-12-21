@@ -697,6 +697,101 @@ It then reads the mark once more and sends the document turn with the record. `R
   - the wrong source;
   - the screen's confirmation without the record.
 
+## 22. Slice 3c-3: Android offers a retry for an unanswered message after a reopen
+
+**Owner decision.** Anders, 19/12 (#2541 comment 7876084291): show "Prøv igen". Until now (section 9, "Retry"), a message's client id was saved but not restored onto the screen, and error bubbles are not saved. So after a reopen or restart, an unanswered last message offered no retry, and writing it again became a second user message on the rig.
+
+**What changes.**
+- `ChatDb.loadMessagesWithMedia` returns each message's `client_id`, and the chat screen puts it back on user messages when it opens a conversation.
+- If the conversation then ends in a user message (`ReopenRetry.offers`), the screen adds an error bubble ("Beskeden blev ikke besvaret …"). Like every error bubble, it is shown only: never saved, never sent as history. Its retry is the existing one, so it sends the message under its saved id with the history before it (`TurnHistory.forRetry`), on the current route. The rig therefore records the message once.
+- An answer the rig already holds is refused before the model (`turn_already_recorded`, the app's own sentence), and the sync brings it.
+- No bubble is offered while a turn is running (it may still answer the message), or for a conversation deleted on the rig.
+
+**Not changed.** The retry itself, the routes and their checks. ~~A message saved without an id (an older one) gets a new id on retry, as before.~~ *Superseded by rev. 2 (P2.2): a message without a saved id is not retried at all.*
+
+**Evidence (JVM; the database test runs on Robolectric).**
+- `ReopenRetryTest`: only an unanswered last message is offered (answered, empty, while busy, and deleted on the rig are not). The screen's wiring is pinned: ids restored for user rows only; the bubble only from the rule, once, as an error bubble; the retry's reuse of the id; the deletion mark read in the load on IO.
+- `ConversationSyncPersistenceTest.loadedMessagesCarryTheirClientIds`: the ids, with null for a message saved without one.
+- The retry under a saved id is covered by `RecordedRigTurnTest` (a retry of an older message sends it under its client id).
+
+**Mutation check.** Each of these is caught: the busy check dropped, the deletion check dropped, any last message offered, the id not read, the id not restored.
+
+**Limits.** A desktop slice follows. The bubble is not a check with the rig: an answer another device recorded meanwhile appears only after the next sync, and a retry before that is refused as already answered.
+
+### Rev. 1 (on #2649)
+
+- P2.1: a tool message retried after a reopen is sent under its saved id, because tool turns
+  are now recorded (#2649). The rig's fences apply before the worker: a chosen chain gives
+  `confirmation_in_progress`, an answer gives `turn_already_recorded`, and one chain is allowed per turn.
+  A route change between the message and its retry keeps the id.
+- N2: the reopen step is one pure function, `ReopenRetry.restore`. A Robolectric test runs the chain
+  from the saved rows on the real `ChatDb` to the retry's id, with and without a deletion on the rig.
+
+### Rev. 2 (ChatGPT review on `f7286e34`, NO ACCEPT: P2.1a, P2.2; N3, N4)
+
+- **P2.2: a retry needs a saved id.** `ReopenRetry.retryId` returns only a saved, valid
+  client id. A message without one (saved before U1, or a voice transcript) is never retried:
+  - no reopen offer (`offers` checks the last message's id);
+  - no arrow on its error bubble (`canRetry`);
+  - no fresh id in the retry itself.
+
+  A fresh id would differ on every retry and reopen, so the rig could record the message
+  twice. With the saved id, the same message is recorded once however often it is retried and
+  reopened. A test on the real `ChatDb` reopens three times and gets the same id each time.
+- **P2.1a: each route checked on its own call.** The test reads the arguments of each route's
+  own call (`RecordedRigTurn.tools`, `.rag`, `.run`; balanced parentheses) and requires
+  `userMessageId = userMessageId` and `conversationRef = convRef` there. The id is set once in
+  the retry and never reassigned. Giving any one route a fresh id fails the test.
+
+### Rev. 3 (ChatGPT review on `51d82cb8`, NO ACCEPT: P2.1a; N5)
+
+- **P2.1a.** The route test now splits each call's arguments at top-level commas, which handles
+  nested calls, lambdas and strings. It requires the *whole* value of `userMessageId` to be
+  exactly `userMessageId`, and of `conversationRef` to be exactly `convRef`. An expression built
+  from the id (for example `userMessageId.uppercase()`) fails it on every route.
+- **N6 (second review; N5 in the first).** The rev. 0 line about a fresh id for a message without one is marked as superseded.
+- **N7 (second review on `51d82cb8`; follow-up, not in this PR).** The arrow can show while a
+  retry is temporarily blocked (a running turn, a card waiting, or a deletion on the rig). The
+  retry itself refuses in each case, so this is UX only.
+- Mutants: 7 of 7 caught: `userMessageId.uppercase()` and `userMessageId.take(0)` on each of the
+  three routes, and `convRef?.trim()` on the document route.
+
+### Rev. 4 (ChatGPT review on `5d9e203b`, NO ACCEPT: P2.1b; N8, N9)
+
+- **P2.1b.** The route test reads the retry's code with its comments blanked out, so a
+  commented-out argument can never stand in for the real one. A named argument given twice
+  fails the test instead of silently overwriting the first. Both readers (call arguments and
+  named arguments) step over string and char literals, escapes included, so a parenthesis, a
+  quote or a comma inside a string is not structure.
+- **N8 (bounded on purpose).** The reader does not try to be a Kotlin parser. It reads only
+  from the retry's start to its closing brace. It refuses, rather than guesses, a raw string, a
+  template that holds a literal, and a literal that does not close on its own line; the retry
+  has none of these. Generic type arguments are not read; a comma in them could only make the
+  test fail, not pass.
+- **N9.** The doc-line finding is numbered as in both reviews.
+- Mutants: 6 of 6 caught. On each route, a changed id (`uppercase()` / `take(0)`) next to a
+  commented copy of the old value, once as a block comment and once as a line comment.
+
+### Rev. 5 (ChatGPT review on `3408130d`, NO ACCEPT: P2.1c; N10)
+
+- **P2.1c.** Kotlin nests block comments, and the reader stopped at the first `*/`. The reader
+  no longer guesses where a block comment ends: it refuses every block comment (the retry has
+  none). There is now one comment reader (`scanCode`), shared by the retry's body and the
+  reader's own test.
+- **N10.** `callArgs` looks for the call in code only. A call written inside a string is not found.
+- Mutants: 6 of 6 caught. On each route: a changed id next to a nested block comment holding
+  the old value, and a changed id next to a line comment holding it.
+- **N3 (limitation).** A parked tool turn whose media were saved as a local assistant note
+  (#2649, `RecordedToolSave`) ends in an assistant row, so the reopen offers no retry for it.
+  The rig still holds the turn, and its answer comes with the sync; restoring a parked
+  confirmation after a reopen is a later slice.
+- **N4 (limitation, existing O5 behaviour).** On the direct cloud route the model is called
+  before the turn is recorded on the rig, under the same id. The rig's fences therefore apply
+  to the record, not to the cloud call.
+- Mutants: 9 of 9 caught. They include one per route (tools, document, chat each given a fresh
+  id), a fresh-id fallback in the retry, the arrow without the id check, and `retryId`,
+  `offers` and `canRetry` without the id check.
+
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 
 **What changes (as Android, section 21, with its review rounds' lessons).**
