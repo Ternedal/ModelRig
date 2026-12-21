@@ -139,6 +139,42 @@ object RecordedRigTurn {
     }
 
     /**
+     * U1-S3e: the preflight of a voice turn (section 15). The binding before and after, and O6
+     * (the conversation bound to this rig and created there, as source "rig", which is what
+     * a voice conversation is locally). The user's words exist only after the rig's speech
+     * recognition, so nothing of them is sent here. [stopped] is the voice turn's own Stop;
+     * [register] reaches the probe and the create. Returns the record for the stream, or null
+     * while the rig keeps no conversations (the turn is then unrecorded, as before).
+     */
+    fun prepareVoice(
+        target: Target,
+        conversationRef: String?,
+        userMessageId: String,
+        model: String,
+        binding: () -> Binding,
+        bind: () -> Boolean,
+        register: (Call) -> Unit,
+        stopped: () -> Boolean,
+    ): dk.ternedal.modelrig.net.RecordedTurn? {
+        if (stopped()) throw java.io.IOException("Canceled")
+        checkBinding(binding(), target.key)
+        val recorded = ConversationRecording.forRigTurn(
+            target.conversations(), conversationRef, userMessageId, userText = VOICE_PLACEHOLDER,
+            title = VOICE_PLACEHOLDER, source = "rig", model = model,
+            boundToThisRig = { target.key != null && bind() },
+            register = register,
+            stopped = stopped,
+        )
+        if (stopped()) throw java.io.IOException("Canceled")
+        // The binding again after the preflight: a sync may have bound or marked it meanwhile.
+        checkBinding(binding(), target.key)
+        return recorded
+    }
+
+    /** The title a voice conversation gets before its words are known (as before this slice). */
+    const val VOICE_PLACEHOLDER = "tale"
+
+    /**
      * Runs the turn. Returns true when the cloud answered (the fallback). [chat] sends the rig
      * chat with the record it is given (null: unrecorded); [cloud] is the fallback, or null
      * without a cloud key.
