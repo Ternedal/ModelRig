@@ -109,7 +109,8 @@ class ConversationSyncTest {
                     val all = synchronized(rig) { rig[id].orEmpty().filter { it.getLong("seq") > after } }
                     val page = all.take(2)
                     val arr = JSONArray(); page.forEach { arr.put(it) }
-                    return MockResponse().setBody(JSONObject().put("messages", arr).put("has_more", all.size > 2).toString())
+                    val next = page.lastOrNull()?.getLong("seq") ?: after
+                    return MockResponse().setBody(JSONObject().put("messages", arr).put("next_after_seq", next).put("has_more", all.size > 2).toString())
                 }
             }
             start()
@@ -123,6 +124,199 @@ class ConversationSyncTest {
 
     private fun client() = ConversationClient(server.url("/").toString(), "t")
     private fun pull(local: FakeLocal) = ConversationSync.pull(client(), local, rigA)
+
+    /** U1-S3e rev. 4: the receipt's read of one conversation, after a recorded voice turn. */
+    @Test
+    fun pullOneTakesOnlyThatConversationsNewMessages() {
+        msg(convA, "user", "a1"); msg(convA, "assistant", "a2"); msg(convA, "user", "a3")
+        msg(convB, "user", "b1")
+        val local = FakeLocal()
+        local.hold(convA, "x", "a1", rigKey = rigA)
+        local.seqs[convA] = 1
+        val conv = RemoteConversation(convA, "T", "rig", "m", 0)
+        assertEquals(ConversationSync.One(ConversationSync.Result(0, 2, 0), complete = true), ConversationSync.pullOne(client(), local, rigA, conv))
+        assertEquals(listOf("a1", "a2", "a3"), local.texts(convA))
+        assertTrue("another conversation is not touched", local.texts(convB).isEmpty())
+        // Another rig's conversation: nothing is taken.
+        val other = FakeLocal().apply { hold(convA, "x", "mine", rigKey = "rig-b") }
+        assertEquals(ConversationSync.One(ConversationSync.Result(0, 0), complete = false), ConversationSync.pullOne(client(), other, rigA, conv))
+        assertEquals(listOf("mine"), other.texts(convA))
+        // A rig that cannot be read throws; the caller keeps what it has.
+        available = false
+        val fresh = FakeLocal().apply { hold(convA, "x", "a1", rigKey = rigA) }
+        try {
+            ConversationSync.pullOne(client(), fresh, rigA, conv); org.junit.Assert.fail("expected a failed read")
+        } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
+        }
+        assertEquals(listOf("a1"), fresh.texts(convA))
+    }
+
+    /** Rev. 6 (P2.4f): only pages exactly as the rig writes them end a read as complete. */
+    @Test
+    fun aMalformedPageNeverEndsAReadAsComplete() {
+        val u = "dddddddd-0000-4000-8000-000000000001"
+        val v = "dddddddd-0000-4000-8000-000000000002"
+        fun row(seq: Any?, cid: String = u, role: String = "user", content: Any? = "Hej", jobs: String = "") =
+            """{${if (seq != null) "\"seq\":$seq," else ""}"role":"$role",${if (content != null) "\"content\":${JSONObject.quote(content.toString())}," else ""}"device_id":"pc","client_message_id":"$cid"$jobs}"""
+        // next_after_seq as the rig writes it: the last row's seq, or after_seq (0) when empty.
+        fun page(vararg rows: String, more: String = "false"): String {
+            val next = Regex("\"seq\":(\\d+)").findAll(rows.lastOrNull().orEmpty()).lastOrNull()?.groupValues?.get(1) ?: "0"
+            return """{"messages":[${rows.joinToString(",")}],"next_after_seq":$next,"has_more":$more}"""
+        }
+        val cases = linkedMapOf(
+            "empty object" to "{}",
+            "no has_more" to """{"messages":[]}""",
+            "has_more not a boolean" to """{"messages":[],"has_more":"false"}""",
+            "messages null" to """{"messages":null,"has_more":false}""",
+            "an empty page that says more" to page(more = "true"),
+            "a row that is not an object" to """{"messages":[1],"has_more":false}""",
+            "a row with another role" to page(row(1, role = "system")),
+            "a row without a valid id" to page(row(1, cid = "nope")),
+            "a row without seq" to page(row(null)),
+            "a seq that does not rise" to page(row(2), row(2, cid = v)),
+            "a seq not past after_seq" to page(row(0)),
+            "a fractional seq" to page(row("1.5")),
+            "content that is not a string" to page(row(1, content = null)),
+            "media_jobs that is not an array" to page(row(1, jobs = ",\"media_jobs\":{}")),
+            "a media job that cannot be read" to page(row(1, jobs = ",\"media_jobs\":[{\"kind\":\"image\"}]")),
+            // Rev. 7 (P2.4g, N6)
+            "a gap from after_seq" to page(row(3)),
+            "a gap between rows" to page(row(1), row(3, cid = v)),
+            "no next_after_seq" to """{"messages":[${row(1)}],"has_more":false}""",
+            "next_after_seq not the last seq" to page(row(1)).replace("\"next_after_seq\":1", "\"next_after_seq\":2"),
+            "next_after_seq on an empty page not after_seq" to page().replace("\"next_after_seq\":0", "\"next_after_seq\":4"),
+            "a numeric job id" to page(row(1, jobs = ",\"media_jobs\":[{\"job_id\":7,\"kind\":\"image\"}]")),
+        )
+        val single = MockWebServer()
+        var body = ""
+        single.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setBody(body)
+        }
+        single.start()
+        try {
+            val c = ConversationClient(single.url("/").toString(), "t")
+            val conv = RemoteConversation(convA, "T", "rig", "m", 0)
+            for ((name, b) in cases) {
+                body = b
+                val local = FakeLocal().apply { convs[convA] = rigA }
+                org.junit.Assert.assertFalse(name, ConversationSync.pullOne(c, local, rigA, conv).complete)
+            }
+            // The sync still takes the valid rows of a page with an invalid one, as before.
+            body = page(row(1), row(2, cid = v, role = "system"))
+            val mixed = FakeLocal().apply { convs[convA] = rigA }
+            val r = ConversationSync.pullOne(c, mixed, rigA, conv)
+            assertEquals(listOf("Hej"), mixed.texts(convA))
+            org.junit.Assert.assertFalse(r.complete)
+            // Rev. 7 (P2.4g): a page with a gap gives its rows but never moves the read position,
+            // so the next read starts where the last trusted one ended and can be complete.
+            body = page(row(3, cid = v))
+            val gapped = FakeLocal().apply { convs[convA] = rigA }
+            val first = ConversationSync.pullOne(c, gapped, rigA, conv)
+            org.junit.Assert.assertFalse(first.complete)
+            assertEquals(0L, gapped.seqs[convA] ?: 0L)
+            body = page(row(1), row(2, cid = "dddddddd-0000-4000-8000-000000000003", role = "assistant"), row(3, cid = v))
+            val second = ConversationSync.pullOne(c, gapped, rigA, conv)
+            assertTrue("the next read is complete", second.complete)
+            assertEquals(3L, gapped.seqs[convA])
+            assertEquals(3, gapped.rows[convA]!!.size)
+            // A page with a gap that says more: the read stops there, so a following valid page
+            // (asked after the gap) cannot carry the position past the missing rows either.
+            val asked = mutableListOf<String>()
+            single.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val after = Regex("after_seq=(\\d+)").find(request.path.orEmpty())!!.groupValues[1]
+                    asked.add(after)
+                    return MockResponse().setBody(
+                        if (after == "0") page(row(3, cid = v), more = "true")
+                        else page(row(4, cid = "dddddddd-0000-4000-8000-000000000004")).replace("\"seq\":4", "\"seq\":4"),
+                    )
+                }
+            }
+            val stopped = FakeLocal().apply { convs[convA] = rigA }
+            org.junit.Assert.assertFalse(ConversationSync.pullOne(c, stopped, rigA, conv).complete)
+            assertEquals(listOf("0"), asked)
+            assertEquals(0L, stopped.seqs[convA] ?: 0L)
+            single.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setBody(body)
+            }
+            // Rev. 8 (P2.4h): rows the phone cannot process, before a valid one, on a page whose
+            // seq is contiguous: the valid row is taken, the position stays before them.
+            for (bad in listOf(row(1, cid = "nope"), row(1, role = "system"), row(1, content = null),
+                row(1, jobs = ",\"media_jobs\":[{\"job_id\":\"j\",\"kind\":\"hologram\"}]"))) {
+                body = page(bad, row(2, cid = v))
+                val held = FakeLocal().apply { convs[convA] = rigA }
+                val first = ConversationSync.pullOne(c, held, rigA, conv)
+                org.junit.Assert.assertFalse(bad, first.complete)
+                assertEquals(bad, 0L, held.seqs[convA] ?: 0L)
+                assertTrue(bad, held.rows[convA].orEmpty().containsKey(v))
+                // The next read, of the same journal now readable, starts at 0 and completes.
+                body = page(row(1), row(2, cid = v))
+                assertTrue(ConversationSync.pullOne(c, held, rigA, conv).complete)
+                assertEquals(2L, held.seqs[convA])
+            }
+            // A row that is not an object at all, ahead of a valid one: the position stays.
+            body = page("7", row(1, cid = v))
+            val notObject = FakeLocal().apply { convs[convA] = rigA }
+            ConversationSync.pullOne(c, notObject, rigA, conv)
+            assertEquals(0L, notObject.seqs[convA] ?: 0L)
+            // A valid run, then a row it cannot process: the position stops at the run's end.
+            body = page(row(1), row(2, cid = v, role = "system"), row(3, cid = "dddddddd-0000-4000-8000-000000000003"))
+            val run = FakeLocal().apply { convs[convA] = rigA }
+            ConversationSync.pullOne(c, run, rigA, conv)
+            assertEquals(1L, run.seqs[convA])
+            // A wrong next_after_seq does not move it either.
+            body = page(row(1)).replace("\"next_after_seq\":1", "\"next_after_seq\":9")
+            val wrongNext = FakeLocal().apply { convs[convA] = rigA }
+            ConversationSync.pullOne(c, wrongNext, rigA, conv)
+            assertEquals(0L, wrongNext.seqs[convA] ?: 0L)
+            // As the rig writes them: complete, also with media_jobs null or absent (older rows).
+            for (b in listOf(
+                page(),
+                page(row(1), row(2, cid = v, role = "assistant", jobs = ",\"media_jobs\":null")),
+                page(row(1, jobs = ",\"media_jobs\":[]")),
+                page(row(1, jobs = ",\"media_jobs\":[{\"job_id\":\"j1\",\"kind\":\"image\"}]")),
+            )) {
+                body = b
+                assertTrue(b, ConversationSync.pullOne(c, FakeLocal().apply { convs[convA] = rigA }, rigA, conv).complete)
+            }
+        } finally {
+            single.shutdown()
+        }
+    }
+
+    /** Rev. 5 (P2.4d, N5): complete only when the journal was read to its end. */
+    @Test
+    fun pullOneSaysWhetherItReadTheJournalToItsEnd() {
+        repeat(5) { msg(convA, if (it % 2 == 0) "user" else "assistant", "m$it") }
+        val conv = RemoteConversation(convA, "T", "rig", "m", 0)
+        fun bound() = FakeLocal().apply { convs[convA] = rigA }
+        // Three two-message pages: the page limit stops it short.
+        val capped = ConversationSync.pullOne(client(), bound(), rigA, conv, maxPages = 2)
+        assertEquals(ConversationSync.Result(0, 4, 0), capped.result)
+        org.junit.Assert.assertFalse("a page limit is not the end", capped.complete)
+        assertTrue(ConversationSync.pullOne(client(), bound(), rigA, conv, maxPages = 3).complete)
+        // Nothing new after the local seq: an empty last page is the end.
+        val upToDate = bound().apply { seqs[convA] = 5 }
+        assertEquals(ConversationSync.One(ConversationSync.Result(0, 0), complete = true), ConversationSync.pullOne(client(), upToDate, rigA, conv))
+        // A page the database refuses (the conversation became another rig's meanwhile).
+        val refusing = object : ConversationSync.Local by bound() {
+            override fun applyFromRig(conv: RemoteConversation, rigKey: String, messages: List<RemoteMessage>, lastSeq: Long) =
+                ConversationSync.Applied(false, false, 0, 0)
+        }
+        org.junit.Assert.assertFalse(ConversationSync.pullOne(client(), refusing, rigA, conv).complete)
+        // Deleted on the rig between the turn and the read (its 410): not complete.
+        gone.add(convA)
+        org.junit.Assert.assertFalse(ConversationSync.pullOne(client(), bound(), rigA, conv).complete)
+        gone.remove(convA)
+        // Another rig's, or one deleted on the rig: no call to the rig at all.
+        val before = server.requestCount
+        val others = FakeLocal().apply { convs[convA] = "rig-b" }
+        val deleted = bound().apply { this.deleted.add(convA) }
+        for (l in listOf(others, deleted)) {
+            assertEquals(ConversationSync.One(ConversationSync.Result(0, 0), complete = false), ConversationSync.pullOne(client(), l, rigA, conv))
+        }
+        assertEquals("no request", before, server.requestCount)
+    }
 
     @Test
     fun aConversationFromAnotherDeviceAppearsOnce() {
