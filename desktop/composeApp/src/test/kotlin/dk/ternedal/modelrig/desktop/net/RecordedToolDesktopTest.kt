@@ -322,7 +322,7 @@ class RecordedToolDesktopTest {
         val R = dk.ternedal.modelrig.desktop.SourceReader
         val src = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
         // The turn (send) and the card's decision (decide), each read whole; nothing else.
-        val app = R.block(src, "        fun send() {") + "\n" + R.block(src, "            fun decide(approve: Boolean) {")
+        val app = R.block(src, "        fun send(retry: DesktopRetry.Target? = null) {") + "\n" + R.block(src, "            fun decide(approve: Boolean) {")
         // P2.4: tools offered on the rig's own route only.
         assertEquals(listOf("localPath == DesktopChatTurn.RIG_CHAT_PATH && deviceToken.isNotBlank()"),
             R.statements(src.lines().filter { it.trimStart().startsWith("val toolsReady") }.joinToString("\n"), "toolsReady"))
