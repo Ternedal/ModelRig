@@ -339,6 +339,53 @@ class ConversationSyncPersistenceTest {
         assertFalse(chatDb.bindRig(id, rigA))
     }
 
+    /** U1-S3c-3: a reopened conversation's messages carry their saved client ids. */
+    @Test
+    fun loadedMessagesCarryTheirClientIds() {
+        val id = chatDb.newConversation("rig", "m", "t")
+        chatDb.addMessage(id, "user", "Hej", clientId = u)
+        chatDb.addMessage(id, "assistant", "Goddag", clientId = a)
+        chatDb.addMessage(id, "user", "Uden id")
+        val loaded = chatDb.loadMessagesWithMedia(id)
+        assertEquals(listOf(u, a, null), loaded.map { it.clientId })
+        assertEquals(listOf("Hej", "Goddag", "Uden id"), loaded.map { it.content })
+    }
+
+    /** U1-S3c-3 rev. 1 (N2 on #2650): from the saved rows to the retry's id, on the real ChatDb. */
+    @Test
+    fun aReopenedUnansweredMessageIsOfferedUnderItsSavedId() {
+        val id = chatDb.newConversation("rig", "m", "t")
+        chatDb.addMessage(id, "user", "Hej", clientId = u)
+        chatDb.addMessage(id, "assistant", "Goddag 🌟", clientId = a)
+        chatDb.addMessage(id, "user", "Slet model x", clientId = "cccccccc-0000-4000-8000-000000000003")
+        val shown = dk.ternedal.modelrig.logic.ReopenRetry.restore(
+            chatDb.loadMessagesWithMedia(id), busy = false, rigDeleted = chatDb.isRigDeleted(id), clean = { it.replace(" 🌟", "") },
+        )
+        assertEquals(listOf("user", "assistant", "user", "assistant"), shown.map { it.role })
+        assertEquals(listOf(u, null, "cccccccc-0000-4000-8000-000000000003", null), shown.map { it.clientMessageId })
+        assertEquals("Goddag", shown[1].text)
+        assertEquals(true, shown.last().error)
+        // The retry names the message before the bubble: that message's saved id.
+        assertEquals("cccccccc-0000-4000-8000-000000000003", shown[shown.size - 2].clientMessageId)
+        // Rev. 2 (P2.2): the same id on every reopen, so the rig records the message once.
+        repeat(3) {
+            val again = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(id), false, chatDb.isRigDeleted(id)) { it }
+            assertEquals("cccccccc-0000-4000-8000-000000000003", again[again.size - 2].clientMessageId)
+            assertEquals(true, again.last().error)
+        }
+        // A message with no saved id (before U1) is not offered: a fresh id per reopen could be recorded twice.
+        val legacy = chatDb.newConversation("rig", "m", "gammel")
+        chatDb.addMessage(legacy, "user", "Gammel besked")
+        val old = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(legacy), false, chatDb.isRigDeleted(legacy)) { it }
+        assertEquals(listOf("user"), old.map { it.role })
+        assertEquals(null, old.single().clientMessageId)
+        // Deleted on the rig: no offer.
+        chatDb.bindRig(id, rigA)
+        assertEquals(true, chatDb.markRigDeleted(id, rigA))
+        val none = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(id), false, chatDb.isRigDeleted(id)) { it }
+        assertEquals(false, none.last().error)
+    }
+
     /**
      * U1-S3e rev. 8 (P2.4h): the stored rig_seq in ChatDb never moves past journal rows the
      * phone could not process, so the next read (the receipt's or the sync's) fetches them.
