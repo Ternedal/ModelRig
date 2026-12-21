@@ -85,6 +85,21 @@ check(pt.survivors(recorded, {**gone_p, 2672: 756}, gone_c, set(), set()) is Non
       "P2.1: a recorded PID is there with no creation time -> undetermined")
 check(pt.survivors(recorded, gone_p, gone_c, {5555, 6666}, {6666}) == [5555],
       "a process running the frozen exe that was not there before still counts")
+check(pt.survivors({756: 1000, 2672: 1001, 3100: 1500}, {**gone_p, 2672: 756, 3100: 2672, 4000: 3100},
+                   {**gone_c, 2672: 1001, 3100: 1500, 4000: 2000}, set(), set()) == [2672, 3100, 4000],
+      "a chain of recorded members and a new great-grandchild all survive")
+# P2.3: member 2672 has died; the orphaned worker child 3100 (alive) started a new process that
+# was given PID 2672. Keyed by PID alone, the new 2672 looked like the dead member and was skipped.
+check(pt.survivors({756: 1000, 2672: 1001, 3100: 1500}, {**gone_p, 3100: 2672, 2672: 3100},
+                   {**gone_c, 3100: 1500, 2672: 4000}, set(), set()) == [2672, 3100],
+      "P2.3: a new descendant that got a dead member's PID is found, not taken for the dead member")
+check(pt.survivors({756: 1000, 2672: 1001}, {**gone_p, 2672: 756, 756: 9},
+                   {**gone_c, 2672: 1001, 756: 1000}, set(), set()) == [756, 2672],
+      "a recorded member whose parent PID is outside the tree still counts while its identity holds")
+check(pt.survivors(None, parents, created, set(), set()) is None,
+      "P2.1a: no recorded tree -> undetermined, not 'no survivors'")
+check(pt.survivors({}, gone_p, gone_c, set(), set()) is None,
+      "P2.1a: an empty recorded tree -> undetermined")
 
 print("\n-- parse_snapshot (N1)")
 got = pt.parse_snapshot("4:0:1,756:1968:1000,2672:756:,1968:4:5|2672")
@@ -94,6 +109,8 @@ check(got is not None and got[0] == {4: 0, 756: 1968, 2672: 756, 1968: 4} and go
 check(got is not None and pt.tree_of(756, got[0], got[2]) is None,
       "and from such a table the tree is undetermined, not shrunk")
 check(pt.parse_snapshot("4:0:1|") == ({4: 0}, set(), {4: 1}), "no frozen-exe processes is an empty set")
+check(pt.parse_snapshot("|") is None and pt.parse_snapshot("|2672") is None,
+      "N2: an empty process table -> None (Windows always has processes)")
 for bad in ("no separator", "4:0|", "4:0:x|", "a:0:1|", "1:2:3|4|5"):
     check(pt.parse_snapshot(bad) is None, f"malformed line {bad!r} -> None")
 
@@ -108,6 +125,9 @@ check("process_tree.tree_of(frozen_state[\"proc\"].pid, parents, created)" in sr
       "binding, survivors and parsing use process_tree; no local tree_of is left")
 check("if tree is None:" in src and "could not be determined" in src,
       "the binding check fails when the tree is undetermined")
+check("process_tree.survivors(frozen_state.get(\"tree_created\"), parents" in src
+      and "frozen_state.get(\"tree_created\") or {}" not in src,
+      "P2.1a: frozen_survivors passes a missing tree as None, not as an empty tree")
 
 print(f"\n===== PROCESS TREE: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

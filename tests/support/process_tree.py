@@ -25,10 +25,12 @@ def parse_snapshot(line: str) -> tuple[dict[int, int], set[int], dict[int, int]]
     ({pid: parent pid}, {pids running the frozen exe}, {pid: creation ticks}). A row with an
     empty ticks field (Windows gave no CreationDate) has no creation time; it is kept as a
     process, so the tree logic can say "undetermined" instead of ignoring it. None if the line
-    is malformed."""
+    is malformed or the table is empty."""
     if line.count("|") != 1:
         return None
     rows, same = line.split("|")
+    if not rows.strip():
+        return None  # Windows always has processes: an empty table is no answer (N2)
     parents: dict[int, int] = {}
     created: dict[int, int] = {}
     try:
@@ -73,38 +75,54 @@ def tree_of(root: int, parents: dict[int, int], created: dict[int, int]) -> set[
         return None
 
 
-def survivors(recorded: dict[int, int], parents: dict[int, int], created: dict[int, int],
+def survivors(recorded: dict[int, int] | None, parents: dict[int, int], created: dict[int, int],
               same: set[int], baseline: set[int]) -> list[int] | None:
     """What is left of a recorded tree, plus anything running the same image that was not
-    there before; None when that cannot be decided from the table.
+    there before; None when that cannot be decided.
 
-    `recorded` is the tree as it was taken: {pid: creation time}. A recorded member is still
-    there only if the same PID has the same creation time now; a different time means the PID
-    was reused by another process (P2.2). A process that was not recorded is a descendant if it
-    names a recorded member as parent and was created after that member, and, where the
-    member's PID now belongs to a newer process, before that newer process was created: a child
-    of the reuser is not ours. Descendants of descendants follow the same rule."""
+    `recorded` is the tree as it was taken: {pid: creation time}. None or empty means no tree
+    was recorded, which is not evidence of a clean exit, so the answer is None (P2.1a).
+
+    Processes are identities (pid, creation time), never PIDs alone (P2.2, P2.3):
+    - a recorded identity is still there only if the same PID has the same time now;
+    - a current process is a descendant if its actual parent identity belongs to the tree. The
+      actual parent is the most recent process known to have had that parent PID and to have
+      been created no later than the child: a recorded or already found identity, or the PID's
+      current owner. A child of a newer owner of a reused PID is therefore not ours, and a new
+      descendant that got the PID of a dead member is not mistaken for that member.
+    A creation time the answer depends on that is unknown makes the result None."""
+    if not recorded:
+        return None
     if any(pid in parents and pid not in created for pid in recorded):
         return None  # a recorded PID is there, but whether it is the same process is unknown
+    tree: set[tuple[int, int]] = set(recorded.items())
     alive = {pid for pid, at in recorded.items() if created.get(pid) == at}
-    found: dict[int, int] = dict(recorded)  # members and descendants with their creation times
+    descendants: set[int] = set()
     try:
         while True:
-            more: dict[int, int] = {}
+            grew = False
             for pid, parent in parents.items():
-                if pid in found or pid == parent or parent not in found:
+                if pid == parent or pid in descendants or pid in alive:
                     continue
-                if not _started_by(pid, found[parent], created):
+                known_parent = any(q == parent for q, _ in tree)
+                if not known_parent:
                     continue
-                reuser_at = created.get(parent)
-                if parent in parents and reuser_at is not None and reuser_at != found[parent] \
-                        and created[pid] >= reuser_at:
-                    continue  # the parent PID now belongs to a newer process, and this is its child
-                more[pid] = created[pid]
-            if not more:
+                child_at = created.get(pid)
+                if child_at is None:
+                    raise Undetermined(pid)
+                owners = {at for q, at in tree if q == parent}
+                if parent in parents:
+                    if parent not in created:
+                        raise Undetermined(parent)
+                    owners.add(created[parent])
+                earlier = [at for at in owners if at <= child_at]
+                if not earlier or (parent, max(earlier)) not in tree:
+                    continue  # its parent is a process outside the tree that had or has that PID
+                tree.add((pid, child_at))
+                descendants.add(pid)
+                grew = True
+            if not grew:
                 break
-            found.update(more)
     except Undetermined:
         return None
-    descendants = set(found) - set(recorded)
     return sorted((same - baseline) | alive | descendants)

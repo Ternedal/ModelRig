@@ -431,7 +431,8 @@ def frozen_survivors() -> list[int] | None:
         return None
     parents, same, created = snap
     baseline = frozen_state.get("baseline") or set()
-    return process_tree.survivors(frozen_state.get("tree_created") or {}, parents, created, same, baseline)
+    # No recorded tree (the binding could not determine it) is not a clean exit: None (P2.1a).
+    return process_tree.survivors(frozen_state.get("tree_created"), parents, created, same, baseline)
 
 
 def stop_frozen_worker() -> None:
