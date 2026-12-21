@@ -637,7 +637,14 @@ class KalivPresenceTest {
             override val available = false
             override fun notify(title: String, text: String) = Unit
         }
-        DesktopTimersHost.forTests = DesktopTimers(null, notifier) { delay, _ -> scheduled += delay; DesktopTimers.Cancel { } }
+        // A fixed clock (as DesktopTimersTest): the delay is exact, not 600 000 minus the time between
+        // the deadline and the scheduling (ChatGPT 6441050141 P2-A6).
+        val clock = object : DesktopTimers.Clock {
+            override fun wallMs() = 1_000_000L
+            override fun monoMs() = 50_000L
+            override val epoch = "test"
+        }
+        DesktopTimersHost.forTests = DesktopTimers(null, notifier, clock) { delay, _ -> scheduled += delay; DesktopTimers.Cancel { } }
         try {
             return block(scheduled)
         } finally {
@@ -699,6 +706,7 @@ class KalivPresenceTest {
             assertTrue(t.any { it.startsWith("⏱ Timer sat") }, "the timer line is not shown: $t")
             assertTrue(t.any { "Timeren kører, og noten er gemt." in it }, "the answer is not shown: $t")
             assertFalse(t.contains("Godkend"), "the finished card is still shown: $t")
+            assertEquals(1, t.count { "kunne ikke gemmes på denne pc" in it }, "the failure is not reported once: $t")
             assertTrue(scene.turnOver(), "the composer is not free")
             val stored = db.listConversations().flatMap { db.loadMessages(it.id) }
             assertTrue(stored.any { it.content == "Timeren kører, og noten er gemt." && job1 in it.mediaJobs },
