@@ -634,3 +634,65 @@ It then reads the mark once more and sends the document turn with the record. `R
 - **N4.** Both test executors are shut down in `finally`.
 - Mutants: 4 of 4 caught: no IO context, no `NonCancellable`, a catch for
   `ConversationGoneException` and one for `RuntimeException`.
+
+## 21. Slice 3f: Android records tool turns
+
+**What changes.** The phone's tool turns (`/api/v1/tools/chat/stream`, on the rig's model or a cloud model through the rig) now carry the two U1-S2 headers, so the rig records them (section 14). Their cards are confirmed with the same headers (`/api/v1/tools/confirm`).
+- **Preflight.** `RecordedRigTurn.tools` runs the chat turn's preflight in this order: the binding; in cloud mode, the reachability probe (so an unreachable rig still gives its own message); O6 (the conversation bound to this rig and created there, source `tools`); and the binding again. A turn whose rig keeps no conversations is unrecorded, exactly as before. Send and retry use the same message id, so a retry is recorded once.
+- **The stream.** As with the document turn, a rig that records the turn says so before it runs it (`X-Kaliv-Conversation-User-Seq`). A 2xx without that header is `turn_not_recorded`, and its answer is not shown. A non-2xx is typed. Only the authority's own 410 is a deletion; `confirmation_in_progress` (a confirmation of this turn is under way) is a type of its own. A stream that ends without its result, for a reason that is neither the rig's typed decision nor Stop, is `conversation_uncertain`. An error line is the worker's own failure, which the rig records nothing for, so it keeps its own text. The body is unchanged.
+- **The card.** `CardOwner` keeps the record the turn ran with, and `toolsConfirm` sends it as the two headers. The rig's own refusals before the worker (nothing was sent) are typed by `ofConfirm`, and `ToolConfirmationPolicy` maps them:
+  - `confirmation_not_bound` (expired, used or never bound), `confirmation_bound_to_turn` and `unrecordable_turn`: the card is no longer active.
+  - `turn_in_progress`, `confirmation_in_progress`, `confirmation_capacity`/`confirmation_unverifiable` (503) and a 503 without a reason: the card stays for a retry, with a retry sentence that promises nothing. At capacity the binding is intact. After a failed write of the held cards they are already retired, so the next try can answer `confirmation_not_bound` and the card then resolves as no longer active. A 503 without a reason can also be the worker's own (its `detail`), so it is not read as the store's.
+  - `turn_already_recorded`: the card is resolved with a note, and the answer comes with the next sync.
+  - The authority's 410: the conversation is deleted.
+
+  The worker's own answers (410 expired, 409 no longer active) keep their status and their earlier meaning.
+- **The answer to a card.** For a recorded turn, the confirmation's final answer is saved under the reply's client id, the id the rig records it under, so the two copies are one message. Outcome lines (expired, no longer active, answered elsewhere, deleted), this device's notices, and media carried to a next card stay this device's own notes, without an id.
+
+**What does not change.** The tool request, the gate, the cloud rules and the card's UX. The turn itself is saved as chat and document turns are: the user message and the reply under their ids, a stopped reply as provisional, and the rig's words winning on the next sync.
+
+**Rev. 1 after ChatGPT's review 6429113092 on #2649 (P2.1, P2.2).** The reply's client id is reserved for the turn's final answer (`RecordedToolSave.plan`).
+- **P2.1, media before a card.** A parked turn's media were saved under the reply id. The final answer then found the id taken, and its words were not saved. They are now kept as a local note without the id, on both send and retry, as media carried to a next card already are.
+- **P2.2, a refused later model call.** This device's line was saved inside the answer under the reply id. The rig records only the answer and its media, so a sync replaced the text and removed the line, which broke #2586's durability. For a recorded turn, the row under the id now holds the rig's answer, and the line is a separate local note after it. The screen still shows both at once.
+- **N2/N3.** `confirmation_in_progress` is tested through the confirmation itself (typed, card kept, the app's sentence). The not-recorded sentence no longer names document answers.
+- **Evidence.** `RecordedToolSavePersistenceTest` (Robolectric, real ChatDb, sync both before and after the local save, and again):
+  - media, card, approve: one media note and one answer with its words;
+  - deny: the same;
+  - a refused later call: the answer with its media under the id and the line once;
+  - the plan's cases.
+
+  The source checks pin both routes to the plan. Mutation check, each caught: the parked row taking the id, the line inside the reply, the answer not cleaned, either note dropped, the id not from the plan, and `confirmation_in_progress` untyped.
+
+**Rev. 2 after ChatGPT's review 6429338013 on #2649 (P2.2a).** The reply and its note were two writes; on the retry path there were even two IO blocks with a suspension between them, so leaving the chat or a crash could keep the answer and lose the refusal line. `ChatDb.addReplyAndNote` now writes the reply row and the note in one transaction under the persist lock, on both send and retry: both are kept or neither. Evidence: `theReplyAndItsNoteAreOneWrite` (real ChatDb). A note refused by an SQLite trigger takes the reply with it; written again, both are there once; a gone conversation writes nothing; a note alone is written. The source checks pin the single call on both routes and that no separate reply or note write is left. Mutation check, each caught: committing despite a failed write, the note dropped in the transaction, the retry's note dropped.
+
+**Known limits.**
+- **Phone rows the rig never journaled.** A reply the phone saved under the reply id may never have been journaled by the rig, for example a stopped turn, or one whose result the rig's observer refused. Chat and document turns share this class (#2641). Voice closed it with the journal receipt (section 20); a follow-up slice can do the same for all recorded turn types.
+- **Not marked deleted locally.** The authority's 410 on a confirmation resolves the card, but the conversation is not marked deleted there; the next sync marks it.
+- **Desktop.** Desktop tool turns are a separate slice. The desktop has no voice, so section 20 has no desktop counterpart.
+
+**Evidence (JVM, not physical).**
+- `RecordedToolTurnTest`:
+  - the headers, with a body identical to the unrecorded one;
+  - `turn_not_recorded` (no seq, 0, -1, not a number);
+  - eight typed answers plus the authority's 410;
+  - three cut streams `conversation_uncertain`, and an error line keeps its text;
+  - an unrecorded turn as before;
+  - the binding before and after the preflight, bind refused, and Stop during the preflight;
+  - a parked turn's card confirmed with the turn's headers;
+  - eight typed card refusals, the authority's 410, and the worker's 410/409 with their status;
+  - the screen's wiring (both routes, both cards, the confirmation, the reply id, and no unrecorded call left).
+- `ToolConfirmationPolicyTest` covers the classification by reason, and that only a recorded turn's answer is saved under the reply id, with outcome lines, notices and carried media without it. The existing route tests (`RecordedRigTurnTest`) pass with no conversation reference.
+- **Mutation check.** Each of these is caught:
+  - the stream's headers dropped;
+  - no seq check;
+  - an error line read as uncertain;
+  - no uncertain at all;
+  - the confirmation's headers dropped;
+  - `confirmation_not_bound`, `confirmation_unverifiable` or `confirmation_in_progress` untyped;
+  - answered read as no longer active;
+  - unavailable not retried;
+  - an outcome line saved under the reply id;
+  - the deletion unclassified;
+  - the second binding check dropped;
+  - the wrong source;
+  - the screen's confirmation without the record.

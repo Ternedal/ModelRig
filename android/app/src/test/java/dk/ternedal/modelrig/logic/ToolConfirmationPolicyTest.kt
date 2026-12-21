@@ -137,6 +137,65 @@ class ToolConfirmationPolicyTest {
             onPersist()
             persisted += Triple(conv, text, media)
         }
+        val replies = mutableListOf<Pair<String, String>>()
+        override suspend fun persistReply(conv: Long, text: String, media: List<MediaJobRef>, clientId: String) {
+            replies += clientId to text
+        }
+    }
+
+    // ---- U1-S3f: a recorded turn's card (#2628 section 14) ----
+
+    @Test
+    fun theRigsRefusalsOfARecordedCardAreClassifiedByReason() {
+        fun c(reason: String) = ToolConfirmationPolicy.classify(dk.ternedal.modelrig.net.ConversationTurnRefusedException(reason))
+        val R = dk.ternedal.modelrig.net.ConversationTurnRefusedException
+        assertEquals(ToolConfirmationPolicy.Failure.ANSWERED, c(R.ALREADY_RECORDED))
+        for (retry in listOf(R.IN_PROGRESS, R.CONFIRMING, R.CARD_UNAVAILABLE, R.STORE_UNAVAILABLE)) {
+            assertEquals(retry, ToolConfirmationPolicy.Failure.RETRYABLE, c(retry))
+        }
+        for (gone in listOf(R.CARD_NOT_BOUND, R.CARD_BOUND_TO_TURN, R.UNRECORDABLE)) {
+            assertEquals(gone, ToolConfirmationPolicy.Failure.NO_LONGER_ACTIVE, c(gone))
+        }
+        assertEquals(ToolConfirmationPolicy.Failure.GONE,
+            ToolConfirmationPolicy.classify(dk.ternedal.modelrig.net.ConversationGoneException()))
+        // What the card does: busy keeps it for a retry; answered and gone resolve it.
+        assertTrue(ToolConfirmationPolicy.outcome(ToolConfirmationPolicy.Failure.RETRYABLE).keepCard)
+        val answered = ToolConfirmationPolicy.outcome(ToolConfirmationPolicy.Failure.ANSWERED)
+        assertEquals(false, answered.keepCard)
+        assertEquals(ToolConfirmationPolicy.ANSWERED_TEXT, answered.assistantText)
+        assertEquals(dk.ternedal.modelrig.net.ConversationGoneException.TEXT,
+            ToolConfirmationPolicy.outcome(ToolConfirmationPolicy.Failure.GONE).assistantText)
+    }
+
+    @Test
+    fun onlyARecordedTurnsAnswerIsSavedUnderTheReplyId() = kotlinx.coroutines.runBlocking {
+        val replyId = "aaaaaaaa-0000-8000-8000-000000000001"
+        val done = ToolTurn("executed", "Slettet.", "model_delete", null, null, 0)
+        // The answer of a recorded turn: under the reply id.
+        val a = FakeHost(conv = 1L, shownCard = first)
+        ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), a, replyId = replyId)
+        assertEquals(listOf(replyId to "Slettet."), a.replies)
+        assertTrue(a.persisted.isEmpty())
+        // Unrecorded: as before.
+        val b = FakeHost(conv = 1L, shownCard = first)
+        ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), b)
+        assertTrue(b.replies.isEmpty())
+        assertEquals(listOf("Slettet."), b.persisted.map { it.second })
+        // An outcome line (no answer from the rig) and a notice stay this device's own notes.
+        val c = FakeHost(conv = 1L, shownCard = first)
+        ToolConfirmationPolicy.apply("c1", 1L, null, confirmFailure(410), emptyList(), c,
+            notices = listOf("Timer sat."), replyId = replyId)
+        assertTrue(c.replies.isEmpty())
+        assertEquals(listOf(ToolConfirmationPolicy.EXPIRED_TEXT, "Timer sat."), c.persisted.map { it.second })
+        val d = FakeHost(conv = 1L, shownCard = first)
+        ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), d, notices = listOf("Timer sat."), replyId = replyId)
+        assertEquals(listOf(replyId to "Slettet."), d.replies)
+        assertEquals(listOf("Timer sat."), d.persisted.map { it.second })
+        // Media carried to a next card: not the turn's answer, no reply id.
+        val e = FakeHost(conv = 1L, shownCard = first)
+        ToolConfirmationPolicy.apply("c1", 1L, nextCard("c2"), null, listOf(image), e, replyId = replyId)
+        assertTrue(e.replies.isEmpty())
+        assertEquals(1, e.persisted.size)
     }
 
     private val first = ToolTurn("confirmation_required", "", "note_append", "c1", "Første", 60)

@@ -259,6 +259,9 @@ class RecordedRagTurnTest {
         assertEquals(2, Regex("""ragChatStream\(t, rigModel, srcFilter, registerCall = hook, record = recorded,""").findAll(ui).count())
         assertEquals("no unrecorded document call", 2, Regex("""\.ragChatStream\(""").findAll(ui).count())
         // Review mutation C: the reply is saved under the derived reply id on send and retry.
-        assertEquals(2, Regex("""clientId = dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(userMessageId\),\s*provisional = err != null""").findAll(ui).count())
+        // U1-S3f rev. 1: the reply id comes through RecordedToolSave.plan, which gives it unchanged
+        // for a document turn (no card, not a recorded tool turn).
+        assertEquals(2, Regex("""replyId = dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(userMessageId\), clean = ::stripEmojis,""").findAll(ui).count())
+        assertEquals(2, Regex("""plan\.replyText else null, jobs, plan\.replyId, err != null, plan\.note\)""").findAll(ui).count())
     }
 }
