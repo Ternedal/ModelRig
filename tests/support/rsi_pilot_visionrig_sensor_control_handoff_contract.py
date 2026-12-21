@@ -83,7 +83,22 @@ def run_contract() -> None:
                 "from_git_blob_sha": "0cd1fa1117aefdc8a63b1a0d84a5c4db987673fa",
                 "to_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
             }
-            assert conv["to_git_blob_sha"] == server_sha
+            nexus_path = ROOT / "docs/devcontrol/dc-l16/nexus-catalog-route-transition.json"
+            if conv["to_git_blob_sha"] != server_sha:
+                # X-A05b2 (Anders 2026-12-20, #2541 comment 7887516030) extends the
+                # chain once more: the default-off Nexus catalog route. Exact link,
+                # independent of the inventory contract, like the #2600 link above.
+                assert nexus_path.is_file(), "unregistered change to the sealed server.go"
+                nexus = _load(nexus_path)
+                assert nexus["schema"] == "kaliv-nexus-catalog-route-source-transition/v1"
+                assert nexus["tracked_source_transition"] == {
+                    "path": "backend/internal/httpapi/server.go",
+                    "from_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+                    "to_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e",
+                }
+                assert nexus["tracked_source_transition"]["to_git_blob_sha"] == server_sha
+            else:
+                assert conv["to_git_blob_sha"] == server_sha
         else:
             assert media_transition["to_git_blob_sha"] == server_sha
 

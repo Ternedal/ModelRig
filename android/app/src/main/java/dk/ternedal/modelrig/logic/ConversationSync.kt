@@ -98,32 +98,11 @@ object ConversationSync {
                 listed.add(rc.id)
                 val have = local.rigSeq(rc.id, rigKey) ?: continue
                 if (rc.lastSeq <= have) continue
-                var after = have
-                var msgPages = 0
-                while (msgPages < maxPages) {
-                    val msgs = try {
-                        client.messages(rc.id, after)
-                    } catch (_: ConversationGoneException) {
-                        // Deleted between list and read: marked only when the authority's own
-                        // read of it says so (U1-S3c P2.1 rev. 2).
-                        if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
-                        break
-                    }
-                    if (msgs.items.isEmpty()) break
-                    val items = msgs.items
-                        .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
-                        // P2.1b: only the reply is shown cleaned (as the chat shows it); the
-                        // user's own words stay exactly as the rig holds them.
-                        .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
-                    val applied = local.applyFromRig(rc, rigKey, items, msgs.items.last().seq)
-                    if (!applied.accepted) break
-                    if (applied.created) created++
-                    added += applied.added
-                    replaced += applied.replaced
-                    after = msgs.items.last().seq
-                    msgPages++
-                    if (!msgs.hasMore) break
-                }
+                val r = takeMessages(client, local, rigKey, rc, have, normalize, maxPages).result
+                created += r.conversationsCreated
+                added += r.messagesAdded
+                replaced += r.messagesReplaced
+                marked += r.markedDeleted
             }
             val next = page.next
             if (next != null && !seenCursors.add(next)) break // a repeated cursor: not walked to the end
@@ -142,6 +121,90 @@ object ConversationSync {
             }
         }
         Result(created, added, replaced, marked)
+    }
+
+    /**
+     * U1-S3e rev. 4 (P2.4b/P2.4c on #2643): takes the rig's journal of one conversation, the
+     * one a recorded voice turn just ran in. Its stream has ended, and the rig ends it only
+     * after its journal write, so what the rig recorded is readable now. [conv] must be a
+     * conversation the phone holds: its own fields are used only if the row is gone meanwhile.
+     * Throws when the rig cannot be read (the caller keeps what it has; the next sync retries).
+     * Rev. 5 (P2.4d): [One.complete] is true only when the journal was read to its end; a page
+     * limit, a refused page, a deleted conversation or another rig's leaves it false.
+     */
+    fun pullOne(
+        client: ConversationClient,
+        local: Local,
+        rigKey: String,
+        conv: ConversationClient.RemoteConversation,
+        normalize: (String) -> String = { it },
+        maxPages: Int = 50,
+    ): One = synchronized(single) {
+        // Another rig's or a deleted conversation: not read at all (no call to the rig).
+        val have = local.rigSeq(conv.id, rigKey) ?: return@synchronized One(Result(0, 0), complete = false)
+        takeMessages(client, local, rigKey, conv, have, normalize, maxPages)
+    }
+
+    /** What [pullOne] took, and whether it read the conversation's journal to its end. */
+    data class One(val result: Result, val complete: Boolean)
+
+    /** One conversation's messages after [have], page by page (the sync's inner loop). */
+    private fun takeMessages(
+        client: ConversationClient,
+        local: Local,
+        rigKey: String,
+        rc: ConversationClient.RemoteConversation,
+        have: Long,
+        normalize: (String) -> String,
+        maxPages: Int,
+    ): One {
+        var created = 0
+        var added = 0
+        var replaced = 0
+        var marked = 0
+        var after = have
+        var msgPages = 0
+        var complete = false
+        var malformed = false
+        while (msgPages < maxPages) {
+            val msgs = try {
+                client.messages(rc.id, after)
+            } catch (_: ConversationGoneException) {
+                // Deleted between list and read: marked only when the authority's own
+                // read of it says so (U1-S3c P2.1 rev. 2).
+                if (client.confirmGone(rc.id) && local.markRigDeleted(rc.id, rigKey)) marked++
+                break
+            }
+            // Rev. 6 (P2.4f): a page not as the rig writes it never ends a read as complete.
+            if (!msgs.wellFormed) malformed = true
+            if (msgs.items.isEmpty()) {
+                complete = !msgs.hasMore
+                break
+            }
+            val items = msgs.items
+                .filter { it.content.isNotEmpty() || it.mediaJobs.isNotEmpty() }
+                // P2.1b: only the reply is shown cleaned (as the chat shows it); the
+                // user's own words stay exactly as the rig holds them.
+                .map { if (it.role == "assistant") it.copy(content = normalize(it.content)) else it }
+            // Rev. 7 (P2.4g): a page with a gap (or whose next_after_seq disagrees) gives its
+            // rows but never moves the stored read position past rows it lacks; the read stops
+            // there and the next one starts from the last trusted position.
+            // Rev. 8 (P2.4h): never past a row this phone could not process in full.
+            val position = msgs.trustedThrough ?: if (msgs.ordered) msgs.items.last().seq else after
+            val applied = local.applyFromRig(rc, rigKey, items, position)
+            if (!applied.accepted) break
+            if (applied.created) created++
+            added += applied.added
+            replaced += applied.replaced
+            if (!msgs.ordered) break
+            after = msgs.items.last().seq
+            msgPages++
+            if (!msgs.hasMore) {
+                complete = true
+                break
+            }
+        }
+        return One(Result(created, added, replaced, marked), complete && !malformed)
     }
 
     /**

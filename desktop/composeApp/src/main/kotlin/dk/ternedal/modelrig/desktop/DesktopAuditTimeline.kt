@@ -183,13 +183,15 @@ private fun parseAuditTimestamp(ts: String, zone: ZoneId): ZonedDateTime? {
 internal fun DesktopAuditDialog(
     rows: List<AuditEntry>,
     error: String?,
+    loading: Boolean,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Handlingslog", fontWeight = FontWeight.SemiBold) },
         text = {
-            DesktopAuditTimeline(
+            if (loading) Text("Henter handlinger …", color = KalivTheme.colors.TextMuted)
+            else DesktopAuditTimeline(
                 rows = rows,
                 error = error,
                 modifier = Modifier.height(420.dp),

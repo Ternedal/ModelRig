@@ -31,6 +31,7 @@ SECTION_TEST = ROOT / "desktop/composeApp/src/test/kotlin/dk/ternedal/modelrig/d
 SERVER = ROOT / "backend/internal/httpapi/server.go"
 PILOT = ROOT / "backend/internal/httpapi/devcontrol_pilot.go"
 SENSOR_CONTROL_HANDOFF = ROOT / "docs/devcontrol/dc-l16/visionrig-sensor-control-handoff.json"
+NEXUS_DIALOG_TRANSITION = ROOT / "docs/devcontrol/dc-l16/nexus-catalog-control-center-transition.json"
 
 
 def _load(path: Path) -> dict:
@@ -69,7 +70,21 @@ def run_contract() -> None:
         "from_git_blob_sha": "0a9498ac0fe61ea742a47c1d6be1cf7886992321",
         "to_git_blob_sha": "ccf605762dfcdf95c9f2f1a60de0986a3c84564c",
     }
-    assert _git_blob_sha(DESKTOP) == transition["to_git_blob_sha"]
+    # The sealed dialog may move on from this handoff only through the one
+    # registered successor (X-A05b2, Anders 2026-12-20, #2541 comment 7887516030):
+    # exact link, read here and not trusted from the record alone; any other drift
+    # still fails closed.
+    desktop_sha = _git_blob_sha(DESKTOP)
+    if desktop_sha != transition["to_git_blob_sha"]:
+        assert NEXUS_DIALOG_TRANSITION.is_file(), "unregistered change to the sealed Control Center dialog"
+        nexus = _load(NEXUS_DIALOG_TRANSITION)
+        assert nexus["schema"] == "kaliv-nexus-catalog-control-center-source-transition/v1"
+        assert nexus["tracked_source_transition"] == {
+            "path": "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/ControlCenterDialog.kt",
+            "from_git_blob_sha": "ccf605762dfcdf95c9f2f1a60de0986a3c84564c",
+            "to_git_blob_sha": "c312d87323fcf2738c45b803b604134bd8e32e02",
+        }
+        assert desktop_sha == nexus["tracked_source_transition"]["to_git_blob_sha"]
 
     expected_files = [
         (CLIENT, "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/net/DevControlPilotStatusClient.kt", "0e9b16b565cad721de7532d681abd89e7850a4f1"),
