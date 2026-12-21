@@ -66,7 +66,7 @@ class KalivPresenceTest {
             wantsFrames = scene.hasInvalidations()
             return pair
         } finally {
-            scene.close()
+            ui { scene.close() }
         }
     }
 
@@ -99,8 +99,23 @@ class KalivPresenceTest {
     // ---- The real source: a turn against a simulated rig, end to end through the workspace.
 
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    private fun ImageComposeScene.nodes() = tree(semanticsOwners.first().rootSemanticsNode)
-    private fun ImageComposeScene.settle() = repeat(6) { clock += 50_000_000; render(clock).close(); Thread.sleep(20) }
+    /**
+     * The workspace's coroutines resume on the Swing EDT; the scene is rendered, read and acted
+     * on there too, so the two take turns instead of racing (measure-during-layout, lost frames).
+     */
+    private fun <T> ui(block: () -> T): T {
+        if (java.awt.EventQueue.isDispatchThread()) return block()
+        var result: Result<T>? = null
+        java.awt.EventQueue.invokeAndWait { result = runCatching(block) }
+        return result!!.getOrThrow()
+    }
+
+    private fun workspace(db: DesktopChatDb): ImageComposeScene =
+        ui { ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } } }
+
+    // Every owner: a dialog (the confirmation card) has its own.
+    private fun ImageComposeScene.nodes() = ui { semanticsOwners.flatMap { tree(it.rootSemanticsNode) } }
+    private fun ImageComposeScene.settle() = repeat(6) { ui { clock += 50_000_000; render(clock).close() }; Thread.sleep(20) }
     private fun ImageComposeScene.presenceShown(): Set<String> = nodes().mapNotNull { n ->
         n.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull { it.startsWith("Kaliv ") &&
             KalivPresence.entries.any { p -> p.description == it } }
@@ -121,7 +136,18 @@ class KalivPresenceTest {
      * admission and before /api/v1/chat. The preflight can be held ([preflightGate]) or refused
      * ([preflightStatus]). [requests] counts answering requests only.
      */
-    private class FakeRig(val asRig: Boolean = false, val preflightStatus: Int = 201) : AutoCloseable {
+    private class FakeRig(
+        val asRig: Boolean = false,
+        val preflightStatus: Int = 201,
+        /** Tools: what /api/v1/tools/chat/stream answers, then what each /api/v1/tools/confirm answers (status, body). */
+        val toolsTurn: String? = null,
+        val confirms: List<Pair<Int, String>> = emptyList(),
+    ) : AutoCloseable {
+        val toolsRequests = java.util.concurrent.atomic.AtomicInteger()
+        /** Holds the tools turn's answer until the test has set up what it needs. */
+        val toolsGate = CountDownLatch(1)
+        val confirmRequests = java.util.concurrent.atomic.AtomicInteger()
+        private val pool = java.util.concurrent.Executors.newCachedThreadPool()
         val requests = java.util.concurrent.atomic.AtomicInteger()
         val preflights = java.util.concurrent.atomic.AtomicInteger()
         val received = CountDownLatch(1)
@@ -135,7 +161,20 @@ class KalivPresenceTest {
             ex.responseBody.use { it.write(bytes) }
         }
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-            executor = java.util.concurrent.Executors.newCachedThreadPool()
+            executor = pool
+            if (toolsTurn != null) {
+                createContext("/api/v1/tools/chat/stream") { ex ->
+                    ex.requestBody.readAllBytes()
+                    toolsRequests.incrementAndGet()
+                    check(toolsGate.await(20, TimeUnit.SECONDS))
+                    respond(ex, 200, """{"result":$toolsTurn}""" + "\n")
+                }
+                createContext("/api/v1/tools/confirm") { ex ->
+                    ex.requestBody.readAllBytes()
+                    val (status, body) = confirms[confirmRequests.getAndIncrement()]
+                    respond(ex, status, body)
+                }
+            }
             createContext(if (asRig) "/api/v1/chat" else "/api/chat") { ex ->
                 ex.requestBody.readAllBytes()
                 requests.incrementAndGet()
@@ -171,9 +210,14 @@ class KalivPresenceTest {
         val url get() = "http://127.0.0.1:${server.address.port}"
         fun configure(db: DesktopChatDb) {
             db.putSetting("localUrl", url)
-            if (asRig) { db.putSetting("localPath", "/api/v1/chat"); db.putSetting("deviceToken", "kaliv-test-token") }
+            if (asRig || toolsTurn != null) { db.putSetting("localPath", "/api/v1/chat"); db.putSetting("deviceToken", "kaliv-test-token") }
+            if (toolsTurn != null) db.putSetting("toolsMode", "true")
         }
-        override fun close() { preflightGate.countDown(); firstWords.countDown(); finish.countDown(); server.stop(0) }
+        override fun close() {
+            preflightGate.countDown(); firstWords.countDown(); finish.countDown(); toolsGate.countDown()
+            server.stop(0)
+            pool.shutdownNow()
+        }
     }
 
     private fun ImageComposeScene.sendEnabled(): Boolean = nodes().any {
@@ -192,11 +236,11 @@ class KalivPresenceTest {
             it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
                 it.config.getOrNull(SemanticsActions.SetText) != null
         }
-        input.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
+        ui { input.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)) }
         settle()
         assertTrue(sendEnabled(), "send is not enabled for \"$text\"")
-        val clicked = nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true }
-            .config[SemanticsActions.OnClick].action!!.invoke()
+        val button = nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true }
+        val clicked = ui { button.config[SemanticsActions.OnClick].action!!.invoke() }
         assertTrue(clicked, "the send click was not taken")
     }
 
@@ -214,7 +258,7 @@ class KalivPresenceTest {
         FakeRig().use { rig ->
             DesktopChatDb(":memory:").use { db ->
                 rig.configure(db)
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = workspace(db)
                 try {
                     scene.settle()
                     scene.awaitPresence(KalivPresence.Rest)
@@ -233,7 +277,7 @@ class KalivPresenceTest {
                     rig.finish.countDown()
                     scene.awaitPresence(KalivPresence.Rest)
                 } finally {
-                    scene.close()
+                    ui { scene.close() }
                 }
             }
         }
@@ -244,7 +288,7 @@ class KalivPresenceTest {
         FakeRig().use { rig ->
             DesktopChatDb(":memory:").use { db ->
                 rig.configure(db)
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = workspace(db)
                 try {
                     scene.settle()
                     // A first turn makes the conversation.
@@ -273,7 +317,7 @@ class KalivPresenceTest {
                     assertEquals(1, rig.requests.get(), "the refused turn reached the rig")
                     assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused turn")
                 } finally {
-                    scene.close()
+                    ui { scene.close() }
                 }
             }
         }
@@ -298,14 +342,39 @@ class KalivPresenceTest {
         val turn = AnswerTurn()
         val firstIn = CountDownLatch(1); val releaseFirst = CountDownLatch(1)
         val secondIn = CountDownLatch(1); val releaseSecond = CountDownLatch(1)
-        val first = Thread { turn.during { firstIn.countDown(); releaseFirst.await() } }.apply { start() }
-        assertTrue(firstIn.await(5, TimeUnit.SECONDS))
-        val second = Thread { turn.during { secondIn.countDown(); releaseSecond.await() } }.apply { start() }
-        assertTrue(secondIn.await(5, TimeUnit.SECONDS))
-        releaseFirst.countDown(); first.join(5000)
-        assertTrue(turn.answering, "one request ended while another is still at the rig")
-        releaseSecond.countDown(); second.join(5000)
-        assertFalse(turn.answering)
+        var first: Thread? = null; var second: Thread? = null
+        try {
+            first = Thread { turn.during { firstIn.countDown(); releaseFirst.await() } }.apply { start() }
+            assertTrue(firstIn.await(5, TimeUnit.SECONDS))
+            second = Thread { turn.during { secondIn.countDown(); releaseSecond.await() } }.apply { start() }
+            assertTrue(secondIn.await(5, TimeUnit.SECONDS))
+            releaseFirst.countDown(); first.join(5000)
+            assertTrue(turn.answering, "one request ended while another is still out")
+            releaseSecond.countDown(); second.join(5000)
+            assertFalse(turn.answering)
+        } finally {
+            releaseFirst.countDown(); releaseSecond.countDown()
+            first?.join(5000); second?.join(5000)
+        }
+    }
+
+    @Test
+    fun aRequestEndingAsAnotherBeginsNeverClearsTheNewOne() {
+        // P2-A4 (ChatGPT 6440338800): requests end and begin across threads; inside every request
+        // the state must say answering, and after the last it must say rest.
+        val turn = AnswerTurn()
+        val wrong = java.util.concurrent.atomic.AtomicInteger()
+        val start = CountDownLatch(1)
+        val threads = (1..8).map {
+            Thread {
+                start.await()
+                repeat(20_000) { turn.during { if (!turn.answering) wrong.incrementAndGet() } }
+            }.apply { start() }
+        }
+        start.countDown()
+        threads.forEach { it.join(30_000) }
+        assertEquals(0, wrong.get(), "a request ran while the state said rest")
+        assertFalse(turn.answering, "the state did not return to rest")
     }
 
     /** Makes the database throw on the next write of a message, as a failing disk would. */
@@ -329,7 +398,7 @@ class KalivPresenceTest {
                 val fail = java.util.concurrent.atomic.AtomicBoolean(false)
                 failMessageWrites(db, fail)
                 val errors = mutableListOf<Throwable>()
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = workspace(db)
                 fun ImageComposeScene.step() = runCatching { settle() }.onFailure { errors += it }
                 try {
                     scene.step()
@@ -351,12 +420,17 @@ class KalivPresenceTest {
                     scene.nodes().first {
                         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
                             it.config.getOrNull(SemanticsActions.SetText) != null
-                    }.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Igen"))
+                    }.let { field -> ui { field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Igen")) } }
                     scene.step()
                     val send = scene.nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true }
                     assertTrue(send.config.getOrNull(SemanticsProperties.Disabled) == null, "the composer stayed blocked after a storing failure ($errors)")
+                    // ChatGPT 6440338800 (non-blocking): the next turn actually reaches the rig.
+                    assertTrue(ui { send.config[SemanticsActions.OnClick].action!!.invoke() })
+                    val next = System.nanoTime() + 10_000_000_000
+                    while (System.nanoTime() < next && rig.requests.get() < 2) scene.step()
+                    assertEquals(2, rig.requests.get(), "the turn after a storing failure never reached the rig")
                 } finally {
-                    scene.close()
+                    ui { scene.close() }
                 }
             }
         }
@@ -375,7 +449,7 @@ class KalivPresenceTest {
         FakeRig(asRig = true).use { rig ->
             DesktopChatDb(":memory:", TestProtector).use { db ->
                 rig.configure(db)
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = workspace(db)
                 try {
                     scene.settle()
                     scene.awaitPresence(KalivPresence.Rest)
@@ -402,7 +476,7 @@ class KalivPresenceTest {
                     scene.awaitIdle()
                     assertEquals(setOf(KalivPresence.Rest.description), scene.presenceShown())
                 } finally {
-                    scene.close()
+                    ui { scene.close() }
                 }
             }
         }
@@ -414,7 +488,7 @@ class KalivPresenceTest {
             DesktopChatDb(":memory:", TestProtector).use { db ->
                 rig.configure(db)
                 rig.preflightGate.countDown()
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = workspace(db)
                 try {
                     scene.settle()
                     val seen = mutableSetOf<String>()
@@ -428,8 +502,110 @@ class KalivPresenceTest {
                     assertTrue(scene.texts().any { it.startsWith("Fejl:") }, "the refusal is not shown: ${scene.texts()}")
                     assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused preflight")
                 } finally {
-                    scene.close()
+                    ui { scene.close() }
                 }
+            }
+        }
+    }
+
+    // ---- The confirmation card's lifecycle when storing fails (ChatGPT 6440338800 P2-A3b).
+
+    private val job1 = "a".repeat(32)
+    private val job2 = "b".repeat(32)
+    private fun media(id: String) = """[{"job_id":"$id","status_url":"/api/v1/media/jobs/$id","kind":"image"}]"""
+    private fun card(id: String, summary: String, jobs: String = "[]") =
+        """{"status":"confirmation_required","confirmation_id":"$id","summary":"$summary","tool":"note_append","risk":"write","impact":"write","media_jobs":$jobs}"""
+
+    private fun ImageComposeScene.cardShown(summary: String) = texts().any { it == summary } && texts().any { it == "Godkend" }
+    private fun ImageComposeScene.decide(label: String) {
+        val button = nodes().first { n -> n.config.getOrNull(SemanticsActions.OnClick) != null &&
+            tree(n).any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label } &&
+            n.config.getOrNull(SemanticsProperties.Disabled) == null }
+        assertTrue(ui { button.config[SemanticsActions.OnClick].action!!.invoke() }, "$label was not taken")
+    }
+    private fun ImageComposeScene.awaitText(what: String, p: (List<String>) -> Boolean) {
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (System.nanoTime() < deadline && !p(texts())) settle()
+        assertTrue(p(texts()), "$what: ${texts()}")
+    }
+
+    /**
+     * A tools turn against [rig]; message storage fails from when the test sets the flag. With
+     * [failBeforeCard] it is set while the rig holds the card back, so the card's own save fails.
+     */
+    private fun withToolsTurn(rig: FakeRig, failBeforeCard: Boolean = false,
+                              body: (ImageComposeScene, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db)
+            val fail = java.util.concurrent.atomic.AtomicBoolean(false)
+            failMessageWrites(db, fail)
+            val scene = workspace(db)
+            try {
+                scene.settle()
+                scene.send("Gem en note")
+                val deadline = System.nanoTime() + 10_000_000_000
+                while (System.nanoTime() < deadline && rig.toolsRequests.get() == 0) scene.settle()
+                assertEquals(1, rig.toolsRequests.get(), "the tools turn never reached the rig")
+                if (failBeforeCard) fail.set(true)
+                rig.toolsGate.countDown()
+                body(scene, fail)
+            } finally {
+                ui { scene.close() }
+            }
+        }
+    }
+
+    @Test
+    fun theFirstCardStaysWhenItsMediaCannotBeSaved() {
+        FakeRig(toolsTurn = card("c1", "Gem noten om backup", media(job1))).use { rig ->
+            withToolsTurn(rig, failBeforeCard = true) { scene, _ ->
+                // Admission stored the user message; the card's queued media cannot be saved.
+                scene.awaitText("the card the rig holds is shown") { t -> t.contains("Gem noten om backup") && t.contains("Godkend") }
+                assertEquals(setOf(KalivPresence.Rest.description), scene.presenceShown())
+            }
+        }
+    }
+
+    @Test
+    fun aChainedCardReplacesTheOldOneWhenSavingFails() {
+        FakeRig(toolsTurn = card("c1", "Første skrivning"),
+            confirms = listOf(200 to card("c2", "Anden skrivning", media(job2)))).use { rig ->
+            withToolsTurn(rig) { scene, fail ->
+                scene.awaitText("first card") { t -> t.contains("Første skrivning") && t.contains("Godkend") }
+                fail.set(true)
+                scene.decide("Godkend")
+                scene.awaitText("the chained card, not the old one") { t -> t.contains("Anden skrivning") && !t.contains("Første skrivning") }
+                assertEquals(1, rig.confirmRequests.get())
+                assertTrue(scene.texts().contains("Godkend"), "the chained card is not offered for a decision")
+            }
+        }
+    }
+
+    @Test
+    fun aFinishedConfirmationClearsTheCardWhenSavingFails() {
+        FakeRig(toolsTurn = card("c1", "Skriv noten"),
+            confirms = listOf(200 to """{"status":"done","answer":"Noten er gemt på riggen."}""")).use { rig ->
+            withToolsTurn(rig) { scene, fail ->
+                scene.awaitText("card") { t -> t.contains("Skriv noten") && t.contains("Godkend") }
+                fail.set(true)
+                scene.decide("Godkend")
+                scene.awaitText("the finished card is gone and the answer is shown") { t ->
+                    !t.contains("Godkend") && t.any { "Noten er gemt på riggen." in it } }
+                assertTrue(scene.turnOver(), "the composer is not free after the confirmation")
+            }
+        }
+    }
+
+    @Test
+    fun aCardTheRigNoLongerHoldsIsReleasedWhenSavingFails() {
+        FakeRig(toolsTurn = card("c1", "Skriv noten"),
+            confirms = listOf(409 to """{"error":"confirmation no longer active"}""")).use { rig ->
+            withToolsTurn(rig) { scene, fail ->
+                scene.awaitText("card") { t -> t.contains("Skriv noten") && t.contains("Godkend") }
+                fail.set(true)
+                scene.decide("Godkend")
+                scene.awaitText("the card is released") { t -> !t.contains("Godkend") }
+                assertTrue(scene.turnOver(), "the composer is not free after the released card")
             }
         }
     }

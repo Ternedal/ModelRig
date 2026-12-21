@@ -54,20 +54,23 @@ internal enum class KalivPresence(val description: String) {
  * the rig's preflight, the read-only marks and storing are outside it. [answering] is true from
  * the moment one starts until the last has ended, however it ends: an answer, an exception, a
  * cancellation (a blocking request ends when its call returns, not earlier). Requests may overlap
- * (a counter, not a flag), so one ending never clears another still out.
+ * (a counter, changed together with the state under one lock), so one ending never clears
+ * another still out.
  */
 internal class AnswerTurn {
-    private val active = java.util.concurrent.atomic.AtomicInteger()
+    // P2-A4 (ChatGPT 6440338800): the count and the state change together under one lock, so an
+    // ending request can never clear the state while another has just begun.
+    private val lock = Any()
+    private var active = 0
     private val state = androidx.compose.runtime.mutableStateOf(false)
     val answering: Boolean get() = state.value
 
     fun <T> during(block: () -> T): T {
-        active.incrementAndGet()
-        state.value = true
+        synchronized(lock) { active++; state.value = true }
         try {
             return block()
         } finally {
-            if (active.decrementAndGet() == 0) state.value = false
+            synchronized(lock) { active--; state.value = active > 0 }
         }
     }
 }

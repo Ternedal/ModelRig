@@ -444,14 +444,16 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                         streaming = false, mediaJobs = queued,
                                         source = toolsReplySource(),
                                     )
-                                    if (queued.isNotEmpty()) withContext(Dispatchers.IO) {
-                                        db.addMessage(cid, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
-                                            DesktopMediaContract.encodeRefs(queued))
-                                    }
+                                    // P2-A3b (ChatGPT 6440338800): the rig's answer decides the card
+                                    // first; storing on this pc follows and cannot cost the card.
                                     pendingCardError = null
                                     pendingCardTurnConfig = turnConfig
                                     pendingCardJobs = emptyList()
                                     pendingCard = turn
+                                    if (queued.isNotEmpty()) withContext(Dispatchers.IO) {
+                                        db.addMessage(cid, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
+                                            DesktopMediaContract.encodeRefs(queued))
+                                    }
                                 }
                                 else -> {
                                     // answerText: the answer and, under it, a refused later model call
@@ -991,25 +993,36 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             // the chat says "sat" only for a timer that is armed and saved. The line
                             // belongs to the conversation that proposed the card (#2537 review).
                             val timerActions = next.clientActions()
-                            if (timerActions.isNotEmpty()) {
-                                val line = withContext(Dispatchers.IO) {
-                                    timerActions.joinToString("\n") { a ->
-                                        DesktopTimers.text(DesktopTimersHost.shared.set(a), a)
-                                    }
+                            val timerLine = if (timerActions.isEmpty()) null else withContext(Dispatchers.IO) {
+                                timerActions.joinToString("\n") { a ->
+                                    DesktopTimers.text(DesktopTimersHost.shared.set(a), a)
                                 }
+                            }
+                            // P2-A3b (ChatGPT 6440338800): the rig's answer decides the card before
+                            // anything is stored on this pc, so a failing save cannot keep a card the
+                            // rig has finished or cost one it holds.
+                            val between = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
+                            pendingCardJobs = emptyList()
+                            if (next.status == "confirmation_required") {
+                                // A chained write gets its own authoritative card. One
+                                // approval never authorises the next write.
+                                pendingCard = next
+                                pendingCardError = null
+                            } else {
+                                // Only a successful worker acknowledgement may clear the card.
+                                pendingCard = null
+                                pendingCardTurnConfig = null
+                                pendingCardError = null
+                            }
+                            if (timerLine != null) {
                                 TimerConfirmLine.deliver(
-                                    line, ownerConv, currentConv = { convId },
+                                    timerLine, ownerConv, currentConv = { convId },
                                     show = { messages.add(UiMessage("assistant", it, source = toolsReplySource())) },
                                     persist = { conv, text -> withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text) } },
                                 )
                             }
                             if (next.status == "confirmation_required") {
-                                // A chained write gets its own authoritative card. One
-                                // approval never authorises the next write.
-                                pendingCard = next
                                 // Queued between two cards: saved and shown now, for the same reason.
-                                val between = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
-                                pendingCardJobs = emptyList()
                                 if (between.isNotEmpty()) {
                                     messages.add(UiMessage("assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT, mediaJobs = between,
                                         source = toolsReplySource()))
@@ -1019,18 +1032,12 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                             DesktopMediaContract.encodeRefs(between))
                                     }
                                 }
-                                pendingCardError = null
                             } else {
-                                // Only a successful worker acknowledgement may clear the card.
-                                pendingCard = null
-                                pendingCardTurnConfig = null
-                                pendingCardError = null
                                 // answerText, as for an ordinary turn (#2585): shown and saved.
                                 val text = next.answerText(if (approve) "Udført." else "Afvist.")
                                 // A turn that continued after the approval may have queued media too,
                                 // and what it queued before the card is already rendering.
-                                val jobs = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
-                                pendingCardJobs = emptyList()
+                                val jobs = between
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, mediaNotice = next.mediaRefusalNotice(),
                                     source = toolsReplySource()))
                                 val cid = convId
@@ -1054,15 +1061,16 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 // card still carries is saved with that line before the card is cleared.
                                 val text = failure.message.orEmpty()
                                 val jobs = failure.jobs
+                                // P2-A3b: released first, as the rig has it; storing follows.
+                                pendingCard = null
+                                pendingCardTurnConfig = null
+                                pendingCardError = null
+                                pendingCardJobs = emptyList()
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
                                 val cid = convId
                                 if (cid != null) withContext(Dispatchers.IO) {
                                     db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
                                 }
-                                pendingCard = null
-                                pendingCardTurnConfig = null
-                                pendingCardError = null
-                                pendingCardJobs = emptyList()
                             }
                         }
                     } catch (e: Exception) {
