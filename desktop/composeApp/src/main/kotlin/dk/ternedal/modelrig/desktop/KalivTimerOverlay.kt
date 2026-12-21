@@ -32,7 +32,12 @@ import androidx.compose.ui.unit.dp
 
 /** The one place timers live in the desktop app (#2166 A). Created on first use, kept for the process. */
 object DesktopTimersHost {
-    val shared: DesktopTimers by lazy { DesktopTimers(DesktopTimers.defaultFile(), AwtTrayNotifier()) }
+    private val real: DesktopTimers by lazy { DesktopTimers(DesktopTimers.defaultFile(), AwtTrayNotifier()) }
+
+    /** Tests only: timers with no file, no tray and a scheduler that never runs (#2658). */
+    @Volatile internal var forTests: DesktopTimers? = null
+
+    val shared: DesktopTimers get() = forTests ?: real
 }
 
 /** A ringing timer, or ones that ran out while Kaliv was closed: a dialog that must be answered. */
