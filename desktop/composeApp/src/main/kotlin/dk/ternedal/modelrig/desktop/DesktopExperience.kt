@@ -169,6 +169,13 @@ internal fun LineIcon(icon: StudioIcon, tint: Color, modifier: Modifier = Modifi
     }
 }
 
+/**
+ * The active StudioAction's accent glow at its left edge. Light theme: the accent label sits on
+ * its own accent glow; at .14 the edge gave 4.32:1 on the canvas (#2657), .06 gives 4.8:1.
+ * StudioActionContrastTest pins it.
+ */
+internal fun studioActionGlowAlpha(dark: Boolean): Float = if (dark) .24f else .06f
+
 @Composable
 internal fun StudioAction(
     label: String, icon: StudioIcon? = null, modifier: Modifier = Modifier,
@@ -177,9 +184,7 @@ internal fun StudioAction(
 ) {
     val c = KalivTheme.colors
     val ink = if (active) c.Signal else c.ShellInactiveText
-    // Light theme: the accent label sits on its own accent glow; at .14 its left edge measured
-    // 4.31:1 on the canvas (#2657, glyph-local contrast). .06 keeps it at 4.8:1.
-    val glow = Brush.horizontalGradient(listOf(c.Signal.copy(alpha = if (c.isDark) .24f else .06f),
+    val glow = Brush.horizontalGradient(listOf(c.Signal.copy(alpha = studioActionGlowAlpha(c.isDark)),
         KalivTokens.Brand.bronze.copy(alpha = if (c.isDark) .12f else .06f), Color.Transparent))
     Row(
         modifier.clip(RoundedCornerShape(10.dp))
