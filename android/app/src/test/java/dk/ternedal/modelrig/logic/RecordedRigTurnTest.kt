@@ -270,7 +270,12 @@ class RecordedRigTurnTest {
     private lateinit var other: MockWebServer
 
     private fun tools(target: RecordedRigTurn.Target, binding: RecordedRigTurn.Binding, viaCloud: Boolean = true): String =
-        RecordedRigTurn.tools(target, { binding }, stop, viaCloud, unreachable = { IllegalStateException("unreachable") }) { client ->
+        // No conversation reference: no preflight call, so these tests see the route alone.
+        RecordedRigTurn.tools(
+            target, conversationRef = null, userMessageId = "11111111-2222-4333-8444-555555555555", userText = "ny",
+            model = "qwen", binding = { binding }, bind = { true }, stop = stop, viaCloud = viaCloud,
+            unreachable = { IllegalStateException("unreachable") },
+        ) { client, _ ->
             client.toolsChatStream("ny", history = listOf("user" to "fra A", "assistant" to "svar fra A"), registerCall = stop::register)
             "sent"
         }
