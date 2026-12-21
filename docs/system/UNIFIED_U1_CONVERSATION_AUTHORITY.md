@@ -771,6 +771,16 @@ It then reads the mark once more and sends the document turn with the record. `R
 - **N9.** The doc-line finding is numbered as in both reviews.
 - Mutants: 6 of 6 caught. On each route, a changed id (`uppercase()` / `take(0)`) next to a
   commented copy of the old value, once as a block comment and once as a line comment.
+
+### Rev. 5 (ChatGPT review on `3408130d`, NO ACCEPT: P2.1c; N10)
+
+- **P2.1c.** Kotlin nests block comments, and the reader stopped at the first `*/`. The reader
+  no longer guesses where a block comment ends: it refuses every block comment (the retry has
+  none). There is now one comment reader (`scanCode`), shared by the retry's body and the
+  reader's own test.
+- **N10.** `callArgs` looks for the call in code only. A call written inside a string is not found.
+- Mutants: 6 of 6 caught. On each route: a changed id next to a nested block comment holding
+  the old value, and a changed id next to a line comment holding it.
 - **N3 (limitation).** A parked tool turn whose media were saved as a local assistant note
   (#2649, `RecordedToolSave`) ends in an assistant row, so the reopen offers no retry for it.
   The rig still holds the turn, and its answer comes with the sync; restoring a parked

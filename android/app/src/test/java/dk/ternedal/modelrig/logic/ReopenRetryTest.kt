@@ -96,7 +96,6 @@ class ReopenRetryTest {
         val src = withoutComments(
             """a.f(
                 // userMessageId = userMessageId,
-                /* userMessageId = userMessageId, */
                 userMessageId = userMessageId.uppercase(), s = "x) // \" (y", t = "${'$'}{n}"
             )""",
         )
@@ -108,6 +107,11 @@ class ReopenRetryTest {
         val twice = runCatching { namedArgs("userMessageId = userMessageId, userMessageId = other") }
         assertTrue("a name given twice fails", twice.isFailure)
         assertTrue("a raw string is refused", runCatching { withoutComments("x = \"\"\"a\"\"\"") }.isFailure)
+        // Rev. 5 (P2.1c): every block comment is refused, nested or not, so none can hide an argument.
+        assertTrue("a block comment is refused", runCatching { withoutComments("f(a = b /* , a = c */)") }.isFailure)
+        assertTrue("a nested block comment is refused", runCatching { withoutComments("f(a = b.x() /* /* */ , a = b */)") }.isFailure)
+        // N10: a call written inside a string is not a call.
+        assertEquals(listOf("q = 2"), callArgs("s = \"a.f(q = 1)\"; a.f(q = 2)", "a.f("))
     }
 
     /** Rev. 3: named arguments with their whole values, split only at top-level commas. */
@@ -147,50 +151,41 @@ class ReopenRetryTest {
         return pairs.toMap()
     }
 
-    /**
-     * Rev. 4 (P2.1b): the retry's code without its comments. A commented-out argument can never
-     * stand in for the real one.
-     */
+    /** The retry's code, comments blanked out (rev. 4, P2.1b; one reader since rev. 5). */
     private fun retryBody(ui: String): String {
         val start = ui.indexOf("val retry: (Int) -> Unit = retry@{ i ->")
         assertTrue(start > 0)
-        // Read from the retry's start to its closing brace only, comments blanked out.
+        return scanCode(ui, start, toClosingBrace = true)
+    }
+
+    /** The source with its comments blanked out, literals kept. */
+    private fun withoutComments(src: String): String = scanCode(src, 0, toClosingBrace = false)
+
+    /**
+     * Rev. 5 (P2.1c): the one comment reader. It blanks `//` comments and steps over literals.
+     * It refuses every block comment: Kotlin nests them, and a reader that guessed their end
+     * could pass a test it should fail. The retry has none. With [toClosingBrace] it reads from
+     * [start] to the brace that closes the first block opened there.
+     */
+    private fun scanCode(src: String, start: Int, toClosingBrace: Boolean): String {
         val out = StringBuilder()
         var depth = 0
         var k = start
-        while (k < ui.length) {
+        while (k < src.length) {
             when {
-                ui.startsWith("//", k) -> { val e = ui.indexOf('\n', k); repeat(e - k) { out.append(' ') }; k = e }
-                ui.startsWith("/*", k) -> { val e = ui.indexOf("*/", k + 2) + 2; check(e >= 2) { "comment not closed" }; repeat(e - k) { out.append(' ') }; k = e }
-                ui[k] == '"' || ui[k] == '\'' -> { val e = endOfLiteral(ui, k); out.append(ui, k, e); k = e }
+                src.startsWith("/*", k) -> error("block comments are not read here")
+                src.startsWith("//", k) -> { val e = src.indexOf('\n', k).let { if (it < 0) src.length else it }; repeat(e - k) { out.append(' ') }; k = e }
+                src[k] == '"' || src[k] == '\'' -> { val e = endOfLiteral(src, k); out.append(src, k, e); k = e }
                 else -> {
-                    val c = ui[k]
+                    val c = src[k]
                     out.append(c)
                     k++
-                    if (c == '{') depth++
-                    if (c == '}') { depth--; if (depth == 0) return out.toString() }
+                    if (toClosingBrace && c == '{') depth++
+                    if (toClosingBrace && c == '}') { depth--; if (depth == 0) return out.toString() }
                 }
             }
         }
-        error("retry not closed")
-    }
-
-    /**
-     * The source with every `//` and `/* */` comment blanked out, literals kept. Bounded on
-     * purpose: raw strings (three quotes) and a template with a quote inside are refused, not
-     * guessed (the retry has neither).
-     */
-    private fun withoutComments(src: String): String {
-        val out = StringBuilder(src.length)
-        var k = 0
-        while (k < src.length) {
-            when {
-                src.startsWith("//", k) -> { val e = src.indexOf('\n', k).let { if (it < 0) src.length else it }; repeat(e - k) { out.append(' ') }; k = e }
-                src.startsWith("/*", k) -> { val e = src.indexOf("*/", k + 2) + 2; check(e >= 2) { "comment not closed" }; repeat(e - k) { out.append(' ') }; k = e }
-                src[k] == '"' || src[k] == '\'' -> { val e = endOfLiteral(src, k); out.append(src, k, e); k = e }
-                else -> { out.append(src[k]); k++ }
-            }
-        }
+        check(!toClosingBrace) { "block not closed" }
         return out.toString()
     }
 
@@ -215,8 +210,12 @@ class ReopenRetryTest {
         val out = mutableListOf<String>()
         var from = 0
         while (true) {
-            val at = src.indexOf(call, from)
-            if (at < 0) return out
+            // N10 (rev. 5): the call is looked for in code only, never inside a literal.
+            var at = from
+            while (at < src.length && !src.startsWith(call, at)) {
+                at = if (src[at] == '"' || src[at] == '\'') endOfLiteral(src, at) else at + 1
+            }
+            if (at >= src.length) return out
             var depth = 1
             var k = at + call.length
             while (depth > 0) {
