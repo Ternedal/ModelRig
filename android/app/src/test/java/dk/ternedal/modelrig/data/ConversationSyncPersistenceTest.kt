@@ -367,6 +367,18 @@ class ConversationSyncPersistenceTest {
         assertEquals(true, shown.last().error)
         // The retry names the message before the bubble: that message's saved id.
         assertEquals("cccccccc-0000-4000-8000-000000000003", shown[shown.size - 2].clientMessageId)
+        // Rev. 2 (P2.2): the same id on every reopen, so the rig records the message once.
+        repeat(3) {
+            val again = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(id), false, chatDb.isRigDeleted(id)) { it }
+            assertEquals("cccccccc-0000-4000-8000-000000000003", again[again.size - 2].clientMessageId)
+            assertEquals(true, again.last().error)
+        }
+        // A message with no saved id (before U1) is not offered: a fresh id per reopen could be recorded twice.
+        val legacy = chatDb.newConversation("rig", "m", "gammel")
+        chatDb.addMessage(legacy, "user", "Gammel besked")
+        val old = dk.ternedal.modelrig.logic.ReopenRetry.restore(chatDb.loadMessagesWithMedia(legacy), false, chatDb.isRigDeleted(legacy)) { it }
+        assertEquals(listOf("user"), old.map { it.role })
+        assertEquals(null, old.single().clientMessageId)
         // Deleted on the rig: no offer.
         chatDb.bindRig(id, rigA)
         assertEquals(true, chatDb.markRigDeleted(id, rigA))

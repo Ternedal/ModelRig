@@ -9,12 +9,16 @@ import org.junit.Test
 class ReopenRetryTest {
     @Test
     fun onlyAnUnansweredLastMessageIsOfferedARetry() {
-        assertTrue(ReopenRetry.offers(listOf("user"), busy = false, rigDeleted = false))
-        assertTrue(ReopenRetry.offers(listOf("user", "assistant", "user"), busy = false, rigDeleted = false))
-        assertFalse("answered", ReopenRetry.offers(listOf("user", "assistant"), busy = false, rigDeleted = false))
-        assertFalse("empty", ReopenRetry.offers(emptyList(), busy = false, rigDeleted = false))
-        assertFalse("a turn is running", ReopenRetry.offers(listOf("user"), busy = true, rigDeleted = false))
-        assertFalse("deleted on the rig", ReopenRetry.offers(listOf("user"), busy = false, rigDeleted = true))
+        val id = "aaaaaaaa-0000-4000-8000-000000000001"
+        assertTrue(ReopenRetry.offers(listOf("user"), busy = false, rigDeleted = false, lastUserId = id))
+        assertTrue(ReopenRetry.offers(listOf("user", "assistant", "user"), busy = false, rigDeleted = false, lastUserId = id))
+        assertFalse("answered", ReopenRetry.offers(listOf("user", "assistant"), busy = false, rigDeleted = false, lastUserId = id))
+        assertFalse("empty", ReopenRetry.offers(emptyList(), busy = false, rigDeleted = false, lastUserId = id))
+        assertFalse("a turn is running", ReopenRetry.offers(listOf("user"), busy = true, rigDeleted = false, lastUserId = id))
+        assertFalse("deleted on the rig", ReopenRetry.offers(listOf("user"), busy = false, rigDeleted = true, lastUserId = id))
+        // Rev. 2 (P2.2): no saved id, no offer.
+        assertFalse("no saved id", ReopenRetry.offers(listOf("user"), busy = false, rigDeleted = false, lastUserId = null))
+        assertFalse("no valid id", ReopenRetry.offers(listOf("user"), busy = false, rigDeleted = false, lastUserId = "not-a-uuid"))
     }
 
     /** The screen: one pure step from the saved rows (rev. 1, N2), and the retry reuses the id. */
@@ -28,25 +32,82 @@ class ReopenRetryTest {
         assertEquals("one restore", 1, Regex("""ReopenRetry\.restore\(""").findAll(ui).count())
         assertEquals("no second offer", 0, Regex("""ReopenRetry\.offers\(""").findAll(ui).count())
         // The bubble is an error bubble: it offers retry, and retry sends under the saved id.
-        assertTrue(ui.contains("onRetry = if (m.error) ({ retry(i) }) else null,"))
+        assertTrue(ui.contains("onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,"))
         assertTrue(ui.contains("Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))"))
     }
 
     /**
-     * P2.1 on #2650 (with #2649): the retry sends the retried message's own id on every route,
-     * so a tool message retried after a reopen is recorded with its id and the rig's fences apply
-     * before the worker (a chosen chain: confirmation_in_progress; an answer: turn_already_recorded;
-     * one chain per turn). A route change between the message and its retry keeps the id too.
+     * Rev. 2 (P2.2): a retry sends only a saved id, never a fresh one, so the message is
+     * recorded once however often it is retried and reopened. No id, no retry: neither the
+     * arrow nor the reopen offer.
      */
     @Test
-    fun aRetryNamesTheRetriedMessageOnEveryRoute() {
+    fun aRetryNeedsASavedId() {
+        val id = "aaaaaaaa-0000-4000-8000-000000000001"
+        assertEquals(id, ReopenRetry.retryId(id))
+        assertEquals(null, ReopenRetry.retryId(null))
+        assertEquals(null, ReopenRetry.retryId(""))
+        assertEquals(null, ReopenRetry.retryId("not-a-uuid"))
+        assertTrue(ReopenRetry.canRetry(error = true, previousRole = "user", previousId = id))
+        assertFalse("not an error", ReopenRetry.canRetry(false, "user", id))
+        assertFalse("not after a message", ReopenRetry.canRetry(true, "assistant", id))
+        assertFalse("nothing before", ReopenRetry.canRetry(true, null, null))
+        assertFalse("no saved id", ReopenRetry.canRetry(true, "user", null))
+        assertFalse("no valid id", ReopenRetry.canRetry(true, "user", "x"))
+        // The retry itself: only the saved id, and nothing generated on the way.
         val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
-        val start = ui.indexOf("val userMessageId = userMsg.clientMessageId ?: dk.ternedal.modelrig.net.ConversationClient.newMessageId()")
+        val body = retryBody(ui)
+        assertTrue(body.contains("val userMessageId = dk.ternedal.modelrig.logic.ReopenRetry.retryId(userMsg.clientMessageId) ?: return@retry\n"))
+        assertEquals("no fresh id in the retry", 0, Regex("""newMessageId\(\)""").findAll(body).count())
+        // A statement that sets the id (not a named argument): the declaration only.
+        assertEquals("one id, never reassigned", 1, Regex("""^\s*(?:val\s+|var\s+)?userMessageId\s*=(?!=)""", RegexOption.MULTILINE).findAll(body).count())
+    }
+
+    /**
+     * Rev. 2 (P2.1a): each route's own call gets the saved id, read from that call's own
+     * arguments (balanced parentheses), not from text any route could hold.
+     */
+    @Test
+    fun eachRouteSendsTheRetriedMessagesId() {
+        val body = retryBody(java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText())
+        for (route in listOf("tools", "rag", "run")) {
+            val calls = callArgs(body, "dk.ternedal.modelrig.logic.RecordedRigTurn.$route(")
+            assertEquals("one $route call in the retry", 1, calls.size)
+            assertTrue("$route: ${calls[0].take(160)}", Regex("""\buserMessageId = userMessageId\b""").containsMatchIn(calls[0]))
+            assertTrue("$route: the same conversation", calls[0].contains("conversationRef = convRef"))
+        }
+    }
+
+    /** N: the reader of call arguments takes the call's own arguments only. */
+    @Test
+    fun callArgsReadsOneCallsOwnArguments() {
+        val src = "a.f(x = 1, g(y = 2)) ; a.f(z = 3)\n a.h(userMessageId = q)"
+        assertEquals(listOf("x = 1, g(y = 2)", "z = 3"), callArgs(src, "a.f("))
+    }
+
+    private fun retryBody(ui: String): String {
+        val start = ui.indexOf("val retry: (Int) -> Unit = retry@{ i ->")
         assertTrue(start > 0)
-        val retry = ui.substring(start, ui.indexOf("// The reply saved is the turn's own (TurnOwner), not read back from the list.", start))
-        // Tools (recorded, #2649), document and chat routes all take that id.
-        assertTrue("tools", retry.contains("conversationRef = convRef, userMessageId = userMessageId, userText = t,"))
-        assertTrue("document", Regex("""RecordedRigTurn\.rag\([^)]*userMessageId""", RegexOption.DOT_MATCHES_ALL).containsMatchIn(retry))
-        assertTrue("chat", Regex("""RecordedRigTurn\.run\([^)]*userMessageId""", RegexOption.DOT_MATCHES_ALL).containsMatchIn(retry))
+        var depth = 0
+        var k = ui.indexOf('{', start)
+        while (k < ui.length) {
+            when (ui[k]) { '{' -> depth++; '}' -> { depth--; if (depth == 0) return ui.substring(start, k + 1) } }
+            k++
+        }
+        error("retry not closed")
+    }
+
+    private fun callArgs(src: String, call: String): List<String> {
+        val out = mutableListOf<String>()
+        var from = 0
+        while (true) {
+            val at = src.indexOf(call, from)
+            if (at < 0) return out
+            var depth = 1
+            var k = at + call.length
+            while (depth > 0) { when (src[k]) { '(' -> depth++; ')' -> depth-- }; k++ }
+            out += src.substring(at + call.length, k - 1)
+            from = k
+        }
     }
 }

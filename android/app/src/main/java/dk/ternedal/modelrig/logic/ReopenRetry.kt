@@ -11,12 +11,26 @@ object ReopenRetry {
     const val TEXT = "Beskeden blev ikke besvaret. Tryk på pilen for at sende den igen."
 
     /**
-     * Whether the reopened conversation ends in an unanswered user message to offer a retry
-     * for: [roles] are its messages in order. Not while a turn is running (it may still answer
-     * it), and not for a conversation deleted on the rig (it cannot be written to).
+     * Rev. 2 (P2.2 on #2650): the id a retry sends, or null when there is none to send. Only a
+     * saved, valid client id: the message is then recorded once, however often it is retried
+     * and reopened. A message with no id (saved before U1, or a voice transcript) is never
+     * retried. A fresh id would differ on every retry and every reopen, so the rig could record
+     * the message twice (fail-closed).
      */
-    fun offers(roles: List<String>, busy: Boolean, rigDeleted: Boolean): Boolean =
-        !busy && !rigDeleted && roles.lastOrNull() == "user"
+    fun retryId(saved: String?): String? = saved?.takeIf { dk.ternedal.modelrig.net.ConversationClient.isUuid(it) }
+
+    /**
+     * Whether the reopened conversation ends in an unanswered user message to offer a retry
+     * for: [roles] are its messages in order, and [lastUserId] is the last message's saved id.
+     * Not while a turn is running (it may still answer it), not for a conversation deleted on
+     * the rig (it cannot be written to), and not for a message with no saved id (rev. 2, P2.2).
+     */
+    fun offers(roles: List<String>, busy: Boolean, rigDeleted: Boolean, lastUserId: String?): Boolean =
+        !busy && !rigDeleted && roles.lastOrNull() == "user" && retryId(lastUserId) != null
+
+    /** Rev. 2 (P2.2): whether the bubble at [i] runs a retry: an error right after a user message with a saved id. */
+    fun canRetry(error: Boolean, previousRole: String?, previousId: String?): Boolean =
+        error && previousRole == "user" && retryId(previousId) != null
 
     /** A reopened message as the chat screen shows it (rev. 1, N2 on #2650). */
     data class Restored(
@@ -43,5 +57,5 @@ object ReopenRetry {
             m.role, if (m.role == "assistant") clean(m.content) else m.content, m.mediaJobs,
             clientMessageId = if (m.role == "user") m.clientId else null,
         )
-    } + if (offers(stored.map { it.role }, busy, rigDeleted)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
+    } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
 }

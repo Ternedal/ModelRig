@@ -2137,8 +2137,8 @@ private fun ChatScreen(
         if (userMsg.role != "user") return@retry
         val t = userMsg.text
         // U1-S3a: the same message again for the rig, so it is not recorded twice.
-        val userMessageId = userMsg.clientMessageId ?: dk.ternedal.modelrig.net.ConversationClient.newMessageId()
-        if (userMsg.clientMessageId == null) messages[i - 1] = userMsg.copy(clientMessageId = userMessageId)
+        // Rev. 2 (P2.2 on #2650): only a saved id is sent again, never a fresh one.
+        val userMessageId = dk.ternedal.modelrig.logic.ReopenRetry.retryId(userMsg.clientMessageId) ?: return@retry
         // ONE router for send + retry (audit P1-1 -> 1.58.38): the retry can
         // no longer diverge from the original turn's route -- the decision
         // lives in TurnRouter and is table-tested on the JVM. Only the image
@@ -3097,7 +3097,8 @@ private fun ChatScreen(
                             ),
                             thinking = { ThinkingIndicator(m.status) },
                             body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
-                            onRetry = if (m.error) ({ retry(i) }) else null,
+                            // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
+                            onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
                         )
                         m.mediaNotice?.let { notice ->
                             dk.ternedal.modelrig.ui.chat.ImageJobBubbleContent(

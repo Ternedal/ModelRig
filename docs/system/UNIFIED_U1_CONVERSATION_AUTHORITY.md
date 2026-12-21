@@ -726,3 +726,29 @@ It then reads the mark once more and sends the document turn with the record. `R
   A route change between the message and its retry keeps the id.
 - N2: the reopen step is one pure function, `ReopenRetry.restore`. A Robolectric test runs the chain
   from the saved rows on the real `ChatDb` to the retry's id, with and without a deletion on the rig.
+
+### Rev. 2 (ChatGPT review on `f7286e34`, NO ACCEPT: P2.1a, P2.2; N3, N4)
+
+- **P2.2: a retry needs a saved id.** `ReopenRetry.retryId` returns only a saved, valid
+  client id. A message without one (saved before U1, or a voice transcript) is never retried:
+  - no reopen offer (`offers` checks the last message's id);
+  - no arrow on its error bubble (`canRetry`);
+  - no fresh id in the retry itself.
+
+  A fresh id would differ on every retry and reopen, so the rig could record the message
+  twice. With the saved id, the same message is recorded once however often it is retried and
+  reopened. A test on the real `ChatDb` reopens three times and gets the same id each time.
+- **P2.1a: each route checked on its own call.** The test reads the arguments of each route's
+  own call (`RecordedRigTurn.tools`, `.rag`, `.run`; balanced parentheses) and requires
+  `userMessageId = userMessageId` and `conversationRef = convRef` there. The id is set once in
+  the retry and never reassigned. Giving any one route a fresh id fails the test.
+- **N3 (limitation).** A parked tool turn whose media were saved as a local assistant note
+  (#2649, `RecordedToolSave`) ends in an assistant row, so the reopen offers no retry for it.
+  The rig still holds the turn, and its answer comes with the sync; restoring a parked
+  confirmation after a reopen is a later slice.
+- **N4 (limitation, existing O5 behaviour).** On the direct cloud route the model is called
+  before the turn is recorded on the rig, under the same id. The rig's fences therefore apply
+  to the record, not to the cloud call.
+- Mutants: 9 of 9 caught. They include one per route (tools, document, chat each given a fresh
+  id), a fresh-id fallback in the retry, the arrow without the id check, and `retryId`,
+  `offers` and `canRetry` without the id check.
