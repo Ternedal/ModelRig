@@ -102,13 +102,13 @@ internal fun presentVram(telemetry: KalivVramTelemetry): KalivVramPresentation =
     KalivVramTelemetry.Unavailable -> KalivVramPresentation(
         measured = false,
         fraction = null,
-        label = "VRAM ikke målt",
+        label = VRAM_NOT_MEASURED,
     )
 
     is KalivVramTelemetry.Measured -> KalivVramPresentation(
         measured = true,
         fraction = (telemetry.usedGb / telemetry.totalGb).toFloat(),
-        label = "VRAM ${formatGb(telemetry.usedGb)} / ${formatGb(telemetry.totalGb)} GB",
+        label = vramUsageText(MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb), MeasuredGigabytes.fromRigTelemetry(telemetry.totalGb), ::formatGb),
     )
 }
 

@@ -32,6 +32,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 
+// Body text from the token file (typography.body: 16, line height 1.55).
+private val BodySize = KalivTokens.Typography.Body.size
+private val BodyLine = (KalivTokens.Typography.Body.size.value * KalivTokens.Typography.Body.lineHeight).sp
+
 /**
  * Minimal, dependency-free Markdown renderer for chat output.
  *
@@ -52,9 +56,11 @@ fun MarkdownText(
     val blocks = remember(markdown) { parseBlocks(markdown) }
     Column(modifier) {
         blocks.forEachIndexed { i, block ->
-            if (i > 0) Spacer(Modifier.height(6.dp))
+            // Paragraphs breathe; consecutive list items stay together (body token 16/1.55).
+            val listRun = i > 0 && (block is Bullet || block is Numbered) && (blocks[i - 1] is Bullet || blocks[i - 1] is Numbered)
+            if (i > 0) Spacer(Modifier.height(if (listRun) 4.dp else 10.dp))
             when (block) {
-                is Paragraph -> Text(inline(block.text, KalivTheme.colors.Signal), color = color, fontSize = 15.sp, lineHeight = 22.sp)
+                is Paragraph -> Text(inline(block.text, KalivTheme.colors.Signal), color = color, fontSize = BodySize, lineHeight = BodyLine)
                 is Heading -> Text(
                     inline(block.text, KalivTheme.colors.Signal),
                     color = color,
@@ -68,17 +74,17 @@ fun MarkdownText(
                     },
                 )
                 is Bullet -> Row {
-                    Text("•  ", color = color, fontSize = 15.sp, lineHeight = 22.sp)
-                    Text(inline(block.text, KalivTheme.colors.Signal), color = color, fontSize = 15.sp, lineHeight = 22.sp)
+                    Text("•  ", color = color, fontSize = BodySize, lineHeight = BodyLine)
+                    Text(inline(block.text, KalivTheme.colors.Signal), color = color, fontSize = BodySize, lineHeight = BodyLine)
                 }
                 is Numbered -> Row {
-                    Text("${block.number}. ", color = color, fontSize = 15.sp, lineHeight = 22.sp)
-                    Text(inline(block.text, KalivTheme.colors.Signal), color = color, fontSize = 15.sp, lineHeight = 22.sp)
+                    Text("${block.number}. ", color = color, fontSize = BodySize, lineHeight = BodyLine)
+                    Text(inline(block.text, KalivTheme.colors.Signal), color = color, fontSize = BodySize, lineHeight = BodyLine)
                 }
                 is Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(KalivTheme.colors.Signal))
                     Spacer(Modifier.width(8.dp))
-                    Text(inline(block.text, KalivTheme.colors.Signal), color = KalivTheme.colors.TextMuted, fontSize = 15.sp, lineHeight = 22.sp)
+                    Text(inline(block.text, KalivTheme.colors.Signal), color = KalivTheme.colors.TextMuted, fontSize = BodySize, lineHeight = BodyLine)
                 }
                 is Code -> CodeBlock(block.language, block.code)
                 Rule -> HorizontalDivider(color = MaterialTheme.colorScheme.outline)

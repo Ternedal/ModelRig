@@ -39,6 +39,10 @@ SENSOR_CONTROL_HANDOFF_PATH = (
 MEDIA_JOB_ROUTE_TRANSITION_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "media-job-route-source-transition.json"
 )
+NEXUS_ROUTE_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-route-transition.json"
+NEXUS_DIALOG_TRANSITION_PATH = (
+    ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-control-center-transition.json"
+)
 SELECTION_REQUIREMENTS_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "product-integration-selection-requirements.json"
 )
@@ -336,7 +340,14 @@ def run_contract() -> None:
             "changed": False,
             "git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
         }
-        assert _git_blob_sha(ROOT / "backend/internal/httpapi/server.go") == grant["sealed_server_go"]["git_blob_sha"]
+        # The O1 record states that #2623 left server.go at b2164d06. The file may move
+        # on from exactly that blob only through the registered X-A05b2 successor
+        # (#2541 comment 7887516030); the chain check below binds the current blob.
+        if _git_blob_sha(ROOT / "backend/internal/httpapi/server.go") != grant["sealed_server_go"]["git_blob_sha"]:
+            assert NEXUS_ROUTE_TRANSITION_PATH.is_file(), "server.go moved past the O1 record without a transition"
+            assert _load(NEXUS_ROUTE_TRANSITION_PATH)["tracked_source_transition"]["from_git_blob_sha"] == (
+                grant["sealed_server_go"]["git_blob_sha"]
+            )
         assert grant["authority_state"] == {
             "production_activation_authorized": False,
             "merge_authorized": False,
@@ -421,6 +432,105 @@ def run_contract() -> None:
             "to_git_blob_sha": "6f5243af7354ec10b6ebf1607c325fa4aca56914",
         }
         transitions.setdefault(cc["tracked_source_transition"]["path"], []).append(cc["tracked_source_transition"])
+
+    # X-A05b2 (Anders 2026-12-20, #2541 comment 7887516030): the default-off Nexus
+    # catalog route in server.go and its read-only section in the desktop dialog.
+    # Two registered transitions, exact and never relaxed. The records are mandatory
+    # as soon as the route or the section exists in the sealed sources.
+    server_src = code_of(ROOT / "backend/internal/httpapi/server.go")
+    dialog_src = code_of(ROOT / EXPECTED[0][1])
+    if "/api/v1/control-center/nexus-catalog" in server_src:
+        assert NEXUS_ROUTE_TRANSITION_PATH.is_file(), "Nexus catalog route without its DC-L16 record"
+    if "DesktopControlCenterNexusCatalogSection" in dialog_src:
+        assert NEXUS_DIALOG_TRANSITION_PATH.is_file(), "Nexus catalog section without its DC-L16 record"
+    nexus_authorization = {
+        "issue": 2541,
+        "comment_id": 7887516030,
+        "authorized_by": "Ternedal",
+        "decision": "X-A05b2 re-landed through registered DC-L16 transitions for server.go and ControlCenterDialog.kt; route exact default-off behind authMW",
+    }
+    nexus_authority_state = {
+        "production_activation_authorized": False,
+        "merge_authorized": False,
+        "release_authorized": False,
+    }
+    if NEXUS_ROUTE_TRANSITION_PATH.is_file():
+        route = _load(NEXUS_ROUTE_TRANSITION_PATH)
+        assert route["schema"] == "kaliv-nexus-catalog-route-source-transition/v1"
+        assert route["repository"] == "Ternedal/ModelRig"
+        assert route["scope"] == "nexus-catalog-route-registration-only"
+        assert route["authorization"] == nexus_authorization
+        assert route["routes"] == ["GET /api/v1/control-center/nexus-catalog"]
+        assert route["implementation_choice"] == {
+            "feature_flag": "KALIV_NEXUS_CATALOG_API",
+            "exact_opt_in_value": "1",
+            "default_off": True,
+            "bearer_authenticated": True,
+            "read_only": True,
+            "worker_reached": True,
+            "model_input": False,
+            "tool_execution": False,
+            "production_activation": False,
+        }
+        assert route["authority_state"] == nexus_authority_state
+        assert route["tracked_source_transition"] == {
+            "path": "backend/internal/httpapi/server.go",
+            "from_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
+            "to_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e",
+        }
+        transitions.setdefault("backend/internal/httpapi/server.go", []).append(route["tracked_source_transition"])
+        # Bound to the source, not only to the blob: exactly one registration, GET only,
+        # behind authMW, inside the exact opt-in, and the route path nowhere else in the
+        # non-test httpapi sources (no second or delegated registration).
+        guarded = (
+            'if os.Getenv("KALIV_NEXUS_CATALOG_API") == "1" { '
+            's.mux.Handle("GET /api/v1/control-center/nexus-catalog", '
+            "s.authMW(http.HandlerFunc(s.handleControlCenterNexusCatalog))) }"
+        )
+        assert " ".join(server_src.split()).count(guarded) == 1, "Nexus route outside its exact default-off guard"
+        route_refs = 0
+        handler_refs = 0
+        for go_file in sorted((ROOT / "backend" / "internal" / "httpapi").glob("*.go")):
+            if go_file.name.endswith("_test.go"):
+                continue
+            text = code_of(go_file)
+            route_refs += text.count("/api/v1/control-center/nexus-catalog")
+            handler_refs += text.count("handleControlCenterNexusCatalog")
+        assert route_refs == 1, f"Nexus route path referenced {route_refs} times (want the one guarded registration)"
+        assert handler_refs == 2, f"handleControlCenterNexusCatalog referenced {handler_refs} times (want 1 definition + 1 registration)"
+    if NEXUS_DIALOG_TRANSITION_PATH.is_file():
+        dialog = _load(NEXUS_DIALOG_TRANSITION_PATH)
+        assert dialog["schema"] == "kaliv-nexus-catalog-control-center-source-transition/v1"
+        assert dialog["repository"] == "Ternedal/ModelRig"
+        assert dialog["scope"] == "nexus-catalog-section-insertion-only"
+        assert dialog["authorization"] == nexus_authorization
+        assert dialog["implementation_choice"] == {
+            "operator_surface": "desktop.control-center",
+            "route": "GET /api/v1/control-center/nexus-catalog",
+            "section_function": "DesktopControlCenterNexusCatalogSection",
+            "presentation_only": True,
+            "hidden_on_404": True,
+            "manual_refresh_only": True,
+            "entry_controls_present": False,
+            "production_activation": False,
+        }
+        assert dialog["authority_state"] == nexus_authority_state
+        assert dialog["tracked_source_transition"] == {
+            "path": "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/ControlCenterDialog.kt",
+            "from_git_blob_sha": "ccf605762dfcdf95c9f2f1a60de0986a3c84564c",
+            "to_git_blob_sha": "c312d87323fcf2738c45b803b604134bd8e32e02",
+        }
+        transitions.setdefault(EXPECTED[0][1], []).append(dialog["tracked_source_transition"])
+        normalized_dialog = " ".join(dialog_src.split())
+        assert normalized_dialog.count("DesktopControlCenterNexusCatalogSection(") == 1
+        assert normalized_dialog.count(
+            "DesktopControlCenterNexusCatalogSection( baseUrl = baseUrl, token = token, "
+            "refreshGeneration = refreshGeneration, )"
+        ) == 1, "Nexus section call is not the registered one"
+        client_src = " ".join(code_of(
+            ROOT / "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/net/ControlCenterNexusCatalogClient.kt"
+        ).split())
+        assert client_src.count("if (response.statusCode() == 404) return null") == 1, "404 must stay absence"
 
     candidates = inventory["candidate_surfaces"]
     assert len(candidates) == len(EXPECTED) == 3

@@ -72,6 +72,7 @@ are the same versioned values validated by worker, backend and clients.
 | `KALIV_MAX_UPLOAD_MB` | `25` |
 | `KALIV_MEDIA_EXECUTOR` | `(unset)` |
 | `KALIV_MEDIA_JOBS_API` | `0` |
+| `KALIV_NEXUS_CATALOG_API` | `0` |
 | `KALIV_PULL_READ_TIMEOUT_S` | `600` |
 | `KALIV_READ_CONNECTOR_PILOT` | `0` |
 | `KALIV_SCHEDULER` | `` |
@@ -594,6 +595,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_ed25519_runtime.py`
+- `tests/workflow_egress_lease_quiesce.py`
 - `tests/workflow_egress_probe_semantics.py`
 - `tests/workflow_era_pins.py`
 - `tests/workflow_exact_head_concurrency.py`

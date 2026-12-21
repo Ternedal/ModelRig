@@ -4,6 +4,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
@@ -130,8 +131,26 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         val mediaJobs: List<MediaJobRef> = emptyList(),
     )
 
-    /** [listedIds]: every id the rig listed on this page, unavailable ones included (U1-S3c). */
-    data class Page<T>(val items: List<T>, val next: String?, val hasMore: Boolean, val listedIds: List<String> = emptyList())
+    /**
+     * [listedIds]: every id the rig listed on this page, unavailable ones included (U1-S3c).
+     * [wellFormed] (U1-S3e rev. 6, P2.4f on #2643): a message page was exactly as the rig
+     * writes it. Only a well-formed page can end a read as complete; the items are the same
+     * either way, so the sync takes what it took before.
+     * [ordered] (rev. 7, P2.4g): the page's rows run on from the asked position with no gap
+     * (the rig's seq is contiguous from 1) and its `next_after_seq`, if given, agrees. Only an
+     * ordered page may move the stored read position; [wellFormed] implies [ordered].
+     * [trustedThrough] (rev. 8, P2.4h): the seq through which every row was processed in full,
+     * from the asked position; the stored read position never moves past it.
+     */
+    data class Page<T>(
+        val items: List<T>,
+        val next: String?,
+        val hasMore: Boolean,
+        val listedIds: List<String> = emptyList(),
+        val wellFormed: Boolean = true,
+        val ordered: Boolean = true,
+        val trustedThrough: Long? = null,
+    )
 
     /** One page of the rig's conversations, newest first. */
     fun list(cursor: String? = null, limit: Int = 100): Page<RemoteConversation> {
@@ -207,24 +226,61 @@ class ConversationClient(baseUrl: String, private val token: String?) {
             }
             val root = JSONObject(resp.body?.string().orEmpty())
             val arr = root.optJSONArray("messages")
+            // P2.4f: as the rig writes a page (handleConversationMessages): a `messages` array,
+            // a boolean `has_more`, and rows with an integer `seq` rising past [afterSeq], a
+            // UUID client id, a user or assistant role, string content, and `media_jobs` an
+            // array or absent/null (older entries). Anything else is noted, not refused.
+            var wellFormed = root.opt("messages") is JSONArray && root.opt("has_more") is Boolean
+            // Rev. 8 (P2.4h): one invariant for the read position. It advances only through the
+            // unbroken run of rows, from afterSeq + 1, that this phone processed in full: each row
+            // an object with the next seq, string content, a valid role and client id, and every
+            // media job readable. The first row that is not stops the run; rows after it are
+            // still given (deduplicated by client id) but never move the position past it.
+            var trustedThrough = afterSeq
+            var runIntact = true
+            var lastSeq = afterSeq
             val items = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
-                val o = arr!!.optJSONObject(i) ?: return@mapNotNull null
+                val o = arr!!.optJSONObject(i)
+                if (o == null) { wellFormed = false; runIntact = false; return@mapNotNull null }
+                val seq = when (val raw = o.opt("seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
+                var rowOk = seq != null && seq == lastSeq + 1
+                if (seq != null) lastSeq = maxOf(lastSeq, seq)
+                if (o.opt("content") !is String) rowOk = false
+                val rawJobs = o.opt("media_jobs")
+                if (rawJobs != null && rawJobs != JSONObject.NULL && rawJobs !is JSONArray) rowOk = false
                 val role = o.optString("role")
-                if (role != "user" && role != "assistant") return@mapNotNull null
                 val cid = o.optString("client_message_id")
-                if (!isUuid(cid)) return@mapNotNull null
                 // The rig keeps media-only messages too (a picture or a clip without words):
                 // they are taken, with their job references, so no valid row is skipped.
-                val jobsArr = o.optJSONArray("media_jobs")
+                val jobsArr = rawJobs as? JSONArray
                 val jobs = (0 until (jobsArr?.length() ?: 0)).mapNotNull { j ->
-                    val jo = jobsArr!!.optJSONObject(j) ?: return@mapNotNull null
-                    val kind = MediaJobRef.Kind.parse(jo.optString("kind")) ?: return@mapNotNull null
-                    val jobId = jo.optString("job_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val jo = jobsArr!!.optJSONObject(j) ?: run { rowOk = false; return@mapNotNull null }
+                    // N6: string fields as strings, not coerced.
+                    val kind = (jo.opt("kind") as? String)?.let { MediaJobRef.Kind.parse(it) } ?: run { rowOk = false; return@mapNotNull null }
+                    val jobId = (jo.opt("job_id") as? String)?.takeIf { it.isNotBlank() } ?: run { rowOk = false; return@mapNotNull null }
                     MediaJobRef(jobId, kind)
                 }
+                val usable = (role == "user" || role == "assistant") && isUuid(cid)
+                if (!usable) rowOk = false
+                if (!rowOk) { wellFormed = false; runIntact = false }
+                if (runIntact) trustedThrough = seq!!
+                if (!usable) return@mapNotNull null
                 RemoteMessage(o.optLong("seq"), role, o.optString("content"), o.optString("device_id"), cid, jobs)
             }
-            return Page(items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"))
+            // Rev. 7 (P2.4g): next_after_seq is the last row's seq, or afterSeq on an empty page.
+            // Absent, it cannot confirm the page (not well-formed) but does not contradict it;
+            // present and different, the page is inconsistent and nothing on it is trusted.
+            val next = when (val raw = root.opt("next_after_seq")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
+            if (next == null) wellFormed = false
+            if (root.has("next_after_seq") && next != lastSeq) {
+                wellFormed = false
+                runIntact = false
+                trustedThrough = afterSeq
+            }
+            return Page(
+                items, root.optLong("next_after_seq", afterSeq).toString(), root.optBoolean("has_more"),
+                wellFormed = wellFormed, ordered = runIntact, trustedThrough = trustedThrough,
+            )
         }
     }
 
@@ -345,6 +401,14 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val OTHER_RIG = "conversation_other_rig"
         /** U1-S3d: the rig answered a recorded document turn without recording it (a rig without #2628). */
         const val NOT_RECORDED = "turn_not_recorded"
+        /** U1-S3f: a confirmation of this turn is under way (409, on the turn and on a card). */
+        const val CONFIRMING = "confirmation_in_progress"
+        /** U1-S3f: the card is not this turn's on this device, or no longer held (409). */
+        const val CARD_NOT_BOUND = "confirmation_not_bound"
+        /** U1-S3f: the card belongs to a recorded turn and was sent without its headers (409). */
+        const val CARD_BOUND_TO_TURN = "confirmation_bound_to_turn"
+        /** U1-S3f: the rig cannot decide the card right now (503: capacity or unverifiable). */
+        const val CARD_UNAVAILABLE = "confirmation_unavailable"
         /** The response header a rig that records the turn sets before it runs it (#2628). */
         const val USER_SEQ_HEADER = "X-Kaliv-Conversation-User-Seq"
 
@@ -356,8 +420,12 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             CONFLICT -> "Rig'en har allerede en anden besked under samme id, så denne blev ikke sendt."
             LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
             UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
-            NOT_RECORDED -> "Rig'en gemmer ikke dokumentsvar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
+            NOT_RECORDED -> "Rig'en gemmer ikke denne slags svar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
             OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
+            CONFIRMING -> "En bekræftelse af denne tur er i gang på rig'en. Vent på den, eller lad kortet udløbe."
+            CARD_NOT_BOUND -> "Kortet hører ikke længere til denne tur på rig'en (udløbet eller brugt). Intet blev sendt."
+            CARD_BOUND_TO_TURN -> "Kortet hører til en tur, rig'en gemmer, og blev ikke sendt."
+            CARD_UNAVAILABLE -> "Rig'en kan ikke afgøre kortet lige nu. Intet blev sendt – prøv igen om lidt."
             STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
             else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
@@ -373,7 +441,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             val reason = body?.takeIf { it.length <= 4096 }
                 ?.let { runCatching { org.json.JSONObject(it).opt("reason") as? String }.getOrNull() }
             val code = when (status) {
-                409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS) reason else CONFLICT
+                409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS || reason == CONFIRMING) reason else CONFLICT
                 400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
                 413 -> INVALID
                 404, 503 -> STORE_UNAVAILABLE
@@ -382,6 +450,25 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
                 else -> REFUSED
             }
             return ConversationTurnRefusedException(code)
+        }
+
+        /**
+         * U1-S3f: the rig's own refusal of a recorded card's confirmation, before the worker
+         * (#2628 section 14), or null for an answer the worker gave (410 expired, 409 no
+         * longer active): those keep their status for [dk.ternedal.modelrig.logic.ToolConfirmationPolicy].
+         * Only the rig's reason codes are read.
+         */
+        fun ofConfirm(status: Int, body: String?): ConversationTurnRefusedException? {
+            val reason = body?.takeIf { it.length <= 4096 }
+                ?.let { runCatching { org.json.JSONObject(it).opt("reason") as? String }.getOrNull() }
+            val code = when {
+                status == 409 && reason in setOf(CARD_NOT_BOUND, ALREADY_RECORDED, IN_PROGRESS, CONFIRMING, CARD_BOUND_TO_TURN) -> reason
+                status == 503 && (reason == "confirmation_capacity" || reason == "confirmation_unverifiable") -> CARD_UNAVAILABLE
+                status == 503 && reason == null -> STORE_UNAVAILABLE
+                status == 400 && reason == UNRECORDABLE -> UNRECORDABLE
+                else -> null
+            }
+            return code?.let { ConversationTurnRefusedException(it) }
         }
     }
 }

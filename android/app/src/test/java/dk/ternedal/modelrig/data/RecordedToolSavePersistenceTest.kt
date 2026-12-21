@@ -1,0 +1,180 @@
+package dk.ternedal.modelrig.data
+
+import android.content.Context
+import dk.ternedal.modelrig.logic.RecordedToolSave
+import dk.ternedal.modelrig.net.ConversationClient
+import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
+import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
+import dk.ternedal.modelrig.net.MediaJobRef
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * U1-S3f rev. 1 (ChatGPT review 6429113092 on #2649), on the real ChatDb: what a recorded tool
+ * turn saves, in both orders against the sync, and after the sync again.
+ * P2.1: media queued before a card never take the reply id, so the final answer keeps its words.
+ * P2.2: this device's line for a refused later model call is a note of its own, so the rig's
+ * copy of the answer (which never holds it) cannot remove it.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class RecordedToolSavePersistenceTest {
+    private lateinit var context: Context
+    private lateinit var chatDb: ChatDb
+    private val ref = "bbbbbbbb-0000-4000-8000-000000000001"
+    private val rigA = "rig-a"
+    private val conv = RemoteConversation(ref, "Tools", "tools", "qwen", 0)
+    private val u = "dddddddd-0000-4000-8000-000000000001"
+    private val reply = ConversationClient.replyMessageId(u)
+    private val image = MediaJobRef("0123456789abcdef0123456789abcdef", MediaJobRef.Kind.IMAGE)
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("modelrig.db")
+        chatDb = ChatDb(context)
+    }
+
+    @After
+    fun tearDown() {
+        chatDb.close()
+        context.deleteDatabase("modelrig.db")
+    }
+
+    private fun fresh() {
+        chatDb.close()
+        context.deleteDatabase("modelrig.db")
+        chatDb = ChatDb(context)
+    }
+
+    private fun idOf(r: String): Long = chatDb.readableDatabase
+        .rawQuery("SELECT id FROM conversation WHERE ref=?", arrayOf(r)).use { it.moveToFirst(); it.getLong(0) }
+
+    /** The conversation as the phone has it before the turn: bound, the user message sent. */
+    private fun bound(): Long {
+        chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Slet model x", "phone", u)), 1)
+        return idOf(ref)
+    }
+
+    private fun sync(vararg ms: RemoteMessage) = chatDb.syncLocal().applyFromRig(conv, rigA, ms.toList(), ms.maxOf { it.seq })
+
+    /** The assistant rows: (client id or "", words, media count). */
+    private fun assistant(id: Long): List<Triple<String, String, Int>> {
+        val ids = chatDb.readableDatabase.rawQuery(
+            "SELECT client_id FROM message WHERE conv_id=? ORDER BY id", arrayOf(id.toString()),
+        ).use { c -> buildList { while (c.moveToNext()) add(if (c.isNull(0)) "" else c.getString(0)) } }
+        return chatDb.loadMessagesWithMedia(id).zip(ids).filter { it.first.role == "assistant" }
+            .map { (m, cid) -> Triple(cid, m.content, m.mediaJobs.size) }
+    }
+
+    private fun plan(shown: String, parked: Boolean, answer: String?, followUp: String?) = RecordedToolSave.plan(
+        shown, parked = parked, recorded = true, complete = true, answer = answer, followUp = followUp,
+        replyId = reply, clean = { it },
+    )
+
+    /** What the screen saves for a finished turn (the send path's block). */
+    private fun saveTurn(id: Long, p: RecordedToolSave.Plan, jobs: List<MediaJobRef>) {
+        val reply = if (p.replyText.isNotBlank() || jobs.isNotEmpty()) p.replyText else null
+        chatDb.addReplyAndNote(id, reply, jobs, p.replyId, false, p.note)
+    }
+
+    /** Rev. 2 (P2.2a): the reply and its note are written together or not at all. */
+    @Test
+    fun theReplyAndItsNoteAreOneWrite() {
+        val id = bound()
+        // A note whose write fails (an SQLite trigger) takes the reply with it.
+        chatDb.writableDatabase.execSQL(
+            "CREATE TEMP TRIGGER refuse_note BEFORE INSERT ON message WHEN NEW.content = 'Linje' " +
+                "BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        runCatching { chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje") }
+        assertEquals("neither row", emptyList<Triple<String, String, Int>>(), assistant(id))
+        chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
+        assert(chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje"))
+        assertEquals(listOf(Triple(reply, "Svar", 0), Triple("", "Linje", 0)), assistant(id))
+        // A conversation that is gone: nothing written, false.
+        assertEquals(false, chatDb.addReplyAndNote(987654L, "Svar", emptyList(), reply, false, "Linje"))
+        // Only a note (no reply row): the note alone.
+        val other = bound2()
+        assert(chatDb.addReplyAndNote(other, null, emptyList(), null, false, "Linje"))
+        assertEquals(listOf(Triple("", "Linje", 0)), assistant(other))
+    }
+
+    private fun bound2(): Long = chatDb.newConversation("tools", "qwen", "t")
+
+    @Test
+    fun mediaBeforeACardNeverTakeTheFinalAnswersId() {
+        for (syncFirst in listOf(false, true)) {
+            fresh()
+            val id = bound()
+            // The turn parks a card with a picture already queued: saved as a local note.
+            saveTurn(id, plan("", parked = true, answer = null, followUp = null), listOf(image))
+            // The rig records the confirmation's final answer under the reply id.
+            val rigReply = RemoteMessage(2, "assistant", "Model x er slettet.", "phone", reply)
+            if (syncFirst) sync(rigReply)
+            // The card is approved: the answer under the reply id (persistReply).
+            chatDb.addMessage(id, "assistant", "Model x er slettet.", emptyList(), clientId = reply)
+            if (!syncFirst) sync(rigReply)
+            sync(rigReply) // again: nothing changes
+            assertEquals(
+                "sync first: $syncFirst",
+                listOf(Triple("", "", 1), Triple(reply, "Model x er slettet.", 0)),
+                assistant(id),
+            )
+        }
+    }
+
+    @Test
+    fun aDeniedCardsMediaStayAndTheAnswerKeepsItsWords() {
+        val id = bound()
+        saveTurn(id, plan("", parked = true, answer = null, followUp = null), listOf(image))
+        chatDb.addMessage(id, "assistant", "Afvist. Intet blev ændret.", emptyList(), clientId = reply)
+        sync(RemoteMessage(2, "assistant", "Afvist. Intet blev ændret.", "phone", reply))
+        assertEquals(listOf(Triple("", "", 1), Triple(reply, "Afvist. Intet blev ændret.", 0)), assistant(id))
+    }
+
+    @Test
+    fun aRefusedLaterModelCallOutlivesTheSync() {
+        val line = "Rig'en afviste et senere modelkald i turen."
+        for (syncFirst in listOf(false, true)) {
+            fresh()
+            val id = bound()
+            val shown = "Billedet er bestilt.\n\n$line"
+            val rigReply = RemoteMessage(2, "assistant", "Billedet er bestilt.", "phone", reply, listOf(image))
+            if (syncFirst) sync(rigReply)
+            saveTurn(id, plan(shown, parked = false, answer = "Billedet er bestilt.", followUp = line), listOf(image))
+            if (!syncFirst) sync(rigReply)
+            sync(rigReply)
+            assertEquals(
+                "sync first: $syncFirst",
+                listOf(Triple(reply, "Billedet er bestilt.", 1), Triple("", line, 0)),
+                assistant(id),
+            )
+        }
+    }
+
+    @Test
+    fun thePlan() {
+        // Parked: the shown text, no id. Recorded and answered with a line: the answer under
+        // the id and the line as a note. Otherwise (no line, unrecorded, stopped): as before.
+        assertEquals(RecordedToolSave.Plan("", null, null), plan("", parked = true, answer = null, followUp = null))
+        assertEquals(RecordedToolSave.Plan("Svar", reply, "Linje"), plan("Svar\n\nLinje", parked = false, answer = "Svar", followUp = "Linje"))
+        assertEquals(RecordedToolSave.Plan("Svar", reply, null), plan("Svar", parked = false, answer = "Svar", followUp = null))
+        assertEquals(
+            RecordedToolSave.Plan("Svar\n\nLinje", reply, null),
+            RecordedToolSave.plan("Svar\n\nLinje", false, recorded = false, complete = true, answer = "Svar", followUp = "Linje", replyId = reply, clean = { it }),
+        )
+        assertEquals(
+            RecordedToolSave.Plan("Sv", reply, null),
+            RecordedToolSave.plan("Sv", false, recorded = true, complete = false, answer = null, followUp = null, replyId = reply, clean = { it }),
+        )
+        // The answer is cleaned as the screen cleans it.
+        assertEquals("SVAR", RecordedToolSave.plan("x", false, true, true, "svar", "l", reply) { it.uppercase() }.replyText)
+    }
+}
