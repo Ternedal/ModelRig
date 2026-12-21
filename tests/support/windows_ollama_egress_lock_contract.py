@@ -30,6 +30,7 @@ Policy, IPv6 when the runner has no route.
 from __future__ import annotations
 
 import glob
+import importlib.util
 import http.server
 import json
 import re
@@ -58,6 +59,12 @@ frozen_state: dict = {"checks": 0}
 
 class _FrozenOnlyDone(Exception):
     """The frozen-worker checks are done and only they were asked for."""
+
+
+_QUIESCE_SPEC = importlib.util.spec_from_file_location(
+    "egress_lease_quiesce", Path(__file__).resolve().parent / "egress_lease_quiesce.py")
+lease_quiesce = importlib.util.module_from_spec(_QUIESCE_SPEC)
+_QUIESCE_SPEC.loader.exec_module(lease_quiesce)
 
 
 def check(condition: bool, name: str) -> None:
@@ -758,6 +765,54 @@ try:
                 return now
         return now
 
+    def task_state() -> str:
+        ok, st = ps(f"(Get-ScheduledTask -TaskName '{task}').State")
+        return st.strip() if ok else ""
+
+    def quiesced(change) -> str | None:
+        """Make `change` with no watchdog pass in flight (tests/support/egress_lease_quiesce.py
+        says why). Returns the baseline checked_at, read while paused, or None when a
+        precondition failed: then nothing was changed (or the error says it was), the case
+        is counted as failed, and its pass must not be run."""
+        try:
+            baseline = lease_quiesce.quiesce(
+                disable=lambda: ps(f"Disable-ScheduledTask -TaskName '{task}' | Out-Null")[0],
+                state=task_state,
+                read_checked_at=lambda: last_run().get("checked_at"),
+                enable=lambda: ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")[0]
+                and task_state() not in ("Disabled", ""),
+                change=change,
+                sleep=time.sleep,
+            )
+        except Exception as exc:  # noqa: BLE001 - QuiesceError, or a PowerShell timeout/OS error
+            check(False, f"the lease situation changes with the task paused and a baseline read ({exc!r})")
+            return None
+        check(True, "the lease situation changes with the task paused and a baseline read")
+        return baseline
+
+    def run_task_past(seen: str | None) -> dict:
+        """The first pass that started after the change: an attestation newer than `seen`."""
+        if seen is None:
+            return {}
+        ps(f"Start-ScheduledTask -TaskName '{task}'")
+        return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
+
+    def until_state_after(change, state: str, seconds: int = 150) -> dict:
+        """Make `change` quiesced, then run passes until one that started after it attests
+        `state`. Passes refused after a failed chain write nothing, so the attestation on file
+        can be an old 'locked' one; only a newer checked_at counts (main 6e4eaa7c, 141/5)."""
+        seen = quiesced(change)
+        if seen is None:
+            return {}
+        deadline = time.time() + seconds
+        got: dict = {}
+        while time.time() < deadline:
+            got = run_task_past(seen)
+            if not got or got.get("state") == state:
+                return got
+            seen = got.get("checked_at")
+        return got
+
     def admitted(url: str = kaliv_url) -> tuple[bool, str]:
         os.environ[EL.MODE_ENV] = "required"
         os.environ[EL.PATH_ENV] = str(attestation)
@@ -906,17 +961,22 @@ try:
     check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
     r = run_task(r.get("checked_at"))
     check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
-    stop(d)
-    d = start_daemon("127.0.0.1", wport)
-    r = run_task(r.get("checked_at"))
+    daemon = [d]
+
+    def back_on_loopback() -> None:
+        stop(daemon[0])
+        daemon[0] = start_daemon("127.0.0.1", wport)
+
+    r = until_state_after(back_on_loopback, "locked")
+    d = daemon[0]
     check(r.get("state") == "locked" and admitted()[0], "back on loopback -> locked and admitted")
     for bad in ("http://10.0.0.5:11434", f"http://localhost:{wport}"):
         env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
         r = run_task(r.get("checked_at"))
         check(r.get("state") == "endpoint-not-covered" and not admitted()[0],
               f"Kaliv configured for {bad} -> endpoint-not-covered, refused")
-    env_file.write_text(f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
-    r = run_task(r.get("checked_at"))
+    r = until_state_after(lambda: env_file.write_text(
+        f"MODELRIG_OLLAMA_URL=http://127.0.0.1:{wport}\nKALIV_OLLAMA_EGRESS_LOCK=required\n"), "locked")
     check(r.get("state") == "locked", "restored")
 
     print("\n-- #2584: the dedicated parent and the task are verified on every pass, not only at install")
@@ -976,25 +1036,24 @@ try:
     check(gone, f"a parent changeable by Users after the install: the next pass refuses and writes nothing ({how})")
     stale, reason = kaliv_refuses_once_stale()
     check(stale and attestation.exists(), f"and Kaliv refuses the unrenewed attestation once it is stale, the file left where it was ({reason})")
-    subprocess.run(["icacls", str(watch_parent), "/remove:g", "*S-1-5-32-545"], capture_output=True, check=True)
-    subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], capture_output=True, check=True)
-    r = until_state("locked")
+    r = until_state_after(lambda: (
+        subprocess.run(["icacls", str(watch_parent), "/remove:g", "*S-1-5-32-545"], capture_output=True, check=True),
+        subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], capture_output=True, check=True)),
+        "locked")
     check(r.get("state") == "locked" and admitted()[0], "parent protected again -> locked and admitted")
 
     # 2. Foreign content in the dedicated parent.
     (watch_parent / "planted.txt").write_text("x")
     gone, how = refused()
     check(gone, f"foreign content in the dedicated parent: refused on the next pass, not only at install ({how})")
-    (watch_parent / "planted.txt").unlink()
-    r = until_state("locked")
+    r = until_state_after(lambda: (watch_parent / "planted.txt").unlink(), "locked")
     check(r.get("state") == "locked" and admitted()[0], "foreign content gone -> locked and admitted")
 
     # 3. The task made changeable by Users.
     set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
     gone, how = refused()
     check(gone, f"a task Users may change: refused on the next pass ({task_sddl()}; {how})")
-    set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-    r = until_state("locked")
+    r = until_state_after(lambda: set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"), "locked")
     check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
 
     # 3b. An untrusted owner with an otherwise accepted DACL (P1.2): the owner can rewrite it.
@@ -1277,30 +1336,32 @@ try:
     def stamp(offset_minutes: float) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset_minutes * 60))
 
-    def plant_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
+    def write_lease(expires: str) -> None:  # written by the elevated test: inherits the protected ACL
         (watch_dir / "maintenance.json").write_text(json.dumps({
             "schema": "kaliv-ollama-egress-maintenance/v1", "model": "crashed", "started_at": stamp(-30), "expires_at": expires}))
 
-    plant_lease(stamp(-1))
-    ps(f"Get-NetFirewallRule -Group '{GROUP}' | Remove-NetFirewallRule")  # the crash left the window open
-    r = run_task(r.get("checked_at"))
+    def plant_lease(expires: str, then=None) -> str | None:
+        return quiesced(lambda: (write_lease(expires), then and then()))
+
+    seen = plant_lease(stamp(-1), then=lambda: ps(f"Get-NetFirewallRule -Group '{GROUP}' | Remove-NetFirewallRule"))  # the crash left the window open
+    r = run_task_past(seen)
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and len(rule_names()) > 0
           and not (watch_dir / "maintenance.json").exists() and any("expired" in e for e in r.get("errors", [])),
           f"an EXPIRED lease is removed and the pass re-locks ({r.get('action')}, {r.get('errors')})")
-    plant_lease(stamp(600))
-    r = run_task(r.get("checked_at"))
+    seen = plant_lease(stamp(600))
+    r = run_task_past(seen)
     check(r.get("state") == "locked" and admitted()[0] and any("too far ahead" in e for e in r.get("errors", [])),
           f"a lease reaching implausibly far ahead is not honoured ({r.get('errors')})")
-    plant_lease(stamp(10))
-    subprocess.run(["icacls", str(watch_dir / "maintenance.json"), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
-    r = run_task(r.get("checked_at"))
+    seen = plant_lease(stamp(10), then=lambda: subprocess.run(
+        ["icacls", str(watch_dir / "maintenance.json"), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True))
+    r = run_task_past(seen)
     check(r.get("state") == "locked" and admitted()[0] and any("unprotected" in e for e in r.get("errors", [])),
           f"a lease that Users can change is not honoured ({r.get('errors')})")
-    plant_lease(stamp(10))
-    r = run_task(r.get("checked_at"))
+    seen = plant_lease(stamp(10))
+    r = run_task_past(seen)
     check(r.get("state") == "maintenance" and not admitted()[0], "a valid lease: 'maintenance', Kaliv refuses")
-    (watch_dir / "maintenance.json").unlink()
-    r = run_task(r.get("checked_at"))
+    seen = quiesced(lambda: (watch_dir / "maintenance.json").unlink())
+    r = run_task_past(seen)
     check(r.get("state") == "locked" and admitted()[0], "lease gone -> locked and admitted")
 
     print("\n-- the rig's real tree (measured 10/12): the tray app's children are not Ollama")
