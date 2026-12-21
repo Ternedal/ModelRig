@@ -378,11 +378,14 @@ class KalivPresenceTest {
     }
 
     /** Makes the database throw on the next write of a message, as a failing disk would. */
-    private fun failMessageWrites(db: DesktopChatDb, fail: java.util.concurrent.atomic.AtomicBoolean) {
+    private fun failMessageWrites(db: DesktopChatDb, fail: java.util.concurrent.atomic.AtomicBoolean) =
+        failMessageWrites(db) { fail.get() }
+
+    private fun failMessageWrites(db: DesktopChatDb, shouldFail: () -> Boolean) {
         val field = DesktopChatDb::class.java.getDeclaredField("conn").apply { isAccessible = true }
         val real = field.get(db) as java.sql.Connection
         val proxy = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(java.sql.Connection::class.java)) { _, m, args ->
-            if (fail.get() && m.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("INSERT INTO message", ignoreCase = true) == true) {
+            if (m.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("INSERT INTO message", ignoreCase = true) == true && shouldFail()) {
                 throw java.sql.SQLException("disk I/O error")
             }
             try { m.invoke(real, *(args ?: emptyArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
@@ -523,6 +526,12 @@ class KalivPresenceTest {
             n.config.getOrNull(SemanticsProperties.Disabled) == null }
         assertTrue(ui { button.config[SemanticsActions.OnClick].action!!.invoke() }, "$label was not taken")
     }
+    /** The card's decision is offered and enabled (its Godkend button takes a click). */
+    private fun ImageComposeScene.decisionEnabled(): Boolean = nodes().any { n ->
+        n.config.getOrNull(SemanticsActions.OnClick) != null && n.config.getOrNull(SemanticsProperties.Disabled) == null &&
+            tree(n).any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == "Godkend" }
+    }
+
     private fun ImageComposeScene.awaitText(what: String, p: (List<String>) -> Boolean) {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && !p(texts())) settle()
@@ -561,6 +570,9 @@ class KalivPresenceTest {
             withToolsTurn(rig, failBeforeCard = true) { scene, _ ->
                 // Admission stored the user message; the card's queued media cannot be saved.
                 scene.awaitText("the card the rig holds is shown") { t -> t.contains("Gem noten om backup") && t.contains("Godkend") }
+                val deadline = System.nanoTime() + 10_000_000_000
+                while (System.nanoTime() < deadline && !scene.decisionEnabled()) scene.settle()
+                assertTrue(scene.decisionEnabled(), "the card's decision is not enabled after the failed save")
                 assertEquals(setOf(KalivPresence.Rest.description), scene.presenceShown())
             }
         }
@@ -576,7 +588,10 @@ class KalivPresenceTest {
                 scene.decide("Godkend")
                 scene.awaitText("the chained card, not the old one") { t -> t.contains("Anden skrivning") && !t.contains("Første skrivning") }
                 assertEquals(1, rig.confirmRequests.get())
-                assertTrue(scene.texts().contains("Godkend"), "the chained card is not offered for a decision")
+                // The save attempt is over when the decision is enabled again (busy released).
+                val deadline = System.nanoTime() + 10_000_000_000
+                while (System.nanoTime() < deadline && !scene.decisionEnabled()) scene.settle()
+                assertTrue(scene.decisionEnabled(), "the chained card's decision is not enabled")
             }
         }
     }
@@ -607,6 +622,87 @@ class KalivPresenceTest {
                 scene.awaitText("the card is released") { t -> !t.contains("Godkend") }
                 assertTrue(scene.turnOver(), "the composer is not free after the released card")
             }
+        }
+    }
+
+    // ---- A confirmation answer with a timer whose line cannot be saved (ChatGPT 6440739475).
+
+    private val timerId = "c".repeat(32)
+    private val timer = """[{"schema":"kaliv-client-action/timer/v1","kind":"timer","action_id":"$timerId","duration_s":600,"label":"Te"}]"""
+
+    /** Timers with no file, no tray and a scheduler that never runs: no real timer is started. */
+    private fun <T> withTestTimers(block: (MutableList<Long>) -> T): T {
+        val scheduled = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val notifier = object : DesktopTimers.Notifier {
+            override val available = false
+            override fun notify(title: String, text: String) = Unit
+        }
+        DesktopTimersHost.forTests = DesktopTimers(null, notifier) { delay, _ -> scheduled += delay; DesktopTimers.Cancel { } }
+        try {
+            return block(scheduled)
+        } finally {
+            DesktopTimersHost.forTests = null
+        }
+    }
+
+    /** A tools turn whose confirmation answers with [confirm]; from the decision on, the first [failing] message saves fail. */
+    private fun confirmWithFailingSaves(confirm: String, failing: Int,
+                                        check: (ImageComposeScene, DesktopChatDb) -> Unit) = withTestTimers { scheduled ->
+        FakeRig(toolsTurn = card("c1", "Sæt en timer"), confirms = listOf(200 to confirm)).use { rig ->
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                rig.configure(db)
+                val remaining = java.util.concurrent.atomic.AtomicInteger(0)
+                failMessageWrites(db) { remaining.getAndDecrement() > 0 }
+                val scene = workspace(db)
+                try {
+                    scene.settle()
+                    scene.send("Sæt en timer på 10 minutter")
+                    rig.toolsGate.countDown()
+                    scene.awaitText("card") { t -> t.contains("Sæt en timer") && t.contains("Godkend") }
+                    remaining.set(failing)
+                    scene.decide("Godkend")
+                    val deadline = System.nanoTime() + 10_000_000_000
+                    while (System.nanoTime() < deadline && rig.confirmRequests.get() == 0) scene.settle()
+                    // The decision is fully handled when the composer or the next card is free again.
+                    scene.awaitText("the decision handled") { t -> t.any { "kunne ikke gemmes på denne pc" in it } }
+                    repeat(4) { scene.settle() }
+                    assertEquals(listOf(600_000L), scheduled.toList(), "the timer was not armed once (in the test scheduler)")
+                    check(scene, db)
+                } finally {
+                    ui { scene.close() }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aTimerLineThatCannotBeSavedSkipsNothingOfAChainedAnswer() {
+        val confirm = """{"status":"confirmation_required","confirmation_id":"c2","summary":"Gem noten bagefter","tool":"note_append","risk":"write","impact":"write","media_jobs":${media(job2)},"client_actions":$timer}"""
+        confirmWithFailingSaves(confirm, failing = 1) { scene, db ->
+            val t = scene.texts()
+            assertTrue(t.any { it.startsWith("⏱ Timer sat") }, "the timer line is not shown: $t")
+            assertTrue(t.contains("Gem noten bagefter") && t.contains("Godkend"), "the chained card is not shown: $t")
+            assertTrue(scene.decisionEnabled(), "the chained card's decision is not enabled")
+            assertEquals(1, t.count { "kunne ikke gemmes på denne pc" in it }, "the failure is not reported once: $t")
+            // The save after the failed one still happened: the media between the cards is in the history.
+            val stored = db.listConversations().flatMap { db.loadMessages(it.id) }
+            assertTrue(stored.any { job2 in it.mediaJobs }, "the media between the cards was not saved: $stored")
+            assertFalse(stored.any { it.content.startsWith("⏱ Timer sat") }, "the failing save was not the timer line")
+        }
+    }
+
+    @Test
+    fun aTimerLineThatCannotBeSavedSkipsNothingOfAFinishedAnswer() {
+        val confirm = """{"status":"done","answer":"Timeren kører, og noten er gemt.","media_jobs":${media(job1)},"client_actions":$timer}"""
+        confirmWithFailingSaves(confirm, failing = 1) { scene, db ->
+            val t = scene.texts()
+            assertTrue(t.any { it.startsWith("⏱ Timer sat") }, "the timer line is not shown: $t")
+            assertTrue(t.any { "Timeren kører, og noten er gemt." in it }, "the answer is not shown: $t")
+            assertFalse(t.contains("Godkend"), "the finished card is still shown: $t")
+            assertTrue(scene.turnOver(), "the composer is not free")
+            val stored = db.listConversations().flatMap { db.loadMessages(it.id) }
+            assertTrue(stored.any { it.content == "Timeren kører, og noten er gemt." && job1 in it.mediaJobs },
+                "the answer and its media were not saved: $stored")
         }
     }
 }

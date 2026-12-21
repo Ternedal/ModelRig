@@ -989,6 +989,18 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             // Approve/deny and chained confirmations are served by
                             // the same rig endpoint captured for the originating turn.
                             lastSource = ChatResult.Source.LOCAL
+                            // ChatGPT 6440739475 (P2-A3b): the rig's whole answer is shown and each
+                            // part saved on its own; a failed save never skips the parts after it.
+                            // The first failure is reported once, after everything was handled.
+                            var saveFailure: Exception? = null
+                            suspend fun save(write: () -> Unit) {
+                                try {
+                                    withContext(Dispatchers.IO) { write() }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    if (saveFailure == null) saveFailure = e
+                                }
+                            }
                             // #2166 A: an approved timer is set here, on this pc, before anything else;
                             // the chat says "sat" only for a timer that is armed and saved. The line
                             // belongs to the conversation that proposed the card (#2537 review).
@@ -1018,7 +1030,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 TimerConfirmLine.deliver(
                                     timerLine, ownerConv, currentConv = { convId },
                                     show = { messages.add(UiMessage("assistant", it, source = toolsReplySource())) },
-                                    persist = { conv, text -> withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text) } },
+                                    persist = { conv, text -> save { db.addMessage(conv, "assistant", text) } },
                                 )
                             }
                             if (next.status == "confirmation_required") {
@@ -1027,7 +1039,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     messages.add(UiMessage("assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT, mediaJobs = between,
                                         source = toolsReplySource()))
                                     val cidNow = convId
-                                    if (cidNow != null) withContext(Dispatchers.IO) {
+                                    if (cidNow != null) save {
                                         db.addMessage(cidNow, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
                                             DesktopMediaContract.encodeRefs(between))
                                     }
@@ -1041,9 +1053,14 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, mediaNotice = next.mediaRefusalNotice(),
                                     source = toolsReplySource()))
                                 val cid = convId
-                                if (cid != null) withContext(Dispatchers.IO) {
+                                if (cid != null) save {
                                     db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
                                 }
+                            }
+                            saveFailure?.let { e ->
+                                messages.add(UiMessage("assistant",
+                                    "Fejl: en del af svaret kunne ikke gemmes på denne pc (${ChatErrorText.of(e, ::apiErrorHint)})",
+                                    source = toolsReplySource()))
                             }
                         }.onFailure { e ->
                             // Same worker semantics as the agent cockpit (#2524): the rig consumes the
