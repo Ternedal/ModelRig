@@ -29,13 +29,14 @@ import kotlin.math.sin
  * What Kaliv is doing, as the rail's ankh shows it (#2646 Opfølgning A).
  *
  * Every state has a real source in the turn, and no state is shown without one (the dead-button
- * rule). The source is the admitted turn's request at the rig (ChatGPT 6439849536 P2-A2): not the
- * bubble the chat shows at once, which also stands for a turn that admission may still refuse.
- *  - [Thinking]: a request is at the rig and no answer text is streaming: a sent turn waiting for
- *    its answer, a tools turn, and an approved tool confirmation's continuation (Codex 6439721799);
- *  - [Speaking]: a request is at the rig and answer text is streaming in;
- *  - [Rest]: no request at the rig: before admission, after a refusal, while storing, while a
- *    confirmation waits for the user, and when nothing happens.
+ * rule). The source is the answering request ([AnswerTurn]; ChatGPT 6439849536/6440059147 P2-A2):
+ * not the bubble the chat shows at once, which also stands for a turn that admission or a later
+ * local check may still refuse.
+ *  - [Thinking]: a request for the answer is out and no answer text is streaming: a sent turn
+ *    waiting for its answer, a tools turn, an approved confirmation's continuation (Codex 6439721799);
+ *  - [Speaking]: a request for the answer is out and answer text is streaming in;
+ *  - [Rest]: no request for the answer is out: before admission, during the binding check and the
+ *    rig's preflight, after a refusal, while storing, while a confirmation waits for the user.
  * "Listening" from the design is left out: the desktop has no microphone path, so it would be a
  * state without a source.
  */
@@ -46,11 +47,37 @@ internal enum class KalivPresence(val description: String) {
 }
 
 /**
- * The presence while [atRig] (an admitted turn's request is at the rig) and the newest message is
- * ([role], [streaming], [text]), role null when there is none.
+ * The one lifecycle of "a request for Kaliv's answer is out" (ChatGPT 6439908603 P2-A3,
+ * 6440059147 P2-A2). Exactly the answering requests run in [during]: the chat request (local, or
+ * the cloud on a cloud route or fallback: Kaliv's activity, not necessarily inference on the rig),
+ * the RAG request, the tools turn and a confirmation's continuation. Admission, the binding check,
+ * the rig's preflight, the read-only marks and storing are outside it. [answering] is true from
+ * the moment one starts until the last has ended, however it ends: an answer, an exception, a
+ * cancellation (a blocking request ends when its call returns, not earlier). Requests may overlap
+ * (a counter, not a flag), so one ending never clears another still out.
  */
-internal fun kalivPresenceOf(atRig: Boolean, role: String?, streaming: Boolean, text: String): KalivPresence = when {
-    !atRig -> KalivPresence.Rest
+internal class AnswerTurn {
+    private val active = java.util.concurrent.atomic.AtomicInteger()
+    private val state = androidx.compose.runtime.mutableStateOf(false)
+    val answering: Boolean get() = state.value
+
+    fun <T> during(block: () -> T): T {
+        active.incrementAndGet()
+        state.value = true
+        try {
+            return block()
+        } finally {
+            if (active.decrementAndGet() == 0) state.value = false
+        }
+    }
+}
+
+/**
+ * The presence while [answering] (a request for the answer is out, [AnswerTurn]) and the newest
+ * message is ([role], [streaming], [text]), role null when there is none.
+ */
+internal fun kalivPresenceOf(answering: Boolean, role: String?, streaming: Boolean, text: String): KalivPresence = when {
+    !answering -> KalivPresence.Rest
     role == "assistant" && streaming && text.isNotEmpty() -> KalivPresence.Speaking
     else -> KalivPresence.Thinking
 }

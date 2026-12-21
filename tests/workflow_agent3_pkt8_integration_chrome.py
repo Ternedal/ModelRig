@@ -99,23 +99,39 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
         found.append("a status line on the backdrop lost its glass backing (kalivReadingBacking)")
     if "c.Signal.copy(alpha" not in experience:
         found.append("active state no longer derives from Signal")
-    # 5. #2646 Opfølgning A: the rail's ankh comes from the admitted turn's request at the rig
-    #    (ChatGPT 6439849536 P2-A2: not the bubble, not busy) and the newest message; every
-    #    request to the rig runs inside atRig (Codex 6439721799: also a confirmation's
-    #    continuation); only the rail draws the presence mark.
+    # 5. #2646 Opfølgning A: one lifecycle (ChatGPT 6439849536/6439908603/6440059147). The
+    #    rail's ankh comes from AnswerTurn.answering and the newest message. Exactly the
+    #    answering requests run in it, after the binding check, preflight and marks: the tools
+    #    turn and a confirmation's continuation (Codex 6439721799) in answerTurn.during; the
+    #    chat request in ChatRouter's answering wrapper (local and cloud); the RAG request in
+    #    DesktopRagTurn's. Each turn coroutine ends in catch (failure) and finally (busy).
+    #    Lexical tripwires with expected counts (N-A5); the behaviour is KalivPresenceTest's.
     app = sources.get("App.kt", "")
-    if not re.search(r"presence\s*=\s*messages\.lastOrNull\(\)\.let\s*\{\s*kalivPresenceOf\(\s*atRigTurn\s*,\s*it\?\.role\s*,"
+    router = sources.get("ChatRouter.kt", "")
+    authority = sources.get("ConversationAuthority.kt", "")
+    if not re.search(r"presence\s*=\s*messages\.lastOrNull\(\)\.let\s*\{\s*kalivPresenceOf\(\s*answerTurn\.answering\s*,\s*it\?\.role\s*,"
                      r"\s*it\?\.streaming\s*==\s*true\s*,\s*it\?\.text\.orEmpty\(\)\s*\)\s*\}", app):
-        found.append("the rail's presence is not derived from the request at the rig and the newest message")
-    if not re.search(r"fun\s*<T>\s*atRig\(request:\s*\(\)\s*->\s*T\):\s*T\s*\{\s*atRigTurn\s*=\s*true\s*"
-                     r"try\s*\{\s*return\s+request\(\)\s*\}\s*finally\s*\{\s*atRigTurn\s*=\s*false\s*\}", app):
-        found.append("atRig no longer sets and always clears atRigTurn around the request")
-    if len(re.findall(r"\batRigTurn\s*=", app)) != 2:
-        found.append("atRigTurn is set outside atRig")
-    for call in (r"\.toolsChatStream\(", r"\.toolsConfirm\(", r"\bDesktopRagTurn\.run\(", r"\bDesktopChatTurn\.run\("):
-        for m in re.finditer(call, app):
-            if not re.search(r"atRig\s*\{[^{}]*(?:\([^()]*\)[^{}]*)*$", app[max(0, m.start() - 240):m.start()]):
-                found.append(f"a request to the rig outside atRig: {call}")
+        found.append("the rail's presence is not derived from the answering request and the newest message")
+    if len(re.findall(r"\bAnswerTurn\s*\(\s*\)", app)) != 1:
+        found.append("the answering lifecycle is not the one AnswerTurn")
+    for call, n in ((r"\.toolsChatStream\s*\(", 1), (r"\.toolsConfirm\s*\(", 1)):
+        hits = list(re.finditer(call, app))
+        wrapped = [m for m in hits if re.search(r"answerTurn\s*\.\s*during\s*\{[^{}]*(?:\([^()]*\)[^{}]*)*$",
+                                                  app[max(0, m.start() - 420):m.start()])]
+        if len(hits) != n or len(wrapped) != n:
+            found.append(f"{call}: {len(wrapped)} of {len(hits)} calls in answerTurn.during (expected {n})")
+    if len(re.findall(r"answering\s*=\s*\{\s*answerTurn\s*\.\s*during\s*\(\s*it\s*\)\s*\}", app)) != 2:
+        found.append("the chat and RAG turns are not given answerTurn.during as their answering wrapper")
+    if not re.search(r"val\s+record\s*=\s*if\s*\(t\s*==\s*Target\.LOCAL\)\s*localRecordNow\(\)\s*else\s+null\s*"
+                     r"answering\s*\{\s*client\s*\.\s*chatStream\s*\(", router):
+        found.append("ChatRouter's answering wrapper is not exactly around the request, after the preflight")
+    if not re.search(r"stillWritable\(\)\)\s*throw\s+ConversationGoneException\(fromRig\s*=\s*false\)\s*"
+                     r"answering\s*\{\s*client\s*\.\s*chatStream\s*\(", authority):
+        found.append("DesktopRagTurn's answering wrapper is not exactly around the request, after the marks")
+    turns = re.findall(r"\}\s*catch\s*\(e:\s*Exception\)\s*\{(?:(?!\} finally).)*?CancellationException\)\s*throw e\s*"
+                       r"endTurnAfterFailure\([^)]*\)\s*\}\s*finally\s*\{(?:\s*//[^\n]*)*\s*busy\s*=\s*false\s*\}", app, re.S)
+    if len(turns) != 3:
+        found.append(f"{len(turns)} of 3 turns end in catch (failure) and finally (busy)")
     marks = [n for n, t in sources.items() for _ in re.finditer(r"\bKalivPresenceMark\s*\(", t)]
     if sorted(marks) != ["KalivPkt8IntegrationChrome.kt", "KalivPresence.kt"]:
         found.append(f"KalivPresenceMark used outside the rail: {marks}")
@@ -125,6 +141,13 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
 def load() -> tuple[dict[str, str], str]:
     sources = {p.name: code_of(p) for p in sorted(DESKTOP.rglob("*.kt"))}
     return sources, code_of(TESTS / "KalivComputerUsePolicyTest.kt")
+
+
+def without_busy_after(sources: dict[str, str], anchor: str) -> dict[str, str]:
+    """The first `busy = false` after anchor in App.kt removed (comments are not in sources)."""
+    app = sources["App.kt"]
+    at = app.index("busy = false", app.index(anchor))
+    return dict(sources, **{"App.kt": app[:at] + app[at + len("busy = false"):]})
 
 
 def mutate(sources: dict[str, str], name: str, old: str, new: str) -> dict[str, str]:
@@ -164,18 +187,30 @@ cases = {
     "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
                                                        "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
                                                        "MeasuredGigabytes.fromRigTelemetry(24.0)"),
-    # Codex 6439721799 and ChatGPT 6439849536 on #2658: presence from the request at the rig
-    "presence from busy (shows a turn before admission)": mutate(sources, "App.kt", "kalivPresenceOf(atRigTurn, it?.role", "kalivPresenceOf(busy, it?.role"),
+    # Codex 6439721799, ChatGPT 6439849536, 6439908603 and 6440059147 on #2658: one lifecycle
+    "presence from busy (shows a turn before admission)": mutate(sources, "App.kt", "kalivPresenceOf(answerTurn.answering, it?.role", "kalivPresenceOf(busy, it?.role"),
     "presence fixed in the rail": mutate(sources, "App.kt",
-                                         "presence = messages.lastOrNull().let { kalivPresenceOf(atRigTurn, it?.role, it?.streaming == true, it?.text.orEmpty()) },",
+                                         "presence = messages.lastOrNull().let { kalivPresenceOf(answerTurn.answering, it?.role, it?.streaming == true, it?.text.orEmpty()) },",
                                          "presence = KalivPresence.Thinking,"),
-    "a confirmation's continuation outside atRig": mutate(mutate(sources, "App.kt", """                            atRig {
-                                ToolsClient(""", """                            run {
-                                ToolsClient("""), "App.kt", "x", "x"),
-    "atRig does not clear on failure": mutate(sources, "App.kt", "try { return request() } finally { atRigTurn = false }",
-                                              "val r = request(); atRigTurn = false; return r"),
-    "thinking set before admission": mutate(sources, "App.kt", "            busy = true\n            if (turnConfig.toolsMode) {",
-                                            "            busy = true\n            atRigTurn = true\n            if (turnConfig.toolsMode) {"),
+    "a confirmation's continuation outside the lifecycle": mutate(sources, "App.kt", """                                answerTurn.during {
+                                    ToolsClient(""", """                                run {
+                                    ToolsClient("""),
+    "a second lifecycle": mutate(sources, "App.kt", "        val answerTurn = remember { AnswerTurn() }\n",
+                                 "        val answerTurn = remember { AnswerTurn() }\n        val otherTurn = remember { AnswerTurn() }\n"),
+    "the chat turn without the answering wrapper": mutate(sources, "App.kt", """                                    answering = { answerTurn.during(it) },
+                                ) { src, delta ->""", """                                ) { src, delta ->"""),
+    "the preflight inside the answering phase": mutate(sources, "ChatRouter.kt", """val record = if (t == Target.LOCAL) localRecordNow() else null
+                answering {""", """answering {
+                val record = if (t == Target.LOCAL) localRecordNow() else null"""),
+    "the RAG mark inside the answering phase": mutate(sources, "ConversationAuthority.kt", """        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        answering { client.chatStream(""", """        answering { if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        client.chatStream("""),
+    # N-A5: a valid Kotlin spelling with a space before the call's parenthesis is no way around it
+    "a spaced continuation outside the lifecycle": mutate(mutate(sources, "App.kt", """                                answerTurn.during {
+                                    ToolsClient(""", """                                run {
+                                    ToolsClient("""), "App.kt", ").toolsConfirm(id, approve)", ").toolsConfirm (id, approve)"),
+    "a turn without its failure catch": mutate(sources, "App.kt", "endTurnAfterFailure(assistantIdx, e)", "Unit"),
+    "a turn without busy in finally": without_busy_after(sources, "endTurnAfterFailure(assistantIdx, e)"),
     "title bar glass removed": mutate(sources, "KalivPkt8IntegrationChrome.kt", ".background(c.ShellTitleBar)", ""),
     "notice backing removed": mutate(sources, "App.kt", "modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())",
                                      "modifier = Modifier.padding(bottom = 8.dp))"),
