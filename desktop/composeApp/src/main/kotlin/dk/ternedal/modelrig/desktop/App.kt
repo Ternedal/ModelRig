@@ -668,7 +668,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     val next = !darkMode
                     persist("darkMode", next.toString()) { darkMode = next }
                 },
-                presence = messages.lastOrNull().let { kalivPresenceOf(it?.role, it?.streaming == true, it?.text.orEmpty()) },
+                presence = messages.lastOrNull().let { kalivPresenceOf(busy, it?.role, it?.streaming == true, it?.text.orEmpty()) },
                 motion = motion,
             )
             Box(Modifier.width(1.dp).fillMaxHeight().background(c.Border))

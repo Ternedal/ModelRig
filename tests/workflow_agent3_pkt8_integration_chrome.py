@@ -99,6 +99,16 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
         found.append("a status line on the backdrop lost its glass backing (kalivReadingBacking)")
     if "c.Signal.copy(alpha" not in experience:
         found.append("active state no longer derives from Signal")
+    # 5. #2646 Opfølgning A: the rail's ankh comes from the turn flag and the newest message
+    #    (Codex review 6439721799: a tool confirmation's continuation is only visible through
+    #    busy), and only the rail draws the presence mark.
+    app = sources.get("App.kt", "")
+    if not re.search(r"presence\s*=\s*messages\.lastOrNull\(\)\.let\s*\{\s*kalivPresenceOf\(\s*busy\s*,\s*it\?\.role\s*,"
+                     r"\s*it\?\.streaming\s*==\s*true\s*,\s*it\?\.text\.orEmpty\(\)\s*\)\s*\}", app):
+        found.append("the rail's presence is not derived from busy and the newest message")
+    marks = [n for n, t in sources.items() for _ in re.finditer(r"\bKalivPresenceMark\s*\(", t)]
+    if sorted(marks) != ["KalivPkt8IntegrationChrome.kt", "KalivPresence.kt"]:
+        found.append(f"KalivPresenceMark used outside the rail: {marks}")
     return found
 
 
@@ -144,6 +154,11 @@ cases = {
     "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
                                                        "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
                                                        "MeasuredGigabytes.fromRigTelemetry(24.0)"),
+    # Codex review 6439721799 on #2658: the presence must see a tool confirmation's continuation
+    "presence without the turn flag": mutate(sources, "App.kt", "kalivPresenceOf(busy, it?.role", "kalivPresenceOf(false, it?.role"),
+    "presence fixed in the rail": mutate(sources, "App.kt",
+                                         "presence = messages.lastOrNull().let { kalivPresenceOf(busy, it?.role, it?.streaming == true, it?.text.orEmpty()) },",
+                                         "presence = KalivPresence.Thinking,"),
     "title bar glass removed": mutate(sources, "KalivPkt8IntegrationChrome.kt", ".background(c.ShellTitleBar)", ""),
     "notice backing removed": mutate(sources, "App.kt", "modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())",
                                      "modifier = Modifier.padding(bottom = 8.dp))"),

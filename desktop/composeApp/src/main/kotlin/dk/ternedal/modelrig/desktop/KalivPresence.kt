@@ -30,9 +30,11 @@ import kotlin.math.sin
  *
  * Every state has a real source in the conversation's own turn, and no state is shown without
  * one (the dead-button rule):
- *  - [Thinking]: a turn is in flight and no answer text has arrived;
+ *  - [Thinking]: a turn is in flight and no answer text is streaming: a sent message waiting for
+ *    its answer, a tools turn, and the rig working on after an approved tool confirmation
+ *    (Codex review 6439721799);
  *  - [Speaking]: answer text is streaming in;
- *  - [Rest]: no turn is in flight.
+ *  - [Rest]: no turn is in flight, also while a tool confirmation waits for the user.
  * "Listening" from the design is left out: the desktop has no microphone path, so it would be a
  * state without a source.
  */
@@ -43,14 +45,18 @@ internal enum class KalivPresence(val description: String) {
 }
 
 /**
- * The presence of the conversation whose newest message is ([role], [streaming], [text]); null
- * when there is no message. Only an assistant message still streaming is a turn in flight: a
- * user message alone, a finished answer or an error is rest.
+ * The presence while the workspace's turn flag is [busy] (set for the whole of a send and of a
+ * tool confirmation's continuation) and its newest message is ([role], [streaming], [text]),
+ * role null when there is none. A streaming assistant message is a turn in flight too. Without
+ * either, it is rest: a user message alone, a finished answer, an error, a waiting confirmation.
  */
-internal fun kalivPresenceOf(role: String?, streaming: Boolean, text: String): KalivPresence = when {
-    role != "assistant" || !streaming -> KalivPresence.Rest
-    text.isEmpty() -> KalivPresence.Thinking
-    else -> KalivPresence.Speaking
+internal fun kalivPresenceOf(busy: Boolean, role: String?, streaming: Boolean, text: String): KalivPresence {
+    val answering = role == "assistant" && streaming
+    return when {
+        answering && text.isNotEmpty() -> KalivPresence.Speaking
+        busy || answering -> KalivPresence.Thinking
+        else -> KalivPresence.Rest
+    }
 }
 
 /**

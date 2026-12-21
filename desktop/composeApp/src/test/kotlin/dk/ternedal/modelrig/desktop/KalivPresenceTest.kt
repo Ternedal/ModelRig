@@ -25,16 +25,21 @@ import kotlin.test.assertTrue
 class KalivPresenceTest {
 
     @Test
-    fun eachStateComesFromTheNewestMessage() {
-        assertEquals(KalivPresence.Rest, kalivPresenceOf(null, false, ""))
-        // A user message alone is no turn in flight: never "thinking" without a turn.
-        assertEquals(KalivPresence.Rest, kalivPresenceOf("user", false, "Hej"))
-        assertEquals(KalivPresence.Rest, kalivPresenceOf("user", true, ""))
-        assertEquals(KalivPresence.Thinking, kalivPresenceOf("assistant", true, ""))
-        assertEquals(KalivPresence.Speaking, kalivPresenceOf("assistant", true, "Hej"))
-        // A finished answer, and a turn that ended in an error, rest.
-        assertEquals(KalivPresence.Rest, kalivPresenceOf("assistant", false, "Hej"))
-        assertEquals(KalivPresence.Rest, kalivPresenceOf("assistant", false, ""))
+    fun eachStateComesFromTheTurn() {
+        // No turn in flight: rest, whatever the newest message is.
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, null, false, ""))
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "user", false, "Hej")) // never "thinking" without a turn
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", false, "Hej"))
+        assertEquals(KalivPresence.Rest, kalivPresenceOf(false, "assistant", false, "")) // a turn that ended in an error
+        // Sent, nothing back yet (the user message is still the newest).
+        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "user", false, "Hej"))
+        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "assistant", true, ""))
+        // Codex review 6439721799: an approved tool confirmation; the rig works on while the
+        // newest message is the finished answer before the card.
+        assertEquals(KalivPresence.Thinking, kalivPresenceOf(true, "assistant", false, "Jeg vil gerne køre …"))
+        // Answer text streaming in.
+        assertEquals(KalivPresence.Speaking, kalivPresenceOf(true, "assistant", true, "Hej"))
+        assertEquals(KalivPresence.Speaking, kalivPresenceOf(false, "assistant", true, "Hej"))
     }
 
     private var clock = 0L
