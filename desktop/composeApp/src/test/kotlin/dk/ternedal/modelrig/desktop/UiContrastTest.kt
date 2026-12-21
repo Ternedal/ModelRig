@@ -4,6 +4,7 @@ package dk.ternedal.modelrig.desktop
 
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -82,9 +83,11 @@ class UiContrastTest {
                 val w = x1 - x0; val h = y1 - y0
                 val colors = Array(w * h) { Color(bitmap.getColor(x0 + it % w, y0 + it / w)) }
                 val cov = glyphCoverage(result, node, colors, x0, y0, w, h)
-                val ratio = glyphContrast(colors, cov, w, h,
-                    window = maxOf(12, (style.fontSize.value * 2).toInt()))
-                if (ratio == null) { unmeasured += "$label (too few glyph or background pixels)"; continue }
+                if (cov == null) { unmeasured += "$label (the field's text could not be located)"; continue }
+                // Single columns (P2-N2a.1): one letter on a lighter patch decides; thin columns join.
+                val m = glyphContrast(colors, cov, w, h, window = 1)
+                if (!m.complete) { unmeasured += "$label (${m.unmeasuredWindows} of ${m.measuredWindows + m.unmeasuredWindows} glyph windows not measurable)"; continue }
+                val ratio = m.contrast!!
                 measured++
                 seen += shown
                 if (shown.startsWith("Værktøjer kræver parring")) noticeSeen = true
@@ -106,13 +109,12 @@ class UiContrastTest {
      * antialiasing), so it lines up with the screenshot pixel for pixel.
      *
      * A Text node's paragraph starts at the node's position. A text field's paragraph sits inside
-     * its decoration (padding, label), at an offset the semantics do not give; there the offset is
-     * the one where the glyphs line up best with the drawn pixels (the glyph shape is distinctive,
-     * the field's border is not glyph-shaped), searched over every position the paragraph can take
-     * inside the field.
+     * its decoration at an offset the semantics do not give: [alignGlyphs] finds the placement
+     * where the drawn pixels match the field's own text in its declared colour (P2-N2a.2), and
+     * null means it could not be located with confidence: the field is reported, not guessed.
      */
     private fun glyphCoverage(result: TextLayoutResult, node: SemanticsNode, colors: Array<Color>,
-                              x0: Int, y0: Int, w: Int, h: Int): FloatArray {
+                              x0: Int, y0: Int, w: Int, h: Int): FloatArray? {
         val lw = maxOf(1, result.size.width); val lh = maxOf(1, result.size.height)
         val surface = Surface.makeRasterN32Premul(lw, lh)
         val glyphs = try {
@@ -130,27 +132,26 @@ class UiContrastTest {
             if (gx in 0 until lw && gy in 0 until lh) glyphs[gy * lw + gx] else 0f
         }
         if (node.config.getOrNull(SemanticsProperties.EditableText) == null) return place(0, 0)
-        val background = colors.sortedBy { it.luminance() }[colors.size / 2].luminance()
-        val distance = FloatArray(w * h) { abs(colors[it].luminance() - background) }
-        // Sparse: only the glyph pixels take part in the score, so a tall, wrapped field is cheap.
-        val sparse = glyphs.indices.filter { glyphs[it] > .3f }
-        val total = sparse.sumOf { glyphs[it].toDouble() }
-        var bestDx = 0; var bestDy = 0; var bestScore = -1.0
-        // A field's text sits within its padding horizontally; vertically it may also be taller
-        // than the field (a wrapped instruction) and start above or below its top edge.
-        for (dy in minOf(0, h - oy - lh)..64) for (dx in 0..64) {
-            var inView = 0.0; var score = 0.0
-            for (g in sparse) {
-                val x = ox + dx + g % lw; val y = oy + dy + g / lw
-                if (x in 0 until w && y in 0 until h) { inView += glyphs[g]; score += glyphs[g] * distance[y * w + x] }
-            }
-            if (inView < .3 * total) continue
-            if (score / inView > bestScore) { bestScore = score / inView; bestDx = dx; bestDy = dy }
-        }
-        return place(bestDx, bestDy)
+        val declared = result.layoutInput.style.color
+        if (!declared.isSpecified) return null
+        // Within the field's padding horizontally; vertically a wrapped text may start above its top.
+        val at = alignGlyphs(colors, w, h, glyphs, lw, lh, ox, oy, 0..64, minOf(0, h - oy - lh)..64, declared)
+            ?: return null
+        // Lines of a long text that are in the box but not shown in the field: left out, counted.
+        val lines = (0 until result.lineCount).map { result.getLineTop(it).toInt() until result.getLineBottom(it).toInt() }
+        val shown = shownLines(colors, w, h, glyphs, lw, at, ox, oy, declared, lines)
+        if (shown.none { it }) return null
+        hiddenLines += shown.count { !it }
+        lines.forEachIndexed { i, rows -> if (!shown[i]) for (gy in rows) for (gx in 0 until lw) {
+            val g = gy * lw + gx
+            if (g in glyphs.indices) glyphs[g] = 0f
+        } }
+        return place(at.first, at.second)
     }
 
     private var noticeSeen = false
+    /** Lines of text fields that are in the box but scrolled out of the field: not drawn, not measured. */
+    private var hiddenLines = 0
     private val unmeasured = mutableListOf<String>()
     private var measured = 0
     private var screens = 0
@@ -201,7 +202,7 @@ class UiContrastTest {
             }
         }
         assertTrue(noticeSeen, "the tools notice was not rendered, so it was not measured")
-        println("UiContrastTest: measured $measured text nodes on ${screens + 12} screens")
+        println("UiContrastTest: measured $measured text nodes on ${screens + 12} screens; $hiddenLines field lines not shown (scrolled out)")
         assertEquals(2 * 8, screens, "pages and tabs measured")
         assertTrue(pageProblems.isEmpty(), "pages not measured:\n" + pageProblems.joinToString("\n"))
         assertTrue(unmeasured.isEmpty(), "text that could not be measured:\n" + unmeasured.joinToString("\n"))

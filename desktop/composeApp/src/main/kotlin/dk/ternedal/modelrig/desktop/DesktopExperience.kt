@@ -177,7 +177,9 @@ internal fun StudioAction(
 ) {
     val c = KalivTheme.colors
     val ink = if (active) c.Signal else c.ShellInactiveText
-    val glow = Brush.horizontalGradient(listOf(c.Signal.copy(alpha = if (c.isDark) .24f else .14f),
+    // Light theme: the accent label sits on its own accent glow; at .14 its left edge measured
+    // 4.31:1 on the canvas (#2657, glyph-local contrast). .06 keeps it at 4.8:1.
+    val glow = Brush.horizontalGradient(listOf(c.Signal.copy(alpha = if (c.isDark) .24f else .06f),
         KalivTokens.Brand.bronze.copy(alpha = if (c.isDark) .12f else .06f), Color.Transparent))
     Row(
         modifier.clip(RoundedCornerShape(10.dp))
