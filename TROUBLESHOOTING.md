@@ -18,10 +18,14 @@ under test. **Start altid med `/health/full`** (launcheren kører det, eller
   cloud-fallback). En ægte timeout er sjælden — modellen svarer typisk på
   sekunder; bekræft med `ollama run hermes3:8b "hej"`.
 
-## Appen: "Ikke godkendt. Parringen er nok udløbet" (401)
+## Appen: "Ikke godkendt. Rig'en kender ikke længere denne enhed" (401)
 
-- **Betydning:** telefonen NÅR riggen (godt!), men serveren afviser tokenet.
-- **Årsag:** device-tokens ligger i `modelrig-data.json`. Før v1.34.14 var stien
+(Før 2.0.23 stod der "Parringen er nok udløbet"; device-tokens udløber ikke.)
+
+- **Betydning:** telefonen NÅR riggen (godt!), men serveren kender ikke tokenet.
+- **Årsag:** enheden er tilbagekaldt, dens token er roteret, eller den er parret
+  på ny, så det gamle token ikke længere findes. Ellers en anden datafil end den,
+  der blev parret mod: device-tokens ligger i `modelrig-data.json`. Før v1.34.14 var stien
   relativ til opstartsmappen, så en server startet fra en anden mappe end der
   hvor du parrede, læste en tom/anden fil → 401. Fra v1.34.14 ankres filen på
   exe'ens mappe (se `device store: <sti>` i server-loggen ved opstart).

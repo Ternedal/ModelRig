@@ -835,8 +835,11 @@ private fun friendlyError(msg: String): String {
         // real cause so nobody chases a timeout that never existed.
         msg.contains("tool layer is disabled") || msg.contains("(403)") ->
             "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
+        // Device tokens do not expire: the rig answers 401 "invalid token" only when
+        // the token is no longer in its store (revoked, rotated or re-paired; store.go
+        // TouchByTokenHash). "Udløbet" sent people looking for a timeout (rig run 20/12, F4).
         msg.contains("(401)") ->
-            "Ikke godkendt. Parringen er nok udløbet — genpar enheden under Indstillinger."
+            "Ikke godkendt. Rig'en kender ikke længere denne enhed (tilbagekaldt eller parret på ny) — genpar under Indstillinger."
         msg.contains("(404)") ->
             "Modellen eller endpointet blev ikke fundet. Tjek modelnavnet under Indstillinger."
         msg.contains("(502)") || msg.contains("(503)") ->
