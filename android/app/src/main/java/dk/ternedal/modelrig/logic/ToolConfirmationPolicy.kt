@@ -17,12 +17,32 @@ import dk.ternedal.modelrig.net.ToolTurn
  */
 object ToolConfirmationPolicy {
 
-    enum class Failure { RETRYABLE, EXPIRED, NO_LONGER_ACTIVE }
+    enum class Failure { RETRYABLE, EXPIRED, NO_LONGER_ACTIVE, ANSWERED, GONE }
 
-    fun classify(err: Throwable): Failure = when ((err as? ModelRigClientException)?.status) {
-        410 -> Failure.EXPIRED
-        409, 400 -> Failure.NO_LONGER_ACTIVE
-        else -> Failure.RETRYABLE
+    fun classify(err: Throwable): Failure {
+        // U1-S3f: a recorded turn's card (#2628 section 14). The rig's own refusals come before
+        // the worker, so nothing was sent; only their reason codes are read.
+        if (err is dk.ternedal.modelrig.net.ConversationGoneException) return Failure.GONE
+        if (err is dk.ternedal.modelrig.net.ConversationTurnRefusedException) {
+            return when (err.reason) {
+                // The turn has its answer on the rig already (a retry answered it meanwhile).
+                dk.ternedal.modelrig.net.ConversationTurnRefusedException.ALREADY_RECORDED -> Failure.ANSWERED
+                // Busy or undecidable right now: the binding is not used up, so ask again.
+                dk.ternedal.modelrig.net.ConversationTurnRefusedException.IN_PROGRESS,
+                dk.ternedal.modelrig.net.ConversationTurnRefusedException.CONFIRMING,
+                dk.ternedal.modelrig.net.ConversationTurnRefusedException.CARD_UNAVAILABLE,
+                dk.ternedal.modelrig.net.ConversationTurnRefusedException.STORE_UNAVAILABLE,
+                -> Failure.RETRYABLE
+                // The card is not this turn's any more (expired, used, or never bound): gone,
+                // and an earlier decision whose answer was lost may have run.
+                else -> Failure.NO_LONGER_ACTIVE
+            }
+        }
+        return when ((err as? ModelRigClientException)?.status) {
+            410 -> Failure.EXPIRED
+            409, 400 -> Failure.NO_LONGER_ACTIVE
+            else -> Failure.RETRYABLE
+        }
     }
 
     data class FailureOutcome(
@@ -39,11 +59,17 @@ object ToolConfirmationPolicy {
         "Bekræftelsen er ikke længere aktiv på riggen. Udfaldet kan ikke bekræftes herfra — se handlingsloggen."
     const val RETRY_TEXT = "Beslutningen nåede ikke frem, eller svaret gik tabt. Prøv igen."
     const val LOCAL_EXPIRY_TEXT = "Bekræftelsen udløb. Handlingen blev ikke udført."
+    const val ANSWERED_TEXT =
+        "Turen er allerede besvaret på riggen. Beslutningen blev ikke sendt; svaret kommer med næste synkronisering."
 
     fun outcome(failure: Failure): FailureOutcome = when (failure) {
         Failure.RETRYABLE -> FailureOutcome(keepCard = true, assistantText = null, cardError = RETRY_TEXT)
         Failure.EXPIRED -> FailureOutcome(keepCard = false, assistantText = EXPIRED_TEXT, cardError = null)
         Failure.NO_LONGER_ACTIVE -> FailureOutcome(keepCard = false, assistantText = NO_LONGER_ACTIVE_TEXT, cardError = null)
+        Failure.ANSWERED -> FailureOutcome(keepCard = false, assistantText = ANSWERED_TEXT, cardError = null)
+        Failure.GONE -> FailureOutcome(
+            keepCard = false, assistantText = dk.ternedal.modelrig.net.ConversationGoneException.TEXT, cardError = null,
+        )
     }
 
     /**
@@ -86,6 +112,13 @@ object ToolConfirmationPolicy {
         fun setCardError(text: String)
         /** Suspends: the user can navigate or switch Tools off meanwhile. */
         suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>)
+
+        /**
+         * U1-S3f: a recorded turn's answer, saved under the reply's client id ([clientId], the
+         * id the rig records it under), so the rig's copy and this one are one message.
+         */
+        suspend fun persistReply(conv: Long, text: String, media: List<MediaJobRef>, clientId: String) =
+            persist(conv, text, media)
     }
 
     /**
@@ -108,6 +141,9 @@ object ToolConfirmationPolicy {
         // decided before this call. Shown under the rig's answer and saved with the proposing
         // conversation, by the same rules: on screen only if that conversation is.
         notices: List<String> = emptyList(),
+        // U1-S3f: the reply's client id of a recorded turn (null: unrecorded). Only the turn's
+        // answer is saved under it; outcome lines and notices stay this device's own notes.
+        replyId: String? = null,
     ) {
         fun ownerOnScreen() = host.currentConv() == ownerConv
         fun cardOnScreen() = ownerOnScreen() && host.currentCardId() == cid
@@ -136,7 +172,11 @@ object ToolConfirmationPolicy {
         val notice = notices.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotEmpty() }
         if (notice != null && ownerOnScreen()) host.show(notice, emptyList())
         // The only suspensions. No screen change follows them.
-        if (save != null && ownerConv != null) host.persist(ownerConv, save.first, save.second)
+        if (save != null && ownerConv != null) {
+            val answered = error == null && res is Result.Resolved
+            if (answered && replyId != null) host.persistReply(ownerConv, save.first, save.second, replyId)
+            else host.persist(ownerConv, save.first, save.second)
+        }
         if (notice != null && ownerConv != null) host.persist(ownerConv, notice, emptyList())
     }
 
