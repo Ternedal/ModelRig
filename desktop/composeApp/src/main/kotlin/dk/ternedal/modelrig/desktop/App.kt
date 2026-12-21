@@ -208,6 +208,26 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
         val messages = remember { mutableStateListOf<UiMessage>() }
         var input by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
+        // #2646 Opfølgning A (ChatGPT 6439849536/6439908603/6440059147): the one lifecycle of
+        // the answering request (rig, or cloud on a cloud route) -- not admission, binding,
+        // preflight or storing. The rail's ankh shows thinking or speaking only while it holds.
+        val answerTurn = remember { AnswerTurn() }
+        // P2-A3: the turn's bubble after a failure outside the request. A finished answer is kept
+        // and marked as not saved on this pc; one still streaming is marked interrupted (as an
+        // interrupted stream is); with no bubble the error stands alone.
+        fun endTurnAfterFailure(bubble: Int?, e: Exception) {
+            val note = ChatErrorText.of(e, ::apiErrorHint)
+            val cur = bubble?.let { messages.getOrNull(it) }
+            if (cur != null && cur.role == "assistant") {
+                messages[bubble] = cur.copy(streaming = false, text = when {
+                    cur.text.isEmpty() -> "Fejl: $note"
+                    cur.streaming -> cur.text + "\n[afbrudt: $note]"
+                    else -> cur.text + "\n[ikke gemt på denne pc: $note]"
+                })
+            } else {
+                messages.add(UiMessage("assistant", "Fejl: $note"))
+            }
+        }
         val chatConfirmationPresentation = presentChatConfirmation(
             hasPendingConfirmation = pendingCard != null,
             busy = busy,
@@ -366,95 +386,106 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 val assistantIdxT = messages.size
                 messages.add(UiMessage("assistant", "", null, streaming = true, status = KalivStatus.TOOLS))
                 scope.launch {
-                    val admission = withContext(Dispatchers.IO) {
-                        DesktopTurnAdmission.admit(
-                            conversation = convAtSend,
-                            isRigDeleted = { db.isRigDeleted(it) },
-                            newConversation = { db.newConversation(source = "tools", model = turnConfig.localModel, title = text) },
-                            store = { id -> db.addMessage(id, "user", text) },
-                        )
-                    }
-                    if (admission !is DesktopTurnAdmission.Result.Admitted) {
-                        refuse(admission, assistantIdxT)
-                        return@launch
-                    }
-                    val cid = admission.conversation
-                    if (convId == null) convId = cid
-                    // #2475: the conversation's rig-facing id; a media job the turn queues records it.
-                    val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
-                    val res = withContext(Dispatchers.IO) {
-                        runCatching {
-                            // U1-S4: the tools turn sends the history too; a conversation bound
-                            // to another rig is not sent here (as Android, #2610 P2.5a).
-                            ConversationRecording.checkBinding(
-                                db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
+                    try {
+                        val admission = withContext(Dispatchers.IO) {
+                            DesktopTurnAdmission.admit(
+                                conversation = convAtSend,
+                                isRigDeleted = { db.isRigDeleted(it) },
+                                newConversation = { db.newConversation(source = "tools", model = turnConfig.localModel, title = text) },
+                                store = { id -> db.addMessage(id, "user", text) },
                             )
-                            ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
-                                .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
-                                    conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
-                                    // Riggens egen fase undervejs. En vaerktoejstur
-                                    // var foer en lukket doer: een statisk tekst og
-                                    // ingen tegn paa liv foer svaret landede.
-                                    KalivStatus.forPhase(name)?.let { label ->
-                                        scope.launch {
-                                            val cur = messages[assistantIdxT]
-                                            if (cur.streaming) {
-                                                messages[assistantIdxT] = cur.copy(status = label)
+                        }
+                        if (admission !is DesktopTurnAdmission.Result.Admitted) {
+                            refuse(admission, assistantIdxT)
+                            return@launch
+                        }
+                        val cid = admission.conversation
+                        if (convId == null) convId = cid
+                        // #2475: the conversation's rig-facing id; a media job the turn queues records it.
+                        val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                // U1-S4: the tools turn sends the history too; a conversation bound
+                                // to another rig is not sent here (as Android, #2610 P2.5a).
+                                ConversationRecording.checkBinding(
+                                    db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
+                                )
+                                answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
+                                    .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
+                                        conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
+                                        // Riggens egen fase undervejs. En vaerktoejstur
+                                        // var foer en lukket doer: een statisk tekst og
+                                        // ingen tegn paa liv foer svaret landede.
+                                        KalivStatus.forPhase(name)?.let { label ->
+                                            scope.launch {
+                                                val cur = messages[assistantIdxT]
+                                                if (cur.streaming) {
+                                                    messages[assistantIdxT] = cur.copy(status = label)
+                                                }
                                             }
                                         }
+                                    } }
+                            }
+                        }
+                        res.onSuccess { turn ->
+                            // Tools is served by the rig/backend. Only a successful
+                            // worker response may become the latest reply-source truth.
+                            lastSource = ChatResult.Source.LOCAL
+                            when (turn.status) {
+                                "confirmation_required" -> {
+                                    // #966: the bubble carries the same source truth as the
+                                    // toolbar -- a Tools reply is the rig's, visibly.
+                                    // Media the turn queued before the card is rendering regardless of
+                                    // the decision, and the card lives in memory only: show the bubbles
+                                    // and save the references now. The card carries none.
+                                    val queued = turn.mediaJobRefs()
+                                    messages[assistantIdxT] = messages[assistantIdxT].copy(
+                                        text = "⚙ Kaliv foreslår: ${turn.summary.ifBlank { turn.tool }}",
+                                        streaming = false, mediaJobs = queued,
+                                        source = toolsReplySource(),
+                                    )
+                                    // P2-A3b (ChatGPT 6440338800): the rig's answer decides the card
+                                    // first; storing on this pc follows and cannot cost the card.
+                                    pendingCardError = null
+                                    pendingCardTurnConfig = turnConfig
+                                    pendingCardJobs = emptyList()
+                                    pendingCard = turn
+                                    if (queued.isNotEmpty()) withContext(Dispatchers.IO) {
+                                        db.addMessage(cid, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
+                                            DesktopMediaContract.encodeRefs(queued))
                                     }
                                 }
-                        }
-                    }
-                    res.onSuccess { turn ->
-                        // Tools is served by the rig/backend. Only a successful
-                        // worker response may become the latest reply-source truth.
-                        lastSource = ChatResult.Source.LOCAL
-                        when (turn.status) {
-                            "confirmation_required" -> {
-                                // #966: the bubble carries the same source truth as the
-                                // toolbar -- a Tools reply is the rig's, visibly.
-                                // Media the turn queued before the card is rendering regardless of
-                                // the decision, and the card lives in memory only: show the bubbles
-                                // and save the references now. The card carries none.
-                                val queued = turn.mediaJobRefs()
-                                messages[assistantIdxT] = messages[assistantIdxT].copy(
-                                    text = "⚙ Kaliv foreslår: ${turn.summary.ifBlank { turn.tool }}",
-                                    streaming = false, mediaJobs = queued,
-                                    source = toolsReplySource(),
-                                )
-                                if (queued.isNotEmpty()) withContext(Dispatchers.IO) {
-                                    db.addMessage(cid, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
-                                        DesktopMediaContract.encodeRefs(queued))
-                                }
-                                pendingCardError = null
-                                pendingCardTurnConfig = turnConfig
-                                pendingCardJobs = emptyList()
-                                pendingCard = turn
-                            }
-                            else -> {
-                                // answerText: the answer and, under it, a refused later model call
-                                // (#2585). `ans` is both what the bubble shows and what is saved.
-                                val ans = turn.answerText("(tomt svar, status: ${turn.status})")
-                                // #2419: jobs the turn queued (image_generate / video_generate)
-                                // follow the message, on screen and in the stored conversation.
-                                val jobs = turn.mediaJobRefs()
-                                messages[assistantIdxT] = messages[assistantIdxT].copy(
-                                    text = ans, streaming = false, mediaJobs = jobs,
-                                    mediaNotice = turn.mediaRefusalNotice(),
-                                    source = toolsReplySource(),
-                                )
-                                withContext(Dispatchers.IO) {
-                                    db.addMessage(cid, "assistant", ans, DesktopMediaContract.encodeRefs(jobs))
+                                else -> {
+                                    // answerText: the answer and, under it, a refused later model call
+                                    // (#2585). `ans` is both what the bubble shows and what is saved.
+                                    val ans = turn.answerText("(tomt svar, status: ${turn.status})")
+                                    // #2419: jobs the turn queued (image_generate / video_generate)
+                                    // follow the message, on screen and in the stored conversation.
+                                    val jobs = turn.mediaJobRefs()
+                                    messages[assistantIdxT] = messages[assistantIdxT].copy(
+                                        text = ans, streaming = false, mediaJobs = jobs,
+                                        mediaNotice = turn.mediaRefusalNotice(),
+                                        source = toolsReplySource(),
+                                    )
+                                    withContext(Dispatchers.IO) {
+                                        db.addMessage(cid, "assistant", ans, DesktopMediaContract.encodeRefs(jobs))
+                                    }
                                 }
                             }
+                        }.onFailure { e ->
+                            messages[assistantIdxT] = messages[assistantIdxT].copy(
+                                text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
+                            )
                         }
-                    }.onFailure { e ->
-                        messages[assistantIdxT] = messages[assistantIdxT].copy(
-                            text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
-                        )
+                    } catch (e: Exception) {
+                        // P2-A3: a failure after the request (storing the answer on this pc, a read) ends
+                        // this turn, never the workspace: uncaught it would stop the window recomposing.
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        endTurnAfterFailure(assistantIdxT, e)
+                    } finally {
+                        // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                        busy = false
                     }
-                    busy = false
                 }
                 return
             }
@@ -470,158 +501,169 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             val assistantIdx = messages.size
             messages.add(UiMessage("assistant", "", null, streaming = true, status = if (useRag) KalivStatus.RAG else KalivStatus.THINKING))
             scope.launch {
-                // Normal Chat starts unresolved; its source/model is finalized
-                // only after ChatRouter identifies the source that actually answered.
-                // RAG executes through the local worker, so its metadata is the
-                // captured local model regardless of normal-chat route preference.
-                // U1-S4: the user message's client id in the rig's conversation authority.
-                val userMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
-                val admission = withContext(Dispatchers.IO) {
-                    DesktopTurnAdmission.admit(
-                        conversation = convAtSend,
-                        isRigDeleted = { db.isRigDeleted(it) },
-                        newConversation = {
-                            db.newConversation(
-                                source = if (useRag) "rag" else PendingChatConversationProvenance.source,
-                                model = if (useRag) turnConfig.ragConversationModel() else PendingChatConversationProvenance.model,
-                                title = text,
-                            )
-                        },
-                        store = { id -> db.addMessage(id, "user", text, clientId = userMessageId) },
+                try {
+                    // Normal Chat starts unresolved; its source/model is finalized
+                    // only after ChatRouter identifies the source that actually answered.
+                    // RAG executes through the local worker, so its metadata is the
+                    // captured local model regardless of normal-chat route preference.
+                    // U1-S4: the user message's client id in the rig's conversation authority.
+                    val userMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
+                    val admission = withContext(Dispatchers.IO) {
+                        DesktopTurnAdmission.admit(
+                            conversation = convAtSend,
+                            isRigDeleted = { db.isRigDeleted(it) },
+                            newConversation = {
+                                db.newConversation(
+                                    source = if (useRag) "rag" else PendingChatConversationProvenance.source,
+                                    model = if (useRag) turnConfig.ragConversationModel() else PendingChatConversationProvenance.model,
+                                    title = text,
+                                )
+                            },
+                            store = { id -> db.addMessage(id, "user", text, clientId = userMessageId) },
+                        )
+                    }
+                    if (admission !is DesktopTurnAdmission.Result.Admitted) {
+                        refuse(admission, assistantIdx)
+                        return@launch
+                    }
+                    val cid = admission.conversation
+                    if (convId == null) convId = cid
+                    // O6: only when the local source is the rig's backend, and only while the rig
+                    // keeps conversations (probed per turn in ConversationRecording).
+                    val localIsRig = turnConfig.localPath == "/api/v1/chat"
+                    val rigConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
+                        turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
                     )
-                }
-                if (admission !is DesktopTurnAdmission.Result.Admitted) {
-                    refuse(admission, assistantIdx)
-                    return@launch
-                }
-                val cid = admission.conversation
-                if (convId == null) convId = cid
-                // O6: only when the local source is the rig's backend, and only while the rig
-                // keeps conversations (probed per turn in ConversationRecording).
-                val localIsRig = turnConfig.localPath == "/api/v1/chat"
-                val rigConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
-                    turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
-                )
-                // The rig this turn talks to (turnConfig is read once per turn); none for a
-                // direct Ollama, whatever token the settings keep.
-                val rigKey = DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken)
-                var convRef: String? = null
+                    // The rig this turn talks to (turnConfig is read once per turn); none for a
+                    // direct Ollama, whatever token the settings keep.
+                    val rigKey = DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken)
+                    var convRef: String? = null
 
-                var answeredSource: ChatResult.Source? = null
-                val err = withContext(Dispatchers.IO) {
-                    runCatching {
-                        if (useRag) {
-                            // RAG only makes sense against the backend+worker --
-                            // never local Ollama directly, never cloud.
-                            val onSources: (List<String>) -> Unit = { srcs ->
-                                scope.launch {
-                                    val cur = messages[assistantIdx]
-                                    messages[assistantIdx] = cur.copy(ragSources = srcs)
-                                }
-                            }
-                            // Riggens egen fase erstatter klientens startgaet.
-                            val onPhase: (String) -> Unit = { name ->
-                                KalivStatus.forPhase(name)?.let { label ->
+                    var answeredSource: ChatResult.Source? = null
+                    val err = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (useRag) {
+                                // RAG only makes sense against the backend+worker --
+                                // never local Ollama directly, never cloud.
+                                val onSources: (List<String>) -> Unit = { srcs ->
                                     scope.launch {
                                         val cur = messages[assistantIdx]
-                                        if (cur.streaming) {
-                                            messages[assistantIdx] = cur.copy(status = label)
+                                        messages[assistantIdx] = cur.copy(ragSources = srcs)
+                                    }
+                                }
+                                // Riggens egen fase erstatter klientens startgaet.
+                                val onPhase: (String) -> Unit = { name ->
+                                    KalivStatus.forPhase(name)?.let { label ->
+                                        scope.launch {
+                                            val cur = messages[assistantIdx]
+                                            if (cur.streaming) {
+                                                messages[assistantIdx] = cur.copy(status = label)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            // U1-S3c-2: the mark is read again right before the request (a sync
-                            // may have marked the conversation since admission); a failed read refuses.
-                            // U1-S3d: the rig records the document turn (O6), as a chat turn.
-                            convRef = db.conversationRef(cid)
-                            DesktopRagTurn.run(
-                                RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
-                                text, turnConfig.localModel, srcFilter,
-                                stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
-                                onSources = onSources, onPhase = onPhase,
-                                conversations = rigConversations, localIsRig = localIsRig,
-                                conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,
-                                binding = { db.bindingOf(cid) },
-                                bind = { rigKey != null && db.bindRig(cid, rigKey) },
-                            ) { delta ->
+                                // U1-S3c-2: the mark is read again right before the request (a sync
+                                // may have marked the conversation since admission); a failed read refuses.
+                                // U1-S3d: the rig records the document turn (O6), as a chat turn.
+                                convRef = db.conversationRef(cid)
+                                DesktopRagTurn.run(
+                                    RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
+                                    text, turnConfig.localModel, srcFilter,
+                                    stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
+                                    onSources = onSources, onPhase = onPhase,
+                                    conversations = rigConversations, localIsRig = localIsRig,
+                                    conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,
+                                    binding = { db.bindingOf(cid) },
+                                    bind = { rigKey != null && db.bindRig(cid, rigKey) },
+                                    answering = { answerTurn.during(it) },
+                                ) { delta ->
+                                        scope.launch {
+                                            lastSource = ChatResult.Source.LOCAL
+                                            val cur = messages[assistantIdx]
+                                            messages[assistantIdx] = cur.copy(text = cur.text + delta, source = ChatResult.Source.LOCAL)
+                                        }
+                                    }
+                            } else {
+                                convRef = db.conversationRef(cid)
+                                // U1-S4: the shared turn -- binding (route-aware), recording (O6),
+                                // routing and fallback (DesktopChatTurn).
+                                answeredSource = DesktopChatTurn.run(
+                                    turnConfig, convRef, userMessageId, text, history,
+                                    binding = { db.bindingOf(cid) },
+                                    bind = { key -> db.bindRig(cid, key) },
+                                    answering = { answerTurn.during(it) },
+                                ) { src, delta ->
+                                    answeredSource = src
                                     scope.launch {
-                                        lastSource = ChatResult.Source.LOCAL
+                                        lastSource = src
                                         val cur = messages[assistantIdx]
-                                        messages[assistantIdx] = cur.copy(text = cur.text + delta, source = ChatResult.Source.LOCAL)
+                                        messages[assistantIdx] = cur.copy(text = cur.text + delta, source = src)
                                     }
                                 }
-                        } else {
-                            convRef = db.conversationRef(cid)
-                            // U1-S4: the shared turn -- binding (route-aware), recording (O6),
-                            // routing and fallback (DesktopChatTurn).
-                            answeredSource = DesktopChatTurn.run(
-                                turnConfig, convRef, userMessageId, text, history,
-                                binding = { db.bindingOf(cid) },
-                                bind = { key -> db.bindRig(cid, key) },
-                            ) { src, delta ->
-                                answeredSource = src
-                                scope.launch {
-                                    lastSource = src
-                                    val cur = messages[assistantIdx]
-                                    messages[assistantIdx] = cur.copy(text = cur.text + delta, source = src)
-                                }
                             }
-                        }
-                    }.exceptionOrNull()
-                }
-                // U1-S3c-2: the rig answered 410 for this conversation. Marked deleted (kept,
-                // read-only) only when the authority's own read of it confirms the 410.
-                if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
-                    val ref = convRef
-                    val marked = if (err.fromRig && rigKey != null && ref != null) {
-                        withContext(Dispatchers.IO) { rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey) }
-                    } else !err.fromRig
-                    if (marked && convId == cid) rigDeleted = true
-                }
-                val cur = messages[assistantIdx]
-                val cancelled = err != null && cur.text.isNotEmpty()
-                val msg = if (err == null) cur.text
-                    else if (cur.text.isEmpty()) "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}"
-                    else cur.text + "\n[afbrudt: ${ChatErrorText.of(err, ::apiErrorHint)}]"
-                messages[assistantIdx] = cur.copy(text = msg, streaming = false)
-                if (err == null || cancelled) {
-                    val finalText = messages[assistantIdx].text
-                    withContext(Dispatchers.IO) {
-                        // An interrupted reply is provisional: the rig's complete one under the
-                        // same id replaces it on the next sync.
-                        db.addMessage(cid, "assistant", finalText,
-                            clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
-                            provisional = err != null)
-                        answeredSource?.let { source ->
-                            val provenance = turnConfig.completedProvenance(source)
-                            // Provenance failure must not relabel an already-produced answer as interrupted.
-                            // Leaving pending/previous provenance is safer than persisting a guessed route.
-                            runCatching {
-                                db.updateConversationRoute(cid, provenance.source, provenance.model)
-                            }
-                        }
+                        }.exceptionOrNull()
                     }
-                    // O5: a turn the cloud answered did not pass the rig; write it there, to
-                    // the rig only, in the background.
-                    if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {
-                        val reply = finalText
+                    // U1-S3c-2: the rig answered 410 for this conversation. Marked deleted (kept,
+                    // read-only) only when the authority's own read of it confirms the 410.
+                    if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
                         val ref = convRef
-                        scope.launch(Dispatchers.IO) {
-                            ConversationRecording.recordCloudTurn(
-                                rigConversations, localIsRig, ref, userMessageId, text, reply,
-                                title = text, model = turnConfig.cloudModel,
-                                boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
-                                stillWritable = { !db.isRigDeleted(cid) },
-                                onGone = {
-                                    if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
-                                        scope.launch { if (convId == cid) rigDeleted = true }
-                                    }
-                                },
-                            )
+                        val marked = if (err.fromRig && rigKey != null && ref != null) {
+                            withContext(Dispatchers.IO) { rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey) }
+                        } else !err.fromRig
+                        if (marked && convId == cid) rigDeleted = true
+                    }
+                    val cur = messages[assistantIdx]
+                    val cancelled = err != null && cur.text.isNotEmpty()
+                    val msg = if (err == null) cur.text
+                        else if (cur.text.isEmpty()) "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}"
+                        else cur.text + "\n[afbrudt: ${ChatErrorText.of(err, ::apiErrorHint)}]"
+                    messages[assistantIdx] = cur.copy(text = msg, streaming = false)
+                    if (err == null || cancelled) {
+                        val finalText = messages[assistantIdx].text
+                        withContext(Dispatchers.IO) {
+                            // An interrupted reply is provisional: the rig's complete one under the
+                            // same id replaces it on the next sync.
+                            db.addMessage(cid, "assistant", finalText,
+                                clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
+                                provisional = err != null)
+                            answeredSource?.let { source ->
+                                val provenance = turnConfig.completedProvenance(source)
+                                // Provenance failure must not relabel an already-produced answer as interrupted.
+                                // Leaving pending/previous provenance is safer than persisting a guessed route.
+                                runCatching {
+                                    db.updateConversationRoute(cid, provenance.source, provenance.model)
+                                }
+                            }
+                        }
+                        // O5: a turn the cloud answered did not pass the rig; write it there, to
+                        // the rig only, in the background.
+                        if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {
+                            val reply = finalText
+                            val ref = convRef
+                            scope.launch(Dispatchers.IO) {
+                                ConversationRecording.recordCloudTurn(
+                                    rigConversations, localIsRig, ref, userMessageId, text, reply,
+                                    title = text, model = turnConfig.cloudModel,
+                                    boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                                    stillWritable = { !db.isRigDeleted(cid) },
+                                    onGone = {
+                                        if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
+                                            scope.launch { if (convId == cid) rigDeleted = true }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    // P2-A3: a failure after the request (storing the answer on this pc, a read) ends
+                    // this turn, never the workspace: uncaught it would stop the window recomposing.
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    endTurnAfterFailure(assistantIdx, e)
+                } finally {
+                    // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                    busy = false
                 }
-                busy = false
             }
         }
 
@@ -668,6 +710,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     val next = !darkMode
                     persist("darkMode", next.toString()) { darkMode = next }
                 },
+                presence = messages.lastOrNull().let { kalivPresenceOf(answerTurn.answering, it?.role, it?.streaming == true, it?.text.orEmpty()) },
+                motion = motion,
             )
             Box(Modifier.width(1.dp).fillMaxHeight().background(c.Border))
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -930,97 +974,131 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 // The conversation this decision belongs to, captured before the request.
                 val ownerConv = convId
                 scope.launch {
-                    val res = withContext(Dispatchers.IO) {
-                        runCatching {
-                            ToolsClient(
-                                confirmationConfig.localUrl,
-                                confirmationConfig.deviceToken.ifBlank { null },
-                            ).toolsConfirm(id, approve)
+                    try {
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                answerTurn.during {
+                                    ToolsClient(
+                                        confirmationConfig.localUrl,
+                                        confirmationConfig.deviceToken.ifBlank { null },
+                                    ).toolsConfirm(id, approve)
+                                }
+                            }
                         }
-                    }
-                    res.onSuccess { next ->
-                        // Approve/deny and chained confirmations are served by
-                        // the same rig endpoint captured for the originating turn.
-                        lastSource = ChatResult.Source.LOCAL
-                        // #2166 A: an approved timer is set here, on this pc, before anything else;
-                        // the chat says "sat" only for a timer that is armed and saved. The line
-                        // belongs to the conversation that proposed the card (#2537 review).
-                        val timerActions = next.clientActions()
-                        if (timerActions.isNotEmpty()) {
-                            val line = withContext(Dispatchers.IO) {
+                        res.onSuccess { next ->
+                            // Approve/deny and chained confirmations are served by
+                            // the same rig endpoint captured for the originating turn.
+                            lastSource = ChatResult.Source.LOCAL
+                            // ChatGPT 6440739475 (P2-A3b): the rig's whole answer is shown and each
+                            // part saved on its own; a failed save never skips the parts after it.
+                            // The first failure is reported once, after everything was handled.
+                            var saveFailure: Exception? = null
+                            suspend fun save(write: () -> Unit) {
+                                try {
+                                    withContext(Dispatchers.IO) { write() }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    if (saveFailure == null) saveFailure = e
+                                }
+                            }
+                            // #2166 A: an approved timer is set here, on this pc, before anything else;
+                            // the chat says "sat" only for a timer that is armed and saved. The line
+                            // belongs to the conversation that proposed the card (#2537 review).
+                            val timerActions = next.clientActions()
+                            val timerLine = if (timerActions.isEmpty()) null else withContext(Dispatchers.IO) {
                                 timerActions.joinToString("\n") { a ->
                                     DesktopTimers.text(DesktopTimersHost.shared.set(a), a)
                                 }
                             }
-                            TimerConfirmLine.deliver(
-                                line, ownerConv, currentConv = { convId },
-                                show = { messages.add(UiMessage("assistant", it, source = toolsReplySource())) },
-                                persist = { conv, text -> withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text) } },
-                            )
-                        }
-                        if (next.status == "confirmation_required") {
-                            // A chained write gets its own authoritative card. One
-                            // approval never authorises the next write.
-                            pendingCard = next
-                            // Queued between two cards: saved and shown now, for the same reason.
+                            // P2-A3b (ChatGPT 6440338800): the rig's answer decides the card before
+                            // anything is stored on this pc, so a failing save cannot keep a card the
+                            // rig has finished or cost one it holds.
                             val between = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
                             pendingCardJobs = emptyList()
-                            if (between.isNotEmpty()) {
-                                messages.add(UiMessage("assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT, mediaJobs = between,
+                            if (next.status == "confirmation_required") {
+                                // A chained write gets its own authoritative card. One
+                                // approval never authorises the next write.
+                                pendingCard = next
+                                pendingCardError = null
+                            } else {
+                                // Only a successful worker acknowledgement may clear the card.
+                                pendingCard = null
+                                pendingCardTurnConfig = null
+                                pendingCardError = null
+                            }
+                            if (timerLine != null) {
+                                TimerConfirmLine.deliver(
+                                    timerLine, ownerConv, currentConv = { convId },
+                                    show = { messages.add(UiMessage("assistant", it, source = toolsReplySource())) },
+                                    persist = { conv, text -> save { db.addMessage(conv, "assistant", text) } },
+                                )
+                            }
+                            if (next.status == "confirmation_required") {
+                                // Queued between two cards: saved and shown now, for the same reason.
+                                if (between.isNotEmpty()) {
+                                    messages.add(UiMessage("assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT, mediaJobs = between,
+                                        source = toolsReplySource()))
+                                    val cidNow = convId
+                                    if (cidNow != null) save {
+                                        db.addMessage(cidNow, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
+                                            DesktopMediaContract.encodeRefs(between))
+                                    }
+                                }
+                            } else {
+                                // answerText, as for an ordinary turn (#2585): shown and saved.
+                                val text = next.answerText(if (approve) "Udført." else "Afvist.")
+                                // A turn that continued after the approval may have queued media too,
+                                // and what it queued before the card is already rendering.
+                                val jobs = between
+                                messages.add(UiMessage("assistant", text, mediaJobs = jobs, mediaNotice = next.mediaRefusalNotice(),
                                     source = toolsReplySource()))
-                                val cidNow = convId
-                                if (cidNow != null) withContext(Dispatchers.IO) {
-                                    db.addMessage(cidNow, "assistant", DesktopMediaContract.QUEUED_BEFORE_CARD_TEXT,
-                                        DesktopMediaContract.encodeRefs(between))
+                                val cid = convId
+                                if (cid != null) save {
+                                    db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
                                 }
                             }
-                            pendingCardError = null
-                        } else {
-                            // Only a successful worker acknowledgement may clear the card.
-                            pendingCard = null
-                            pendingCardTurnConfig = null
-                            pendingCardError = null
-                            // answerText, as for an ordinary turn (#2585): shown and saved.
-                            val text = next.answerText(if (approve) "Udført." else "Afvist.")
-                            // A turn that continued after the approval may have queued media too,
-                            // and what it queued before the card is already rendering.
-                            val jobs = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
-                            pendingCardJobs = emptyList()
-                            messages.add(UiMessage("assistant", text, mediaJobs = jobs, mediaNotice = next.mediaRefusalNotice(),
-                                source = toolsReplySource()))
-                            val cid = convId
-                            if (cid != null) withContext(Dispatchers.IO) {
-                                db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
+                            saveFailure?.let { e ->
+                                messages.add(UiMessage("assistant",
+                                    "Fejl: en del af svaret kunne ikke gemmes på denne pc (${ChatErrorText.of(e, ::apiErrorHint)})",
+                                    source = toolsReplySource()))
+                            }
+                        }.onFailure { e ->
+                            // Same worker semantics as the agent cockpit (#2524): the rig consumes the
+                            // pending id before it checks policy and expiry. 410: expired, nothing ran.
+                            // 409/400: no longer active -- a retry can never succeed, and an earlier
+                            // attempt whose answer was lost may have run. Transport/5xx: unresolved,
+                            // keep the card for retry/deny.
+                            val failure = chatCardFailure(e, pendingCardJobs)
+                            if (failure.keepCard) {
+                                // Unresolved: the card -- and any media it carries -- stays for retry/deny.
+                                pendingCardError = apiErrorHint(e.message)
+                            } else {
+                                // The card is gone on the rig: release it here, with the outcome as the
+                                // rig gave it -- never "executed" or "not executed" for 409/400. Media the
+                                // card still carries is saved with that line before the card is cleared.
+                                val text = failure.message.orEmpty()
+                                val jobs = failure.jobs
+                                // P2-A3b: released first, as the rig has it; storing follows.
+                                pendingCard = null
+                                pendingCardTurnConfig = null
+                                pendingCardError = null
+                                pendingCardJobs = emptyList()
+                                messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
+                                val cid = convId
+                                if (cid != null) withContext(Dispatchers.IO) {
+                                    db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
+                                }
                             }
                         }
-                    }.onFailure { e ->
-                        // Same worker semantics as the agent cockpit (#2524): the rig consumes the
-                        // pending id before it checks policy and expiry. 410: expired, nothing ran.
-                        // 409/400: no longer active -- a retry can never succeed, and an earlier
-                        // attempt whose answer was lost may have run. Transport/5xx: unresolved,
-                        // keep the card for retry/deny.
-                        val failure = chatCardFailure(e, pendingCardJobs)
-                        if (failure.keepCard) {
-                            // Unresolved: the card -- and any media it carries -- stays for retry/deny.
-                            pendingCardError = apiErrorHint(e.message)
-                        } else {
-                            // The card is gone on the rig: release it here, with the outcome as the
-                            // rig gave it -- never "executed" or "not executed" for 409/400. Media the
-                            // card still carries is saved with that line before the card is cleared.
-                            val text = failure.message.orEmpty()
-                            val jobs = failure.jobs
-                            messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
-                            val cid = convId
-                            if (cid != null) withContext(Dispatchers.IO) {
-                                db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
-                            }
-                            pendingCard = null
-                            pendingCardTurnConfig = null
-                            pendingCardError = null
-                            pendingCardJobs = emptyList()
-                        }
+                    } catch (e: Exception) {
+                        // P2-A3: a failure after the request (storing the answer on this pc, a read) ends
+                        // this turn, never the workspace: uncaught it would stop the window recomposing.
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        endTurnAfterFailure(null, e)
+                    } finally {
+                        // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                        busy = false
                     }
-                    busy = false
                 }
             }
             AlertDialog(
