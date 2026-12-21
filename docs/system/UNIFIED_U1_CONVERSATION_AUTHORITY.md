@@ -870,3 +870,21 @@ It then reads the mark once more and sends the document turn with the record. `R
   as on the document route. `STORE_UNAVAILABLE` would be truer; both routes change together.
 - Mutants: 14 of 14 caught. They include the review's: the card's record always null, and the
   refusal line not passed on.
+
+### Rev. 2 (ChatGPT review on `0a21d2d5`, NO ACCEPT: P2.1a; N5-N8)
+
+- **P2.1a.** When a card is released, its deletion mark now comes before its line is saved on this
+  pc, so a failing save can no longer skip the mark. A UI test drives the whole decision against
+  a fake rig:
+  - the turn is recorded;
+  - the rig answers the card with its own 410;
+  - the authority's read confirms the deletion;
+  - every save on this pc fails.
+
+  The conversation is marked read-only and the card is released. The old order (save before the
+  mark) fails the test.
+- **Follow-ups, not in this PR:**
+  - N5: bind the card's conversation to the card itself, not to the decision.
+  - N6: client actions run before the card's state is updated.
+  - N7: a behavioural test of the whole card lifecycle (begun with the P2.1a test).
+  - N8: a non-rig route still saves the user message before it is refused.

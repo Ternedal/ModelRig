@@ -1132,11 +1132,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 pendingCardError = null
                                 pendingCardJobs = emptyList()
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
-                                val cid = convId
-                                if (cid != null) withContext(Dispatchers.IO) {
-                                    db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
-                                }
-                                // #2663 rev. 1 (P2.1): the rig's own 410 for the card's conversation, confirmed
+                                // #2663 rev. 1 (P2.1; P2.1a: before the line is saved, so a failing save cannot
+                                // skip it): the rig's own 410 for the card's conversation, confirmed
                                 // by the authority's read on the card's rig, marks it read-only, as the tool
                                 // turn does. A worker's 410 (an expired card) is not this exception.
                                 if (e is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
@@ -1153,6 +1150,10 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                         )
                                     }
                                     if (marked && convId == ownerConv) rigDeleted = true
+                                }
+                                val cid = convId
+                                if (cid != null) withContext(Dispatchers.IO) {
+                                    db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
                                 }
                             }
                         }
