@@ -112,6 +112,10 @@ class ChatRouter(
     // (cloud first: only if the cloud failed). Anything it throws ends the turn as the
     // rig's refusal, never a reason for another source. Wins over [localRecord].
     private val localRecordFor: (() -> RecordedTurn?)? = null,
+    // #2646 Opfølgning A (ChatGPT 6440059147 P2-A2): runs around the answering request
+    // itself, after the preflight and for each source tried, so the desktop shows Kaliv as
+    // answering only while a request for the answer is out. Identity by default.
+    private val answering: (() -> Unit) -> Unit = { it() },
 ) {
     private enum class Target { LOCAL, CLOUD }
 
@@ -199,8 +203,10 @@ class ChatRouter(
             var emitted = 0
             try {
                 val record = if (t == Target.LOCAL) localRecordNow() else null
-                client.chatStream(model, messagesFor(t, messages), record = record) { d ->
-                    emitted++; onDelta(src, d)
+                answering {
+                    client.chatStream(model, messagesFor(t, messages), record = record) { d ->
+                        emitted++; onDelta(src, d)
+                    }
                 }
                 return src
             } catch (e: Exception) {
