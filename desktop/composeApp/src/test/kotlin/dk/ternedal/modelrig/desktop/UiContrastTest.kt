@@ -3,12 +3,15 @@
 package dk.ternedal.modelrig.desktop
 
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import org.jetbrains.skia.Bitmap
@@ -18,9 +21,12 @@ import kotlin.test.assertTrue
 /**
  * #2656 review P2-kontrast-b: contrast bound to the real UI. The actual workspace is rendered
  * (start screen and a conversation, every page, both themes, calm phase as the product shows
- * it), and every text node is measured in the rendered pixels inside its own bounds: the
- * background is the median colour of the box, the ink is the pixel furthest from it. A
+ * it), and every text node is measured in the rendered pixels inside its own bounds. A
  * removed glass backing, a changed panel role or a new overlay is measured as it is drawn.
+ *
+ * #2656 review N2: the measurement is [textContrast] on glyph pixels against the local
+ * background, and the large-text threshold comes from the node's text layout (font size and
+ * weight), not from the height of its box. [UiContrastMethodTest] pins both on synthetic pixels.
  */
 class UiContrastTest {
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
@@ -36,11 +42,6 @@ class UiContrastTest {
         return true
     }
 
-    private fun contrast(a: Color, b: Color): Float {
-        val hi = maxOf(a.luminance(), b.luminance()); val lo = minOf(a.luminance(), b.luminance())
-        return (hi + .05f) / (lo + .05f)
-    }
-
     /** Worst text contrast found on the current screen, with the text that has it. */
     private fun ImageComposeScene.measure(where: String, failures: MutableList<String>) {
         clock += 50_000_000
@@ -51,21 +52,35 @@ class UiContrastTest {
             fun enabled(n: SemanticsNode): List<SemanticsNode> =
                 if (n.config.getOrNull(SemanticsProperties.Disabled) != null) emptyList()
                 else listOf(n) + n.children.flatMap(::enabled)
-            for (node in enabled(semanticsOwners.first().rootSemanticsNode)) {
-                val text = node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } ?: continue
+            // The unmerged tree: each Text has its own node, bounds and layout, so a button's
+            // icon and border are not in the box measured for its label.
+            for (node in enabled(semanticsOwners.first().unmergedRootSemanticsNode)) {
+                val layout = mutableListOf<TextLayoutResult>()
+                node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layout) ?: continue
+                val result = layout.firstOrNull() ?: continue
+                val text = result.layoutInput.text.text
                 if (text.isBlank()) continue
                 if (text.startsWith("Værktøjer kræver parring")) noticeSeen = true
+                val style = result.layoutInput.style
+                // A gradient is measured at each of its colours; only the headline's is known here.
+                val inks = when (style.brush) {
+                    null -> if (style.color.isSpecified) listOf(style.color) else emptyList()
+                    Brush.linearGradient(kalivHeadlineInks(true)) -> kalivHeadlineInks(true)
+                    Brush.linearGradient(kalivHeadlineInks(false)) -> kalivHeadlineInks(false)
+                    else -> emptyList()
+                }
+                if (inks.isEmpty()) { unmeasured += "$where: \"${text.take(40)}\" (no known text colour)"; continue }
                 val b = node.boundsInRoot
                 val x0 = b.left.toInt().coerceAtLeast(0); val y0 = b.top.toInt().coerceAtLeast(0)
                 val x1 = b.right.toInt().coerceAtMost(bitmap.width); val y1 = b.bottom.toInt().coerceAtMost(bitmap.height)
-                if (x1 - x0 < 4 || y1 - y0 < 4) continue
+                if (x1 - x0 < 2 || y1 - y0 < 2) continue // clipped away or scrolled out: not on screen
                 val pixels = ArrayList<Color>()
                 for (y in y0 until y1) for (x in x0 until x1) pixels += Color(bitmap.getColor(x, y))
-                val background = pixels.sortedBy { it.luminance() }[pixels.size / 2]
-                val ink = pixels.maxBy { contrast(it, background) }
-                val ratio = contrast(ink, background)
-                // Large text (headline, page titles) may use the AA large-text threshold.
-                val need = if (y1 - y0 >= 30) 3f else 4.5f
+                val ratio = inks.mapNotNull { textContrast(pixels, it) }.minOrNull() ?: continue
+                measured++
+                // Large text (WCAG: 18 pt, or 14 pt bold) may use 3:1. Size and weight come from the
+                // text layout; at Density(1f) one sp is one px.
+                val need = if (isLargeText(style.fontSize.value, style.fontWeight ?: FontWeight.Normal)) 3f else 4.5f
                 if (ratio < need) failures += "$where: \"${text.take(40)}\" %.2f < $need".format(ratio)
             }
         } finally {
@@ -74,6 +89,8 @@ class UiContrastTest {
     }
 
     private var noticeSeen = false
+    private val unmeasured = mutableListOf<String>()
+    private var measured = 0
 
     @Test
     fun everyTextOnEveryPageReachesAaAsRendered() {
@@ -115,6 +132,9 @@ class UiContrastTest {
             }
         }
         assertTrue(noticeSeen, "the tools notice was not rendered, so it was not measured")
+        println("UiContrastTest: measured $measured text nodes")
+        assertTrue(measured > 500, "only $measured text nodes were measured")
+        assertTrue(unmeasured.isEmpty(), "text that could not be measured:\n" + unmeasured.joinToString("\n"))
         assertTrue(failures.isEmpty(), "text below AA as rendered:\n" + failures.joinToString("\n"))
     }
 }

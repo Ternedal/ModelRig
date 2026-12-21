@@ -487,13 +487,13 @@ internal class BackdropNetwork(private val stars: List<FloatArray>) {
 
 /** Start headline: Ember into pale gold into Signal, as one light. Text contrast stays high. */
 @Composable
-internal fun kalivHeadlineStyle(): androidx.compose.ui.text.TextStyle {
-    val c = KalivTheme.colors
-    return androidx.compose.ui.text.TextStyle(brush = Brush.linearGradient(
-        if (c.isDark) listOf(Ember.gold, KalivTokens.Dark.text, LaserSignal.soft)
-        else listOf(KalivTokens.Light.accent, KalivTokens.Light.text, LaserSignal.ink),
-    ))
-}
+internal fun kalivHeadlineStyle(): androidx.compose.ui.text.TextStyle =
+    androidx.compose.ui.text.TextStyle(brush = Brush.linearGradient(kalivHeadlineInks(KalivTheme.colors.isDark)))
+
+/** The headline gradient's colours; UiContrastTest measures each against the rendered backdrop. */
+internal fun kalivHeadlineInks(dark: Boolean): List<Color> =
+    if (dark) listOf(Ember.gold, KalivTokens.Dark.text, LaserSignal.soft)
+    else listOf(KalivTokens.Light.accent, KalivTokens.Light.text, LaserSignal.ink)
 
 /** Bubbles: what you wrote in Ember, what Kaliv answered in Signal. */
 @Composable

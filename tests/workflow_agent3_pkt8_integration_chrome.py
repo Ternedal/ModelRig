@@ -37,6 +37,52 @@ LIVE = re.compile(r"\bKalivComputerUse\b")  # not KalivComputerUsePresentation /
 FLAGS = ("executionEnabled", "showLiveViewport", "showApproval", "claimsLiveControl")
 STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 TELEMETRY = "KalivTelemetryText.kt"
+# Functions whose numeric arguments become a shown gigabyte figure (#2656 review N1).
+FIGURE_SINKS = ("fromRigBytes", "fromRigTelemetry", "Measured", "KalivNavRail", "ActiveModelCard",
+                "LightShellActiveModelCard")
+PROPERTY_PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+NUMBER = re.compile(r"(?<![\w.])-?\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?[LlFfDd]?\b")
+
+
+def call_args(text: str, open_paren: int) -> str:
+    """The argument text of the call whose "(" is at open_paren (balanced, strings skipped)."""
+    depth, i = 0, open_paren
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            m = STRING.match(text, i)
+            i = m.end() if m else i + 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren + 1:i]
+        i += 1
+    return text[open_paren + 1:]
+
+
+def figure_violations(name: str, text: str, constants: set[str]) -> list[str]:
+    """A gigabyte figure may only come from a rig value: every argument to fromRig* is a plain
+    property path (not a literal, a named literal, arithmetic, a call or a numeric constant), and
+    no numeric literal is handed to the composables and types that turn a value into a figure."""
+    found = []
+    for m in re.finditer(r"\b(" + "|".join(FIGURE_SINKS) + r")\s*\(", text):
+        before = text[max(0, m.start() - 40):m.start()]
+        if re.search(r"\bfun\s+(?:<[^>]*>\s*)?$", before) or re.search(r"\bclass\s+$", before):
+            continue  # a declaration, not a call
+        args = call_args(text, m.end() - 1)
+        sink = m.group(1)
+        if sink.startswith("fromRig"):
+            arg = re.sub(r"^\s*\w+\s*=(?!=)\s*", "", args).strip()  # a named argument's value
+            if not PROPERTY_PATH.fullmatch(arg):
+                found.append(f"{name}: {sink}({args.strip()}) is not a plain rig value")
+            elif arg.split(".")[0] in constants:
+                found.append(f"{name}: {sink}({arg}) hands a numeric constant to MeasuredGigabytes")
+        elif NUMBER.search(re.sub(STRING, '""', args)):
+            found.append(f"{name}: a numeric literal handed to {sink}(...)")
+    return found
 
 
 def violations(sources: dict[str, str], policy_test: str) -> list[str]:
@@ -80,8 +126,10 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
             bare = re.sub(r"\$\{[^}]*\}|\$\w+|%[-+ 0#]*\d*(?:\.\d+)?[a-zA-Z]", "", literal)
             if re.search(r"\d", bare):
                 found.append(f"{name}: VRAM/GB figure in a string literal: {literal}")
-        for m in re.finditer(r"\bfromRig\w*\(\s*-?[0-9.]", text):
-            found.append(f"{name}: a literal number handed to MeasuredGigabytes")
+    constants = {m.group(1) for text in sources.values()
+                 for m in re.finditer(r"\b(?:const\s+)?val\s+(\w+)\s*(?::\s*\w+)?\s*=\s*-?\d", text)}
+    for name, text in sources.items():
+        found += figure_violations(name, text, constants)
     telemetry = sources.get(TELEMETRY, "")
     if not re.search(r"value class MeasuredGigabytes private constructor\(", telemetry):
         found.append("MeasuredGigabytes can be made without a rig value")
@@ -144,6 +192,21 @@ cases = {
     "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
                                                        "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
                                                        "MeasuredGigabytes.fromRigTelemetry(24.0)"),
+    # ChatGPT review 6436131335 (N1): the same figure spelled other ways
+    "a literal through a named argument": mutate(sources, "KalivSidebarStatusPolicy.kt",
+                                                 "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
+                                                 "MeasuredGigabytes.fromRigTelemetry(gigabytes = 24.0)"),
+    "a literal through a named argument (bytes)": mutate(sources, "App.kt", "MeasuredGigabytes.fromRigBytes(m.sizeVramBytes)",
+                                                         "MeasuredGigabytes.fromRigBytes(bytes = 24_000_000_000L)"),
+    "arithmetic on a literal": mutate(sources, "App.kt", "MeasuredGigabytes.fromRigBytes(m.sizeBytes)",
+                                      "MeasuredGigabytes.fromRigBytes(0L + 8_400_000_000)"),
+    "a numeric constant": mutate(mutate(sources, "KalivTelemetryText.kt", 'internal const val VRAM_NOT_MEASURED',
+                                        'internal const val FAKE_USED = 24.0\ninternal const val VRAM_NOT_MEASURED'),
+                                 "KalivSidebarStatusPolicy.kt", "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
+                                 "MeasuredGigabytes.fromRigTelemetry(FAKE_USED)"),
+    "invented telemetry for the VRAM meter": mutate(sources, "App.kt", "        KalivBackdrop(motion,",
+                                                     "        presentVram(KalivVramTelemetry.Measured(usedGb = 8.4, totalGb = 12.0))\n"
+                                                     "        KalivBackdrop(motion,"),
     "title bar glass removed": mutate(sources, "KalivPkt8IntegrationChrome.kt", ".background(c.ShellTitleBar)", ""),
     "notice backing removed": mutate(sources, "App.kt", "modifier = Modifier.padding(bottom = 8.dp).kalivReadingBacking())",
                                      "modifier = Modifier.padding(bottom = 8.dp))"),
