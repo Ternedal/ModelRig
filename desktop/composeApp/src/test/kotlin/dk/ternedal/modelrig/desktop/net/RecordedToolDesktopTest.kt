@@ -37,6 +37,7 @@ class RecordedToolDesktopTest {
         var tools: () -> Triple<Int, String, String?> = { Triple(200, "", "1") },
         var confirm: () -> Pair<Int, String> = { 200 to """{"status":"executed","answer":"Slettet."}""" },
         var onCreate: () -> Unit = {},
+        var onProbe: () -> Unit = {},
     ) : AutoCloseable {
         val seen: MutableList<Seen> = Collections.synchronizedList(mutableListOf())
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -45,8 +46,10 @@ class RecordedToolDesktopTest {
                 val path = ex.requestURI.toString()
                 seen.add(Seen(ex.requestMethod, path, ex.requestHeaders.entries.associate { it.key.lowercase() to it.value.first() }, body))
                 val answer: Triple<Int, String, String?> = when {
-                    ex.requestMethod == "GET" && path.startsWith("/api/v1/conversations?") ->
+                    ex.requestMethod == "GET" && path.startsWith("/api/v1/conversations?") -> {
+                        onProbe()
                         Triple(probe, """{"conversations":[],"has_more":false,"next_cursor":""}""", null)
+                    }
                     ex.requestMethod == "PUT" -> {
                         onCreate()
                         Triple(201, "{}", null)
@@ -85,12 +88,12 @@ class RecordedToolDesktopTest {
         stillWritable: () -> Boolean = { true },
         bind: () -> Boolean = { true },
         retry: Boolean = false,
-        forgetId: () -> Boolean = { true },
+        markNotRepeatable: () -> Boolean = { true },
     ): ToolTurn = DesktopToolTurn.run(
         "Tænd lampen", "qwen", stillWritable = stillWritable,
         conversations = ConversationClient(rig.base, "t"), localIsRig = true,
         conversationRef = conv, userMessageId = idA, rigKey = keyA, binding = binding, bind = bind,
-        retry = retry, forgetId = forgetId,
+        retry = retry, markNotRepeatable = markNotRepeatable,
     ) { record ->
         lastRecord = record
         ToolsClient(rig.base, "t").toolsChatStream("Tænd lampen", "qwen", emptyList(), null, record = record)
@@ -329,8 +332,8 @@ class RecordedToolDesktopTest {
     fun anUnrecordedToolTurnIsNeverSentTwice() = Rig(tools = { Triple(200, answered("Ja."), "1") }).use { rig ->
         val order = mutableListOf<String>()
         // A recorded turn keeps its id, a retry of it included.
-        turn(rig, forgetId = { order += "forget"; true })
-        turn(rig, retry = true, forgetId = { order += "forget"; true })
+        turn(rig, markNotRepeatable = { order += "forget"; true })
+        turn(rig, retry = true, markNotRepeatable = { order += "forget"; true })
         assertEquals(emptyList(), order)
         assertEquals(2, rig.toolRequests().size)
         for (probe in listOf(404, 503, 401)) {
@@ -339,14 +342,46 @@ class RecordedToolDesktopTest {
             // A retry without a record is not sent.
             assertFailsWith<dk.ternedal.modelrig.desktop.ToolRetryNeedsRecordException> { turn(rig, retry = true) }
             // A first turn whose id cannot be given up is not sent either.
-            assertFailsWith<dk.ternedal.modelrig.desktop.ToolTurnNotMarkedException> { turn(rig, forgetId = { false }) }
+            assertFailsWith<dk.ternedal.modelrig.desktop.ToolTurnNotMarkedException> { turn(rig, markNotRepeatable = { false }) }
             assertEquals(before, rig.toolRequests().size, "nothing was sent ($probe)")
             // Otherwise it runs unrecorded (O6), its id given up before the request.
             var sentWhenForgotten = -1
-            turn(rig, forgetId = { sentWhenForgotten = rig.toolRequests().size; true })
+            turn(rig, markNotRepeatable = { sentWhenForgotten = rig.toolRequests().size; true })
             assertEquals(before, sentWhenForgotten, "the id goes before the request ($probe)")
             assertEquals(before + 1, rig.toolRequests().size)
         }
+    }
+
+    /**
+     * #2668 rev. 2 (P2.1b): a sync that marks the conversation deleted, or binds it to another rig,
+     * during the probe or while the turn is marked: nothing is sent. One probe decides.
+     */
+    @Test
+    fun aConversationThatChangesDuringAnUnrecordedPreflightIsNotSent() = Rig(tools = { Triple(200, answered("Ja."), null) }).use { rig ->
+        rig.probe = 404
+        for (during in listOf("probe", "mark")) {
+            var writable = true
+            rig.onProbe = { if (during == "probe") writable = false }
+            assertFailsWith<ConversationGoneException> {
+                turn(rig, stillWritable = { writable }, markNotRepeatable = { if (during == "mark") writable = false; true })
+            }
+            var binding: Binding = Binding.Unbound
+            rig.onProbe = { if (during == "probe") binding = Binding.Bound("rig-b") }
+            refused(ConversationTurnRefusedException.OTHER_RIG) {
+                turn(rig, binding = { binding }, markNotRepeatable = { if (during == "mark") binding = Binding.Bound("rig-b"); true })
+            }
+        }
+        assertEquals(0, rig.toolRequests().size)
+        // A read-only conversation that refuses the mark is reported as deleted.
+        rig.onProbe = {}
+        var gone = false
+        assertFailsWith<ConversationGoneException> { turn(rig, stillWritable = { !gone }, markNotRepeatable = { gone = true; false }) }
+        assertEquals(0, rig.toolRequests().size)
+        // N4: one probe per turn.
+        val before = rig.seen.count { it.method == "GET" }
+        turn(rig)
+        assertEquals(before + 1, rig.seen.count { it.method == "GET" })
+        assertEquals(1, rig.toolRequests().size)
     }
 
     /** #2668 rev. 1 (P2.1): a rig that does not answer gets nothing, so the message keeps its id. */
@@ -354,7 +389,7 @@ class RecordedToolDesktopTest {
     fun anUnreachableRigLeavesTheMessageRetryable() {
         val dead = Rig().also { it.close() }
         var forgotten = false
-        assertFailsWith<dk.ternedal.modelrig.desktop.ToolsRigUnreachableException> { turn(dead, forgetId = { forgotten = true; true }) }
+        assertFailsWith<dk.ternedal.modelrig.desktop.ToolsRigUnreachableException> { turn(dead, markNotRepeatable = { forgotten = true; true }) }
         assertFalse(forgotten)
     }
 

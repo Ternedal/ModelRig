@@ -121,35 +121,84 @@ class DesktopRetryTest {
         assertEquals(listOf("\"user\", text, clientId = toolUserMessageId", "\"user\", text, clientId = userMessageId"), stores.map { it.trim() })
     }
 
-    /** Rev. 1 (P2.2): an interrupted reply's text and this pc's line about it come back apart. */
+    private fun sql(path: String, vararg statements: String) =
+        java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use { st -> statements.forEach { st.executeUpdate(it) } } }
+
+    /** Rev. 2 (P2.2a): a row is split by how it was saved, never by what it says. */
     @Test
     fun anInterruptedReplyIsReopenedWithoutItsStatusLineInTheText() {
-        DesktopChatDb(":memory:").use { db ->
-            val conv = db.newConversation("chat", "m", "t")
-            db.addMessage(conv, "user", "Citat:\n[afbrudt]", clientId = id)
-            db.addMessage(conv, "assistant", "Halvt svar", provisional = true)
-            db.addMessage(conv, "assistant", "Gammelt svar\n[afbrudt: Connection reset]") // saved before rev. 1
-            db.addMessage(conv, "assistant", "Helt svar")
+        val path = Files.createTempFile("modelrig-retry-", ".db").toString()
+        val legit = "Statusbetegnelsen er:\n[afbrudt]"
+        val legitOld = "Den gamle linje så sådan ud:\n[afbrudt: Connection reset]"
+        val conv = DesktopChatDb(path).use { db ->
+            val c = db.newConversation("chat", "m", "t")
+            db.addMessage(c, "user", legit, clientId = id)
+            db.addMessage(c, "assistant", "Halvt svar", provisional = true)
+            db.addMessage(c, "assistant", legitOld, provisional = true)
+            db.addMessage(c, "assistant", "Gammelt svar\n[afbrudt: Connection reset]")
+            db.addMessage(c, "assistant", legit)
+            db.addMessage(c, "assistant", legitOld)
+            c
+        }
+        sql(path, "UPDATE message SET provisional=1 WHERE content LIKE 'Gammelt svar%'") // as saved before this PR
+        DesktopChatDb(path).use { db ->
             val shown = DesktopRetry.restore(db.loadMessages(conv), false, 7)
-            assertEquals(listOf("Citat:\n[afbrudt]", "Halvt svar", "Gammelt svar", "Helt svar"), shown.map { it.text })
-            assertEquals(listOf(null, "[afbrudt]", "[afbrudt: Connection reset]", null), shown.map { it.note })
+            assertEquals(listOf(legit, "Halvt svar", legitOld, "Gammelt svar", legit, legitOld), shown.map { it.text })
+            assertEquals(listOf(null, "[afbrudt]", "[afbrudt]", "[afbrudt: Connection reset]", null, null), shown.map { it.note })
             val md = db.conversationAsMarkdown(conv)
             assertTrue("Halvt svar\n[afbrudt]\n" in md && "Gammelt svar\n[afbrudt: Connection reset]\n" in md, md)
         }
     }
 
-    /** Rev. 1 (P2.1): the id an unrecorded tool turn gave up is gone for good; other rows keep theirs. */
+    /** P2.1, N5: only the named message in the named conversation is marked, and nothing in a read-only one. */
     @Test
-    fun aForgottenIdIsNeverOffered() {
+    fun aMessageMarkedNotRepeatableIsNeverOffered() {
         DesktopChatDb(":memory:").use { db ->
+            fun offered(c: Long) = DesktopRetry.restore(db.loadMessages(c), false, 7).last().error
             val conv = db.newConversation("tools", "m", "t")
+            val other = db.newConversation("tools", "m", "t2")
             val first = "aaaaaaaa-0000-4000-8000-000000000009"
             db.addMessage(conv, "user", "Hej", clientId = first)
             db.addMessage(conv, "user", "Slet model x", clientId = id)
-            assertTrue(db.forgetClientId(conv, id))
-            assertEquals(listOf(first, null), db.loadMessages(conv).map { it.clientId })
-            assertEquals(false, DesktopRetry.restore(db.loadMessages(conv), false, 7).last().error)
-            assertEquals(false, db.forgetClientId(conv, id), "no such row")
+            db.addMessage(other, "user", "Slet model x", clientId = id)
+            assertTrue(offered(conv) && offered(other))
+            assertTrue(db.markNotRepeatable(conv, id))
+            assertEquals(listOf(true, false), db.loadMessages(conv).map { it.repeatable })
+            assertEquals(false, offered(conv))
+            assertTrue(offered(other), "the same id in another conversation")
+            // Storing it again does not make it repeatable.
+            assertTrue(db.addMessage(conv, "user", "Slet model x", clientId = id))
+            assertEquals(false, offered(conv))
+            assertEquals(false, db.markNotRepeatable(conv, "aaaaaaaa-0000-4000-8000-000000000010"), "no such row")
+            assertTrue(db.bindRig(other, "rig-a") && db.markRigDeleted(other, "rig-a"))
+            assertEquals(false, db.markNotRepeatable(other, id), "read-only")
+            assertEquals(listOf(true), db.loadMessages(other).map { it.repeatable }, "unchanged")
+        }
+    }
+
+    /**
+     * Rev. 2 (P2.1a): a database from before the mark. Its messages have ids, whichever route
+     * they took and whether the rig recorded them or not: kept and shown, never offered.
+     */
+    @Test
+    fun aMessageFromBeforeTheMarkIsNeverOffered() {
+        val path = Files.createTempFile("modelrig-retry-", ".db").toString()
+        val chatId = "aaaaaaaa-0000-4000-8000-000000000011"
+        val conv = DesktopChatDb(path).use { db ->
+            val c = db.newConversation("chat", "m", "t")
+            db.addMessage(c, "user", "Hej", clientId = chatId)
+            db.addMessage(c, "assistant", "Goddag")
+            db.addMessage(c, "user", "Slet model x", clientId = id)
+            c
+        }
+        sql(path, "ALTER TABLE message DROP COLUMN repeatable")
+        DesktopChatDb(path).use { db ->
+            val shown = DesktopRetry.restore(db.loadMessages(conv), false, 7)
+            assertEquals(listOf("Hej", "Goddag", "Slet model x"), shown.map { it.text }, "kept, and no offer")
+            assertEquals(listOf(chatId, null, id), db.loadMessages(conv).map { it.clientId }, "the ids stay for the sync")
+            // A message sent from now on is offered as usual.
+            db.addMessage(conv, "user", "Ny", clientId = "aaaaaaaa-0000-4000-8000-000000000012")
+            assertTrue(DesktopRetry.restore(db.loadMessages(conv), false, 7).last().error)
         }
     }
 

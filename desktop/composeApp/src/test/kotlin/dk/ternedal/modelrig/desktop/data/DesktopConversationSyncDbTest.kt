@@ -276,7 +276,7 @@ class DesktopConversationSyncDbTest {
         db.addMessage(id, "assistant", "lokal", clientId = a, provisional = true)
         trigger(db, "CREATE TRIGGER keep BEFORE UPDATE ON message BEGIN SELECT RAISE(IGNORE); END")
         assertTrue(runCatching { db.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Rig", "p", a)), 2) }.isFailure)
-        assertEquals(listOf(listOf(a, "lokal", "1", "")), rows(db, id))
+        assertEquals(listOf(listOf(a, "lokal", "2", "")), rows(db, id)) // 2: PROVISIONAL_TEXT_ONLY
         assertEquals(0L, db.syncLocal().rigSeq(ref, rigA))
     }
 

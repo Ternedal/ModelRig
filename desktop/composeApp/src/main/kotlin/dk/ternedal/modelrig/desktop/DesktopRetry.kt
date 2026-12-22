@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.desktop
 
+import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import dk.ternedal.modelrig.desktop.net.ConversationClient
 
 /**
@@ -8,16 +9,21 @@ import dk.ternedal.modelrig.desktop.net.ConversationClient
  */
 object InterruptedReply {
     const val NOTE = "[afbrudt]"
-    // Rows saved before rev. 1 hold the line inside the text, as the last line.
-    private val OLD = Regex("""\n(\[afbrudt(?:: [^\n]*)?])$""")
+    private const val OLD_LINE = "\n[afbrudt: "
 
-    /** A saved row's own text and, for an interrupted reply, the line under it. */
-    fun split(row: dk.ternedal.modelrig.desktop.data.DesktopChatDb.MsgRow): Pair<String, String?> {
+    /**
+     * A saved row's own text and, for an interrupted reply, the line under it. Rev. 2 (P2.2a):
+     * decided by how the row was saved, never by what it says; any other row is its whole text.
+     */
+    fun split(row: DesktopChatDb.MsgRow): Pair<String, String?> {
         if (row.role != "assistant") return row.content to null
-        val old = OLD.find(row.content)
-        return when {
-            old != null -> row.content.substring(0, old.range.first) to old.groupValues[1]
-            row.provisional -> row.content to NOTE
+        return when (row.provisional) {
+            DesktopChatDb.PROVISIONAL_TEXT_ONLY -> row.content to NOTE
+            DesktopChatDb.PROVISIONAL_WITH_LINE -> {
+                val at = row.content.lastIndexOf(OLD_LINE)
+                if (at < 0) row.content to NOTE
+                else row.content.substring(0, at) to row.content.substring(at + 1)
+            }
             else -> row.content to null
         }
     }
@@ -37,8 +43,9 @@ object InterruptedReply {
  * - Only the last bubble offers a retry. A retry then always continues the conversation from
  *   its own question, never from under a later turn (P2.3 on Android).
  * - A message with no saved client id (saved before U1) is not retried. Its retry would need
- *   a new id, and the rig could then record the message twice. An unrecorded tool turn gives
- *   its id up before it is sent (rev. 1, P2.1), so it falls under the same rule.
+ *   a new id, and the rig could then record the message twice. The same
+ *   goes for a message not marked repeatable (P2.1): an unrecorded tool turn, or one saved
+ *   before the mark existed, whose way to the rig is not known.
  */
 object DesktopRetry {
     const val REOPEN_TEXT = "Beskeden blev ikke besvaret. Klik på Prøv igen for at sende den igen."
@@ -85,7 +92,7 @@ object DesktopRetry {
     fun restore(stored: List<dk.ternedal.modelrig.desktop.data.DesktopChatDb.MsgRow>, rigDeleted: Boolean, now: Long): List<Restored> {
         val shown = stored.map { r ->
             val (text, note) = InterruptedReply.split(r)
-            Restored(r.role, text, r.at, r.mediaJobs, clientMessageId = if (r.role == "user") r.clientId else null, note = note)
+            Restored(r.role, text, r.at, r.mediaJobs, clientMessageId = if (r.role == "user" && r.repeatable) r.clientId else null, note = note)
         }
         val last = shown.lastOrNull()
         val offer = !rigDeleted && last != null && last.role == "user" &&

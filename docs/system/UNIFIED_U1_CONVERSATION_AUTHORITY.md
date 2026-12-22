@@ -940,3 +940,21 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   follow-ups PR. A card's failure line is still saved as a message: it states what became of the
   proposed action.
 - Mutants: 14 of 14 caught, the three from the review included. Full desktop suite green (827).
+
+### Rev. 2 (ChatGPT review on `fd3deee1`, NO ACCEPT: P2.1a, P2.1b, P2.2a; N4-N6)
+
+- **P2.1a: whether a message may be sent again is saved, not inferred.** `message.repeatable` is
+  set when a user message is stored and cleared (`markNotRepeatable`) before an unrecorded tool
+  turn is sent. This replaces rev. 1's removal of the id; the id stays for the sync. Messages from
+  before the column are 0, whatever route they took: kept and shown, never offered.
+- **P2.1b, N4: one probe, and the checks come last.** The preflight's own probe also decides
+  whether the rig is unreachable (`onNotKept`). The mark is written only in a writable
+  conversation, under the same lock. Binding and deletion are read again after it, right before
+  the request.
+- **P2.2a: a row is split by how it was saved.** `provisional` is 2 when the text is only what
+  arrived and 1 for rows saved before this PR, whose last line is "[afbrudt: ...]". Any other row
+  is its whole text, also when it ends in "[afbrudt]".
+- **Known limit:** a reply interrupted before `provisional` existed (U1-S4) keeps the line in its
+  text; nothing in the row tells it from an answer.
+- **N6:** the UI tests ran 7 times under full CPU load without the failure; its cause is not found.
+- Mutants: 12 of 12 caught. Full desktop suite green (829).

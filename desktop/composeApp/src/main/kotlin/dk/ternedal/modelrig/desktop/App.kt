@@ -458,7 +458,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
                         )
                         var toolRecord: dk.ternedal.modelrig.desktop.net.RecordedTurn? = null
-                        var idForgotten = false // rev. 1 (P2.1): the turn went unrecorded; never retried
+                        var notRepeatable = false // rev. 1 (P2.1): the turn went unrecorded; never retried
                         val res = withContext(Dispatchers.IO) {
                             runCatching {
                                 // U1-S4: the tools turn sends the history too; a conversation bound
@@ -473,7 +473,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     binding = { db.bindingOf(cid) },
                                     bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
                                     retry = retry != null,
-                                    forgetId = { db.forgetClientId(cid, toolUserMessageId).also { idForgotten = it } },
+                                    markNotRepeatable = { db.markNotRepeatable(cid, toolUserMessageId).also { notRepeatable = it } },
                                 ) { record -> toolRecord = record
                                 answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                     .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
@@ -493,7 +493,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 }
                             }
                         }
-                        if (idForgotten) messages.getOrNull(assistantIdxT - 1)?.let { asked ->
+                        if (notRepeatable) messages.getOrNull(assistantIdxT - 1)?.let { asked ->
                             if (asked.clientMessageId == toolUserMessageId) messages[assistantIdxT - 1] = asked.copy(clientMessageId = null)
                         }
                         res.onSuccess { turn ->
