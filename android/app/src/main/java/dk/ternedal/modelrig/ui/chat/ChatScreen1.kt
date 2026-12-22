@@ -246,7 +246,6 @@ fun ChatEmptyState(
             source,
             style = KalivType.Secondary.copy(fontSize = 15.sp),
             color = KalivTheme.colors.faint,
-            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(34.dp))
         Column(

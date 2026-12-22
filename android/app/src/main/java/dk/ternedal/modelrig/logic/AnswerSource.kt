@@ -13,10 +13,9 @@ package dk.ternedal.modelrig.logic
 object AnswerSource {
     const val LOCAL = "Alt kører på din rig"
     const val CLOUD = "Svarer fra Ollama Cloud"
-    const val CLOUD_VOICE = "Tekst fra din rig, stemme fra Ollama Cloud"
-    const val CLOUD_FALLBACK = "Svarer fra din rig, ellers fra Ollama Cloud"
-    const val CLOUD_VOICE_AND_FALLBACK =
-        "Stemme fra Ollama Cloud. Tekst fra din rig, ellers fra Ollama Cloud"
+    const val CLOUD_VOICE = "Tekst fra din rig, tale fra Ollama Cloud"
+    const val CLOUD_FALLBACK = "Din rig svarer, ellers Ollama Cloud"
+    const val CLOUD_VOICE_AND_FALLBACK = "Din rig. Tale og reserve: Ollama Cloud"
 
     fun text(
         mode: String, // "rig" | "cloud"
