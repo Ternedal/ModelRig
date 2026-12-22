@@ -150,6 +150,20 @@ internal object ToolsClientErrors {
 
     const val INTERRUPTED =
         "vaerktoejsturen blev afbrudt undervejs — forbindelsen lukkede før riggen var færdig; prøv igen"
+
+    /**
+     * pair/start answers 401 only when MODELRIG_ADMIN_KEY is set and no matching
+     * X-Admin-Key came (handlers.go handlePairStart). The desktop does not hold that key,
+     * so it says where a code can be made instead (rig run 20/12, F5, #2275 7891000652).
+     * No status number in the text: apiErrorHint would read any "401" as a lost pairing.
+     */
+    const val PAIR_START_NEEDS_ADMIN_KEY =
+        "riggen kræver admin-nøglen (MODELRIG_ADMIN_KEY) for at lave en parringskode. " +
+            "Lav koden på riggen med modelrig-server -pair, og indtast den på telefonen"
+
+    /** The error for a failed pair/start: its own sentence for 401, the generic one otherwise. */
+    fun pairStart(status: Int): String =
+        if (status == 401) PAIR_START_NEEDS_ADMIN_KEY else http("pair/start", status)
 }
 
 class ToolsClient(baseUrl: String, private val bearer: String?) {
@@ -181,22 +195,22 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val resp = http.send(startReq, HttpResponse.BodyHandlers.ofString())
         if (resp.statusCode() !in 200..299)
-            throw ToolsException(ToolsClientErrors.http("pair/start", resp.statusCode()))
+            throw ToolsException(ToolsClientErrors.pairStart(resp.statusCode()))
         val code = json.decodeFromString<PairStartResponse>(resp.body()).code
         if (code.isEmpty()) throw ToolsException(ToolsClientErrors.invalidResponse("pair/start"))
         return code
     }
 
     /** Dev-mode pairing: start -> code -> claim -> token, in one call.
-     *  Mirrors the phone flow; MODELRIG_ADMIN_KEY-protected rigs will reject
-     *  the open start, which surfaces as the thrown error text. */
+     *  Mirrors the phone flow; MODELRIG_ADMIN_KEY-protected rigs refuse the open
+     *  start with 401, which surfaces as PAIR_START_NEEDS_ADMIN_KEY. */
     fun pair(deviceName: String): String {
         val startReq = builder("/api/v1/pair/start")
             .POST(HttpRequest.BodyPublishers.ofString("{}"))
             .build()
         val startResp = http.send(startReq, HttpResponse.BodyHandlers.ofString())
         if (startResp.statusCode() !in 200..299)
-            throw ToolsException(ToolsClientErrors.http("pair/start", startResp.statusCode()))
+            throw ToolsException(ToolsClientErrors.pairStart(startResp.statusCode()))
         val code = json.decodeFromString<PairStartResponse>(startResp.body()).code
         if (code.isEmpty()) throw ToolsException(ToolsClientErrors.invalidResponse("pair/start"))
 

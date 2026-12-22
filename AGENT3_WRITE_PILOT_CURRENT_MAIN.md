@@ -14,11 +14,11 @@ produktionsaktivering.
 ## Autoritativ kandidat
 
 Felterne herunder er launcherens tilsigtede pins, ikke en eksisterende, kvalificeret
-kandidat: grenen findes ikke (se status øverst), og `2.0.22` er den version, launcheren
+kandidat: grenen findes ikke (se status øverst), og `2.0.23` er den version, launcheren
 forventer, ikke en udgivet eller fysisk kvalificeret release.
 
 - branch: `agent/t022-final-gate-current-main` (findes ikke på origin)
-- version: `2.0.22` (tilsigtet pin)
+- version: `2.0.23` (tilsigtet pin)
 - launcher: `START_AGENT3_WRITE_PILOT.cmd`
 - entrypoint: `scripts/agent3_write_pilot_current_main.py`
 
