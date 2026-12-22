@@ -3061,6 +3061,12 @@ private fun ChatScreen(
                 // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
                 // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
                 ChatEmptyState(
+                    source = dk.ternedal.modelrig.logic.AnswerSource.text(
+                        mode = mode,
+                        hasCloudKey = store.cloudKey != null,
+                        voiceUsesCloud = voiceUsesCloud,
+                        autoCloudFallback = autoFallback,
+                    ),
                     suggestions = listOf(
                         "Opsummér et dokument",
                         "Forklar en fejl i min kode",
