@@ -142,6 +142,8 @@ class KalivPresenceTest {
         /** Tools: what /api/v1/tools/chat/stream answers, then what each /api/v1/tools/confirm answers (status, body). */
         val toolsTurn: String? = null,
         val confirms: List<Pair<Int, String>> = emptyList(),
+        /** #2663: the authority's own read of a conversation answers that it was deleted on the rig. */
+        val goneOnRead: Boolean = false,
     ) : AutoCloseable {
         val toolsRequests = java.util.concurrent.atomic.AtomicInteger()
         /** Holds the tools turn's answer until the test has set up what it needs. */
@@ -167,6 +169,11 @@ class KalivPresenceTest {
                     ex.requestBody.readAllBytes()
                     toolsRequests.incrementAndGet()
                     check(toolsGate.await(20, TimeUnit.SECONDS))
+                    // As the rig: a recorded turn (sent with the conversation header) is answered
+                    // with the user message's sequence number in the conversation.
+                    if (asRig && ex.requestHeaders.getFirst("X-Kaliv-Conversation-ID") != null) {
+                        ex.responseHeaders.add("X-Kaliv-Conversation-User-Seq", "1")
+                    }
                     respond(ex, 200, """{"result":$toolsTurn}""" + "\n")
                 }
                 createContext("/api/v1/tools/confirm") { ex ->
@@ -196,6 +203,8 @@ class KalivPresenceTest {
                 when {
                     ex.requestMethod == "GET" && path == "/api/v1/conversations" ->
                         respond(ex, 200, """{"conversations":[],"has_more":false,"next_cursor":""}""")
+                    ex.requestMethod == "GET" && goneOnRead && path.startsWith("/api/v1/conversations/") ->
+                        respond(ex, 410, """{"error":"conversation deleted"}""")
                     ex.requestMethod == "PUT" -> {
                         preflights.incrementAndGet()
                         preflightGate.await(20, TimeUnit.SECONDS)
@@ -711,6 +720,48 @@ class KalivPresenceTest {
             val stored = db.listConversations().flatMap { db.loadMessages(it.id) }
             assertTrue(stored.any { it.content == "Timeren kører, og noten er gemt." && job1 in it.mediaJobs },
                 "the answer and its media were not saved: $stored")
+        }
+    }
+
+    /**
+     * #2663 rev. 1 (P2.1a): the rig answers a recorded card's decision with its own 410, the
+     * authority's read confirms the deletion, and saving the card's line on this pc fails. The
+     * conversation is still marked read-only on this pc (the mark comes before the save), and the
+     * decision ends.
+     */
+    @Test
+    fun aCardsConfirmedDeletionIsMarkedEvenWhenItsLineCannotBeSaved() = withTestTimers { _ ->
+        FakeRig(asRig = true, toolsTurn = card("c1", "Slet noten"),
+            confirms = listOf(410 to """{"error":"conversation deleted"}"""), goneOnRead = true).use { rig ->
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                rig.configure(db)
+                val fail = java.util.concurrent.atomic.AtomicBoolean(false)
+                failMessageWrites(db, fail)
+                val scene = workspace(db)
+                try {
+                    scene.settle()
+                    scene.send("Slet noten")
+                    rig.preflightGate.countDown()
+                    rig.toolsGate.countDown()
+                    scene.awaitText("card") { t -> t.contains("Slet noten") && t.contains("Godkend") }
+                    assertEquals(1, rig.preflights.get(), "the turn was recorded")
+                    val conv = db.listConversations().single().id
+                    assertFalse(db.isRigDeleted(conv))
+                    fail.set(true) // every save from here on fails
+                    scene.decide("Godkend")
+                    // The decision is handled when the card is released (the rig's line shown).
+                    scene.awaitText("the card released") { t -> !t.contains("Godkend") && t.any { "slettet" in it } }
+                    val deadline = System.nanoTime() + 10_000_000_000
+                    while (System.nanoTime() < deadline && !db.isRigDeleted(conv)) scene.settle()
+                    assertEquals(1, rig.confirmRequests.get(), "the decision was sent once")
+                    assertTrue(db.isRigDeleted(conv), "the confirmed deletion was marked despite the failing save")
+                    // Read-only now: the composer takes no new turn in this conversation.
+                    assertFalse(scene.turnOver(), "the conversation is read-only on screen")
+                    fail.set(false)
+                } finally {
+                    scene.close()
+                }
+            }
         }
     }
 }

@@ -791,3 +791,100 @@ It then reads the mark once more and sends the document turn with the record. `R
 - Mutants: 9 of 9 caught. They include one per route (tools, document, chat each given a fresh
   id), a fresh-id fallback in the retry, the arrow without the id check, and `retryId`,
   `offers` and `canRetry` without the id check.
+
+## 23. Slice 3f-2: the Windows desktop records tool turns
+
+**What changes (as Android, section 21, with its review rounds' lessons).**
+- **The turn.** The desktop's tool turn (`/api/v1/tools/chat/stream`) carries the U1-S2 headers. `DesktopToolTurn.run` checks the read-only mark before and after the preflight and runs the O6 preflight as source `tools` through `ConversationRecording.prepareTurn`, as `DesktopRagTurn` does. The binding check before it stays. The user message is saved with its client id.
+- **Typed answers.** A 2xx without a positive `X-Kaliv-Conversation-User-Seq` is `turn_not_recorded`, and its answer is not shown. Only the authority's 410 is a deletion; it is confirmed and marked as the chat turn's is, and the screen turns read-only. A recorded turn's other non-2xx answers are typed (`confirmation_in_progress` included). A broken request, or a stream without its result, is `conversation_uncertain`. An error line keeps its own text.
+- **The card.** The card keeps the turn's record (`pendingCardRecord`, cleared with the card) and `toolsConfirm` sends it as the headers. `ofConfirm` types the rig's own refusals before the worker. Here a 503 without a reason stays the worker's (status kept), the point raised as N1 on #2649. `chatCardFailure` classifies them before the agent cockpit's shared rules:
+  - `turn_already_recorded`: resolved with a note, and the answer comes with the sync;
+  - busy or undecidable: the card stays;
+  - not bound, bound to the turn, unrecordable: no longer active;
+  - the authority's 410: deleted.
+- **The saves.** `DesktopToolSave.plan` decides what is saved. For a recorded turn, the rig's answer (not blank) goes under the reply id, and the refused-call line becomes a local note beside it. The answer of an ordinary turn and the confirmation's final answer are saved this way, and `DesktopChatDb.addReplyAndNote` writes both in one transaction. Media queued before a card were already a local note without an id on the desktop (P2.1 on #2649 does not arise). An unrecorded turn saves its shown words without an id, as before.
+
+**Evidence (JVM, not physical).**
+- `RecordedToolDesktopTest` (a local HTTP rig):
+  - the headers and the body unchanged against an unrecorded turn;
+  - not recorded, six typed answers and the authority's 410, a cut stream as uncertain, an error line not uncertain;
+  - the read-only mark and the binding before and after the preflight;
+  - a parked turn's card confirmed with the headers, an unrecorded card without;
+  - eight typed card refusals, the authority's 410, and the worker's 410/409/503 with their status;
+  - the card's handling of each;
+  - the plan;
+  - the screen's wiring, where every exit that clears the card clears its record.
+- `DesktopToolSaveDbTest` (real SQLite): a failing note takes the reply with it; written again, both once; written again, no double reply; a gone conversation writes nothing; a note alone; the connection commits afterwards.
+- Three older source tests follow the new code and still require the same: the call's conversation id, and the saved words through the plan in one write. A trusted-error guard caught a `ToolsException` built in the policy, which now uses the classification directly.
+- **Mutation check.** 14 of 15 caught:
+  - the stream's headers dropped;
+  - the seq check;
+  - an error line read as uncertain;
+  - a cut stream untyped;
+  - the confirmation's headers dropped;
+  - `confirmation_not_bound` or `confirmation_in_progress` untyped;
+  - answered read as gone;
+  - unavailable not kept;
+  - a blank answer taking the id;
+  - the line inside the reply;
+  - the wrong source;
+  - the second mark check dropped;
+  - the card without its record.
+
+  The survivor, committing despite a false result, is equivalent: both rows go to one conversation under the persist lock, so the note can only fail after the reply by throwing, and that rolls back (tested).
+
+### Rev. 1 (ChatGPT review on `1b5e5736`, NO ACCEPT: P2.1-P2.4)
+
+- **P2.1: a card's 410 marks the conversation.** `DesktopConfirmedDeletion.mark` is shared by the
+  tool turn and the card's decision. Only the rig's own 410
+  (`ConversationGoneException.fromRig`), confirmed by the authority's read, marks the
+  conversation read-only. The card's decision confirms on the card's own rig
+  (`rigKeyFor(confirmationConfig…)`) with the record captured with the card, and marks the
+  conversation that proposed it (`ownerConv`). A worker's 410, an expired card, is a different
+  error and marks nothing.
+  *Same gap on Android (#2649): a card's 410 does not mark. That is a follow-up.*
+- **P2.2: a refused save is a failure.** `addReplyAndNote` answers false when the conversation
+  is gone or read-only on this pc. `requireSaved` turns that into an error, on both saves:
+  - the tool turn's save ends in `endTurnAfterFailure`, so the answer stays shown and is marked
+    "ikke gemt på denne pc";
+  - the card's save goes through `save {}`, which reports it once.
+
+  Neither sends anything again, and neither reopens a card.
+- **P2.3: the card chain is a class with its own behaviour.** `DesktopCardChain` holds the
+  record:
+  - `park` (the first card);
+  - `answered(anotherCard)`: a chained card keeps the record, and the final answer takes it and
+    lets it go;
+  - `release` (a released card);
+  - `finalPlan` (saved under the turn's reply id, with the refusal line as a note).
+
+  A test follows a recorded turn → a card → a chained card → the final answer. The answer is
+  saved on the real database under the reply id, with the note without one, and the record is
+  released. The screen's wiring is read argument by argument from `send` and `decide`, without
+  comments, with whole values (`SourceReader`).
+- **P2.4: tools on the rig's route only.** `DesktopToolTurn.run` refuses a turn outside the
+  rig's own route (`ToolsNeedRigException`) before anything is sent. The tools switch is
+  offered only on that route (`toolsReady`). A rig that keeps no conversations still answers,
+  unrecorded (O6 compatibility).
+- **N1 (follow-up, RAG and tools).** A failed read of the mark is reported as a deletion here,
+  as on the document route. `STORE_UNAVAILABLE` would be truer; both routes change together.
+- Mutants: 14 of 14 caught. They include the review's: the card's record always null, and the
+  refusal line not passed on.
+
+### Rev. 2 (ChatGPT review on `0a21d2d5`, NO ACCEPT: P2.1a; N5-N8)
+
+- **P2.1a.** When a card is released, its deletion mark now comes before its line is saved on this
+  pc, so a failing save can no longer skip the mark. A UI test drives the whole decision against
+  a fake rig:
+  - the turn is recorded;
+  - the rig answers the card with its own 410;
+  - the authority's read confirms the deletion;
+  - every save on this pc fails.
+
+  The conversation is marked read-only and the card is released. The old order (save before the
+  mark) fails the test.
+- **Follow-ups, not in this PR:**
+  - N5: bind the card's conversation to the card itself, not to the decision.
+  - N6: client actions run before the card's state is updated.
+  - N7: a behavioural test of the whole card lifecycle (begun with the P2.1a test).
+  - N8: a non-rig route still saves the user message before it is refused.

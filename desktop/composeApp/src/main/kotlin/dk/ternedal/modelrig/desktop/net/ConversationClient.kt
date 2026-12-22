@@ -344,6 +344,14 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val OTHER_RIG = "conversation_other_rig"
         /** U1-S3d: the rig answered a recorded document turn without recording it (a rig without #2628). */
         const val NOT_RECORDED = "turn_not_recorded"
+        /** U1-S3f-2: a confirmation of this turn is under way (409, on the turn and on a card). */
+        const val CONFIRMING = "confirmation_in_progress"
+        /** U1-S3f-2: the card is not this turn's on this device, or no longer held (409). */
+        const val CARD_NOT_BOUND = "confirmation_not_bound"
+        /** U1-S3f-2: the card belongs to a recorded turn and was sent without its headers (409). */
+        const val CARD_BOUND_TO_TURN = "confirmation_bound_to_turn"
+        /** U1-S3f-2: the rig cannot decide the card right now (503: capacity or unverifiable). */
+        const val CARD_UNAVAILABLE = "confirmation_unavailable"
         /** The response header a rig that records the turn sets before it runs it (#2628). */
         const val USER_SEQ_HEADER = "X-Kaliv-Conversation-User-Seq"
         private val json = Json { ignoreUnknownKeys = true }
@@ -357,7 +365,11 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             LIMIT -> "Samtalen på rig'en er fuld, så beskeden blev ikke sendt."
             UNCERTAIN -> "Rig'en nåede ikke at svare på beskeden. Den kan stadig være i gang – prøv igen om lidt."
             OTHER_RIG -> "Samtalen hører til en anden rig. Skift tilbage til den, eller start en ny samtale."
-            NOT_RECORDED -> "Rig'en gemmer ikke dokumentsvar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
+            NOT_RECORDED -> "Rig'en gemmer ikke denne slags svar i samtalen endnu (den skal opdateres), så svaret blev ikke vist."
+            CONFIRMING -> "En bekræftelse af denne tur er i gang på rig'en. Vent på den, eller lad kortet udløbe."
+            CARD_NOT_BOUND -> "Kortet hører ikke længere til denne tur på rig'en (udløbet eller brugt). Intet blev sendt."
+            CARD_BOUND_TO_TURN -> "Kortet hører til en tur, rig'en gemmer, og blev ikke sendt."
+            CARD_UNAVAILABLE -> "Rig'en kan ikke afgøre kortet lige nu. Intet blev sendt – prøv igen om lidt."
             STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
             else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
@@ -373,7 +385,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
                 runCatching { ((json.parseToJsonElement(it) as? JsonObject)?.get("reason") as? JsonPrimitive)?.contentOrNull }.getOrNull()
             }
             val code = when (status) {
-                409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS) reason else CONFLICT
+                409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS || reason == CONFIRMING) reason else CONFLICT
                 400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
                 413 -> INVALID
                 404, 503 -> STORE_UNAVAILABLE
@@ -382,6 +394,24 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
                 else -> REFUSED
             }
             return ConversationTurnRefusedException(code)
+        }
+
+        /**
+         * U1-S3f-2 (as Android, #2649): the rig's own refusal of a recorded card's confirmation,
+         * before the worker (#2628 section 14), or null for an answer the worker gave (410
+         * expired, 409 no longer active), which keeps its status. Only reason codes are read.
+         */
+        fun ofConfirm(status: Int, body: String?): ConversationTurnRefusedException? {
+            val reason = body?.takeIf { it.length <= 4096 }?.let {
+                runCatching { ((json.parseToJsonElement(it) as? JsonObject)?.get("reason") as? JsonPrimitive)?.contentOrNull }.getOrNull()
+            }
+            val code = when {
+                status == 409 && reason in setOf(CARD_NOT_BOUND, ALREADY_RECORDED, IN_PROGRESS, CONFIRMING, CARD_BOUND_TO_TURN) -> reason
+                status == 503 && (reason == "confirmation_capacity" || reason == "confirmation_unverifiable") -> CARD_UNAVAILABLE
+                status == 400 && reason == UNRECORDABLE -> UNRECORDABLE
+                else -> null
+            }
+            return code?.let { ConversationTurnRefusedException(it) }
         }
     }
 }

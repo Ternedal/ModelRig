@@ -276,6 +276,9 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
         system: String?,
         conversationImageJobs: List<String>? = null,
         conversationId: String? = null,
+        // U1-S3f-2: the rig records this tool turn (#2628, design doc section 14). Null:
+        // unrecorded, exactly as before. Before onPhase, which callers pass as a trailing lambda.
+        record: RecordedTurn? = null,
         onPhase: (String) -> Unit = {},
     ): ToolTurn {
         val body = json.encodeToString(
@@ -288,16 +291,47 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
                 conversation_image_jobs = conversationImageJobs,
             ),
         )
-        val req = builder("/api/v1/tools/chat/stream")
+        val reqBuilder = builder("/api/v1/tools/chat/stream")
             .POST(HttpRequest.BodyPublishers.ofString(body))
-            .build()
-        val resp = http.send(req, HttpResponse.BodyHandlers.ofLines())
+        // The headers only name the turn; the body is the same either way.
+        record?.let {
+            reqBuilder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            reqBuilder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
+        val req = reqBuilder.build()
+        val resp = try {
+            http.send(req, HttpResponse.BodyHandlers.ofLines())
+        } catch (e: java.io.IOException) {
+            // A recorded turn whose request broke has an unknown fate on the rig (as RAG).
+            if (record != null) throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            throw e
+        }
         if (resp.statusCode() !in 200..299) {
-            RigRefusal.fromErrorBody(resp.statusCode(), RigRefusal.boundedBody(resp.body()))
+            val errorBody = RigRefusal.boundedBody(resp.body())
+            RigRefusal.fromErrorBody(resp.statusCode(), errorBody)
                 ?.let { throw RigRefusedException(it) }
+            if (record != null) {
+                // As the recorded chat and document turns: only the authority's own 410 is a
+                // deletion; every other answer to a recorded turn is typed and fails closed.
+                if (ConversationClient.isAuthorityGone(resp.statusCode(), errorBody, resp.previousResponse().isPresent)) {
+                    throw ConversationGoneException()
+                }
+                throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
+            }
             throw ToolsException(ToolsClientErrors.http("tools chat", resp.statusCode()))
         }
+        // As the document turn: a rig that records the turn says so before it runs it.
+        if (record != null && resp.headers().firstValue(ConversationTurnRefusedException.USER_SEQ_HEADER)
+                .orElse(null)?.toLongOrNull()?.let { it > 0 } != true
+        ) {
+            resp.body().close()
+            throw ConversationTurnRefusedException(ConversationTurnRefusedException.NOT_RECORDED)
+        }
         var turn: ToolTurn? = null
+        // An error line is the worker's own failure: the rig records no answer for it (section
+        // 14), so it keeps its own text and is not reported as an unknown fate.
+        var failedOnRig = false
+        try {
         resp.body().forEach { line ->
             if (line.isBlank()) return@forEach
             runCatching {
@@ -307,6 +341,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
                     parsed.error != null -> {
                         // The rig's refusal travels as a line once the stream has begun (#2585).
                         RigRefusal.fromStreamError(parsed.status, parsed.reason)?.let { throw RigRefusedException(it) }
+                        failedOnRig = true
                         throw ToolsException(ToolsClientErrors.remote("tools chat"))
                     }
                     parsed.result != null -> turn = parsed.result
@@ -314,22 +349,46 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
                 }
             }
         }
+        } catch (e: Exception) {
+            if (record != null && !failedOnRig && e !is RigRefusedException &&
+                e !is ConversationTurnRefusedException && e !is ConversationGoneException
+            ) {
+                throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
+            }
+            throw e
+        }
+        // A recorded turn that ends without its result has an unknown fate on the rig.
+        if (turn == null && record != null) throw ConversationTurnRefusedException(ConversationTurnRefusedException.UNCERTAIN)
         return turn ?: throw ToolsException(ToolsClientErrors.INTERRUPTED)
     }
 
     /** 409 = already used, 410 = expired -- both surface as thrown text, the
      *  UI shows them honestly instead of pretending. */
-    fun toolsConfirm(confirmationId: String, approve: Boolean): ToolTurn {
+    fun toolsConfirm(confirmationId: String, approve: Boolean, record: RecordedTurn? = null): ToolTurn {
         val body = json.encodeToString(
             ToolConfirmRequest(confirmation_id = confirmationId,
                                decision = if (approve) "approve" else "deny"),
         )
-        val req = builder("/api/v1/tools/confirm")
+        val reqBuilder = builder("/api/v1/tools/confirm")
             .POST(HttpRequest.BodyPublishers.ofString(body))
-            .build()
-        val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
-        if (resp.statusCode() !in 200..299)
+        // U1-S3f-2: a recorded turn's card is confirmed with that turn's headers (#2628
+        // section 14); the rig refuses it without them, before the worker.
+        record?.let {
+            reqBuilder.header(ConversationClient.CONVERSATION_HEADER, it.conversationId)
+            reqBuilder.header(ConversationClient.MESSAGE_HEADER, it.clientMessageId)
+        }
+        val resp = http.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
+        if (resp.statusCode() !in 200..299) {
+            if (record != null) {
+                val errorBody = resp.body()?.take(4096)
+                if (ConversationClient.isAuthorityGone(resp.statusCode(), errorBody, resp.previousResponse().isPresent)) {
+                    throw ConversationGoneException()
+                }
+                // The rig's own refusals before the worker are typed; the worker's keep their status.
+                ConversationTurnRefusedException.ofConfirm(resp.statusCode(), errorBody)?.let { throw it }
+            }
             throw ToolsException(ToolsClientErrors.http("tools confirm", resp.statusCode()), resp.statusCode())
+        }
         return json.decodeFromString<ToolTurn>(resp.body())
     }
 
