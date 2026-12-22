@@ -151,6 +151,8 @@ class KalivPresenceTest {
         val confirmRequests = java.util.concurrent.atomic.AtomicInteger()
         private val pool = java.util.concurrent.Executors.newCachedThreadPool()
         val requests = java.util.concurrent.atomic.AtomicInteger()
+        /** What each chat request sent, in order. */
+        val chatBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         val preflights = java.util.concurrent.atomic.AtomicInteger()
         val received = CountDownLatch(1)
         val firstWords = CountDownLatch(1)
@@ -183,7 +185,7 @@ class KalivPresenceTest {
                 }
             }
             createContext(if (asRig) "/api/v1/chat" else "/api/chat") { ex ->
-                ex.requestBody.readAllBytes()
+                chatBodies += String(ex.requestBody.readAllBytes())
                 requests.incrementAndGet()
                 received.countDown()
                 ex.responseHeaders.add("Content-Type", "application/x-ndjson")
@@ -760,6 +762,39 @@ class KalivPresenceTest {
                     fail.set(false)
                 } finally {
                     scene.close()
+                }
+            }
+        }
+    }
+
+    /**
+     * U1-S3c-4: the line that says a turn was refused is shown, not said by Kaliv: the next turn
+     * does not send it to the model as history.
+     */
+    @Test
+    fun aRefusalLineIsNeverSentAsHistory() {
+        FakeRig().use { rig ->
+            DesktopChatDb(":memory:").use { db ->
+                rig.configure(db)
+                val fail = java.util.concurrent.atomic.AtomicBoolean(true)
+                failMessageWrites(db, fail)
+                val scene = workspace(db)
+                try {
+                    scene.settle()
+                    rig.firstWords.countDown(); rig.finish.countDown()
+                    scene.send("Den afviste")
+                    scene.awaitText("the refusal") { t -> t.any { "kunne ikke gemmes" in it } }
+                    scene.awaitIdle()
+                    assertEquals(0, rig.requests.get(), "nothing was sent")
+                    fail.set(false)
+                    scene.send("Den sendte")
+                    assertTrue(rig.received.await(10, TimeUnit.SECONDS))
+                    val body = rig.chatBodies.single()
+                    assertTrue("Den sendte" in body, body)
+                    assertFalse("kunne ikke gemmes" in body, "the refusal line was sent as history: $body")
+                    scene.awaitIdle()
+                } finally {
+                    ui { scene.close() }
                 }
             }
         }

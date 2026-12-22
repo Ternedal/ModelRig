@@ -119,6 +119,18 @@ class DesktopRetryTest {
         assertEquals(listOf("\"user\", text, clientId = toolUserMessageId", "\"user\", text, clientId = userMessageId"), stores.map { it.trim() })
     }
 
+    /** Every bubble that only says a turn failed is an error bubble: never history, and retried where it can be. */
+    @Test
+    fun everyFailureLineIsAnErrorBubble() {
+        val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
+        val end = SourceReader.block(src, "fun endTurnAfterFailure(bubble: Int?, e: Exception) {")
+        assertEquals("cur.text.isEmpty()", SourceReader.named(SourceReader.only(end, "cur.copy("))["error"])
+        assertEquals("true", SourceReader.named(SourceReader.only(end, "UiMessage("))["error"])
+        val refusals = SourceReader.calls(sendBody(src), "UiMessage(").filter { "refusalText(result)" in it }
+        assertEquals(2, refusals.size, "a refused retry and a refused new message")
+        refusals.forEach { assertEquals("true", SourceReader.named(it)["error"], it) }
+    }
+
     /** The shared readers are not fooled by comments, strings or duplicates. */
     @Test
     fun theReadersAreStrict() {

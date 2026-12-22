@@ -241,13 +241,15 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             val note = ChatErrorText.of(e, ::apiErrorHint)
             val cur = bubble?.let { messages.getOrNull(it) }
             if (cur != null && cur.role == "assistant") {
-                messages[bubble] = cur.copy(streaming = false, text = when {
+                // U1-S3c-4: a turn that gave nothing is an error bubble: it offers "Prøv igen" and is
+                // never history. A finished or cut-off answer is kept as the answer it is.
+                messages[bubble] = cur.copy(streaming = false, error = cur.text.isEmpty(), text = when {
                     cur.text.isEmpty() -> "Fejl: $note"
                     cur.streaming -> cur.text + "\n[afbrudt: $note]"
                     else -> cur.text + "\n[ikke gemt på denne pc: $note]"
                 })
             } else {
-                messages.add(UiMessage("assistant", "Fejl: $note"))
+                messages.add(UiMessage("assistant", "Fejl: $note", error = true))
             }
         }
         val chatConfirmationPresentation = presentChatConfirmation(
@@ -375,7 +377,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         messages.removeAt(assistantIdx)
                         messages.removeAt(assistantIdx - 1)
                     }
-                    messages.add(UiMessage("assistant", DesktopTurnAdmission.refusalText(result)))
+                    // U1-S3c-4: shown only, never history (the message itself is back in the composer).
+                    messages.add(UiMessage("assistant", DesktopTurnAdmission.refusalText(result), error = true))
                     if (result is DesktopTurnAdmission.Result.DeletedOnRig) rigDeleted = true
                     input = DesktopTurnAdmission.restore(input, text)
                 }

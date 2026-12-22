@@ -906,7 +906,9 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   history is what came before the message. Storing the user message again is the same row
   (`addMessage` is idempotent by client id). The rig refuses an answer it already has
   (`turn_already_recorded`), and the sync brings that answer.
-- **Error bubbles are never history.** This holds for a first send too (Android parity).
+- **Error bubbles are never history.** This holds for a first send too (Android parity), and for
+  every line that only says a turn failed: a failure outside the request
+  (`endTurnAfterFailure`), a card's failure without a bubble, and a refused new message.
 - **Deliberate limits (fail-closed).** Only the last bubble offers a retry, so a retry never
   runs under a later turn. A message saved before U1 has no client id and is not retried,
   because a new id could make the rig record it twice. A refused retry keeps the message, and its
