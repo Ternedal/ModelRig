@@ -293,6 +293,19 @@ class DesktopConversationSyncDbTest {
         assertEquals("riggens tekst", rows(db, id)[1][1])
     }
 
+    /** N7 on #2668: both formats of an interrupted reply give way to the rig's: with its line in the text (1), and without (2). */
+    @Test
+    fun bothFormatsOfAnInterruptedReplyGiveWay() = withDatabase { db ->
+        val id = bound(db)
+        for (format in listOf(DesktopChatDb.PROVISIONAL_WITH_LINE, DesktopChatDb.PROVISIONAL_TEXT_ONLY)) {
+            db.addMessage(id, "assistant", "Bornholm", clientId = a, provisional = true)
+            withSql(db) { c -> c.createStatement().use { it.executeUpdate("UPDATE message SET content='Born', provisional=$format WHERE client_id='$a'") } }
+            assertEquals(format.toString(), rows(db, id).single()[2])
+            assertEquals(1, db.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(2, "assistant", "Bornholm", "p", a)), 2).replaced)
+            assertEquals(listOf(listOf(a, "Bornholm", "0", "")), rows(db, id))
+        }
+    }
+
     // The unique indexes themselves: one row per client id per conversation, one conversation
     // per rig id; rows without an id are free.
     @Test

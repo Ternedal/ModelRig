@@ -1026,4 +1026,44 @@ class KalivPresenceTest {
             }
         }
     }
+
+    /**
+     * Rev. 3: the bubble's updates and the turn's end are tasks of their own, in no promised
+     * order. Here the newest waiting task always runs first, so the end overtakes the answer's
+     * parts: the answer is still whole, on screen and saved.
+     */
+    @Test
+    fun anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn() = FakeRig().use { rig ->
+        val waiting = java.util.ArrayDeque<Runnable>()
+        val newestFirst = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                synchronized(waiting) { waiting.addLast(block) }
+                java.awt.EventQueue.invokeLater { synchronized(waiting) { waiting.pollLast() }?.run() }
+            }
+        }
+        DesktopChatDb(":memory:").use { db ->
+            rig.configure(db)
+            val scene = ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = newestFirst) { DesktopWorkspace(db) { null } } }
+            try {
+                scene.settle()
+                scene.send("Hej Kaliv")
+                assertTrue(rig.received.await(10, TimeUnit.SECONDS))
+                scene.settle()
+                // The UI thread is held while the whole answer arrives and the turn's end queues up.
+                ui {
+                    rig.firstWords.countDown(); rig.finish.countDown()
+                    val deadline = System.nanoTime() + 10_000_000_000
+                    while (System.nanoTime() < deadline && synchronized(waiting) { waiting.size } < 3) Thread.sleep(5)
+                    assertTrue(synchronized(waiting) { waiting.size } >= 3, "two parts and the end are waiting")
+                }
+                scene.awaitTurnOver()
+                assertTrue(scene.texts().any { it == "Hej der." }, "${scene.texts()}")
+                val conv = db.latestConversationId()!!
+                assertEquals(listOf("Hej Kaliv", "Hej der."), db.loadMessages(conv).map { it.content })
+                assertFalse(scene.offersRetry())
+            } finally {
+                ui { scene.close() }
+            }
+        }
+    }
 }

@@ -628,6 +628,15 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     var convRef: String? = null
 
                     var answeredSource: ChatResult.Source? = null
+                    // U1-S3c-4 rev. 3: the answer as it arrives, kept apart from the bubble. The
+                    // bubble is updated by tasks of its own, and the turn's end may run before the
+                    // last of them: what is saved, and whether there was an answer, is read here.
+                    val arrived = StringBuffer()
+                    fun show(source: ChatResult.Source) {
+                        lastSource = source
+                        val cur = messages.getOrNull(assistantIdx) ?: return
+                        if (cur.streaming) messages[assistantIdx] = cur.copy(text = arrived.toString(), source = source)
+                    }
                     val err = withContext(Dispatchers.IO) {
                         runCatching {
                             if (useRag) {
@@ -665,11 +674,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     bind = { rigKey != null && db.bindRig(cid, rigKey) },
                                     answering = { answerTurn.during(it) },
                                 ) { delta ->
-                                        scope.launch {
-                                            lastSource = ChatResult.Source.LOCAL
-                                            val cur = messages[assistantIdx]
-                                            messages[assistantIdx] = cur.copy(text = cur.text + delta, source = ChatResult.Source.LOCAL)
-                                        }
+                                        arrived.append(delta)
+                                        scope.launch { show(ChatResult.Source.LOCAL) }
                                     }
                             } else {
                                 convRef = db.conversationRef(cid)
@@ -682,15 +688,13 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     answering = { answerTurn.during(it) },
                                 ) { src, delta ->
                                     answeredSource = src
-                                    scope.launch {
-                                        lastSource = src
-                                        val cur = messages[assistantIdx]
-                                        messages[assistantIdx] = cur.copy(text = cur.text + delta, source = src)
-                                    }
+                                    arrived.append(delta)
+                                    scope.launch { show(src) }
                                 }
                             }
                         }.exceptionOrNull()
                     }
+                    if (arrived.isNotEmpty()) show(if (useRag) ChatResult.Source.LOCAL else answeredSource ?: ChatResult.Source.LOCAL)
                     // U1-S3c-2: the rig answered 410 for this conversation. Marked deleted (kept,
                     // read-only) only when the authority's own read of it confirms the 410.
                     if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {

@@ -958,3 +958,14 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   text; nothing in the row tells it from an answer.
 - **N6:** the UI tests ran 7 times under full CPU load without the failure; its cause is not found.
 - Mutants: 12 of 12 caught. Full desktop suite green (829).
+
+### Rev. 3 (found by the author after the ACCEPT on `d4d51ae2`)
+
+- **The answer is kept apart from the bubble.** Each part of a streamed answer was added to the
+  bubble by a task of its own, and the turn's end read the bubble to decide what to save. The end
+  can run first: 29,875 of 128,594 rounds in a test scene whose work all ran on the UI thread. An
+  answer that had arrived was then called empty and not saved (since rev. 1, N1); before that, its
+  last words could be missing in the database. The turn now collects the text itself
+  (`arrived`), and the end reads that. How often it happens in the app's window is not measured.
+- Test: `anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn` runs the newest waiting task first.
+- **N7:** `bothFormatsOfAnInterruptedReplyGiveWay` covers `provisional` 1 and 2 in the sync.
