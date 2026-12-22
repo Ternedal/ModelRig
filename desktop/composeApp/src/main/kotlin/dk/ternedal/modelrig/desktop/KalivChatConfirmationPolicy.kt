@@ -36,10 +36,35 @@ internal data class KalivChatCardFailure(
     val jobs: List<dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef>,
 )
 
+/** U1-S3f-2: the line for a card whose turn the rig already answered (as Android). */
+internal const val CARD_ANSWERED_TEXT =
+    "Turen er allerede besvaret på riggen. Beslutningen blev ikke sendt; svaret kommer med næste synkronisering."
+
 internal fun chatCardFailure(
     err: Throwable,
     pendingJobs: List<dk.ternedal.modelrig.desktop.net.DesktopMediaJobRef>,
 ): KalivChatCardFailure {
+    // U1-S3f-2 (as Android, #2649): a recorded turn's card. The rig's own refusals come before
+    // the worker, so nothing was sent; only their reason codes are read.
+    if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
+        return KalivChatCardFailure(keepCard = false, message = dk.ternedal.modelrig.desktop.net.ConversationGoneException.TEXT, jobs = pendingJobs)
+    }
+    if (err is dk.ternedal.modelrig.desktop.net.ConversationTurnRefusedException) {
+        val R = dk.ternedal.modelrig.desktop.net.ConversationTurnRefusedException
+        return when (err.reason) {
+            R.ALREADY_RECORDED -> KalivChatCardFailure(keepCard = false, message = CARD_ANSWERED_TEXT, jobs = pendingJobs)
+            // Busy or undecidable right now: ask again.
+            R.IN_PROGRESS, R.CONFIRMING, R.CARD_UNAVAILABLE, R.STORE_UNAVAILABLE ->
+                KalivChatCardFailure(keepCard = true, message = null, jobs = emptyList())
+            // Not this turn's card any more: released as no longer active (an earlier decision
+            // whose answer was lost may have run).
+            else -> KalivChatCardFailure(
+                keepCard = false,
+                message = agentDecisionFailureOutcome(AgentDecisionFailure.NO_LONGER_ACTIVE).assistantText.orEmpty(),
+                jobs = pendingJobs,
+            )
+        }
+    }
     val outcome = agentDecisionFailureOutcome(classifyAgentDecisionFailure(err))
     return if (outcome.keepPending) {
         KalivChatCardFailure(keepCard = true, message = null, jobs = emptyList())

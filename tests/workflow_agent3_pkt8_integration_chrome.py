@@ -37,6 +37,97 @@ LIVE = re.compile(r"\bKalivComputerUse\b")  # not KalivComputerUsePresentation /
 FLAGS = ("executionEnabled", "showLiveViewport", "showApproval", "claimsLiveControl")
 STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 TELEMETRY = "KalivTelemetryText.kt"
+# Functions whose numeric arguments become a shown gigabyte figure (#2656 review N1).
+FIGURE_SINKS = ("fromRigBytes", "fromRigTelemetry", "Measured", "KalivNavRail", "ActiveModelCard",
+                "LightShellActiveModelCard")
+PROPERTY_PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+NUMBER = re.compile(r"(?<![\w.])-?\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?[LlFfDd]?\b")
+
+
+def call_args(text: str, open_paren: int) -> str:
+    """The argument text of the call whose "(" is at open_paren (balanced, strings skipped)."""
+    depth, i = 0, open_paren
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            m = STRING.match(text, i)
+            i = m.end() if m else i + 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren + 1:i]
+        i += 1
+    return text[open_paren + 1:]
+
+
+def strip_blocks(text: str) -> str:
+    """text without string literals and without {...} lambda bodies (a callback's own numbers)."""
+    text = STRING.sub('""', text)
+    out, depth = [], 0
+    for ch in text:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def top_level_args(args: str) -> list[str]:
+    parts, depth, cur = [], 0, []
+    for ch in args:
+        if ch in "([<" :
+            depth += 1
+        elif ch in ")]>":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur)); cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def numeric_names(sources: dict[str, str]) -> set[str]:
+    """Names bound to a number anywhere: (const) val/var, class properties, parameter defaults."""
+    names = set()
+    for text in sources.values():
+        names |= {m.group(1) for m in re.finditer(r"\b(?:val|var)\s+(\w+)\s*(?::\s*[\w?]+)?\s*=\s*-?\.?\d", text)}
+        names |= {m.group(1) for m in re.finditer(r"[(,]\s*(?:val\s+|var\s+)?(\w+)\s*:\s*[\w?]+\s*=\s*-?\.?\d", text)}
+    return names
+
+
+def figure_violations(name: str, text: str, constants: set[str]) -> list[str]:
+    """A gigabyte figure may only come from a rig value: every argument to fromRig* is a plain
+    property path (not a literal, a named literal, arithmetic, a call, or a name bound to a number,
+    qualified or not), and no numeric value is handed to the composables and types that turn a
+    value into a figure (numbers inside a callback's body or a Modifier are not such a value)."""
+    found = []
+    for m in re.finditer(r"\b(" + "|".join(FIGURE_SINKS) + r")\s*\(", text):
+        before = text[max(0, m.start() - 80):m.start()]
+        if (re.search(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w.<>?, ]+\.)?$", before)
+                or re.search(r"\bclass\s+$", before)):
+            continue  # a declaration (also an extension's), not a call
+        args = call_args(text, m.end() - 1)
+        sink = m.group(1)
+        if sink.startswith("fromRig"):
+            arg = re.sub(r"^\s*\w+\s*=(?!=)\s*", "", args).strip()  # a named argument's value
+            if not PROPERTY_PATH.fullmatch(arg):
+                found.append(f"{name}: {sink}({args.strip()}) is not a plain rig value")
+            elif any(part in constants for part in arg.split(".")):
+                found.append(f"{name}: {sink}({arg}) hands a name bound to a number to MeasuredGigabytes")
+            continue
+        for value in top_level_args(strip_blocks(args)):
+            value = re.sub(r"^\w+\s*=(?!=)\s*", "", value)
+            if value.startswith("Modifier") or value.startswith("::"):
+                continue
+            if NUMBER.search(re.sub(r"\d+(?:\.\d+)?\.(?:dp|sp|em)\b", "", value)):
+                found.append(f"{name}: a numeric value handed to {sink}(...): {value}")
+    return found
 
 
 def violations(sources: dict[str, str], policy_test: str) -> list[str]:
@@ -80,8 +171,9 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
             bare = re.sub(r"\$\{[^}]*\}|\$\w+|%[-+ 0#]*\d*(?:\.\d+)?[a-zA-Z]", "", literal)
             if re.search(r"\d", bare):
                 found.append(f"{name}: VRAM/GB figure in a string literal: {literal}")
-        for m in re.finditer(r"\bfromRig\w*\(\s*-?[0-9.]", text):
-            found.append(f"{name}: a literal number handed to MeasuredGigabytes")
+    constants = numeric_names(sources)
+    for name, text in sources.items():
+        found += figure_violations(name, text, constants)
     telemetry = sources.get(TELEMETRY, "")
     if not re.search(r"value class MeasuredGigabytes private constructor\(", telemetry):
         found.append("MeasuredGigabytes can be made without a rig value")
@@ -248,6 +340,33 @@ cases = {
     "a literal number made into a measurement": mutate(sources, "KalivSidebarStatusPolicy.kt",
                                                        "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
                                                        "MeasuredGigabytes.fromRigTelemetry(24.0)"),
+    # ChatGPT review 6436131335 (N1): the same figure spelled other ways
+    "a literal through a named argument": mutate(sources, "KalivSidebarStatusPolicy.kt",
+                                                 "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
+                                                 "MeasuredGigabytes.fromRigTelemetry(gigabytes = 24.0)"),
+    "a literal through a named argument (bytes)": mutate(sources, "App.kt", "MeasuredGigabytes.fromRigBytes(m.sizeVramBytes)",
+                                                         "MeasuredGigabytes.fromRigBytes(bytes = 24_000_000_000L)"),
+    "arithmetic on a literal": mutate(sources, "App.kt", "MeasuredGigabytes.fromRigBytes(m.sizeBytes)",
+                                      "MeasuredGigabytes.fromRigBytes(0L + 8_400_000_000)"),
+    "a numeric constant": mutate(mutate(sources, "KalivTelemetryText.kt", 'internal const val VRAM_NOT_MEASURED',
+                                        'internal const val FAKE_USED = 24.0\ninternal const val VRAM_NOT_MEASURED'),
+                                 "KalivSidebarStatusPolicy.kt", "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
+                                 "MeasuredGigabytes.fromRigTelemetry(FAKE_USED)"),
+    "invented telemetry for the VRAM meter": mutate(sources, "App.kt", "        KalivBackdrop(motion,",
+                                                     "        presentVram(KalivVramTelemetry.Measured(usedGb = 8.4, totalGb = 12.0))\n"
+                                                     "        KalivBackdrop(motion,"),
+    # ChatGPT review 6437695152 (non-blocking): qualified constants, class properties, defaults
+    "a qualified constant": mutate(mutate(sources, "KalivTelemetryText.kt", "internal const val VRAM_NOT_MEASURED",
+                                          "internal object FakeRig { const val USED = 24.0 }\ninternal const val VRAM_NOT_MEASURED"),
+                                   "KalivSidebarStatusPolicy.kt", "MeasuredGigabytes.fromRigTelemetry(telemetry.usedGb)",
+                                   "MeasuredGigabytes.fromRigTelemetry(FakeRig.USED)"),
+    "a class property": mutate(mutate(sources, "KalivTelemetryText.kt", "internal const val VRAM_NOT_MEASURED",
+                                      "internal class Fake { private val used = 24.0\n fun shown() = MeasuredGigabytes.fromRigTelemetry(used) }\n"
+                                      "internal const val VRAM_NOT_MEASURED"),
+                               "KalivTelemetryText.kt", "x", "x"),
+    "a default parameter": mutate(sources, "KalivTelemetryText.kt", "internal const val VRAM_NOT_MEASURED",
+                                  "internal fun fakeVram(shownGb: Double = 24.0) = MeasuredGigabytes.fromRigTelemetry(shownGb)\n"
+                                  "internal const val VRAM_NOT_MEASURED"),
     # Codex 6439721799, ChatGPT 6439849536, 6439908603 and 6440059147 on #2658: one lifecycle
     "presence from busy (shows a turn before admission)": mutate(sources, "App.kt", "kalivPresenceOf(answerTurn.answering, it?.role", "kalivPresenceOf(busy, it?.role"),
     "presence fixed in the rail": mutate(sources, "App.kt",
@@ -269,19 +388,22 @@ cases = {
     # N-A5: a valid Kotlin spelling with a space before the call's parenthesis is no way around it
     "a spaced continuation outside the lifecycle": mutate(mutate(sources, "App.kt", """                                answerTurn.during {
                                     ToolsClient(""", """                                run {
-                                    ToolsClient("""), "App.kt", ").toolsConfirm(id, approve)", ").toolsConfirm (id, approve)"),
+                                    ToolsClient("""), "App.kt", ").toolsConfirm(id, approve,", ").toolsConfirm (id, approve,"),
     "a turn without its failure catch": mutate(sources, "App.kt", "endTurnAfterFailure(assistantIdx, e)", "Unit"),
     "a turn without busy in finally": without_busy_after(sources, "endTurnAfterFailure(assistantIdx, e)"),
     # ChatGPT 6440338800: the card before the save (P2-A3b), one lock (P2-A4)
     "the first card set after its media is saved": first_card_after_save(sources),
+    # U1-S3f-2 (#2663 rev. 1): the released card also lets go of its record (cardChain.release()).
     "a released card kept until its line is saved": mutate(sources, "App.kt", """                                pendingCard = null
                                 pendingCardTurnConfig = null
+                                cardChain.release()
                                 pendingCardError = null
                                 pendingCardJobs = emptyList()
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))""",
                                 """                                messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
                                 pendingCard = null
                                 pendingCardTurnConfig = null
+                                cardChain.release()
                                 pendingCardError = null
                                 pendingCardJobs = emptyList()"""),
     "a timer line saved before the card is decided": mutate(sources, "App.kt", "val timerActions = next.clientActions()",
@@ -299,6 +421,19 @@ for name, mutated in cases.items():
     print(f"  {'PASS' if refused else 'FAIL'}: regression case refused: {name}")
     if not refused:
         regressions.append(name)
+# Benign changes the guard must accept (ChatGPT review 6437695152: false positives).
+accepted = {
+    "an extension declaration named like a factory": mutate(
+        sources, "KalivTelemetryText.kt", "internal const val VRAM_NOT_MEASURED",
+        "internal fun String.fromRigBytes(bytes: Long): String = this + bytes\ninternal const val VRAM_NOT_MEASURED"),
+    "a number inside a callback handed to the rail": mutate(
+        sources, "App.kt", "onAudit = { showAudit = true },", "onAudit = { showAudit = 1 > 0 },"),
+}
+for name, mutated in accepted.items():
+    extra = sorted(set(violations(mutated, policy_test)) - set(failed))
+    print(f"  {'PASS' if not extra else 'FAIL'}: benign change accepted: {name}" + (f" -> {extra}" if extra else ""))
+    if extra:
+        regressions.append(f"benign change refused: {name}")
 weakened = policy_test.replace("assertFalse(presentation.showApproval)", "")
 refused = bool(violations(sources, weakened))
 print(f"  {'PASS' if refused else 'FAIL'}: regression case refused: Kotlin policy test weakened")
@@ -307,4 +442,5 @@ if not refused:
 
 if failed or regressions:
     raise SystemExit("Agent 3 pkt. 8 integration chrome failed: " + "; ".join(failed + regressions))
-print(f"\nAgent 3 pkt. 8 integration chrome: source checks clean, {len(cases) + 1} regression cases refused")
+print(f"\nAgent 3 pkt. 8 integration chrome: source checks clean, {len(cases) + 1} regression cases refused, "
+      f"{len(accepted)} benign changes accepted")

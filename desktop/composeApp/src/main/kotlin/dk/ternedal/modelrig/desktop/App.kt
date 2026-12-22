@@ -183,6 +183,10 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
         // In-memory only: a confirmation continues under the exact endpoint/auth
         // snapshot that minted it. This is never persisted or rendered.
         var pendingCardTurnConfig by remember { mutableStateOf<KalivChatTurnConfig?>(null) }
+        // U1-S3f-2 (rev. 1, P2.3): the record the card's turn ran with (null: unrecorded), carried
+        // through the chain; the card is confirmed with its headers, and its final answer is
+        // saved under its reply id.
+        val cardChain = remember { DesktopCardChain() }
         // #2465: media the turn queued before the card (and before earlier cards of the same
         // chain). The rig starts a new list per call; the answer after the decision gets the union.
         var pendingCardJobs by remember { mutableStateOf<List<DesktopMediaJobRef>>(emptyList()) }
@@ -385,6 +389,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 val sysT = turnConfig.localSystem.trim().takeIf { it.isNotEmpty() }
                 val assistantIdxT = messages.size
                 messages.add(UiMessage("assistant", "", null, streaming = true, status = KalivStatus.TOOLS))
+                // U1-S3f-2: the user message's id in the rig's conversation authority.
+                val toolUserMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
                 scope.launch {
                     try {
                         val admission = withContext(Dispatchers.IO) {
@@ -392,7 +398,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 conversation = convAtSend,
                                 isRigDeleted = { db.isRigDeleted(it) },
                                 newConversation = { db.newConversation(source = "tools", model = turnConfig.localModel, title = text) },
-                                store = { id -> db.addMessage(id, "user", text) },
+                                store = { id -> db.addMessage(id, "user", text, clientId = toolUserMessageId) },
                             )
                         }
                         if (admission !is DesktopTurnAdmission.Result.Admitted) {
@@ -403,16 +409,28 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         if (convId == null) convId = cid
                         // #2475: the conversation's rig-facing id; a media job the turn queues records it.
                         val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
+                        val toolRigKey = DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken)
+                        val toolConversations = dk.ternedal.modelrig.desktop.net.ConversationClient(
+                            turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
+                        )
+                        var toolRecord: dk.ternedal.modelrig.desktop.net.RecordedTurn? = null
                         val res = withContext(Dispatchers.IO) {
                             runCatching {
                                 // U1-S4: the tools turn sends the history too; a conversation bound
                                 // to another rig is not sent here (as Android, #2610 P2.5a).
-                                ConversationRecording.checkBinding(
-                                    db.bindingOf(cid), DesktopChatTurn.rigKeyFor(turnConfig.localPath, turnConfig.deviceToken),
-                                )
+                                ConversationRecording.checkBinding(db.bindingOf(cid), toolRigKey)
+                                // U1-S3f-2: the rig records the tool turn (O6), as a chat turn.
+                                DesktopToolTurn.run(
+                                    text, turnConfig.localModel,
+                                    stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
+                                    conversations = toolConversations, localIsRig = turnConfig.localPath == "/api/v1/chat",
+                                    conversationRef = convRef, userMessageId = toolUserMessageId, rigKey = toolRigKey,
+                                    binding = { db.bindingOf(cid) },
+                                    bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
+                                ) { record -> toolRecord = record
                                 answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                     .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
-                                        conversationImageJobs = pictureJobs, conversationId = convRef) { name ->
+                                        conversationImageJobs = pictureJobs, conversationId = convRef, record = record) { name ->
                                         // Riggens egen fase undervejs. En vaerktoejstur
                                         // var foer en lukket doer: een statisk tekst og
                                         // ingen tegn paa liv foer svaret landede.
@@ -425,6 +443,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                             }
                                         }
                                     } }
+                                }
                             }
                         }
                         res.onSuccess { turn ->
@@ -448,6 +467,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     // first; storing on this pc follows and cannot cost the card.
                                     pendingCardError = null
                                     pendingCardTurnConfig = turnConfig
+                                    cardChain.park(toolRecord)
                                     pendingCardJobs = emptyList()
                                     pendingCard = turn
                                     if (queued.isNotEmpty()) withContext(Dispatchers.IO) {
@@ -468,7 +488,15 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                         source = toolsReplySource(),
                                     )
                                     withContext(Dispatchers.IO) {
-                                        db.addMessage(cid, "assistant", ans, DesktopMediaContract.encodeRefs(jobs))
+                                        // U1-S3f-2 (as Android, #2649 P2.2/P2.2a): a recorded turn's row
+                                        // under the reply id holds the rig's answer; the refused-call line is
+                                        // a local note beside it, both in one transaction.
+                                        val plan = DesktopToolSave.plan(
+                                            shown = ans, recorded = toolRecord != null, answer = turn.answer,
+                                            followUp = turn.refusalNotice(),
+                                            replyId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(toolUserMessageId),
+                                        )
+                                        requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note))
                                     }
                                 }
                             }
@@ -476,6 +504,16 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             messages[assistantIdxT] = messages[assistantIdxT].copy(
                                 text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
                             )
+                            // U1-S3c-2 / U1-S3f-2: the rig answered 410 for this conversation; marked
+                            // deleted (read-only) only when the authority's own read confirms it.
+                            if (e is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
+                                val marked = if (e.fromRig) withContext(Dispatchers.IO) {
+                                    DesktopConfirmedDeletion.mark(e, convRef, toolRigKey,
+                                        confirm = { ref -> toolConversations.confirmGone(ref) },
+                                        mark = { key -> db.markRigDeleted(cid, key) })
+                                } else true
+                                if (marked && convId == cid) rigDeleted = true
+                            }
                         }
                     } catch (e: Exception) {
                         // P2-A3: a failure after the request (storing the answer on this pc, a read) ends
@@ -678,7 +716,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
         )
 
         val c = KalivTheme.colors
-        val toolsReady = localPath.contains("/api/v1/") && deviceToken.isNotBlank()
+        // #2663 rev. 1 (P2.4): tools on the rig's own route only (as the tool turn refuses otherwise).
+        val toolsReady = localPath == DesktopChatTurn.RIG_CHAT_PATH && deviceToken.isNotBlank()
         val chatScroll = key(convId) { rememberLazyListState() }
         // Follow a newly submitted turn. Navigating away and back keeps the reading position.
         LaunchedEffect(busy, convId, messages.size) {
@@ -973,6 +1012,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 busy = true
                 // The conversation this decision belongs to, captured before the request.
                 val ownerConv = convId
+                // #2663 rev. 1: the card's record, captured with it (P2.1, P2.3).
+                val decisionRecord = cardChain.record
                 scope.launch {
                     try {
                         val res = withContext(Dispatchers.IO) {
@@ -981,7 +1022,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     ToolsClient(
                                         confirmationConfig.localUrl,
                                         confirmationConfig.deviceToken.ifBlank { null },
-                                    ).toolsConfirm(id, approve)
+                                    ).toolsConfirm(id, approve, record = decisionRecord)
                                 }
                             }
                         }
@@ -1015,6 +1056,9 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             // rig has finished or cost one it holds.
                             val between = DesktopMediaContract.across(pendingCardJobs, next.mediaJobRefs())
                             pendingCardJobs = emptyList()
+                            // U1-S3f-2 (rev. 1, P2.3): another card keeps the turn's record; the final
+                            // answer takes it, to be saved under the turn's reply id.
+                            val cardRecord = cardChain.answered(anotherCard = next.status == "confirmation_required")
                             if (next.status == "confirmation_required") {
                                 // A chained write gets its own authoritative card. One
                                 // approval never authorises the next write.
@@ -1054,7 +1098,10 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     source = toolsReplySource()))
                                 val cid = convId
                                 if (cid != null) save {
-                                    db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))
+                                    // U1-S3f-2: the confirmation's final answer of a recorded turn under the
+                                    // reply id the rig records it under; the refused-call line a note.
+                                    val plan = DesktopCardChain.finalPlan(cardRecord, shown = text, answer = next.answer, followUp = next.refusalNotice())
+                                    requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note))
                                 }
                             }
                             saveFailure?.let { e ->
@@ -1081,9 +1128,29 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 // P2-A3b: released first, as the rig has it; storing follows.
                                 pendingCard = null
                                 pendingCardTurnConfig = null
+                                cardChain.release()
                                 pendingCardError = null
                                 pendingCardJobs = emptyList()
                                 messages.add(UiMessage("assistant", text, mediaJobs = jobs, source = toolsReplySource()))
+                                // #2663 rev. 1 (P2.1; P2.1a: before the line is saved, so a failing save cannot
+                                // skip it): the rig's own 410 for the card's conversation, confirmed
+                                // by the authority's read on the card's rig, marks it read-only, as the tool
+                                // turn does. A worker's 410 (an expired card) is not this exception.
+                                if (e is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
+                                    val marked = withContext(Dispatchers.IO) {
+                                        DesktopConfirmedDeletion.mark(
+                                            e, decisionRecord?.conversationId,
+                                            DesktopChatTurn.rigKeyFor(confirmationConfig.localPath, confirmationConfig.deviceToken),
+                                            confirm = { ref ->
+                                                dk.ternedal.modelrig.desktop.net.ConversationClient(
+                                                    confirmationConfig.localUrl, confirmationConfig.deviceToken.ifBlank { null },
+                                                ).confirmGone(ref)
+                                            },
+                                            mark = { key -> ownerConv != null && db.markRigDeleted(ownerConv, key) },
+                                        )
+                                    }
+                                    if (marked && convId == ownerConv) rigDeleted = true
+                                }
                                 val cid = convId
                                 if (cid != null) withContext(Dispatchers.IO) {
                                     db.addMessage(cid, "assistant", text, DesktopMediaContract.encodeRefs(jobs))

@@ -65,6 +65,10 @@ _QUIESCE_SPEC = importlib.util.spec_from_file_location(
     "egress_lease_quiesce", Path(__file__).resolve().parent / "egress_lease_quiesce.py")
 lease_quiesce = importlib.util.module_from_spec(_QUIESCE_SPEC)
 _QUIESCE_SPEC.loader.exec_module(lease_quiesce)
+_TREE_SPEC = importlib.util.spec_from_file_location(
+    "process_tree", Path(__file__).resolve().parent / "process_tree.py")
+process_tree = importlib.util.module_from_spec(_TREE_SPEC)
+_TREE_SPEC.loader.exec_module(process_tree)
 
 
 def check(condition: bool, name: str) -> None:
@@ -328,31 +332,20 @@ def stop(p: subprocess.Popen) -> None:
     p.wait()
 
 
-def process_snapshot() -> tuple[dict[int, int], set[int]] | None:
-    """({pid: parent pid} of every process, {pids whose image is the frozen exe}), asked of
-    Windows itself -- not of the worker's own probe. None when Windows could not be asked."""
+def process_snapshot() -> tuple[dict[int, int], set[int], dict[int, int]] | None:
+    """({pid: parent pid} of every process, {pids whose image is the frozen exe},
+    {pid: creation time in ticks}), asked of Windows itself -- not of the worker's own probe.
+    None when Windows could not be asked. The creation times let process_tree tell a real
+    child from a process that names a reused PID as its parent (#2662, job 157076394915)."""
     exe = FROZEN_WORKER.replace("'", "''")
     ok, out = ps("$all = Get-CimInstance Win32_Process; "
-                 "$pairs = @($all | ForEach-Object { [string]$_.ProcessId + ':' + [string]$_.ParentProcessId }) -join ','; "
+                 "$pairs = @($all | ForEach-Object { [string]$_.ProcessId + ':' + [string]$_.ParentProcessId + ':' + "
+                 "$(if ($_.CreationDate) { [string]$_.CreationDate.ToUniversalTime().Ticks } else { '' }) }) -join ','; "
                  f"$same = @($all | Where-Object {{ $_.ExecutablePath -eq '{exe}' }} | ForEach-Object {{ $_.ProcessId }}) -join ','; "
                  "$pairs + '|' + $same")
     if not ok or "|" not in out:
         return None
-    try:
-        pairs, same = out.strip().splitlines()[-1].split("|")
-        parents = {int(a): int(b) for a, b in (pair.split(":") for pair in pairs.split(",") if pair)}
-        return parents, {int(x) for x in same.split(",") if x}
-    except ValueError:
-        return None
-
-
-def tree_of(root: int, parents: dict[int, int]) -> set[int]:
-    tree = {root}
-    while True:
-        more = {pid for pid, parent in parents.items() if parent in tree} - tree
-        if not more:
-            return tree
-        tree |= more
+    return process_tree.parse_snapshot(out.strip().splitlines()[-1])
 
 
 def listening_pids(port: int) -> set[int] | None:
@@ -420,23 +413,26 @@ def frozen_tree_binding() -> tuple[bool, str]:
     owners = listening_pids(frozen_state["port"])
     if snap is None or owners is None:
         return False, "Windows could not be asked for the process table or the listener"
-    parents, same = snap
-    tree = tree_of(frozen_state["proc"].pid, parents)
+    parents, same, created = snap
+    tree = process_tree.tree_of(frozen_state["proc"].pid, parents, created)
+    if tree is None:
+        return False, "the tree could not be determined: a process in it has no known creation time"
     frozen_state["tree"] = tree
+    frozen_state["tree_created"] = {pid: created[pid] for pid in tree}
     return bool(owners) and owners <= tree and owners <= same, f"listener {sorted(owners)}, tree {sorted(tree)}"
 
 
 def frozen_survivors() -> list[int] | None:
     """Processes of the started tree, or running the frozen exe, that are still there; None if
-    Windows could not be asked. A recorded PID only counts while its parent is a recorded PID
-    too, so a reused PID is not mistaken for a survivor; an orphan keeps its dead parent's PID."""
+    Windows could not be asked or the answer depends on an unknown creation time.
+    tests/support/process_tree.py says how a reused PID is told apart."""
     snap = process_snapshot()
     if snap is None:
         return None
-    parents, same = snap
-    tree = frozen_state.get("tree") or set()
+    parents, same, created = snap
     baseline = frozen_state.get("baseline") or set()
-    return sorted((same - baseline) | {pid for pid in tree if parents.get(pid) in tree})
+    # No recorded tree (the binding could not determine it) is not a clean exit: None (P2.1a).
+    return process_tree.survivors(frozen_state.get("tree_created"), parents, created, same, baseline)
 
 
 def stop_frozen_worker() -> None:

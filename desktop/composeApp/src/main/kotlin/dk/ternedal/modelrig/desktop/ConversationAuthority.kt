@@ -421,6 +421,46 @@ internal object DesktopTurnAdmission {
  * conversation deleted on the rig between admission and the request: the mark is read again
  * right before anything is sent, as the chat and tools paths do through the binding.
  */
+/** #2663 rev. 1 (P2.4): a tool turn outside the rig's own route; nothing was sent. */
+internal class ToolsNeedRigException : Exception("Værktøjer kræver forbindelse via riggen. Vælg \"Via riggen\" i indstillingerne.")
+
+internal object DesktopToolTurn {
+    /**
+     * U1-S3f-2 (as Android, #2649): the rig records the tool turn as a chat turn -- the binding
+     * before and after the preflight, the O6 preflight (created as source "tools") -- through
+     * [ConversationRecording.prepareTurn]. Without [conversations] or [userMessageId], or while
+     * the rig keeps no conversations, the turn is unrecorded as before. [call] gets the record.
+     */
+    fun <T> run(
+        text: String,
+        model: String?,
+        stillWritable: () -> Boolean,
+        conversations: ConversationClient? = null,
+        localIsRig: Boolean = false,
+        conversationRef: String? = null,
+        userMessageId: String? = null,
+        rigKey: String? = null,
+        binding: () -> ConversationRecording.Binding = { ConversationRecording.Binding.Unbound },
+        bind: () -> Boolean = { false },
+        call: (dk.ternedal.modelrig.desktop.net.RecordedTurn?) -> T,
+    ): T {
+        // #2663 rev. 1 (P2.4): tools run on the rig's own route only, as Android's fixed rig
+        // target. Refused before anything is sent; a rig that keeps no conversations still
+        // answers unrecorded (O6 compatibility).
+        if (!localIsRig) throw ToolsNeedRigException()
+        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        val record = if (conversations != null && userMessageId != null) {
+            ConversationRecording.prepareTurn(
+                conversations, localIsRig, conversationRef, userMessageId, text,
+                model = model.orEmpty(), rigKey = rigKey, binding = binding, bind = bind, source = "tools",
+            )
+        } else null
+        // The mark once more after the preflight (a sync may have marked it meanwhile).
+        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        return call(record)
+    }
+}
+
 internal object DesktopRagTurn {
     /**
      * U1-S3d (desktop): the rig records the document turn as a chat turn -- the binding before

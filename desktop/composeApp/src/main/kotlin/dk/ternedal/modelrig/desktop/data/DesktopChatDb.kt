@@ -251,6 +251,28 @@ class DesktopChatDb(
         provisional: Boolean = false,
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
+    /**
+     * U1-S3f-2 (as Android, #2649 rev. 2): a finished tool turn's reply row ([replyText] null:
+     * none) and this device's [note] under it, in one transaction: both or neither.
+     */
+    fun addReplyAndNote(
+        convId: Long, replyText: String?, mediaJobs: String, clientId: String?, provisional: Boolean, note: String?,
+    ): Boolean = synchronized(persistLock) {
+        val auto = conn.autoCommit
+        conn.autoCommit = false
+        try {
+            val ok = (replyText == null || addMessageLocked(convId, "assistant", replyText, mediaJobs, clientId, provisional)) &&
+                (note == null || addMessageLocked(convId, "assistant", note, "", null, false))
+            if (ok) conn.commit() else conn.rollback()
+            ok
+        } catch (e: Exception) {
+            conn.rollback()
+            throw e
+        } finally {
+            conn.autoCommit = auto
+        }
+    }
+
     private fun addMessageLocked(
         convId: Long, role: String, content: String, mediaJobs: String, clientId: String? = null,
         provisional: Boolean = false,
