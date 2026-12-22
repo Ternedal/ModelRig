@@ -274,7 +274,7 @@ class RecordedRigTurnTest {
         RecordedRigTurn.tools(
             target, conversationRef = null, userMessageId = "11111111-2222-4333-8444-555555555555", userText = "ny",
             model = "qwen", binding = { binding }, bind = { true }, stop = stop, viaCloud = viaCloud,
-            unreachable = { IllegalStateException("unreachable") },
+            unreachable = { IllegalStateException("unreachable") }, markNotRepeatable = { true },
         ) { client, _ ->
             client.toolsChatStream("ny", history = listOf("user" to "fra A", "assistant" to "svar fra A"), registerCall = stop::register)
             "sent"

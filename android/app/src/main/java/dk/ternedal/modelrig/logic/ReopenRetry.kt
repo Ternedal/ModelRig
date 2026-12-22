@@ -32,6 +32,17 @@ object ReopenRetry {
     fun canRetry(error: Boolean, previousRole: String?, previousId: String?): Boolean =
         error && previousRole == "user" && retryId(previousId) != null
 
+    /**
+     * P2.2 on #2671: takes the retry id off the message a turn marked as never to be sent again,
+     * in the list on screen. Only while that list still shows the turn ([shown]): another
+     * conversation may hold a message under the same id. The saved mark decides either way.
+     */
+    fun <T> withdraw(messages: MutableList<T>, shown: Boolean, id: String, idOf: (T) -> String?, withoutId: (T) -> T) {
+        if (!shown) return
+        val at = messages.indexOfFirst { idOf(it) == id }
+        if (at >= 0) messages[at] = withoutId(messages[at])
+    }
+
     /** A reopened message as the chat screen shows it (rev. 1, N2 on #2650). */
     data class Restored(
         val role: String,
@@ -55,7 +66,7 @@ object ReopenRetry {
     ): List<Restored> = stored.map { m ->
         Restored(
             m.role, if (m.role == "assistant") clean(m.content) else m.content, m.mediaJobs,
-            clientMessageId = if (m.role == "user") m.clientId else null,
+            clientMessageId = if (m.role == "user" && m.repeatable) m.clientId else null,
         )
-    } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
+    } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" && it.repeatable }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
 }

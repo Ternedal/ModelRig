@@ -1913,6 +1913,8 @@ private fun ChatScreen(
             // U1-S3f rev. 1: the rig's answer and this device's line under it, kept apart when saved.
             var toolAnswer: String? = null
             var toolFollowUp: String? = null
+            // P2.1 on #2668: an unrecorded tool turn is marked first and never offered again.
+            var notRepeatable = false
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     // U1-S3c (P1.1 on #2629): read-only is checked against the database before anything
@@ -1952,6 +1954,7 @@ private fun ChatScreen(
                                 model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cid) },
                                 bind = { rigKey != null && db.bindRig(cid, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
+                                markNotRepeatable = { db.markNotRepeatable(cid, userMessageId).also { notRepeatable = it } },
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
@@ -2044,6 +2047,7 @@ private fun ChatScreen(
             }
             activeCall = null
             if (activeStop === turnStop) activeStop = null
+            if (notRepeatable) dk.ternedal.modelrig.logic.ReopenRetry.withdraw(messages, shown(), userMessageId, { it.clientMessageId }) { it.copy(clientMessageId = null) }
             // U1-S3c: the rig answered 410 for this conversation: it is deleted there.
             // Marked only when the authority's own read confirms the 410 (P2.1 on #2629, rev. 2).
             if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null && convRef != null) {
@@ -2231,6 +2235,7 @@ private fun ChatScreen(
                                 model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cidNow) },
                                 bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
+                                retry = true, mayRepeat = { db.mayRepeat(cidNow, userMessageId) },
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
@@ -3505,6 +3510,21 @@ private fun ChatScreen(
                                                     }
                                                 },
                                             )
+                                            // U1-S3f follow-up (parity with #2663 P2.1): the rig's own 410 for the
+                                            // card's conversation, confirmed by the authority on the card's rig,
+                                            // marks the conversation that proposed the card read-only. A worker's
+                                            // 410 (an expired card) is not this exception and marks nothing.
+                                            r.exceptionOrNull()?.let { err ->
+                                                dk.ternedal.modelrig.logic.ConfirmedDeletion.markAfterFailure(
+                                                    err = err,
+                                                    conv = ownerConv,
+                                                    rigKey = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(cardOwner.rigBase, cardOwner.rigToken).key,
+                                                    ref = { c -> db.conversationRef(c) },
+                                                    confirm = { ref -> dk.ternedal.modelrig.net.ConversationClient(cardOwner.rigBase, cardOwner.rigToken).confirmGone(ref) },
+                                                    markDb = { c, key -> db.markRigDeleted(c, key) },
+                                                    onMarked = { c -> if (convId == c) rigDeleted = true },
+                                                )
+                                            }
                                         } finally {
                                             // Released only after the transition and its persistence.
                                             if (toolInFlightFor == cid) toolInFlightFor = null

@@ -86,6 +86,16 @@ object RecordedRigTurn {
      * and the binding again after it. [call] gets the record for the turn's headers (null:
      * the rig keeps no conversations now; the turn is unrecorded, exactly as before). A turn
      * on a cloud model passes the rig too, so it is recorded on the rig only.
+     *
+     * P2.1 on #2668 (the desktop's retry; the same here): only a recorded turn is protected
+     * against running an action twice. A [retry] is sent only with a record, and a first turn
+     * without one is marked as never to be sent again ([markNotRepeatable]) before the request,
+     * so no later retry can offer it to a rig that records by then and would take it as new. A
+     * rig that did not answer the probe gets nothing, and the message stays repeatable. The one
+     * probe decides, and Stop and the binding are read last (P2.1b).
+     *
+     * P2.1 on #2671: a [retry] first asks the database ([mayRepeat]); the id on screen only names
+     * the message and is no permission.
      */
     fun <T> tools(
         target: Target,
@@ -98,10 +108,16 @@ object RecordedRigTurn {
         stop: Stop,
         viaCloud: Boolean,
         unreachable: () -> Exception,
+        retry: Boolean = false,
+        // Both fail closed: a caller that does not answer for the message sends nothing.
+        mayRepeat: () -> Boolean = { false },
+        markNotRepeatable: () -> Boolean = { false },
         call: (dk.ternedal.modelrig.net.ModelRigClient, dk.ternedal.modelrig.net.RecordedTurn?) -> T,
     ): T {
         stop.check()
         checkBinding(binding(), target.key)
+        // The saved mark decides, whatever id the screen still holds (P2.1 on #2671).
+        if (retry && !mayRepeat()) throw dk.ternedal.modelrig.net.ModelRigException("Beskeden kan ikke sendes igen, fordi handlingen måske allerede er udført. Skriv den igen, hvis den skal køres.")
         val client = target.client()
         if (viaCloud) {
             val reachable = client.quickHealth(stop::register)
@@ -110,15 +126,26 @@ object RecordedRigTurn {
         }
         stop.check()
         checkBinding(binding(), target.key)
+        var notKept: dk.ternedal.modelrig.net.ConversationClient.Availability? = null
         val recorded = ConversationRecording.forRigTurn(
             target.conversations(), conversationRef, userMessageId, userText, title = userText, source = "tools", model = model,
             boundToThisRig = { target.key != null && bind() },
             register = stop::register,
             stopped = { stop.stopped },
+            onNotKept = { notKept = it },
         )
         stop.check()
         // The binding again after the preflight: a sync may have bound or marked it meanwhile.
         checkBinding(binding(), target.key)
+        if (recorded == null) {
+            if (retry) throw dk.ternedal.modelrig.net.ModelRigException("Rig'en kan ikke sikre lige nu, at en handling ikke udføres to gange, så beskeden blev ikke sendt igen.")
+            if (notKept == dk.ternedal.modelrig.net.ConversationClient.Availability.UNREACHABLE) throw unreachable()
+            val marked = markNotRepeatable()
+            // Last before the request, whatever happened while the mark was set.
+            stop.check()
+            checkBinding(binding(), target.key)
+            if (!marked) throw dk.ternedal.modelrig.net.ModelRigException("Beskeden kunne ikke opdateres på telefonen, så den blev ikke sendt.")
+        }
         return call(client, recorded)
     }
 

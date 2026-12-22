@@ -43,6 +43,7 @@ class RecordedToolTurnTest {
     private var tools: () -> MockResponse = { recorded(answered("Lampen er tændt.")) }
     private var confirm: () -> MockResponse = { MockResponse().setBody(result("executed", "Slettet.")) }
     private var onCreate: () -> Unit = {}
+    private var onProbe: () -> Unit = {}
 
     private fun result(status: String, answer: String = "", extra: String = "") =
         """{"status":"$status","answer":"$answer"$extra}"""
@@ -63,7 +64,7 @@ class RecordedToolTurnTest {
                     val path = request.path.orEmpty()
                     seen.add("${request.method} ${path.substringBefore('?')}")
                     return when {
-                        request.method == "GET" && path.startsWith("/api/v1/conversations?") -> probe
+                        request.method == "GET" && path.startsWith("/api/v1/conversations?") -> { onProbe(); probe }
                         request.method == "PUT" -> { creates.add(request.body.readUtf8()); onCreate(); MockResponse().setResponseCode(201).setBody("{}") }
                         path == "/api/v1/tools/chat/stream" -> { toolRequests.add(request); tools() }
                         path == "/api/v1/tools/confirm" -> { confirmRequests.add(request); confirm() }
@@ -86,11 +87,14 @@ class RecordedToolTurnTest {
         bind: () -> Boolean = { true },
         stop: RecordedRigTurn.Stop = RecordedRigTurn.Stop(),
         viaCloud: Boolean = false,
+        retry: Boolean = false,
+        mayRepeat: () -> Boolean = { true },
+        markNotRepeatable: () -> Boolean = { true },
     ): ToolTurn = RecordedRigTurn.tools(
         target = RecordedRigTurn.Target(rig.url("/").toString(), "t"),
         conversationRef = conv, userMessageId = idA, userText = "Tænd lampen", model = "qwen",
         binding = binding, bind = bind, stop = stop, viaCloud = viaCloud,
-        unreachable = { ModelRigException("unreachable") },
+        unreachable = { ModelRigException("unreachable") }, retry = retry, mayRepeat = mayRepeat, markNotRepeatable = markNotRepeatable,
     ) { client, recorded ->
         lastRecord = recorded
         client.toolsChatStream("Tænd lampen", model = "qwen", registerCall = stop::register, record = recorded)
@@ -121,6 +125,101 @@ class RecordedToolTurnTest {
         assertNull(plain.getHeader(ConversationClient.MESSAGE_HEADER))
         assertNull(lastRecord)
         assertEquals(JSONObject(sent.body.readUtf8()).toString(), JSONObject(plain.body.readUtf8()).toString())
+    }
+
+    private fun failsWith(text: String, block: () -> Unit) {
+        try {
+            block(); fail("expected: $text")
+        } catch (e: ModelRigException) {
+            assertEquals(text, e.message)
+        }
+    }
+
+    /** P2.1 on #2668: only a recorded tool turn is protected against running twice. */
+    @Test
+    fun anUnrecordedToolTurnIsNeverSentTwice() {
+        var forgotten = 0
+        turn(markNotRepeatable = { forgotten++; true })
+        turn(retry = true, markNotRepeatable = { forgotten++; true })
+        assertEquals("a recorded turn keeps its id", 0, forgotten)
+        assertEquals(2, toolRequests.size)
+        tools = { MockResponse().setBody(answered("Ja.")) }
+        for (code in listOf(404, 503, 401)) {
+            probe = MockResponse().setResponseCode(code)
+            val before = toolRequests.size
+            failsWith("Rig'en kan ikke sikre lige nu, at en handling ikke udføres to gange, så beskeden blev ikke sendt igen.") { turn(retry = true) }
+            failsWith("Beskeden kunne ikke opdateres på telefonen, så den blev ikke sendt.") { turn(markNotRepeatable = { false }) }
+            assertEquals("nothing was sent ($code)", before, toolRequests.size)
+            var sentWhenForgotten = -1
+            turn(markNotRepeatable = { sentWhenForgotten = toolRequests.size; true })
+            assertEquals("the id goes before the request ($code)", before, sentWhenForgotten)
+            assertEquals(before + 1, toolRequests.size)
+        }
+        // A rig that does not answer gets nothing, and the message keeps its id.
+        probe = MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        val before = toolRequests.size
+        failsWith("unreachable") { turn(markNotRepeatable = { forgotten++; true }) }
+        assertEquals(0, forgotten)
+        assertEquals(before, toolRequests.size)
+    }
+
+    /** P2.1b on #2668: a binding that changes, or a Stop, during the probe or the mark sends nothing. One probe decides. */
+    @Test
+    fun aChangeDuringAnUnrecordedPreflightSendsNothing() {
+        tools = { MockResponse().setBody(answered("Ja.")) }
+        probe = MockResponse().setResponseCode(404)
+        for (during in listOf("probe", "mark")) {
+            var binding: RecordedRigTurn.Binding = RecordedRigTurn.Binding.Unbound
+            onProbe = { if (during == "probe") binding = RecordedRigTurn.Binding.Bound("rig-b") }
+            refused(ConversationTurnRefusedException.OTHER_RIG) {
+                turn(binding = { binding }, markNotRepeatable = { if (during == "mark") binding = RecordedRigTurn.Binding.Bound("rig-b"); true })
+            }
+            binding = RecordedRigTurn.Binding.Unbound
+            onProbe = { if (during == "probe") binding = RecordedRigTurn.Binding.DeletedOnRig }
+            try {
+                turn(binding = { binding }, markNotRepeatable = { if (during == "mark") binding = RecordedRigTurn.Binding.DeletedOnRig; true })
+                fail("a deleted conversation was sent")
+            } catch (_: dk.ternedal.modelrig.net.ConversationGoneException) {
+            }
+        }
+        onProbe = {}
+        val stop = RecordedRigTurn.Stop()
+        assertTrue(runCatching { turn(stop = stop, markNotRepeatable = { stop.stop(); true }) }.isFailure)
+        assertEquals(0, toolRequests.size)
+        val before = seen.count { it.startsWith("GET") }
+        turn()
+        assertEquals(before + 1, seen.count { it.startsWith("GET") })
+        assertEquals(1, toolRequests.size)
+    }
+
+    /** P2.2 on #2671: only the turn's own screen loses the id; another conversation may hold the same one. */
+    @Test
+    fun anotherConversationsMessageKeepsItsId() {
+        fun ids() = mutableListOf<Pair<String, String?>>("Hej" to "x", "Slet model x" to idA)
+        val own = ids()
+        ReopenRetry.withdraw(own, shown = true, id = idA, idOf = { it.second }) { it.copy(second = null) }
+        assertEquals(listOf("Hej" to "x", "Slet model x" to null), own)
+        val other = ids()
+        ReopenRetry.withdraw(other, shown = false, id = idA, idOf = { it.second }) { it.copy(second = null) }
+        assertEquals("after a switch", ids(), other)
+        ReopenRetry.withdraw(other, shown = true, id = "ukendt", idOf = { it.second }) { it.copy(second = null) }
+        assertEquals(ids(), other)
+    }
+
+    /** The screen: the first send gives up the saved id, the retry says that it is one. */
+    @Test
+    fun theChatScreenNeverRepeatsAnUnrecordedToolTurn() {
+        val src = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
+        val routes = src.split("RecordedRigTurn.tools(").drop(1).map { it.substringBefore(".toolsChatStream(") }
+            .map { r -> r.lines().filterNot { it.trim().startsWith("//") }.joinToString("\n") }
+        assertEquals(2, routes.size)
+        assertTrue(routes[0].lines().any { it.trim() == "markNotRepeatable = { db.markNotRepeatable(cid, userMessageId).also { notRepeatable = it } }," })
+        // The screen follows in the turn's own course, right after the request, never in a task of its own.
+        val lines = src.lines().map { it.trim() }
+        val at = lines.indexOf("if (notRepeatable) dk.ternedal.modelrig.logic.ReopenRetry.withdraw(messages, shown(), userMessageId, { it.clientMessageId }) { it.copy(clientMessageId = null) }")
+        assertEquals("if (activeStop === turnStop) activeStop = null", lines[at - 1])
+        assertEquals(false, routes[0].contains("retry = "))
+        assertTrue(routes[1].lines().any { it.trim() == "retry = true, mayRepeat = { db.mayRepeat(cidNow, userMessageId) }," })
     }
 
     @Test

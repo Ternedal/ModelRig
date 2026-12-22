@@ -90,6 +90,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             found
         }
         if (!has("message", "provisional")) db.execSQL("ALTER TABLE message ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0")
+        // P2.1a on #2668: whether a user message may be sent again. Set on messages stored from here
+        // on, taken away before an unrecorded tool turn is sent. Messages from before the column
+        // stay 0: how they were sent is not known, so they are never retried after a reopen.
+        if (!has("message", "repeatable")) db.execSQL("ALTER TABLE message ADD COLUMN repeatable INTEGER NOT NULL DEFAULT 0")
         if (!has("conversation", "rig_key")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_key TEXT")
         // U1-S3c: set once the rig answers 410 for this conversation; never cleared.
         if (!has("conversation", "rig_deleted_at")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_deleted_at INTEGER")
@@ -512,6 +516,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("media_jobs", encodeMediaJobs(media))
             if (id != null) put("client_id", id)
             put("provisional", if (provisional) 1 else 0)
+            put("repeatable", if (role == "user" && id != null) 1 else 0)
         })
         // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
         // only a stored row counts as the message being in the conversation.
@@ -528,16 +533,16 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     /** One stored message with what the bubble needs; [loadMessages] is the text-only view of the same rows. */
     // U1-S3c-3: [clientId] is the message's id in the rig's conversation authority, if it has
     // one; a retry after a reopen sends the message under it again.
-    data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>, val clientId: String? = null)
+    data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>, val clientId: String? = null, val repeatable: Boolean = false)
 
     fun loadMessagesWithMedia(convId: Long): List<StoredMessage> {
         val out = mutableListOf<StoredMessage>()
         readableDatabase.rawQuery(
-            "SELECT role, content, media_jobs, client_id FROM message WHERE conv_id=? ORDER BY id ASC",
+            "SELECT role, content, media_jobs, client_id, repeatable FROM message WHERE conv_id=? ORDER BY id ASC",
             arrayOf(convId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3)))
+                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0))
             }
         }
         return out
@@ -615,6 +620,28 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * statement under the lock every write takes, so a sync that brings the rig's messages
      * cannot land between the check and the delete. True if it was removed.
      */
+    /** P2.1 on #2671: whether [clientId] in [convId] may be sent again: saved here, and never marked. */
+    fun mayRepeat(convId: Long?, clientId: String): Boolean = convId != null && synchronized(persistLock) {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM message WHERE conv_id=? AND client_id=? AND role='user' AND repeatable=1 LIMIT 1",
+            arrayOf(convId.toString(), clientId),
+        ).use { it.moveToFirst() }
+    }
+
+    /**
+     * P2.1 on #2668: a user message about to be sent as an unrecorded tool turn is marked as
+     * never to be sent again. False when no such row is there, or the conversation is read-only
+     * (read under the same lock as the write).
+     */
+    fun markNotRepeatable(convId: Long, clientId: String): Boolean = synchronized(persistLock) {
+        writableDatabase.update(
+            "message", ContentValues().apply { put("repeatable", 0) },
+            "conv_id=? AND client_id=? AND role='user' " +
+                "AND EXISTS (SELECT 1 FROM conversation WHERE id=conv_id AND rig_deleted_at IS NULL)",
+            arrayOf(convId.toString(), clientId),
+        ) == 1
+    }
+
     /** U1-S3e rev. 4: whether [convId] holds a message with [clientId] (a receipt's check). */
     fun hasClientMessage(convId: Long, clientId: String): Boolean =
         readableDatabase.rawQuery(

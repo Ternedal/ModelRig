@@ -108,6 +108,39 @@ class RecordedToolSavePersistenceTest {
 
     private fun bound2(): Long = chatDb.newConversation("tools", "qwen", "t")
 
+    /**
+     * N6 (ChatGPT review 6429559827 on #2649): the rollback also with media, and with the rig's
+     * copy already synced before the local save. N7: a refused write answers false, explicitly.
+     */
+    @Test
+    fun aRefusedNoteRollsBackMediaToo() {
+        for (syncFirst in listOf(false, true)) {
+            fresh()
+            val id = bound()
+            val rigReply = RemoteMessage(2, "assistant", "Billedet er bestilt.", "phone", reply, listOf(image))
+            if (syncFirst) sync(rigReply)
+            val before = assistant(id)
+            chatDb.writableDatabase.execSQL(
+                "CREATE TEMP TRIGGER refuse_note BEFORE INSERT ON message WHEN NEW.content = 'Linje' " +
+                    "BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            val r = runCatching { chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje") }
+            // N7: the contract is false, not an exception (insert() reports a refused row as -1).
+            assertEquals("sync first: $syncFirst", Result.success(false), r)
+            assertEquals("unchanged, sync first: $syncFirst", before, assistant(id))
+            chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
+            assertEquals(true, chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje"))
+            sync(rigReply)
+            assertEquals(
+                "sync first: $syncFirst",
+                listOf(Triple(reply, "Billedet er bestilt.", 1), Triple("", "Linje", 0)),
+                assistant(id),
+            )
+        }
+        // N7: a gone conversation answers false and writes nothing.
+        assertEquals(false, chatDb.addReplyAndNote(424242L, "x", listOf(image), reply, false, "y"))
+    }
+
     @Test
     fun mediaBeforeACardNeverTakeTheFinalAnswersId() {
         for (syncFirst in listOf(false, true)) {
@@ -176,5 +209,86 @@ class RecordedToolSavePersistenceTest {
         )
         // The answer is cleaned as the screen cleans it.
         assertEquals("SVAR", RecordedToolSave.plan("x", false, true, true, "svar", "l", reply) { it.uppercase() }.replyText)
+    }
+
+    private fun offered(id: Long) = dk.ternedal.modelrig.logic.ReopenRetry
+        .restore(chatDb.loadMessagesWithMedia(id), busy = false, rigDeleted = false) { it }.last().error
+
+    /** P2.1 on #2668: only the named message in the named conversation, and nothing in a read-only one. */
+    @Test
+    fun aMessageMarkedNotRepeatableIsNeverOffered() {
+        val id = chatDb.newConversation("tools", "qwen", "t")
+        val other = chatDb.newConversation("tools", "qwen", "t2")
+        chatDb.addMessage(id, "user", "Slet model x", clientId = u)
+        chatDb.addMessage(other, "user", "Slet model x", clientId = u)
+        assertEquals(true, offered(id) && offered(other))
+        assertEquals(true, chatDb.markNotRepeatable(id, u))
+        assertEquals(false, offered(id))
+        assertEquals("the same id in another conversation", true, offered(other))
+        assertEquals("the id stays for the sync", listOf(u), chatDb.loadMessagesWithMedia(id).map { it.clientId })
+        // Storing it again does not make it repeatable.
+        assertEquals(true, chatDb.addMessage(id, "user", "Slet model x", clientId = u))
+        assertEquals(false, offered(id))
+        assertEquals(false, chatDb.markNotRepeatable(id, "dddddddd-0000-4000-8000-000000000009"))
+        assertEquals(true, chatDb.bindRig(other, rigA) && chatDb.markRigDeleted(other, rigA))
+        assertEquals("read-only", false, chatDb.markNotRepeatable(other, u))
+        assertEquals(listOf(true), chatDb.loadMessagesWithMedia(other).map { it.repeatable })
+    }
+
+    /** P2.1a on #2668: a message saved before the mark existed is kept and shown, never offered. */
+    @Test
+    fun aMessageFromBeforeTheMarkIsNeverOffered() {
+        val id = chatDb.newConversation("tools", "qwen", "t")
+        chatDb.addMessage(id, "user", "Slet model x", clientId = u)
+        // The file as an earlier version left it: no such column.
+        chatDb.writableDatabase.execSQL("ALTER TABLE message RENAME COLUMN repeatable TO before_the_mark")
+        chatDb.close()
+        chatDb = ChatDb(context)
+        assertEquals(listOf("Slet model x"), chatDb.loadMessagesWithMedia(id).map { it.content })
+        assertEquals(false, offered(id))
+        chatDb.addMessage(id, "user", "Ny", clientId = "dddddddd-0000-4000-8000-000000000003")
+        assertEquals(true, offered(id))
+    }
+
+    /**
+     * P2.1 on #2671, on the real database and the wire: the message is marked, the screen still
+     * holds its id, and the rig records again. The retry is refused by the saved mark, and
+     * nothing at all reaches the rig. A missing row is refused too; an unmarked one is sent.
+     */
+    @Test
+    fun aMarkedMessageIsRefusedWhateverTheScreenHolds() {
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                seen += "${request.method} ${request.path.orEmpty().substringBefore('?')}"
+                return okhttp3.mockwebserver.MockResponse().setBody("""{"conversations":[],"has_more":false,"next_cursor":""}""")
+            }
+        }
+        rig.start()
+        try {
+            val id = chatDb.newConversation("tools", "qwen", "t")
+            chatDb.addMessage(id, "user", "Slet model x", clientId = u)
+            val onScreen = u // never cleared
+            fun retry(conv: Long?, message: String): Result<String> = runCatching {
+                dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
+                    dk.ternedal.modelrig.logic.RecordedRigTurn.Target(rig.url("/").toString(), "t"),
+                    conversationRef = ref, userMessageId = message, userText = "Slet model x", model = "qwen",
+                    binding = { chatDb.bindingOf(id) }, bind = { true }, stop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop(),
+                    viaCloud = false, unreachable = { IllegalStateException("unreachable") },
+                    retry = true, mayRepeat = { chatDb.mayRepeat(conv, message) },
+                ) { _, recorded -> "sent ${recorded?.clientMessageId}" }
+            }
+            assertEquals("sent $u", retry(id, onScreen).getOrThrow())
+            seen.clear()
+            assertEquals(true, chatDb.markNotRepeatable(id, u))
+            assertEquals("Beskeden kan ikke sendes igen, fordi handlingen måske allerede er udført. Skriv den igen, hvis den skal køres.",
+                retry(id, onScreen).exceptionOrNull()?.message)
+            assertEquals(true, retry(id, "dddddddd-0000-4000-8000-000000000009").isFailure)
+            assertEquals(true, retry(null, u).isFailure)
+            assertEquals("nothing reached the rig", emptyList<String>(), seen)
+        } finally {
+            rig.shutdown()
+        }
     }
 }

@@ -45,13 +45,16 @@ object ConversationRecording {
         // P2.5b: the turn's sticky Stop; checked between the calls, so a Stop that lands
         // while no call is open (after the probe, during the binding) still ends the turn.
         stopped: () -> Boolean = { false },
+        // The probe's answer when it is not AVAILABLE (the turn is then unrecorded).
+        onNotKept: (ConversationClient.Availability) -> Unit = {},
     ): RecordedTurn? {
         if (conversationRef == null || userText.isBlank()) return null
         var last: okhttp3.Call? = null
         val reg: (okhttp3.Call) -> Unit = { last = it; register?.invoke(it) }
         fun checkStop() { if (stopped()) throw java.io.IOException("Canceled") }
         checkStop()
-        if (client.availability(reg) != ConversationClient.Availability.AVAILABLE) { checkStop(); return null }
+        val kept = client.availability(reg)
+        if (kept != ConversationClient.Availability.AVAILABLE) { checkStop(); onNotKept(kept); return null }
         checkStop()
         // P2.5a.2: this rig keeps conversations, and the conversation could not be bound to
         // it (bound to another rig meanwhile, or gone). Not a reason to send it unrecorded:
