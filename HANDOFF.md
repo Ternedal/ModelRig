@@ -848,7 +848,28 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 20/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 21/12)
+
+### 21/12: 2.0.23 er næste kandidat — rigdag 26/12
+
+**[21/12. Bump-PR #2659 (`release/bump-2.0.23`) åbnet. 20/12-blokken nedenfor
+og ældre blokke er historik.]**
+
+- **Plan (Anders 20/12, #2541 7887599880 og 7887635469):** V1-gates og U1-S5
+  på én 2.0.23-kandidat den 26/12. Kodestop 25/12 kl. 20; derefter lander kun
+  docs. Merge-go kan gives fra telefonen 23.–25/12 (#2541 7887648961).
+- **Kandidat:** RC-SHA'en er `main` efter merge af #2659 og grøn exact-head CI.
+  Tag `v2.0.23` og publicering kræver Anders' særskilte release-go.
+  `physical-proof/2.0.23` oprettes først efter publicering på samme SHA.
+- **Stage B:** kilde er den signerede 2.0.20 (riggen svarede som 2.0.20 den
+  20/12, #2275 7887490859), mål 2.0.23. Ikke verificeret, at riggen stadig
+  kører 2.0.20 den 26/12; Blok 0 og Stage B-kildeprøven fanger det.
+- **Rækkefølge på dagen:** som i `RIGDAG_SIMPEL.md` og #2390 7876153939: Blok 0
+  (`candidate_freeze_check.py` exit 0) → Stage A → soak-smoke og start af
+  soak-prøvetagning før Stage B → Stage B → gates → U1-S5.
+- **Uændret:** egress-låsen er slået fra indtil særskilt aktiverings-go;
+  `KALIV_TOOL_ACTOR_MODE=legacy`. Branch-oprydning følger #2630 og ligger uden
+  for V1/U1-S5.
 
 ### 20/12: Stage A kan ikke køres på 2.0.22 — V1 kræver en ny kandidat
 
