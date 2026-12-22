@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -126,7 +127,27 @@ private data class UiMessage(
     // The rig refused a picture/clip in this turn and queued nothing: one line saying why.
     // Not stored -- it describes the turn, not the conversation.
     val mediaNotice: String? = null,
+    // U1-S3c-4: a user message's id in the rig's conversation authority; a retry sends it again.
+    val clientMessageId: String? = null,
+    // U1-S3c-4: a failed answer (or an unanswered message after a reopen): offers "Prøv igen".
+    // Shown only, never saved and never sent as history.
+    val error: Boolean = false,
+    // U1-S3c-4 rev. 1 (P2.2): this pc's line about the answer ("[afbrudt: ...]"), shown under
+    // [text] and never part of it: [text] is what is sent as history.
+    val note: String? = null,
 )
+
+// U1-S3c-4: a reopened conversation as the chat shows it (DesktopRetry.restore). A failed read
+// of the rig mark counts as deleted here: no retry is offered on a guess.
+private fun restoredMessages(loaded: List<dk.ternedal.modelrig.desktop.data.DesktopChatDb.MsgRow>, rigDeleted: Boolean): List<UiMessage> =
+    DesktopRetry.restore(loaded, rigDeleted, System.currentTimeMillis()).map { r ->
+        UiMessage(r.role, r.text, at = r.at, mediaJobs = DesktopMediaContract.decodeRefs(r.mediaJobs),
+            clientMessageId = r.clientMessageId, error = r.error, note = r.note)
+    }
+
+// U1-S3c-4: the rows DesktopRetry decides on.
+private fun retryRows(messages: List<UiMessage>): List<DesktopRetry.Row> =
+    messages.map { DesktopRetry.Row(it.role, it.text, it.error, it.clientMessageId) }
 
 
 // Kaliv's default persona -- kept identical to the Android TokenStore.DEFAULT_SYSTEM.
@@ -223,13 +244,16 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             val note = ChatErrorText.of(e, ::apiErrorHint)
             val cur = bubble?.let { messages.getOrNull(it) }
             if (cur != null && cur.role == "assistant") {
-                messages[bubble] = cur.copy(streaming = false, text = when {
-                    cur.text.isEmpty() -> "Fejl: $note"
-                    cur.streaming -> cur.text + "\n[afbrudt: $note]"
-                    else -> cur.text + "\n[ikke gemt på denne pc: $note]"
-                })
+                // U1-S3c-4: a turn that gave nothing is an error bubble: it offers "Prøv igen" and is
+                // never history. A finished or cut-off answer is kept as the answer it is.
+                messages[bubble] = cur.copy(streaming = false, error = cur.error || cur.text.isEmpty(),
+                    text = cur.text.ifEmpty { "Fejl: $note" }, note = when {
+                        cur.text.isEmpty() -> null
+                        cur.streaming -> "[afbrudt: $note]"
+                        else -> "[ikke gemt på denne pc: $note]"
+                    })
             } else {
-                messages.add(UiMessage("assistant", "Fejl: $note"))
+                messages.add(UiMessage("assistant", "Fejl: $note", error = true))
             }
         }
         val chatConfirmationPresentation = presentChatConfirmation(
@@ -293,14 +317,13 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             val latest = withContext(Dispatchers.IO) { db.latestConversationId() }
             if (latest != null) {
                 val loaded = withContext(Dispatchers.IO) { db.loadMessages(latest) }
+                val latestDeleted = withContext(Dispatchers.IO) { runCatching { db.isRigDeleted(latest) }.getOrDefault(true) }
                 if (conversationPublicationEpoch.mayPublish(startupConversationEpoch)) {
                     // Source badge belongs to the previous visible context, never
                     // to a conversation restored/replaced by this publication.
                     lastSource = null
                     messages.clear()
-                    loaded.forEach { (role, content, at, media) ->
-                        messages.add(UiMessage(role, content, at = at, mediaJobs = DesktopMediaContract.decodeRefs(media)))
-                    }
+                    restoredMessages(loaded, latestDeleted).forEach { messages.add(it) }
                     convId = latest
                     restoreMissingMedia(latest)
                 }
@@ -330,22 +353,36 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             documentState = if (names == null) DocumentList.Failed else DocumentList.Ready(names)
         }
 
-        fun send() {
-            val text = input.trim()
+        // U1-S3c-4: [retry] sends a failed or unanswered message again, under its saved id, on
+        // the same path as a new message (one path, so the two cannot drift apart).
+        fun send(retry: DesktopRetry.Target? = null) {
+            if (retry != null && DesktopRetry.target(convId, retryRows(messages), retry.errorIndex, busy, pendingCard != null, rigDeleted) != retry) return
+            val text = retry?.text ?: input.trim()
             if (text.isEmpty() || busy || pendingCard != null || rigDeleted) return
+            // U1-S3c-4: the message's id in the rig's conversation authority, fixed before the
+            // turn starts: the saved one for a retry, so the rig records the message once.
+            val turnMessageId = retry?.clientMessageId ?: dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
             // U1-S3c-2: the turn's conversation, fixed before anything suspends.
             val convAtSend = convId
             // A refused turn (TurnAdmission): nothing was sent. The two bubbles this send put up
             // go again, the text comes back to the composer, and one line says why.
             fun refuse(result: DesktopTurnAdmission.Result, assistantIdx: Int) {
-                if (convId == convAtSend) {
+                if (convId == convAtSend && retry != null) {
+                    // U1-S3c-4: a refused retry keeps the message; the bubble says why and,
+                    // unless the conversation is now read-only, offers the retry again.
+                    if (messages.getOrNull(assistantIdx)?.streaming == true) {
+                        messages[assistantIdx] = UiMessage("assistant", DesktopTurnAdmission.refusalText(result), error = true)
+                    }
+                    if (result is DesktopTurnAdmission.Result.DeletedOnRig) rigDeleted = true
+                } else if (convId == convAtSend) {
                     if (messages.getOrNull(assistantIdx)?.streaming == true &&
                         messages.getOrNull(assistantIdx - 1)?.let { it.role == "user" && it.text == text } == true
                     ) {
                         messages.removeAt(assistantIdx)
                         messages.removeAt(assistantIdx - 1)
                     }
-                    messages.add(UiMessage("assistant", DesktopTurnAdmission.refusalText(result)))
+                    // U1-S3c-4: shown only, never history (the message itself is back in the composer).
+                    messages.add(UiMessage("assistant", DesktopTurnAdmission.refusalText(result), error = true))
                     if (result is DesktopTurnAdmission.Result.DeletedOnRig) rigDeleted = true
                     input = DesktopTurnAdmission.restore(input, text)
                 }
@@ -374,12 +411,19 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             // History for the tools path: the turns BEFORE this message --
             // the worker gets the new message in its own field (Android parity).
             // Which pictures this conversation holds, before this turn: the rig's "det billede".
-            val pictureJobs = DesktopMediaContract.conversationImageJobs(messages.map { it.mediaJobs })
-            val priorPairs = messages
-                .filter { it.role == "user" || it.role == "assistant" }
+            // U1-S3c-4: a retry drops its error bubble; the message it retries is then the last one,
+            // and the turns before it are what came before the message, as on a first send.
+            if (retry != null) messages.removeAt(retry.errorIndex)
+            val before = if (retry != null) messages.dropLast(1) else messages.toList()
+            val pictureJobs = DesktopMediaContract.conversationImageJobs(before.map { it.mediaJobs })
+            // Error bubbles describe a failed turn, not the conversation: never sent as history.
+            val priorPairs = before
+                .filter { (it.role == "user" || it.role == "assistant") && !it.error }
                 .map { it.role to it.text }
-            messages.add(UiMessage("user", text))
-            input = ""
+            if (retry == null) {
+                messages.add(UiMessage("user", text, clientMessageId = turnMessageId))
+                input = ""
+            }
             busy = true
             if (turnConfig.toolsMode) {
                 // V5 on the desktop: non-streaming by necessity (the worker
@@ -390,7 +434,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 val assistantIdxT = messages.size
                 messages.add(UiMessage("assistant", "", null, streaming = true, status = KalivStatus.TOOLS))
                 // U1-S3f-2: the user message's id in the rig's conversation authority.
-                val toolUserMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
+                val toolUserMessageId = turnMessageId
+                val toolTurn = StreamedTurn() // rev. 4: the turn's status updates end with it
                 scope.launch {
                     try {
                         val admission = withContext(Dispatchers.IO) {
@@ -414,6 +459,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
                         )
                         var toolRecord: dk.ternedal.modelrig.desktop.net.RecordedTurn? = null
+                        var notRepeatable = false // rev. 1 (P2.1): the turn went unrecorded; never retried
                         val res = withContext(Dispatchers.IO) {
                             runCatching {
                                 // U1-S4: the tools turn sends the history too; a conversation bound
@@ -427,6 +473,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     conversationRef = convRef, userMessageId = toolUserMessageId, rigKey = toolRigKey,
                                     binding = { db.bindingOf(cid) },
                                     bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
+                                    retry = retry != null,
+                                    markNotRepeatable = { db.markNotRepeatable(cid, toolUserMessageId).also { notRepeatable = it } },
                                 ) { record -> toolRecord = record
                                 answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                     .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
@@ -435,16 +483,15 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                         // var foer en lukket doer: een statisk tekst og
                                         // ingen tegn paa liv foer svaret landede.
                                         KalivStatus.forPhase(name)?.let { label ->
-                                            scope.launch {
-                                                val cur = messages[assistantIdxT]
-                                                if (cur.streaming) {
-                                                    messages[assistantIdxT] = cur.copy(status = label)
-                                                }
-                                            }
+                                            scope.launch { toolTurn.whileOpen { messages[assistantIdxT] = messages[assistantIdxT].copy(status = label) } }
                                         }
                                     } }
                                 }
                             }
+                        }
+                        toolTurn.end()
+                        if (notRepeatable) messages.getOrNull(assistantIdxT - 1)?.let { asked ->
+                            if (asked.clientMessageId == toolUserMessageId) messages[assistantIdxT - 1] = asked.copy(clientMessageId = null)
                         }
                         res.onSuccess { turn ->
                             // Tools is served by the rig/backend. Only a successful
@@ -502,7 +549,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             }
                         }.onFailure { e ->
                             messages[assistantIdxT] = messages[assistantIdxT].copy(
-                                text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false,
+                                text = "Fejl: ${ChatErrorText.of(e, ::apiErrorHint)}", streaming = false, error = true,
                             )
                             // U1-S3c-2 / U1-S3f-2: the rig answered 410 for this conversation; marked
                             // deleted (read-only) only when the authority's own read confirms it.
@@ -532,12 +579,13 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             // so a fallback can never inherit the preferred source's identity.
             // RAG stays on the worker path and owns its own system prompt.
             val history = messages
-                .filter { it.role == "user" || it.role == "assistant" }
+                .filter { (it.role == "user" || it.role == "assistant") && !it.error }
                 .map { ChatMessage(it.role, it.text) }
             val useRag = turnConfig.ragMode
             val srcFilter = turnConfig.ragSourceFilter
             val assistantIdx = messages.size
             messages.add(UiMessage("assistant", "", null, streaming = true, status = if (useRag) KalivStatus.RAG else KalivStatus.THINKING))
+            val streamed = StreamedTurn()
             scope.launch {
                 try {
                     // Normal Chat starts unresolved; its source/model is finalized
@@ -545,7 +593,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     // RAG executes through the local worker, so its metadata is the
                     // captured local model regardless of normal-chat route preference.
                     // U1-S4: the user message's client id in the rig's conversation authority.
-                    val userMessageId = dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()
+                    val userMessageId = turnMessageId
                     val admission = withContext(Dispatchers.IO) {
                         DesktopTurnAdmission.admit(
                             conversation = convAtSend,
@@ -578,26 +626,25 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     var convRef: String? = null
 
                     var answeredSource: ChatResult.Source? = null
+                    // U1-S3c-4 rev. 3-4: the turn owns its answer (StreamedTurn); the bubble only shows it.
+                    fun publish(said: StreamedTurn.Answer) {
+                        said.source?.let { lastSource = it }
+                        val cur = messages[assistantIdx]
+                        messages[assistantIdx] = cur.copy(text = said.text, source = said.source ?: cur.source, ragSources = said.ragSources)
+                    }
                     val err = withContext(Dispatchers.IO) {
                         runCatching {
                             if (useRag) {
                                 // RAG only makes sense against the backend+worker --
                                 // never local Ollama directly, never cloud.
                                 val onSources: (List<String>) -> Unit = { srcs ->
-                                    scope.launch {
-                                        val cur = messages[assistantIdx]
-                                        messages[assistantIdx] = cur.copy(ragSources = srcs)
-                                    }
+                                    streamed.cite(srcs)
+                                    scope.launch { streamed.whileOpen(::publish) }
                                 }
                                 // Riggens egen fase erstatter klientens startgaet.
                                 val onPhase: (String) -> Unit = { name ->
                                     KalivStatus.forPhase(name)?.let { label ->
-                                        scope.launch {
-                                            val cur = messages[assistantIdx]
-                                            if (cur.streaming) {
-                                                messages[assistantIdx] = cur.copy(status = label)
-                                            }
-                                        }
+                                        scope.launch { streamed.whileOpen { messages[assistantIdx] = messages[assistantIdx].copy(status = label) } }
                                     }
                                 }
                                 // U1-S3c-2: the mark is read again right before the request (a sync
@@ -615,11 +662,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     bind = { rigKey != null && db.bindRig(cid, rigKey) },
                                     answering = { answerTurn.during(it) },
                                 ) { delta ->
-                                        scope.launch {
-                                            lastSource = ChatResult.Source.LOCAL
-                                            val cur = messages[assistantIdx]
-                                            messages[assistantIdx] = cur.copy(text = cur.text + delta, source = ChatResult.Source.LOCAL)
-                                        }
+                                        streamed.arrive(ChatResult.Source.LOCAL, delta)
+                                        scope.launch { streamed.whileOpen(::publish) }
                                     }
                             } else {
                                 convRef = db.conversationRef(cid)
@@ -632,32 +676,36 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     answering = { answerTurn.during(it) },
                                 ) { src, delta ->
                                     answeredSource = src
-                                    scope.launch {
-                                        lastSource = src
-                                        val cur = messages[assistantIdx]
-                                        messages[assistantIdx] = cur.copy(text = cur.text + delta, source = src)
-                                    }
+                                    streamed.arrive(src, delta)
+                                    scope.launch { streamed.whileOpen(::publish) }
                                 }
                             }
                         }.exceptionOrNull()
                     }
+                    // The request is over, however it ended: no waiting update changes anything from here.
+                    val said = streamed.end()
+                    publish(said)
                     // U1-S3c-2: the rig answered 410 for this conversation. Marked deleted (kept,
-                    // read-only) only when the authority's own read of it confirms the 410.
+                    // read-only) only when the authority's own read of it confirms the 410. Rev. 4
+                    // (P2.3b): a failure on the way marks nothing and never skips the turn's end.
                     if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
-                        val ref = convRef
-                        val marked = if (err.fromRig && rigKey != null && ref != null) {
-                            withContext(Dispatchers.IO) { rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey) }
-                        } else !err.fromRig
+                        val marked = !err.fromRig || withContext(Dispatchers.IO) {
+                            DesktopConfirmedDeletion.mark(err, convRef, rigKey,
+                                confirm = { ref -> rigConversations.confirmGone(ref) },
+                                mark = { key -> db.markRigDeleted(cid, key) })
+                        }
                         if (marked && convId == cid) rigDeleted = true
                     }
-                    val cur = messages[assistantIdx]
-                    val cancelled = err != null && cur.text.isNotEmpty()
-                    val msg = if (err == null) cur.text
-                        else if (cur.text.isEmpty()) "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}"
-                        else cur.text + "\n[afbrudt: ${ChatErrorText.of(err, ::apiErrorHint)}]"
-                    messages[assistantIdx] = cur.copy(text = msg, streaming = false)
-                    if (err == null || cancelled) {
-                        val finalText = messages[assistantIdx].text
+                    val cancelled = err != null && said.text.isNotEmpty()
+                    // Rev. 1 (P2.2): what arrived stays the answer's text; why it stopped is a note.
+                    // N1: a turn that ended without a word is no answer either, and is not saved.
+                    val msg = said.text.ifEmpty { if (err == null) "Fejl: Svaret var tomt." else "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}" }
+                    // U1-S3c-4: a turn that gave nothing offers "Prøv igen"; a cut-off reply is kept
+                    // (provisional) and the sync brings the rig's whole one.
+                    messages[assistantIdx] = messages[assistantIdx].copy(text = msg, streaming = false, error = said.text.isEmpty(),
+                        note = if (cancelled) "[afbrudt: ${ChatErrorText.of(err!!, ::apiErrorHint)}]" else null)
+                    if (said.text.isNotEmpty()) {
+                        val finalText = said.text
                         withContext(Dispatchers.IO) {
                             // An interrupted reply is provisional: the rig's complete one under the
                             // same id replaces it on the next sync.
@@ -815,7 +863,11 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     runCatching { DesktopMediaClient(localUrl, deviceToken.ifBlank { null }) }.getOrNull()
                                 }
                                 LazyColumn(Modifier.weight(1f).widthIn(max = 880.dp).fillMaxWidth(), state = chatScroll) {
-                                    items(messages) { m -> MessageBubble(m, mediaSource) }
+                                    itemsIndexed(messages) { i, m ->
+                                        // U1-S3c-4: only a bubble with a retry to run shows "Prøv igen".
+                                        val target = if (m.error) DesktopRetry.target(convId, retryRows(messages), i, busy, pendingCard != null, rigDeleted) else null
+                                        MessageBubble(m, mediaSource, onRetry = target?.let { t -> { send(t) } })
+                                    }
                                 }
                                 Spacer(Modifier.height(16.dp))
                             }
@@ -895,6 +947,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                             val openEpoch = conversationPublicationEpoch.advance()
                                             scope.launch {
                                                 val loaded = withContext(Dispatchers.IO) { db.loadMessages(id) }
+                                                val openDeleted = withContext(Dispatchers.IO) { runCatching { db.isRigDeleted(id) }.getOrDefault(true) }
                                                 if (
                                                     conversationPublicationEpoch.mayPublish(openEpoch) &&
                                                     presentConversationBrowser(busy, pendingCard != null).contextMutationEnabled
@@ -903,11 +956,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                                     // reply-source badge; stale loads leave UI state alone.
                                                     lastSource = null
                                                     messages.clear()
-                                                    loaded.forEach { (role, content, at, media) ->
-                                                        messages.add(
-                                                            UiMessage(role, content, at = at, mediaJobs = DesktopMediaContract.decodeRefs(media)),
-                                                        )
-                                                    }
+                                                    restoredMessages(loaded, openDeleted).forEach { messages.add(it) }
                                                     convId = id
                                                     page = WorkspacePage.Chat
                                                     restoreMissingMedia(id)
@@ -1107,7 +1156,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             saveFailure?.let { e ->
                                 messages.add(UiMessage("assistant",
                                     "Fejl: en del af svaret kunne ikke gemmes på denne pc (${ChatErrorText.of(e, ::apiErrorHint)})",
-                                    source = toolsReplySource()))
+                                    source = toolsReplySource(), error = true))
                             }
                         }.onFailure { e ->
                             // Same worker semantics as the agent cockpit (#2524): the rig consumes the
@@ -1402,7 +1451,7 @@ private fun ConversationsPanel(
 }
 
 @Composable
-private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null) {
+private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null, onRetry: (() -> Unit)? = null) {
     val isUser = m.role == "user"
     val bg = if (isUser) KalivTheme.colors.SurfaceHigh else KalivTheme.colors.Surface
     val fg = KalivTheme.colors.TextHigh
@@ -1463,7 +1512,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
                         isUser -> Text(m.text, color = fg, fontSize = 16.sp, lineHeight = 25.sp)
                         m.streaming && m.text.isEmpty() -> DesktopThinking(m.status)
                         m.streaming -> Text(m.text + "▍", color = fg, fontSize = 16.sp, lineHeight = 25.sp)
-                        else -> MarkdownText(m.text, color = fg)
+                        else -> MarkdownText(m.note?.let { m.text + "\n" + it } ?: m.text, color = fg)
                     }
                 }
             }
@@ -1476,6 +1525,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null)
                     )
                 }
                 m.mediaJobs.forEach { ref -> KalivMediaJobBubble(ref, mediaSource) }
+                onRetry?.let { retry -> TextButton(onClick = retry) { Text("Prøv igen") } }
             }
         }
     }

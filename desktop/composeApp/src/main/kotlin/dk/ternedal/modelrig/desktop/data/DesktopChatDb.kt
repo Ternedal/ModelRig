@@ -114,6 +114,15 @@ class DesktopChatDb(
                 found
             }
             if (!hasProvisional) st.execute("ALTER TABLE message ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0")
+            // U1-S3c-4 rev. 2 (P2.1a): whether a user message may be sent again. Set on messages stored
+            // from here on and taken away before an unrecorded tool turn is sent. Messages from
+            // before the column stay 0: how they were sent is not known, so they are never retried.
+            val hasRepeatable = st.executeQuery("PRAGMA table_info(message)").use { rs ->
+                var found = false
+                while (rs.next()) if (rs.getString("name") == "repeatable") found = true
+                found
+            }
+            if (!hasRepeatable) st.execute("ALTER TABLE message ADD COLUMN repeatable INTEGER NOT NULL DEFAULT 0")
             val hasRigKey = st.executeQuery("PRAGMA table_info(conversation)").use { rs ->
                 var found = false
                 while (rs.next()) if (rs.getString("name") == "rig_key") found = true
@@ -252,6 +261,20 @@ class DesktopChatDb(
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
     /**
+     * U1-S3c-4 (P2.1): a user message about to be sent as an unrecorded tool turn is marked as
+     * never to be sent again. False when no such row is there, or the conversation is read-only
+     * (rev. 2, P2.1b: read under the same lock as the write).
+     */
+    fun markNotRepeatable(convId: Long, clientId: String): Boolean = synchronized(persistLock) {
+        conn.prepareStatement(
+            "UPDATE message SET repeatable=0 WHERE conv_id=? AND client_id=? AND role='user' " +
+                "AND EXISTS (SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL)",
+        ).use { ps ->
+            ps.setLong(1, convId); ps.setString(2, clientId); ps.setLong(3, convId); ps.executeUpdate() == 1
+        }
+    }
+
+    /**
      * U1-S3f-2 (as Android, #2649 rev. 2): a finished tool turn's reply row ([replyText] null:
      * none) and this device's [note] under it, in one transaction: both or neither.
      */
@@ -313,11 +336,12 @@ class DesktopChatDb(
             }
         }
         val now = System.currentTimeMillis()
-        val stored = conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id, provisional) VALUES (?,?,?,?,?,?,?)").use { ps ->
+        val stored = conn.prepareStatement("INSERT INTO message(conv_id, role, content, created_at, media_jobs, client_id, provisional, repeatable) VALUES (?,?,?,?,?,?,?,?)").use { ps ->
             ps.setLong(1, convId); ps.setString(2, role); ps.setString(3, content); ps.setLong(4, now)
             ps.setString(5, media)
             ps.setString(6, id)
-            ps.setInt(7, if (provisional) 1 else 0)
+            ps.setInt(7, if (provisional) PROVISIONAL_TEXT_ONLY else 0)
+            ps.setInt(8, if (role == "user" && id != null) 1 else 0)
             ps.executeUpdate() == 1
         }
         if (!stored) return false
@@ -335,7 +359,11 @@ class DesktopChatDb(
     // Data class instead of Pair so existing two-way destructures
     // `(role, content)` keep compiling while the UI can also read the
     // timestamp for the guide's identity row ("Kaliv · 14:32").
-    data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "")
+    data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "", val clientId: String? = null,
+        // U1-S3c-4 rev. 2 (P2.2a): how an interrupted reply was saved (0: not interrupted).
+        val provisional: Int = 0,
+        // U1-S3c-4 rev. 2 (P2.1a): a user message that may be sent again under [clientId].
+        val repeatable: Boolean = false)
 
     /**
      * U1-S4: binds an unbound conversation to [rigKey] and says whether it is that rig's.
@@ -558,10 +586,11 @@ class DesktopChatDb(
     fun loadMessages(convId: Long): List<MsgRow> {
         return synchronized(persistLock) {
             val out = mutableListOf<MsgRow>()
-            conn.prepareStatement("SELECT role, content, created_at, media_jobs FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
+            // U1-S3c-4: the saved client id comes back, so a retry names the same message.
+            conn.prepareStatement("SELECT role, content, created_at, media_jobs, client_id, provisional, repeatable FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
                 ps.setLong(1, convId)
                 ps.executeQuery().use { rs ->
-                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty()))
+                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty(), rs.getString(5), rs.getInt(6), rs.getInt(7) != 0))
                 }
             }
             return out
@@ -638,9 +667,12 @@ class DesktopChatDb(
         val meta = conversationMeta(convId)
         val title = meta?.title?.ifBlank { "Samtale" } ?: "Samtale"
         val sb = StringBuilder("# $title\n\n")
-        loadMessages(convId).forEach { (role, content) ->
-            val who = if (role == "user") "**Du:**" else "**Model:**"
-            sb.append(who).append('\n').append(content).append("\n\n")
+        loadMessages(convId).forEach { row ->
+            val who = if (row.role == "user") "**Du:**" else "**Model:**"
+            val (text, note) = dk.ternedal.modelrig.desktop.InterruptedReply.split(row)
+            sb.append(who).append('\n').append(text)
+            note?.let { sb.append('\n').append(it) }
+            sb.append("\n\n")
         }
         return sb.toString().trimEnd() + "\n"
     }
@@ -683,6 +715,10 @@ class DesktopChatDb(
     }
 
     companion object {
+        /** An interrupted reply saved before U1-S3c-4: this pc's line "[afbrudt: ...]" is the last line of the text. */
+        const val PROVISIONAL_WITH_LINE = 1
+        /** An interrupted reply whose text is only what arrived. */
+        const val PROVISIONAL_TEXT_ONLY = 2
         private val CREDENTIAL_SETTING_KEYS = setOf("deviceToken", "cloudKey")
         private const val ACTIVE_TASK_RUN_ID_SETTING = "agent3TaskActiveRunId"
         private const val ACTIVE_TASK_START_RECOVERY_PLAN_ID_SETTING = "agent3TaskPendingStartPlanId"

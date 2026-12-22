@@ -37,6 +37,7 @@ class RecordedToolDesktopTest {
         var tools: () -> Triple<Int, String, String?> = { Triple(200, "", "1") },
         var confirm: () -> Pair<Int, String> = { 200 to """{"status":"executed","answer":"Slettet."}""" },
         var onCreate: () -> Unit = {},
+        var onProbe: () -> Unit = {},
     ) : AutoCloseable {
         val seen: MutableList<Seen> = Collections.synchronizedList(mutableListOf())
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -45,8 +46,10 @@ class RecordedToolDesktopTest {
                 val path = ex.requestURI.toString()
                 seen.add(Seen(ex.requestMethod, path, ex.requestHeaders.entries.associate { it.key.lowercase() to it.value.first() }, body))
                 val answer: Triple<Int, String, String?> = when {
-                    ex.requestMethod == "GET" && path.startsWith("/api/v1/conversations?") ->
+                    ex.requestMethod == "GET" && path.startsWith("/api/v1/conversations?") -> {
+                        onProbe()
                         Triple(probe, """{"conversations":[],"has_more":false,"next_cursor":""}""", null)
+                    }
                     ex.requestMethod == "PUT" -> {
                         onCreate()
                         Triple(201, "{}", null)
@@ -84,10 +87,13 @@ class RecordedToolDesktopTest {
         binding: () -> Binding = { Binding.Unbound },
         stillWritable: () -> Boolean = { true },
         bind: () -> Boolean = { true },
+        retry: Boolean = false,
+        markNotRepeatable: () -> Boolean = { true },
     ): ToolTurn = DesktopToolTurn.run(
         "Tænd lampen", "qwen", stillWritable = stillWritable,
         conversations = ConversationClient(rig.base, "t"), localIsRig = true,
         conversationRef = conv, userMessageId = idA, rigKey = keyA, binding = binding, bind = bind,
+        retry = retry, markNotRepeatable = markNotRepeatable,
     ) { record ->
         lastRecord = record
         ToolsClient(rig.base, "t").toolsChatStream("Tænd lampen", "qwen", emptyList(), null, record = record)
@@ -310,10 +316,81 @@ class RecordedToolDesktopTest {
             DesktopToolTurn.run("Tænd lampen", "qwen", stillWritable = { true }, localIsRig = false) { called = true }
         }
         assertFalse(called, "nothing was sent")
+        // #2668 rev. 1: the chat shows the sentence itself, not the general one for unknown errors.
+        listOf(dk.ternedal.modelrig.desktop.ToolsNeedRigException(), dk.ternedal.modelrig.desktop.ToolsRigUnreachableException(),
+            dk.ternedal.modelrig.desktop.ToolRetryNeedsRecordException(), dk.ternedal.modelrig.desktop.ToolTurnNotMarkedException()).forEach {
+            assertEquals(it.message, dk.ternedal.modelrig.desktop.ChatErrorText.of(it) { "ukendt" })
+        }
         // On the rig's route, a rig that keeps no conversations still answers, unrecorded (O6).
         var record: RecordedTurn? = rec
         DesktopToolTurn.run("Tænd lampen", "qwen", stillWritable = { true }, localIsRig = true) { record = it }
         assertEquals(null, record)
+    }
+
+    /** #2668 rev. 1 (P2.1): only a recorded tool turn is protected against running twice. */
+    @Test
+    fun anUnrecordedToolTurnIsNeverSentTwice() = Rig(tools = { Triple(200, answered("Ja."), "1") }).use { rig ->
+        val order = mutableListOf<String>()
+        // A recorded turn keeps its id, a retry of it included.
+        turn(rig, markNotRepeatable = { order += "forget"; true })
+        turn(rig, retry = true, markNotRepeatable = { order += "forget"; true })
+        assertEquals(emptyList(), order)
+        assertEquals(2, rig.toolRequests().size)
+        for (probe in listOf(404, 503, 401)) {
+            rig.probe = probe
+            val before = rig.toolRequests().size
+            // A retry without a record is not sent.
+            assertFailsWith<dk.ternedal.modelrig.desktop.ToolRetryNeedsRecordException> { turn(rig, retry = true) }
+            // A first turn whose id cannot be given up is not sent either.
+            assertFailsWith<dk.ternedal.modelrig.desktop.ToolTurnNotMarkedException> { turn(rig, markNotRepeatable = { false }) }
+            assertEquals(before, rig.toolRequests().size, "nothing was sent ($probe)")
+            // Otherwise it runs unrecorded (O6), its id given up before the request.
+            var sentWhenForgotten = -1
+            turn(rig, markNotRepeatable = { sentWhenForgotten = rig.toolRequests().size; true })
+            assertEquals(before, sentWhenForgotten, "the id goes before the request ($probe)")
+            assertEquals(before + 1, rig.toolRequests().size)
+        }
+    }
+
+    /**
+     * #2668 rev. 2 (P2.1b): a sync that marks the conversation deleted, or binds it to another rig,
+     * during the probe or while the turn is marked: nothing is sent. One probe decides.
+     */
+    @Test
+    fun aConversationThatChangesDuringAnUnrecordedPreflightIsNotSent() = Rig(tools = { Triple(200, answered("Ja."), null) }).use { rig ->
+        rig.probe = 404
+        for (during in listOf("probe", "mark")) {
+            var writable = true
+            rig.onProbe = { if (during == "probe") writable = false }
+            assertFailsWith<ConversationGoneException> {
+                turn(rig, stillWritable = { writable }, markNotRepeatable = { if (during == "mark") writable = false; true })
+            }
+            var binding: Binding = Binding.Unbound
+            rig.onProbe = { if (during == "probe") binding = Binding.Bound("rig-b") }
+            refused(ConversationTurnRefusedException.OTHER_RIG) {
+                turn(rig, binding = { binding }, markNotRepeatable = { if (during == "mark") binding = Binding.Bound("rig-b"); true })
+            }
+        }
+        assertEquals(0, rig.toolRequests().size)
+        // A read-only conversation that refuses the mark is reported as deleted.
+        rig.onProbe = {}
+        var gone = false
+        assertFailsWith<ConversationGoneException> { turn(rig, stillWritable = { !gone }, markNotRepeatable = { gone = true; false }) }
+        assertEquals(0, rig.toolRequests().size)
+        // N4: one probe per turn.
+        val before = rig.seen.count { it.method == "GET" }
+        turn(rig)
+        assertEquals(before + 1, rig.seen.count { it.method == "GET" })
+        assertEquals(1, rig.toolRequests().size)
+    }
+
+    /** #2668 rev. 1 (P2.1): a rig that does not answer gets nothing, so the message keeps its id. */
+    @Test
+    fun anUnreachableRigLeavesTheMessageRetryable() {
+        val dead = Rig().also { it.close() }
+        var forgotten = false
+        assertFailsWith<dk.ternedal.modelrig.desktop.ToolsRigUnreachableException> { turn(dead, markNotRepeatable = { forgotten = true; true }) }
+        assertFalse(forgotten)
     }
 
     /** The desktop chat's wiring, read from its code without comments, argument by argument. */
@@ -322,7 +399,7 @@ class RecordedToolDesktopTest {
         val R = dk.ternedal.modelrig.desktop.SourceReader
         val src = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
         // The turn (send) and the card's decision (decide), each read whole; nothing else.
-        val app = R.block(src, "        fun send() {") + "\n" + R.block(src, "            fun decide(approve: Boolean) {")
+        val app = R.block(src, "        fun send(retry: DesktopRetry.Target? = null) {") + "\n" + R.block(src, "            fun decide(approve: Boolean) {")
         // P2.4: tools offered on the rig's own route only.
         assertEquals(listOf("localPath == DesktopChatTurn.RIG_CHAT_PATH && deviceToken.isNotBlank()"),
             R.statements(src.lines().filter { it.trimStart().startsWith("val toolsReady") }.joinToString("\n"), "toolsReady"))
@@ -357,19 +434,24 @@ class RecordedToolDesktopTest {
         assertEquals(2, R.calls(app, "requireSaved(db.addReplyAndNote(").size)
         // P2.1: a confirmed deletion is marked from the tool turn and from the card, each on its own rig.
         val marks = R.calls(app, "DesktopConfirmedDeletion.mark(")
-        assertEquals(2, marks.size)
+        assertEquals(3, marks.size, "the tool turn, the chat turn, the card")
+        assertEquals(listOf("err", "convRef", "rigKey"), R.positional(marks[1]))
+        assertEquals("{ ref -> rigConversations.confirmGone(ref) }", R.named(marks[1])["confirm"])
+        assertEquals("{ key -> db.markRigDeleted(cid, key) }", R.named(marks[1])["mark"])
         assertEquals(listOf("e", "convRef", "toolRigKey"), R.positional(marks[0]))
         assertEquals("{ ref -> toolConversations.confirmGone(ref) }", R.named(marks[0])["confirm"])
         assertEquals("{ key -> db.markRigDeleted(cid, key) }", R.named(marks[0])["mark"])
-        assertEquals(listOf("e", "decisionRecord?.conversationId", "DesktopChatTurn.rigKeyFor(confirmationConfig.localPath, confirmationConfig.deviceToken)"), R.positional(marks[1]))
-        assertEquals("{ key -> ownerConv != null && db.markRigDeleted(ownerConv, key) }", R.named(marks[1])["mark"])
-        assertTrue(R.named(marks[1])["confirm"]!!.contains("confirmationConfig.localUrl, confirmationConfig.deviceToken.ifBlank { null }") &&
-            R.named(marks[1])["confirm"]!!.endsWith(".confirmGone(ref) }"))
+        assertEquals(listOf("e", "decisionRecord?.conversationId", "DesktopChatTurn.rigKeyFor(confirmationConfig.localPath, confirmationConfig.deviceToken)"), R.positional(marks[2]))
+        assertEquals("{ key -> ownerConv != null && db.markRigDeleted(ownerConv, key) }", R.named(marks[2])["mark"])
+        assertTrue(R.named(marks[2])["confirm"]!!.contains("confirmationConfig.localUrl, confirmationConfig.deviceToken.ifBlank { null }") &&
+            R.named(marks[2])["confirm"]!!.endsWith(".confirmGone(ref) }"))
         // Each mark sets the screen read-only right after it, for its own conversation.
         val toolMark = app.indexOf("DesktopConfirmedDeletion.mark(")
-        val cardMark = app.indexOf("DesktopConfirmedDeletion.mark(", toolMark + 1)
+        val chatMark = app.indexOf("DesktopConfirmedDeletion.mark(", toolMark + 1)
+        val cardMark = app.indexOf("DesktopConfirmedDeletion.mark(", chatMark + 1)
         fun next(at: Int) = app.substring(at, minOf(app.length, at + 2000)).lines().map { it.trim() }.first { it.startsWith("if (marked") }
         assertEquals("if (marked && convId == cid) rigDeleted = true", next(toolMark))
+        assertEquals("if (marked && convId == cid) rigDeleted = true", next(chatMark))
         assertEquals("if (marked && convId == ownerConv) rigDeleted = true", next(cardMark))
     }
 }
