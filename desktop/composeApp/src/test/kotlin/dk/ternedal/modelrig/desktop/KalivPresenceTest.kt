@@ -132,12 +132,15 @@ class KalivPresenceTest {
         val scene = scene { scope = androidx.compose.runtime.rememberCoroutineScope() }
         try {
             val resumed = java.util.concurrent.CompletableFuture<Boolean>()
+            // Released only when the launching ui {} has returned: the coroutine must suspend.
+            val launched = CountDownLatch(1)
             ui {
                 scope.launch {
-                    withContext(Dispatchers.IO) { Thread.sleep(20) }
+                    withContext(Dispatchers.IO) { check(launched.await(10, TimeUnit.SECONDS)) }
                     resumed.complete(java.awt.EventQueue.isDispatchThread())
                 }
             }
+            launched.countDown()
             val deadline = System.nanoTime() + 10_000_000_000
             while (System.nanoTime() < deadline && !resumed.isDone) scene.settle()
             assertTrue(resumed.get(1, TimeUnit.SECONDS), "the turn's coroutine resumed off the UI thread")
