@@ -435,6 +435,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                 messages.add(UiMessage("assistant", "", null, streaming = true, status = KalivStatus.TOOLS))
                 // U1-S3f-2: the user message's id in the rig's conversation authority.
                 val toolUserMessageId = turnMessageId
+                val toolTurn = StreamedTurn() // rev. 4: the turn's status updates end with it
                 scope.launch {
                     try {
                         val admission = withContext(Dispatchers.IO) {
@@ -482,17 +483,13 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                         // var foer en lukket doer: een statisk tekst og
                                         // ingen tegn paa liv foer svaret landede.
                                         KalivStatus.forPhase(name)?.let { label ->
-                                            scope.launch {
-                                                val cur = messages[assistantIdxT]
-                                                if (cur.streaming) {
-                                                    messages[assistantIdxT] = cur.copy(status = label)
-                                                }
-                                            }
+                                            scope.launch { toolTurn.whileOpen { messages[assistantIdxT] = messages[assistantIdxT].copy(status = label) } }
                                         }
                                     } }
                                 }
                             }
                         }
+                        toolTurn.end()
                         if (notRepeatable) messages.getOrNull(assistantIdxT - 1)?.let { asked ->
                             if (asked.clientMessageId == toolUserMessageId) messages[assistantIdxT - 1] = asked.copy(clientMessageId = null)
                         }
@@ -588,6 +585,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             val srcFilter = turnConfig.ragSourceFilter
             val assistantIdx = messages.size
             messages.add(UiMessage("assistant", "", null, streaming = true, status = if (useRag) KalivStatus.RAG else KalivStatus.THINKING))
+            val streamed = StreamedTurn()
             scope.launch {
                 try {
                     // Normal Chat starts unresolved; its source/model is finalized
@@ -628,14 +626,11 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     var convRef: String? = null
 
                     var answeredSource: ChatResult.Source? = null
-                    // U1-S3c-4 rev. 3: the answer as it arrives, kept apart from the bubble. The
-                    // bubble is updated by tasks of its own, and the turn's end may run before the
-                    // last of them: what is saved, and whether there was an answer, is read here.
-                    val arrived = StringBuffer()
-                    fun show(source: ChatResult.Source) {
-                        lastSource = source
-                        val cur = messages.getOrNull(assistantIdx) ?: return
-                        if (cur.streaming) messages[assistantIdx] = cur.copy(text = arrived.toString(), source = source)
+                    // U1-S3c-4 rev. 3-4: the turn owns its answer (StreamedTurn); the bubble only shows it.
+                    fun publish(said: StreamedTurn.Answer) {
+                        said.source?.let { lastSource = it }
+                        val cur = messages[assistantIdx]
+                        messages[assistantIdx] = cur.copy(text = said.text, source = said.source ?: cur.source, ragSources = said.ragSources)
                     }
                     val err = withContext(Dispatchers.IO) {
                         runCatching {
@@ -643,20 +638,13 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 // RAG only makes sense against the backend+worker --
                                 // never local Ollama directly, never cloud.
                                 val onSources: (List<String>) -> Unit = { srcs ->
-                                    scope.launch {
-                                        val cur = messages[assistantIdx]
-                                        messages[assistantIdx] = cur.copy(ragSources = srcs)
-                                    }
+                                    streamed.cite(srcs)
+                                    scope.launch { streamed.whileOpen(::publish) }
                                 }
                                 // Riggens egen fase erstatter klientens startgaet.
                                 val onPhase: (String) -> Unit = { name ->
                                     KalivStatus.forPhase(name)?.let { label ->
-                                        scope.launch {
-                                            val cur = messages[assistantIdx]
-                                            if (cur.streaming) {
-                                                messages[assistantIdx] = cur.copy(status = label)
-                                            }
-                                        }
+                                        scope.launch { streamed.whileOpen { messages[assistantIdx] = messages[assistantIdx].copy(status = label) } }
                                     }
                                 }
                                 // U1-S3c-2: the mark is read again right before the request (a sync
@@ -674,8 +662,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     bind = { rigKey != null && db.bindRig(cid, rigKey) },
                                     answering = { answerTurn.during(it) },
                                 ) { delta ->
-                                        arrived.append(delta)
-                                        scope.launch { show(ChatResult.Source.LOCAL) }
+                                        streamed.arrive(ChatResult.Source.LOCAL, delta)
+                                        scope.launch { streamed.whileOpen(::publish) }
                                     }
                             } else {
                                 convRef = db.conversationRef(cid)
@@ -688,33 +676,36 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     answering = { answerTurn.during(it) },
                                 ) { src, delta ->
                                     answeredSource = src
-                                    arrived.append(delta)
-                                    scope.launch { show(src) }
+                                    streamed.arrive(src, delta)
+                                    scope.launch { streamed.whileOpen(::publish) }
                                 }
                             }
                         }.exceptionOrNull()
                     }
-                    if (arrived.isNotEmpty()) show(if (useRag) ChatResult.Source.LOCAL else answeredSource ?: ChatResult.Source.LOCAL)
+                    // The request is over, however it ended: no waiting update changes anything from here.
+                    val said = streamed.end()
+                    publish(said)
                     // U1-S3c-2: the rig answered 410 for this conversation. Marked deleted (kept,
-                    // read-only) only when the authority's own read of it confirms the 410.
+                    // read-only) only when the authority's own read of it confirms the 410. Rev. 4
+                    // (P2.3b): a failure on the way marks nothing and never skips the turn's end.
                     if (err is dk.ternedal.modelrig.desktop.net.ConversationGoneException) {
-                        val ref = convRef
-                        val marked = if (err.fromRig && rigKey != null && ref != null) {
-                            withContext(Dispatchers.IO) { rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey) }
-                        } else !err.fromRig
+                        val marked = !err.fromRig || withContext(Dispatchers.IO) {
+                            DesktopConfirmedDeletion.mark(err, convRef, rigKey,
+                                confirm = { ref -> rigConversations.confirmGone(ref) },
+                                mark = { key -> db.markRigDeleted(cid, key) })
+                        }
                         if (marked && convId == cid) rigDeleted = true
                     }
-                    val cur = messages[assistantIdx]
-                    val cancelled = err != null && cur.text.isNotEmpty()
+                    val cancelled = err != null && said.text.isNotEmpty()
                     // Rev. 1 (P2.2): what arrived stays the answer's text; why it stopped is a note.
                     // N1: a turn that ended without a word is no answer either, and is not saved.
-                    val msg = cur.text.ifEmpty { if (err == null) "Fejl: Svaret var tomt." else "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}" }
+                    val msg = said.text.ifEmpty { if (err == null) "Fejl: Svaret var tomt." else "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}" }
                     // U1-S3c-4: a turn that gave nothing offers "Prøv igen"; a cut-off reply is kept
                     // (provisional) and the sync brings the rig's whole one.
-                    messages[assistantIdx] = cur.copy(text = msg, streaming = false, error = cur.text.isEmpty(),
+                    messages[assistantIdx] = messages[assistantIdx].copy(text = msg, streaming = false, error = said.text.isEmpty(),
                         note = if (cancelled) "[afbrudt: ${ChatErrorText.of(err!!, ::apiErrorHint)}]" else null)
-                    if (cur.text.isNotEmpty()) {
-                        val finalText = messages[assistantIdx].text
+                    if (said.text.isNotEmpty()) {
+                        val finalText = said.text
                         withContext(Dispatchers.IO) {
                             // An interrupted reply is provisional: the rig's complete one under the
                             // same id replaces it on the next sync.

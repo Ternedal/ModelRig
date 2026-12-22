@@ -434,19 +434,24 @@ class RecordedToolDesktopTest {
         assertEquals(2, R.calls(app, "requireSaved(db.addReplyAndNote(").size)
         // P2.1: a confirmed deletion is marked from the tool turn and from the card, each on its own rig.
         val marks = R.calls(app, "DesktopConfirmedDeletion.mark(")
-        assertEquals(2, marks.size)
+        assertEquals(3, marks.size, "the tool turn, the chat turn, the card")
+        assertEquals(listOf("err", "convRef", "rigKey"), R.positional(marks[1]))
+        assertEquals("{ ref -> rigConversations.confirmGone(ref) }", R.named(marks[1])["confirm"])
+        assertEquals("{ key -> db.markRigDeleted(cid, key) }", R.named(marks[1])["mark"])
         assertEquals(listOf("e", "convRef", "toolRigKey"), R.positional(marks[0]))
         assertEquals("{ ref -> toolConversations.confirmGone(ref) }", R.named(marks[0])["confirm"])
         assertEquals("{ key -> db.markRigDeleted(cid, key) }", R.named(marks[0])["mark"])
-        assertEquals(listOf("e", "decisionRecord?.conversationId", "DesktopChatTurn.rigKeyFor(confirmationConfig.localPath, confirmationConfig.deviceToken)"), R.positional(marks[1]))
-        assertEquals("{ key -> ownerConv != null && db.markRigDeleted(ownerConv, key) }", R.named(marks[1])["mark"])
-        assertTrue(R.named(marks[1])["confirm"]!!.contains("confirmationConfig.localUrl, confirmationConfig.deviceToken.ifBlank { null }") &&
-            R.named(marks[1])["confirm"]!!.endsWith(".confirmGone(ref) }"))
+        assertEquals(listOf("e", "decisionRecord?.conversationId", "DesktopChatTurn.rigKeyFor(confirmationConfig.localPath, confirmationConfig.deviceToken)"), R.positional(marks[2]))
+        assertEquals("{ key -> ownerConv != null && db.markRigDeleted(ownerConv, key) }", R.named(marks[2])["mark"])
+        assertTrue(R.named(marks[2])["confirm"]!!.contains("confirmationConfig.localUrl, confirmationConfig.deviceToken.ifBlank { null }") &&
+            R.named(marks[2])["confirm"]!!.endsWith(".confirmGone(ref) }"))
         // Each mark sets the screen read-only right after it, for its own conversation.
         val toolMark = app.indexOf("DesktopConfirmedDeletion.mark(")
-        val cardMark = app.indexOf("DesktopConfirmedDeletion.mark(", toolMark + 1)
+        val chatMark = app.indexOf("DesktopConfirmedDeletion.mark(", toolMark + 1)
+        val cardMark = app.indexOf("DesktopConfirmedDeletion.mark(", chatMark + 1)
         fun next(at: Int) = app.substring(at, minOf(app.length, at + 2000)).lines().map { it.trim() }.first { it.startsWith("if (marked") }
         assertEquals("if (marked && convId == cid) rigDeleted = true", next(toolMark))
+        assertEquals("if (marked && convId == cid) rigDeleted = true", next(chatMark))
         assertEquals("if (marked && convId == ownerConv) rigDeleted = true", next(cardMark))
     }
 }

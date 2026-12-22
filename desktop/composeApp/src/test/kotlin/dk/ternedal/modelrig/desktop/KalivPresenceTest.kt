@@ -163,6 +163,8 @@ class KalivPresenceTest {
         val failNext = java.util.concurrent.atomic.AtomicInteger()
         val cutNext = java.util.concurrent.atomic.AtomicInteger()
         val emptyNext = java.util.concurrent.atomic.AtomicInteger()
+        /** The next chat requests are answered with the authority's own 410. */
+        val goneNext = java.util.concurrent.atomic.AtomicInteger()
         private fun java.util.concurrent.atomic.AtomicInteger.take() = getAndUpdate { if (it > 0) it - 1 else 0 } > 0
         /** Whether the rig keeps conversations (asRig); off it answers 404, as a rig without them. */
         val keeps = java.util.concurrent.atomic.AtomicBoolean(asRig)
@@ -205,6 +207,7 @@ class KalivPresenceTest {
                 requests.incrementAndGet()
                 received.countDown()
                 if (failNext.take()) { respond(ex, 500, "{}"); return@createContext }
+                if (goneNext.take()) { respond(ex, 410, """{"error":"conversation deleted"}"""); return@createContext }
                 val cut = cutNext.take()
                 val empty = emptyNext.take()
                 ex.responseHeaders.add("Content-Type", "application/x-ndjson")
@@ -417,11 +420,14 @@ class KalivPresenceTest {
     private fun failMessageWrites(db: DesktopChatDb, fail: java.util.concurrent.atomic.AtomicBoolean) =
         failMessageWrites(db) { fail.get() }
 
-    private fun failMessageWrites(db: DesktopChatDb, shouldFail: () -> Boolean) {
+    private fun failMessageWrites(db: DesktopChatDb, shouldFail: () -> Boolean) =
+        failStatements(db) { it.contains("INSERT INTO message", ignoreCase = true) && shouldFail() }
+
+    private fun failStatements(db: DesktopChatDb, fails: (String) -> Boolean) {
         val field = DesktopChatDb::class.java.getDeclaredField("conn").apply { isAccessible = true }
         val real = field.get(db) as java.sql.Connection
         val proxy = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(java.sql.Connection::class.java)) { _, m, args ->
-            if (m.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("INSERT INTO message", ignoreCase = true) == true && shouldFail()) {
+            if (m.name == "prepareStatement" && (args?.firstOrNull() as? String)?.let(fails) == true) {
                 throw java.sql.SQLException("disk I/O error")
             }
             try { m.invoke(real, *(args ?: emptyArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
@@ -1028,13 +1034,14 @@ class KalivPresenceTest {
     }
 
     /**
-     * Rev. 3: the bubble's updates and the turn's end are tasks of their own, in no promised
+     * Rev. 3-4: the bubble's updates and the turn's end are tasks of their own, in no promised
      * order. Here the newest waiting task always runs first, so the end overtakes the answer's
-     * parts: the answer is still whole, on screen and saved.
+     * parts. The rig's gates show which task is which: the first words alone queue one, the rest
+     * of the answer (or the broken stream) queues the end last. [cut]: the stream breaks off.
      */
-    @Test
-    fun anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn() = FakeRig().use { rig ->
+    private fun endBeforeTheParts(cut: Boolean, check: (ImageComposeScene, DesktopChatDb) -> Unit) = FakeRig().use { rig ->
         val waiting = java.util.ArrayDeque<Runnable>()
+        fun queued() = synchronized(waiting) { waiting.size }
         val newestFirst = object : kotlinx.coroutines.CoroutineDispatcher() {
             override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
                 synchronized(waiting) { waiting.addLast(block) }
@@ -1043,26 +1050,66 @@ class KalivPresenceTest {
         }
         DesktopChatDb(":memory:").use { db ->
             rig.configure(db)
+            if (cut) rig.cutNext.set(1)
             val scene = ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = newestFirst) { DesktopWorkspace(db) { null } } }
             try {
                 scene.settle()
                 scene.send("Hej Kaliv")
                 assertTrue(rig.received.await(10, TimeUnit.SECONDS))
                 scene.settle()
-                // The UI thread is held while the whole answer arrives and the turn's end queues up.
+                // The UI thread is held while the answer arrives and the turn's end queues up.
                 ui {
-                    rig.firstWords.countDown(); rig.finish.countDown()
-                    val deadline = System.nanoTime() + 10_000_000_000
-                    while (System.nanoTime() < deadline && synchronized(waiting) { waiting.size } < 3) Thread.sleep(5)
-                    assertTrue(synchronized(waiting) { waiting.size } >= 3, "two parts and the end are waiting")
+                    fun awaitMore(than: Int, what: String) {
+                        val deadline = System.nanoTime() + 10_000_000_000
+                        while (System.nanoTime() < deadline && queued() <= than) Thread.sleep(5)
+                        assertTrue(queued() > than, what)
+                        Thread.sleep(100)
+                    }
+                    val before = queued()
+                    rig.firstWords.countDown()
+                    awaitMore(before, "the first words are waiting")
+                    if (!cut) { val first = queued(); rig.finish.countDown(); awaitMore(first, "the rest and the end are waiting") }
+                    assertTrue(queued() - before >= if (cut) 2 else 3, "every part and the end: ${queued() - before}")
                 }
                 scene.awaitTurnOver()
-                assertTrue(scene.texts().any { it == "Hej der." }, "${scene.texts()}")
-                val conv = db.latestConversationId()!!
-                assertEquals(listOf("Hej Kaliv", "Hej der."), db.loadMessages(conv).map { it.content })
-                assertFalse(scene.offersRetry())
+                check(scene, db)
             } finally {
                 ui { scene.close() }
+            }
+        }
+    }
+
+    @Test
+    fun anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn() = endBeforeTheParts(cut = false) { scene, db ->
+        assertTrue(scene.texts().any { it == "Hej der." }, "${scene.texts()}")
+        assertEquals(listOf("Hej Kaliv", "Hej der."), db.loadMessages(db.latestConversationId()!!).map { it.content })
+        assertFalse(scene.offersRetry())
+    }
+
+    @Test
+    fun aBrokenAnswerKeepsWhatArrivedWhateverTheOrder() = endBeforeTheParts(cut = true) { scene, db ->
+        assertTrue(scene.texts().any { "Hej " in it && "[afbrudt: " in it }, "${scene.texts()}")
+        val saved = db.loadMessages(db.latestConversationId()!!)
+        assertEquals(listOf("Hej Kaliv", "Hej "), saved.map { it.content })
+        assertEquals(DesktopChatDb.PROVISIONAL_TEXT_ONLY, saved.last().provisional)
+        assertFalse(scene.offersRetry())
+    }
+
+    /**
+     * Rev. 4 (P2.3b): the rig's 410 is confirmed, but this pc cannot mark it. That ends in the
+     * turn's own ending (the rig's sentence, an error bubble), not in the general failure.
+     */
+    @Test
+    fun aDeletionThatCannotBeMarkedStillEndsTheTurn() = FakeRig(asRig = true, goneOnRead = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            rig.goneNext.set(1)
+            failStatements(db) { it.contains("SET rig_deleted_at", ignoreCase = true) }
+            withWorkspace(rig, db) {
+                send("Hej Kaliv"); awaitTurnOver()
+                assertTrue(texts().any { "slettet" in it }, "${texts()}")
+                assertEquals(false, db.isRigDeleted(db.latestConversationId()!!))
+                assertTrue(offersRetry(), "not marked, so not read-only: ${texts()}")
             }
         }
     }

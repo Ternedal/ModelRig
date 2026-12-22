@@ -969,3 +969,19 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   (`arrived`), and the end reads that. How often it happens in the app's window is not measured.
 - Test: `anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn` runs the newest waiting task first.
 - **N7:** `bothFormatsOfAnInterruptedReplyGiveWay` covers `provisional` 1 and 2 in the sync.
+
+### Rev. 4 (ChatGPT review on `e93dd3f1`, NO ACCEPT: P2.3a, P2.3b; N8, N9)
+
+- **P2.3a: a turn owns its answer and its updates.** `StreamedTurn` collects text, source and
+  document sources. Every update a turn launches runs through `whileOpen` and does nothing after
+  `end()`, which is the first thing after the request. A late one cannot change the finished
+  bubble, the source badge, or a later turn's bubble at the same place. Shown, saved and judged
+  empty is `end()`'s one snapshot. The tool turn's status updates are bound the same way.
+- **P2.3b: a failure while a deletion is confirmed or marked never skips the turn's end.** The chat
+  turn uses `DesktopConfirmedDeletion.mark`, as the tool turn and the card do. A conversation that
+  is marked still takes no reply.
+- **N8:** the test queues the first words and the rest separately, by the rig's gates.
+- **N9:** a broken stream is covered in the reversed order too. `ChatRouter` never changes source
+  after part of an answer (it throws), so a fallback cannot mix two. The document route shares
+  `StreamedTurn` and is covered by its unit test and the wiring test, not through the window.
+- Mutants: 6 of 6 caught. Full desktop suite green (836).

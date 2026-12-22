@@ -410,7 +410,8 @@ class ConversationRigDeletionTest {
         assertEquals(2, Regex("""DesktopTurnAdmission\.admit\(""").findAll(send).count(), "tools and chat paths")
         assertEquals(2, Regex("""if \(admission !is DesktopTurnAdmission\.Result\.Admitted\) \{\s*refuse\(""").findAll(send).count())
         assertTrue(Regex("""db\.addMessage\(id, "user", text""").findAll(send).count() == 2, "the user message is stored only through admission")
-        assertTrue(send.contains("rigConversations.confirmGone(ref) && db.markRigDeleted(cid, rigKey)"))
+        assertTrue(send.contains("confirm = { ref -> rigConversations.confirmGone(ref) },"))
+        assertTrue(send.contains("val marked = !err.fromRig || withContext(Dispatchers.IO) {"))
         assertTrue(send.contains("stillWritable = { !db.isRigDeleted(cid) }"))
         // Rev. 3: the RAG request goes only through DesktopRagTurn, which reads the mark first.
         assertTrue(send.contains("DesktopRagTurn.run("))

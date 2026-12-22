@@ -87,7 +87,7 @@ class DesktopRetryTest {
         assertTrue(src.contains("if (retry != null) messages.removeAt(retry.errorIndex)"))
         assertEquals(2, Regex("""&& !it\.error\b""").findAll(src).count(), "no error bubble as history, on either route")
         assertTrue(src.contains("streaming = false, error = true,"), "a failed tool turn offers it")
-        assertTrue(src.contains("streaming = false, error = cur.text.isEmpty(),"), "a failed chat turn offers it")
+        assertTrue(src.contains("streaming = false, error = said.text.isEmpty(),"), "a failed chat turn offers it")
         assertTrue(src.contains("MessageBubble(m, mediaSource, onRetry = target?.let { t -> { send(t) } })"))
         assertEquals(2, Regex("""restoredMessages\(loaded, """).findAll(src).count(), "startup and open")
         assertEquals(2, Regex("""runCatching \{ db\.isRigDeleted\((latest|id)\) \}\.getOrDefault\(true\)""").findAll(src).count())
@@ -212,6 +212,28 @@ class DesktopRetryTest {
         val refusals = SourceReader.calls(sendBody(src), "UiMessage(").filter { "refusalText(result)" in it }
         assertEquals(2, refusals.size, "a refused retry and a refused new message")
         refusals.forEach { assertEquals("true", SourceReader.named(it)["error"], it) }
+    }
+
+    /**
+     * Rev. 4 (P2.3a): every update a turn launches for its bubble runs only while the turn is
+     * open, and the turn is ended first thing after its request, before anything reads the answer.
+     */
+    @Test
+    fun everyLaunchedUpdateBelongsToItsTurn() {
+        val send = sendBody(File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText())
+        val launched = send.split("scope.launch {").drop(1).map { it.trim().lines().first().trim() }
+        assertEquals(2, launched.count { it.startsWith("try {") }, "the two turns: $launched")
+        assertEquals(3, launched.count { it == "streamed.whileOpen(::publish) }" }, "sources and both deltas: $launched")
+        assertEquals(1, launched.count { it.startsWith("streamed.whileOpen { messages[assistantIdx] = ") })
+        assertEquals(1, launched.count { it.startsWith("toolTurn.whileOpen { messages[assistantIdxT] = ") })
+        assertEquals(1, launched.count { it == "if (convId == cid) rigDeleted = true }" })
+        assertEquals(8, launched.size, "nothing else is launched: $launched")
+        val lines = send.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }
+        assertEquals(listOf("}.exceptionOrNull()", "}", "val said = streamed.end()", "publish(said)"),
+            lines.subList(lines.indexOf("val said = streamed.end()") - 2, lines.indexOf("val said = streamed.end()") + 2))
+        assertTrue(lines.indexOf("toolTurn.end()") in 0 until lines.indexOf("res.onSuccess { turn ->"))
+        // What is saved and judged empty is the turn's own answer.
+        assertTrue("val finalText = said.text" in lines && "if (said.text.isNotEmpty()) {" in lines)
     }
 
     /** The shared readers are not fooled by comments, strings or duplicates. */
