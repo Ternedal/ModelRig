@@ -125,8 +125,8 @@ class RecordedToolSavePersistenceTest {
                     "BEGIN SELECT RAISE(ABORT, 'no'); END",
             )
             val r = runCatching { chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje") }
-            // N7: refused either way: an exception after the rollback, or false; never true.
-            assertEquals("sync first: $syncFirst", false, r.getOrDefault(false))
+            // N7: the contract is false, not an exception (insert() reports a refused row as -1).
+            assertEquals("sync first: $syncFirst", Result.success(false), r)
             assertEquals("unchanged, sync first: $syncFirst", before, assistant(id))
             chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
             assertEquals(true, chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje"))
@@ -248,5 +248,47 @@ class RecordedToolSavePersistenceTest {
         assertEquals(false, offered(id))
         chatDb.addMessage(id, "user", "Ny", clientId = "dddddddd-0000-4000-8000-000000000003")
         assertEquals(true, offered(id))
+    }
+
+    /**
+     * P2.1 on #2671, on the real database and the wire: the message is marked, the screen still
+     * holds its id, and the rig records again. The retry is refused by the saved mark, and
+     * nothing at all reaches the rig. A missing row is refused too; an unmarked one is sent.
+     */
+    @Test
+    fun aMarkedMessageIsRefusedWhateverTheScreenHolds() {
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                seen += "${request.method} ${request.path.orEmpty().substringBefore('?')}"
+                return okhttp3.mockwebserver.MockResponse().setBody("""{"conversations":[],"has_more":false,"next_cursor":""}""")
+            }
+        }
+        rig.start()
+        try {
+            val id = chatDb.newConversation("tools", "qwen", "t")
+            chatDb.addMessage(id, "user", "Slet model x", clientId = u)
+            val onScreen = u // never cleared
+            fun retry(conv: Long?, message: String): Result<String> = runCatching {
+                dk.ternedal.modelrig.logic.RecordedRigTurn.tools(
+                    dk.ternedal.modelrig.logic.RecordedRigTurn.Target(rig.url("/").toString(), "t"),
+                    conversationRef = ref, userMessageId = message, userText = "Slet model x", model = "qwen",
+                    binding = { chatDb.bindingOf(id) }, bind = { true }, stop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop(),
+                    viaCloud = false, unreachable = { IllegalStateException("unreachable") },
+                    retry = true, mayRepeat = { chatDb.mayRepeat(conv, message) },
+                ) { _, recorded -> "sent ${recorded?.clientMessageId}" }
+            }
+            assertEquals("sent $u", retry(id, onScreen).getOrThrow())
+            seen.clear()
+            assertEquals(true, chatDb.markNotRepeatable(id, u))
+            assertEquals("Beskeden kan ikke sendes igen, fordi handlingen måske allerede er udført. Skriv den igen, hvis den skal køres.",
+                retry(id, onScreen).exceptionOrNull()?.message)
+            assertEquals(true, retry(id, "dddddddd-0000-4000-8000-000000000009").isFailure)
+            assertEquals(true, retry(null, u).isFailure)
+            assertEquals("nothing reached the rig", emptyList<String>(), seen)
+        } finally {
+            rig.shutdown()
+        }
     }
 }

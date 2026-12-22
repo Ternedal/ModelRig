@@ -620,6 +620,14 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * statement under the lock every write takes, so a sync that brings the rig's messages
      * cannot land between the check and the delete. True if it was removed.
      */
+    /** P2.1 on #2671: whether [clientId] in [convId] may be sent again: saved here, and never marked. */
+    fun mayRepeat(convId: Long?, clientId: String): Boolean = convId != null && synchronized(persistLock) {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM message WHERE conv_id=? AND client_id=? AND role='user' AND repeatable=1 LIMIT 1",
+            arrayOf(convId.toString(), clientId),
+        ).use { it.moveToFirst() }
+    }
+
     /**
      * P2.1 on #2668: a user message about to be sent as an unrecorded tool turn is marked as
      * never to be sent again. False when no such row is there, or the conversation is read-only

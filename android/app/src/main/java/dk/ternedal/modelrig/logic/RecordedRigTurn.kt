@@ -93,6 +93,9 @@ object RecordedRigTurn {
      * so no later retry can offer it to a rig that records by then and would take it as new. A
      * rig that did not answer the probe gets nothing, and the message stays repeatable. The one
      * probe decides, and Stop and the binding are read last (P2.1b).
+     *
+     * P2.1 on #2671: a [retry] first asks the database ([mayRepeat]); the id on screen only names
+     * the message and is no permission.
      */
     fun <T> tools(
         target: Target,
@@ -106,11 +109,15 @@ object RecordedRigTurn {
         viaCloud: Boolean,
         unreachable: () -> Exception,
         retry: Boolean = false,
-        markNotRepeatable: () -> Boolean = { true },
+        // Both fail closed: a caller that does not answer for the message sends nothing.
+        mayRepeat: () -> Boolean = { false },
+        markNotRepeatable: () -> Boolean = { false },
         call: (dk.ternedal.modelrig.net.ModelRigClient, dk.ternedal.modelrig.net.RecordedTurn?) -> T,
     ): T {
         stop.check()
         checkBinding(binding(), target.key)
+        // The saved mark decides, whatever id the screen still holds (P2.1 on #2671).
+        if (retry && !mayRepeat()) throw dk.ternedal.modelrig.net.ModelRigException("Beskeden kan ikke sendes igen, fordi handlingen måske allerede er udført. Skriv den igen, hvis den skal køres.")
         val client = target.client()
         if (viaCloud) {
             val reachable = client.quickHealth(stop::register)

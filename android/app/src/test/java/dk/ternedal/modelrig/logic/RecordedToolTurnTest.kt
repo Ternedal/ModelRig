@@ -88,12 +88,13 @@ class RecordedToolTurnTest {
         stop: RecordedRigTurn.Stop = RecordedRigTurn.Stop(),
         viaCloud: Boolean = false,
         retry: Boolean = false,
+        mayRepeat: () -> Boolean = { true },
         markNotRepeatable: () -> Boolean = { true },
     ): ToolTurn = RecordedRigTurn.tools(
         target = RecordedRigTurn.Target(rig.url("/").toString(), "t"),
         conversationRef = conv, userMessageId = idA, userText = "Tænd lampen", model = "qwen",
         binding = binding, bind = bind, stop = stop, viaCloud = viaCloud,
-        unreachable = { ModelRigException("unreachable") }, retry = retry, markNotRepeatable = markNotRepeatable,
+        unreachable = { ModelRigException("unreachable") }, retry = retry, mayRepeat = mayRepeat, markNotRepeatable = markNotRepeatable,
     ) { client, recorded ->
         lastRecord = recorded
         client.toolsChatStream("Tænd lampen", model = "qwen", registerCall = stop::register, record = recorded)
@@ -191,6 +192,20 @@ class RecordedToolTurnTest {
         assertEquals(1, toolRequests.size)
     }
 
+    /** P2.2 on #2671: only the turn's own screen loses the id; another conversation may hold the same one. */
+    @Test
+    fun anotherConversationsMessageKeepsItsId() {
+        fun ids() = mutableListOf<Pair<String, String?>>("Hej" to "x", "Slet model x" to idA)
+        val own = ids()
+        ReopenRetry.withdraw(own, shown = true, id = idA, idOf = { it.second }) { it.copy(second = null) }
+        assertEquals(listOf("Hej" to "x", "Slet model x" to null), own)
+        val other = ids()
+        ReopenRetry.withdraw(other, shown = false, id = idA, idOf = { it.second }) { it.copy(second = null) }
+        assertEquals("after a switch", ids(), other)
+        ReopenRetry.withdraw(other, shown = true, id = "ukendt", idOf = { it.second }) { it.copy(second = null) }
+        assertEquals(ids(), other)
+    }
+
     /** The screen: the first send gives up the saved id, the retry says that it is one. */
     @Test
     fun theChatScreenNeverRepeatsAnUnrecordedToolTurn() {
@@ -198,11 +213,13 @@ class RecordedToolTurnTest {
         val routes = src.split("RecordedRigTurn.tools(").drop(1).map { it.substringBefore(".toolsChatStream(") }
             .map { r -> r.lines().filterNot { it.trim().startsWith("//") }.joinToString("\n") }
         assertEquals(2, routes.size)
-        assertTrue(routes[0].lines().any { it.trim() == "markNotRepeatable = markNotRepeatable," })
-        assertTrue(src.contains("            val markNotRepeatable = {\n                db.markNotRepeatable(cid, userMessageId).also { done ->"))
-        assertTrue(src.contains("if (at >= 0) messages[at] = messages[at].copy(clientMessageId = null)"))
+        assertTrue(routes[0].lines().any { it.trim() == "markNotRepeatable = { db.markNotRepeatable(cid, userMessageId).also { notRepeatable = it } }," })
+        // The screen follows in the turn's own course, right after the request, never in a task of its own.
+        val lines = src.lines().map { it.trim() }
+        val at = lines.indexOf("if (notRepeatable) dk.ternedal.modelrig.logic.ReopenRetry.withdraw(messages, shown(), userMessageId, { it.clientMessageId }) { it.copy(clientMessageId = null) }")
+        assertEquals("if (activeStop === turnStop) activeStop = null", lines[at - 1])
         assertEquals(false, routes[0].contains("retry = "))
-        assertTrue(routes[1].lines().any { it.trim() == "retry = true," })
+        assertTrue(routes[1].lines().any { it.trim() == "retry = true, mayRepeat = { db.mayRepeat(cidNow, userMessageId) }," })
     }
 
     @Test

@@ -812,7 +812,17 @@ same gap: a saved id protects against running an action twice only if the rig re
 `RecordedRigTurn.tools` now refuses a retry without a record, marks an unrecorded first turn as
 never to be sent again (`message.repeatable`, `ChatDb.markNotRepeatable`) before the request, and
 sends nothing to a rig that did not answer its one probe. Stop and the binding are read last.
-Messages saved before the column are kept and shown, never offered after a reopen.
+Messages saved before the column are kept and shown, never offered after a reopen; this holds for
+chat and document messages too (N1).
+
+Rev. 1 (ChatGPT review on `971697f2` of #2671, NO ACCEPT: P2.1, P2.2; N1-N4):
+- **P2.1:** a tool retry asks the database first (`ChatDb.mayRepeat`). A marked or missing row is
+  refused before anything reaches the rig, whatever id the screen still holds.
+- **P2.2:** the screen's id is taken away in the turn's own course, right after the request, and
+  only while the screen still shows that turn (`ReopenRetry.withdraw`), not in a task of its own.
+- **N2:** `mayRepeat` and `markNotRepeatable` answer false by default. **N4:** the refused note's
+  contract is tested as false, not an exception.
+- Mutants: 5 of 5 caught.
 
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 

@@ -1914,14 +1914,7 @@ private fun ChatScreen(
             var toolAnswer: String? = null
             var toolFollowUp: String? = null
             // P2.1 on #2668: an unrecorded tool turn is marked first and never offered again.
-            val markNotRepeatable = {
-                db.markNotRepeatable(cid, userMessageId).also { done ->
-                    if (done) scope.launch {
-                        val at = messages.indexOfFirst { it.clientMessageId == userMessageId }
-                        if (at >= 0) messages[at] = messages[at].copy(clientMessageId = null)
-                    }
-                }
-            }
+            var notRepeatable = false
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     // U1-S3c (P1.1 on #2629): read-only is checked against the database before anything
@@ -1961,7 +1954,7 @@ private fun ChatScreen(
                                 model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cid) },
                                 bind = { rigKey != null && db.bindRig(cid, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
-                                markNotRepeatable = markNotRepeatable,
+                                markNotRepeatable = { db.markNotRepeatable(cid, userMessageId).also { notRepeatable = it } },
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
@@ -2054,6 +2047,7 @@ private fun ChatScreen(
             }
             activeCall = null
             if (activeStop === turnStop) activeStop = null
+            if (notRepeatable) dk.ternedal.modelrig.logic.ReopenRetry.withdraw(messages, shown(), userMessageId, { it.clientMessageId }) { it.copy(clientMessageId = null) }
             // U1-S3c: the rig answered 410 for this conversation: it is deleted there.
             // Marked only when the authority's own read confirms the 410 (P2.1 on #2629, rev. 2).
             if (err is dk.ternedal.modelrig.net.ConversationGoneException && err.fromRig && rigKey != null && convRef != null) {
@@ -2241,7 +2235,7 @@ private fun ChatScreen(
                                 model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cidNow) },
                                 bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
-                                retry = true,
+                                retry = true, mayRepeat = { db.mayRepeat(cidNow, userMessageId) },
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
