@@ -132,6 +132,9 @@ private data class UiMessage(
     // U1-S3c-4: a failed answer (or an unanswered message after a reopen): offers "Prøv igen".
     // Shown only, never saved and never sent as history.
     val error: Boolean = false,
+    // U1-S3c-4 rev. 1 (P2.2): this pc's line about the answer ("[afbrudt: ...]"), shown under
+    // [text] and never part of it: [text] is what is sent as history.
+    val note: String? = null,
 )
 
 // U1-S3c-4: a reopened conversation as the chat shows it (DesktopRetry.restore). A failed read
@@ -139,7 +142,7 @@ private data class UiMessage(
 private fun restoredMessages(loaded: List<dk.ternedal.modelrig.desktop.data.DesktopChatDb.MsgRow>, rigDeleted: Boolean): List<UiMessage> =
     DesktopRetry.restore(loaded, rigDeleted, System.currentTimeMillis()).map { r ->
         UiMessage(r.role, r.text, at = r.at, mediaJobs = DesktopMediaContract.decodeRefs(r.mediaJobs),
-            clientMessageId = r.clientMessageId, error = r.error)
+            clientMessageId = r.clientMessageId, error = r.error, note = r.note)
     }
 
 // U1-S3c-4: the rows DesktopRetry decides on.
@@ -243,11 +246,12 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             if (cur != null && cur.role == "assistant") {
                 // U1-S3c-4: a turn that gave nothing is an error bubble: it offers "Prøv igen" and is
                 // never history. A finished or cut-off answer is kept as the answer it is.
-                messages[bubble] = cur.copy(streaming = false, error = cur.text.isEmpty(), text = when {
-                    cur.text.isEmpty() -> "Fejl: $note"
-                    cur.streaming -> cur.text + "\n[afbrudt: $note]"
-                    else -> cur.text + "\n[ikke gemt på denne pc: $note]"
-                })
+                messages[bubble] = cur.copy(streaming = false, error = cur.error || cur.text.isEmpty(),
+                    text = cur.text.ifEmpty { "Fejl: $note" }, note = when {
+                        cur.text.isEmpty() -> null
+                        cur.streaming -> "[afbrudt: $note]"
+                        else -> "[ikke gemt på denne pc: $note]"
+                    })
             } else {
                 messages.add(UiMessage("assistant", "Fejl: $note", error = true))
             }
@@ -352,7 +356,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
         // U1-S3c-4: [retry] sends a failed or unanswered message again, under its saved id, on
         // the same path as a new message (one path, so the two cannot drift apart).
         fun send(retry: DesktopRetry.Target? = null) {
-            if (retry != null && DesktopRetry.target(retryRows(messages), retry.errorIndex, busy, pendingCard != null, rigDeleted) != retry) return
+            if (retry != null && DesktopRetry.target(convId, retryRows(messages), retry.errorIndex, busy, pendingCard != null, rigDeleted) != retry) return
             val text = retry?.text ?: input.trim()
             if (text.isEmpty() || busy || pendingCard != null || rigDeleted) return
             // U1-S3c-4: the message's id in the rig's conversation authority, fixed before the
@@ -454,6 +458,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null },
                         )
                         var toolRecord: dk.ternedal.modelrig.desktop.net.RecordedTurn? = null
+                        var idForgotten = false // rev. 1 (P2.1): the turn went unrecorded; never retried
                         val res = withContext(Dispatchers.IO) {
                             runCatching {
                                 // U1-S4: the tools turn sends the history too; a conversation bound
@@ -467,6 +472,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     conversationRef = convRef, userMessageId = toolUserMessageId, rigKey = toolRigKey,
                                     binding = { db.bindingOf(cid) },
                                     bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
+                                    retry = retry != null,
+                                    forgetId = { db.forgetClientId(cid, toolUserMessageId).also { idForgotten = it } },
                                 ) { record -> toolRecord = record
                                 answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                     .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
@@ -485,6 +492,9 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     } }
                                 }
                             }
+                        }
+                        if (idForgotten) messages.getOrNull(assistantIdxT - 1)?.let { asked ->
+                            if (asked.clientMessageId == toolUserMessageId) messages[assistantIdxT - 1] = asked.copy(clientMessageId = null)
                         }
                         res.onSuccess { turn ->
                             // Tools is served by the rig/backend. Only a successful
@@ -692,13 +702,14 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     }
                     val cur = messages[assistantIdx]
                     val cancelled = err != null && cur.text.isNotEmpty()
-                    val msg = if (err == null) cur.text
-                        else if (cur.text.isEmpty()) "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}"
-                        else cur.text + "\n[afbrudt: ${ChatErrorText.of(err, ::apiErrorHint)}]"
+                    // Rev. 1 (P2.2): what arrived stays the answer's text; why it stopped is a note.
+                    // N1: a turn that ended without a word is no answer either, and is not saved.
+                    val msg = cur.text.ifEmpty { if (err == null) "Fejl: Svaret var tomt." else "Fejl: ${ChatErrorText.of(err, ::apiErrorHint)}" }
                     // U1-S3c-4: a turn that gave nothing offers "Prøv igen"; a cut-off reply is kept
                     // (provisional) and the sync brings the rig's whole one.
-                    messages[assistantIdx] = cur.copy(text = msg, streaming = false, error = err != null && cur.text.isEmpty())
-                    if (err == null || cancelled) {
+                    messages[assistantIdx] = cur.copy(text = msg, streaming = false, error = cur.text.isEmpty(),
+                        note = if (cancelled) "[afbrudt: ${ChatErrorText.of(err!!, ::apiErrorHint)}]" else null)
+                    if (cur.text.isNotEmpty()) {
                         val finalText = messages[assistantIdx].text
                         withContext(Dispatchers.IO) {
                             // An interrupted reply is provisional: the rig's complete one under the
@@ -859,7 +870,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 LazyColumn(Modifier.weight(1f).widthIn(max = 880.dp).fillMaxWidth(), state = chatScroll) {
                                     itemsIndexed(messages) { i, m ->
                                         // U1-S3c-4: only a bubble with a retry to run shows "Prøv igen".
-                                        val target = if (m.error) DesktopRetry.target(retryRows(messages), i, busy, pendingCard != null, rigDeleted) else null
+                                        val target = if (m.error) DesktopRetry.target(convId, retryRows(messages), i, busy, pendingCard != null, rigDeleted) else null
                                         MessageBubble(m, mediaSource, onRetry = target?.let { t -> { send(t) } })
                                     }
                                 }
@@ -1150,7 +1161,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                             saveFailure?.let { e ->
                                 messages.add(UiMessage("assistant",
                                     "Fejl: en del af svaret kunne ikke gemmes på denne pc (${ChatErrorText.of(e, ::apiErrorHint)})",
-                                    source = toolsReplySource()))
+                                    source = toolsReplySource(), error = true))
                             }
                         }.onFailure { e ->
                             // Same worker semantics as the agent cockpit (#2524): the rig consumes the
@@ -1506,7 +1517,7 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null,
                         isUser -> Text(m.text, color = fg, fontSize = 16.sp, lineHeight = 25.sp)
                         m.streaming && m.text.isEmpty() -> DesktopThinking(m.status)
                         m.streaming -> Text(m.text + "▍", color = fg, fontSize = 16.sp, lineHeight = 25.sp)
-                        else -> MarkdownText(m.text, color = fg)
+                        else -> MarkdownText(m.note?.let { m.text + "\n" + it } ?: m.text, color = fg)
                     }
                 }
             }

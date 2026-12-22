@@ -367,6 +367,7 @@ internal object ChatErrorText {
     fun of(err: Throwable, safe: (String?) -> String): String = when (err) {
         is ConversationTurnRefusedException -> ConversationTurnRefusedException.textFor(err.reason)
         is ConversationGoneException -> ConversationGoneException.TEXT
+        is ToolTurnNotSentException -> err.message.orEmpty()
         else -> safe(err.message)
     }
 }
@@ -421,8 +422,21 @@ internal object DesktopTurnAdmission {
  * conversation deleted on the rig between admission and the request: the mark is read again
  * right before anything is sent, as the chat and tools paths do through the binding.
  */
+/** A tool turn this pc did not send; the message is the app's own sentence and is shown as it is. */
+internal sealed class ToolTurnNotSentException(text: String) : Exception(text)
+
 /** #2663 rev. 1 (P2.4): a tool turn outside the rig's own route; nothing was sent. */
-internal class ToolsNeedRigException : Exception("Værktøjer kræver forbindelse via riggen. Vælg \"Via riggen\" i indstillingerne.")
+internal class ToolsNeedRigException : ToolTurnNotSentException("Værktøjer kræver forbindelse via riggen. Vælg \"Via riggen\" i indstillingerne.")
+
+/** U1-S3c-4 rev. 1 (P2.1): the rig cannot be reached; the tool turn was not sent, so it may be retried. */
+internal class ToolsRigUnreachableException : ToolTurnNotSentException("Riggen kan ikke nås, så beskeden blev ikke sendt. Prøv igen, når den kan nås.")
+
+/** U1-S3c-4 rev. 1 (P2.1): a tool turn is sent again only when the rig records it, and so refuses a repeat. */
+internal class ToolRetryNeedsRecordException : ToolTurnNotSentException(
+    "Rig'en kan ikke sikre lige nu, at en handling ikke udføres to gange, så beskeden blev ikke sendt igen.")
+
+/** U1-S3c-4 rev. 1 (P2.1): the unrecorded turn could not be marked as one that is never retried; nothing was sent. */
+internal class ToolTurnNotMarkedException : ToolTurnNotSentException("Beskeden kunne ikke opdateres på denne pc, så den blev ikke sendt.")
 
 internal object DesktopToolTurn {
     /**
@@ -430,6 +444,12 @@ internal object DesktopToolTurn {
      * before and after the preflight, the O6 preflight (created as source "tools") -- through
      * [ConversationRecording.prepareTurn]. Without [conversations] or [userMessageId], or while
      * the rig keeps no conversations, the turn is unrecorded as before. [call] gets the record.
+     *
+     * U1-S3c-4 rev. 1 (P2.1): only a recorded turn is protected against running twice. A [retry]
+     * is therefore sent only with a record, and a first turn without one gives up its saved id
+     * ([forgetId]) before it is sent: no later retry, in this session or after a reopen, can
+     * offer it to a rig that has begun to record meanwhile and would take it as new. A rig that
+     * does not answer at all gets nothing, so that message keeps its id.
      */
     fun <T> run(
         text: String,
@@ -442,6 +462,8 @@ internal object DesktopToolTurn {
         rigKey: String? = null,
         binding: () -> ConversationRecording.Binding = { ConversationRecording.Binding.Unbound },
         bind: () -> Boolean = { false },
+        retry: Boolean = false,
+        forgetId: () -> Boolean = { false },
         call: (dk.ternedal.modelrig.desktop.net.RecordedTurn?) -> T,
     ): T {
         // #2663 rev. 1 (P2.4): tools run on the rig's own route only, as Android's fixed rig
@@ -457,6 +479,11 @@ internal object DesktopToolTurn {
         } else null
         // The mark once more after the preflight (a sync may have marked it meanwhile).
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        if (record == null) {
+            if (retry) throw ToolRetryNeedsRecordException()
+            if (conversations?.availability() == ConversationClient.Availability.UNREACHABLE) throw ToolsRigUnreachableException()
+            if (userMessageId != null && !forgetId()) throw ToolTurnNotMarkedException()
+        }
         return call(record)
     }
 }

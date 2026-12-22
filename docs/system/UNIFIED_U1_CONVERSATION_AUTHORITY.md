@@ -915,3 +915,28 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   bubble offers the retry again unless the conversation is now read-only.
 - Tests: `DesktopRetryTest` (5, including the chain on the real `DesktopChatDb`). Mutants: 7 of 7
   caught. Full desktop suite green.
+
+### Rev. 1 (ChatGPT review on `1e8bf70e`, NO ACCEPT: P2.1-P2.3; N1-N3)
+
+- **P2.1: only a recorded tool turn may be sent again.** A saved id protects against running an
+  action twice only if the rig recorded the turn. `DesktopToolTurn.run` therefore:
+  - refuses a retry that gets no record (`ToolRetryNeedsRecordException`); nothing is sent;
+  - lets a first turn without a record give up its saved id (`forgetClientId`) before the request.
+    It is then never offered again, in the session or after a reopen. Checking only at the retry
+    would not be enough: a rig that has begun to record meanwhile would take the id as new;
+  - sends nothing to a rig that does not answer the probe at all. That message keeps its id, so
+    "Prøv igen" works when the rig is back. O6 is unchanged for a rig that answers.
+- **P2.2: this pc's status line is not part of the answer.** `UiMessage.note` holds
+  "[afbrudt: ...]" and "[ikke gemt på denne pc: ...]"; it is shown under the text and never sent.
+  An interrupted reply is saved as what arrived, with `provisional`; reopened, it shows
+  "[afbrudt]" (the reason is not saved). Rows saved earlier are split by `InterruptedReply`.
+- **P2.3: the retry is tested through the window** against a simulated rig: the request's ids and
+  history, one user row and one bubble, the draft, and a refused retry, on the chat and tool routes.
+- **N1:** a turn that ends without a word is an error, is not saved, and can be retried.
+- **N2:** `DesktopRetry.Target` names its conversation.
+- **Found on the way:** the chat showed the general error text for `ToolsNeedRigException` (#2663).
+  Every `ToolTurnNotSentException` now shows its own sentence.
+- **Open, Android:** the same P2.1 gap is on main since the retry there; it is fixed in the Android
+  follow-ups PR. A card's failure line is still saved as a message: it states what became of the
+  proposed action.
+- Mutants: 14 of 14 caught, the three from the review included. Full desktop suite green (827).

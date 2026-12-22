@@ -252,6 +252,16 @@ class DesktopChatDb(
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
     /**
+     * U1-S3c-4 rev. 1 (P2.1): a user message that is about to be sent as an unrecorded tool turn
+     * gives up its saved id, so it is never offered as a retry. False when no such row is there.
+     */
+    fun forgetClientId(convId: Long, clientId: String): Boolean = synchronized(persistLock) {
+        conn.prepareStatement("UPDATE message SET client_id=NULL WHERE conv_id=? AND client_id=? AND role='user'").use { ps ->
+            ps.setLong(1, convId); ps.setString(2, clientId); ps.executeUpdate() == 1
+        }
+    }
+
+    /**
      * U1-S3f-2 (as Android, #2649 rev. 2): a finished tool turn's reply row ([replyText] null:
      * none) and this device's [note] under it, in one transaction: both or neither.
      */
@@ -335,7 +345,9 @@ class DesktopChatDb(
     // Data class instead of Pair so existing two-way destructures
     // `(role, content)` keep compiling while the UI can also read the
     // timestamp for the guide's identity row ("Kaliv · 14:32").
-    data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "", val clientId: String? = null)
+    data class MsgRow(val role: String, val content: String, val at: Long, val mediaJobs: String = "", val clientId: String? = null,
+        // U1-S3c-4 rev. 1: an interrupted reply; [content] is what arrived, without a status line.
+        val provisional: Boolean = false)
 
     /**
      * U1-S4: binds an unbound conversation to [rigKey] and says whether it is that rig's.
@@ -559,10 +571,10 @@ class DesktopChatDb(
         return synchronized(persistLock) {
             val out = mutableListOf<MsgRow>()
             // U1-S3c-4: the saved client id comes back, so a retry names the same message.
-            conn.prepareStatement("SELECT role, content, created_at, media_jobs, client_id FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
+            conn.prepareStatement("SELECT role, content, created_at, media_jobs, client_id, provisional FROM message WHERE conv_id=? ORDER BY id ASC").use { ps ->
                 ps.setLong(1, convId)
                 ps.executeQuery().use { rs ->
-                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty(), rs.getString(5)))
+                    while (rs.next()) out.add(MsgRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4).orEmpty(), rs.getString(5), rs.getInt(6) != 0))
                 }
             }
             return out
@@ -639,9 +651,12 @@ class DesktopChatDb(
         val meta = conversationMeta(convId)
         val title = meta?.title?.ifBlank { "Samtale" } ?: "Samtale"
         val sb = StringBuilder("# $title\n\n")
-        loadMessages(convId).forEach { (role, content) ->
-            val who = if (role == "user") "**Du:**" else "**Model:**"
-            sb.append(who).append('\n').append(content).append("\n\n")
+        loadMessages(convId).forEach { row ->
+            val who = if (row.role == "user") "**Du:**" else "**Model:**"
+            val (text, note) = dk.ternedal.modelrig.desktop.InterruptedReply.split(row)
+            sb.append(who).append('\n').append(text)
+            note?.let { sb.append('\n').append(it) }
+            sb.append("\n\n")
         }
         return sb.toString().trimEnd() + "\n"
     }

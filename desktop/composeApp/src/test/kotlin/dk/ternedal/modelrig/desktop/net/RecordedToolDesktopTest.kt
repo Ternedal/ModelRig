@@ -84,10 +84,13 @@ class RecordedToolDesktopTest {
         binding: () -> Binding = { Binding.Unbound },
         stillWritable: () -> Boolean = { true },
         bind: () -> Boolean = { true },
+        retry: Boolean = false,
+        forgetId: () -> Boolean = { true },
     ): ToolTurn = DesktopToolTurn.run(
         "Tænd lampen", "qwen", stillWritable = stillWritable,
         conversations = ConversationClient(rig.base, "t"), localIsRig = true,
         conversationRef = conv, userMessageId = idA, rigKey = keyA, binding = binding, bind = bind,
+        retry = retry, forgetId = forgetId,
     ) { record ->
         lastRecord = record
         ToolsClient(rig.base, "t").toolsChatStream("Tænd lampen", "qwen", emptyList(), null, record = record)
@@ -310,10 +313,49 @@ class RecordedToolDesktopTest {
             DesktopToolTurn.run("Tænd lampen", "qwen", stillWritable = { true }, localIsRig = false) { called = true }
         }
         assertFalse(called, "nothing was sent")
+        // #2668 rev. 1: the chat shows the sentence itself, not the general one for unknown errors.
+        listOf(dk.ternedal.modelrig.desktop.ToolsNeedRigException(), dk.ternedal.modelrig.desktop.ToolsRigUnreachableException(),
+            dk.ternedal.modelrig.desktop.ToolRetryNeedsRecordException(), dk.ternedal.modelrig.desktop.ToolTurnNotMarkedException()).forEach {
+            assertEquals(it.message, dk.ternedal.modelrig.desktop.ChatErrorText.of(it) { "ukendt" })
+        }
         // On the rig's route, a rig that keeps no conversations still answers, unrecorded (O6).
         var record: RecordedTurn? = rec
         DesktopToolTurn.run("Tænd lampen", "qwen", stillWritable = { true }, localIsRig = true) { record = it }
         assertEquals(null, record)
+    }
+
+    /** #2668 rev. 1 (P2.1): only a recorded tool turn is protected against running twice. */
+    @Test
+    fun anUnrecordedToolTurnIsNeverSentTwice() = Rig(tools = { Triple(200, answered("Ja."), "1") }).use { rig ->
+        val order = mutableListOf<String>()
+        // A recorded turn keeps its id, a retry of it included.
+        turn(rig, forgetId = { order += "forget"; true })
+        turn(rig, retry = true, forgetId = { order += "forget"; true })
+        assertEquals(emptyList(), order)
+        assertEquals(2, rig.toolRequests().size)
+        for (probe in listOf(404, 503, 401)) {
+            rig.probe = probe
+            val before = rig.toolRequests().size
+            // A retry without a record is not sent.
+            assertFailsWith<dk.ternedal.modelrig.desktop.ToolRetryNeedsRecordException> { turn(rig, retry = true) }
+            // A first turn whose id cannot be given up is not sent either.
+            assertFailsWith<dk.ternedal.modelrig.desktop.ToolTurnNotMarkedException> { turn(rig, forgetId = { false }) }
+            assertEquals(before, rig.toolRequests().size, "nothing was sent ($probe)")
+            // Otherwise it runs unrecorded (O6), its id given up before the request.
+            var sentWhenForgotten = -1
+            turn(rig, forgetId = { sentWhenForgotten = rig.toolRequests().size; true })
+            assertEquals(before, sentWhenForgotten, "the id goes before the request ($probe)")
+            assertEquals(before + 1, rig.toolRequests().size)
+        }
+    }
+
+    /** #2668 rev. 1 (P2.1): a rig that does not answer gets nothing, so the message keeps its id. */
+    @Test
+    fun anUnreachableRigLeavesTheMessageRetryable() {
+        val dead = Rig().also { it.close() }
+        var forgotten = false
+        assertFailsWith<dk.ternedal.modelrig.desktop.ToolsRigUnreachableException> { turn(dead, forgetId = { forgotten = true; true }) }
+        assertFalse(forgotten)
     }
 
     /** The desktop chat's wiring, read from its code without comments, argument by argument. */

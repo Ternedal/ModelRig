@@ -17,22 +17,23 @@ class DesktopRetryTest {
 
     @Test
     fun aFailedLastAnswerRetriesItsMessageUnderTheSavedId() {
-        assertEquals(DesktopRetry.Target(1, "Hej", id), DesktopRetry.target(listOf(user(), failed), 1, false, false, false))
+        assertEquals(DesktopRetry.Target(1, 1, "Hej", id), DesktopRetry.target(1, listOf(user(), failed), 1, false, false, false))
     }
 
     @Test
     fun noRetryWhereItCouldNotBeSafe() {
         val rows = listOf(user(), failed)
-        assertNull(DesktopRetry.target(rows, 1, busy = true, cardOpen = false, rigDeleted = false), "a turn runs")
-        assertNull(DesktopRetry.target(rows, 1, busy = false, cardOpen = true, rigDeleted = false), "a card waits")
-        assertNull(DesktopRetry.target(rows, 1, busy = false, cardOpen = false, rigDeleted = true), "read-only")
-        assertNull(DesktopRetry.target(listOf(user(), failed, user(), answer), 1, false, false, false), "not the last bubble")
-        assertNull(DesktopRetry.target(listOf(user(), answer), 1, false, false, false), "not an error")
-        assertNull(DesktopRetry.target(listOf(answer, failed), 1, false, false, false), "no message before it")
-        assertNull(DesktopRetry.target(listOf(user(null), failed), 1, false, false, false), "no saved id")
-        assertNull(DesktopRetry.target(listOf(user("not-a-uuid"), failed), 1, false, false, false), "no valid id")
-        assertNull(DesktopRetry.target(listOf(failed), 0, false, false, false))
-        assertNull(DesktopRetry.target(listOf(user(), failed), 5, false, false, false))
+        assertNull(DesktopRetry.target(1, rows, 1, busy = true, cardOpen = false, rigDeleted = false), "a turn runs")
+        assertNull(DesktopRetry.target(1, rows, 1, busy = false, cardOpen = true, rigDeleted = false), "a card waits")
+        assertNull(DesktopRetry.target(1, rows, 1, busy = false, cardOpen = false, rigDeleted = true), "read-only")
+        assertNull(DesktopRetry.target(1, listOf(user(), failed, user(), answer), 1, false, false, false), "not the last bubble")
+        assertNull(DesktopRetry.target(1, listOf(user(), answer), 1, false, false, false), "not an error")
+        assertNull(DesktopRetry.target(1, listOf(answer, failed), 1, false, false, false), "no message before it")
+        assertNull(DesktopRetry.target(1, listOf(user(null), failed), 1, false, false, false), "no saved id")
+        assertNull(DesktopRetry.target(1, listOf(user("not-a-uuid"), failed), 1, false, false, false), "no valid id")
+        assertNull(DesktopRetry.target(null, rows, 1, false, false, false), "no conversation")
+        assertNull(DesktopRetry.target(1, listOf(failed), 0, false, false, false))
+        assertNull(DesktopRetry.target(1, listOf(user(), failed), 5, false, false, false))
     }
 
     /** From the saved rows on the real database to the retry's id. */
@@ -49,7 +50,7 @@ class DesktopRetryTest {
             assertEquals(listOf("aaaaaaaa-0000-4000-8000-000000000003", null, id, null), shown.map { it.clientMessageId })
             assertEquals(DesktopRetry.REOPEN_TEXT, shown.last().text)
             val rows = shown.map { DesktopRetry.Row(it.role, it.text, it.error, it.clientMessageId) }
-            assertEquals(DesktopRetry.Target(3, "Slet model x", id), DesktopRetry.target(rows, 3, false, false, false))
+            assertEquals(DesktopRetry.Target(1, 3, "Slet model x", id), DesktopRetry.target(1, rows, 3, false, false, false))
             // The retry's store of the message is the same row, not a second one.
             assertTrue(db.addMessage(conv, "user", "Slet model x", clientId = id))
             assertEquals(2, db.loadMessages(conv).count { it.role == "user" })
@@ -77,7 +78,7 @@ class DesktopRetryTest {
     fun theChatScreenRetriesOnTheSendPath() {
         val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
         assertTrue(src.contains("fun send(retry: DesktopRetry.Target? = null) {"))
-        assertTrue(src.contains("if (retry != null && DesktopRetry.target(retryRows(messages), retry.errorIndex, busy, pendingCard != null, rigDeleted) != retry) return"))
+        assertTrue(src.contains("if (retry != null && DesktopRetry.target(convId, retryRows(messages), retry.errorIndex, busy, pendingCard != null, rigDeleted) != retry) return"))
         assertTrue(src.contains("val turnMessageId = retry?.clientMessageId ?: dk.ternedal.modelrig.desktop.net.ConversationClient.newMessageId()"))
         assertEquals(1, Regex("""ConversationClient\.newMessageId\(\)""").findAll(src).count(), "one fresh id, in send only")
         assertTrue(src.contains("val toolUserMessageId = turnMessageId"), "tools")
@@ -86,7 +87,7 @@ class DesktopRetryTest {
         assertTrue(src.contains("if (retry != null) messages.removeAt(retry.errorIndex)"))
         assertEquals(2, Regex("""&& !it\.error\b""").findAll(src).count(), "no error bubble as history, on either route")
         assertTrue(src.contains("streaming = false, error = true,"), "a failed tool turn offers it")
-        assertTrue(src.contains("streaming = false, error = err != null && cur.text.isEmpty())"), "a failed chat turn offers it")
+        assertTrue(src.contains("streaming = false, error = cur.text.isEmpty(),"), "a failed chat turn offers it")
         assertTrue(src.contains("MessageBubble(m, mediaSource, onRetry = target?.let { t -> { send(t) } })"))
         assertEquals(2, Regex("""restoredMessages\(loaded, """).findAll(src).count(), "startup and open")
         assertEquals(2, Regex("""runCatching \{ db\.isRigDeleted\((latest|id)\) \}\.getOrDefault\(true\)""").findAll(src).count())
@@ -108,6 +109,7 @@ class DesktopRetryTest {
         // Tools: the user row and the recorded turn carry the tool id.
         assertEquals("toolUserMessageId", named(only(send, "DesktopToolTurn.run("))["userMessageId"])
         assertEquals("convRef", named(only(send, "DesktopToolTurn.run("))["conversationRef"])
+        assertEquals("retry != null", named(only(send, "DesktopToolTurn.run("))["retry"])
         // Document: the recorded document turn.
         assertEquals("userMessageId", named(only(send, "DesktopRagTurn.run("))["userMessageId"])
         assertEquals("convRef", named(only(send, "DesktopRagTurn.run("))["conversationRef"])
@@ -119,12 +121,44 @@ class DesktopRetryTest {
         assertEquals(listOf("\"user\", text, clientId = toolUserMessageId", "\"user\", text, clientId = userMessageId"), stores.map { it.trim() })
     }
 
+    /** Rev. 1 (P2.2): an interrupted reply's text and this pc's line about it come back apart. */
+    @Test
+    fun anInterruptedReplyIsReopenedWithoutItsStatusLineInTheText() {
+        DesktopChatDb(":memory:").use { db ->
+            val conv = db.newConversation("chat", "m", "t")
+            db.addMessage(conv, "user", "Citat:\n[afbrudt]", clientId = id)
+            db.addMessage(conv, "assistant", "Halvt svar", provisional = true)
+            db.addMessage(conv, "assistant", "Gammelt svar\n[afbrudt: Connection reset]") // saved before rev. 1
+            db.addMessage(conv, "assistant", "Helt svar")
+            val shown = DesktopRetry.restore(db.loadMessages(conv), false, 7)
+            assertEquals(listOf("Citat:\n[afbrudt]", "Halvt svar", "Gammelt svar", "Helt svar"), shown.map { it.text })
+            assertEquals(listOf(null, "[afbrudt]", "[afbrudt: Connection reset]", null), shown.map { it.note })
+            val md = db.conversationAsMarkdown(conv)
+            assertTrue("Halvt svar\n[afbrudt]\n" in md && "Gammelt svar\n[afbrudt: Connection reset]\n" in md, md)
+        }
+    }
+
+    /** Rev. 1 (P2.1): the id an unrecorded tool turn gave up is gone for good; other rows keep theirs. */
+    @Test
+    fun aForgottenIdIsNeverOffered() {
+        DesktopChatDb(":memory:").use { db ->
+            val conv = db.newConversation("tools", "m", "t")
+            val first = "aaaaaaaa-0000-4000-8000-000000000009"
+            db.addMessage(conv, "user", "Hej", clientId = first)
+            db.addMessage(conv, "user", "Slet model x", clientId = id)
+            assertTrue(db.forgetClientId(conv, id))
+            assertEquals(listOf(first, null), db.loadMessages(conv).map { it.clientId })
+            assertEquals(false, DesktopRetry.restore(db.loadMessages(conv), false, 7).last().error)
+            assertEquals(false, db.forgetClientId(conv, id), "no such row")
+        }
+    }
+
     /** Every bubble that only says a turn failed is an error bubble: never history, and retried where it can be. */
     @Test
     fun everyFailureLineIsAnErrorBubble() {
         val src = File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
         val end = SourceReader.block(src, "fun endTurnAfterFailure(bubble: Int?, e: Exception) {")
-        assertEquals("cur.text.isEmpty()", SourceReader.named(SourceReader.only(end, "cur.copy("))["error"])
+        assertEquals("cur.error || cur.text.isEmpty()", SourceReader.named(SourceReader.only(end, "cur.copy("))["error"])
         assertEquals("true", SourceReader.named(SourceReader.only(end, "UiMessage("))["error"])
         val refusals = SourceReader.calls(sendBody(src), "UiMessage(").filter { "refusalText(result)" in it }
         assertEquals(2, refusals.size, "a refused retry and a refused new message")

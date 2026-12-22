@@ -3,6 +3,27 @@ package dk.ternedal.modelrig.desktop
 import dk.ternedal.modelrig.desktop.net.ConversationClient
 
 /**
+ * U1-S3c-4 rev. 1 (P2.2): what Kaliv said, apart from this pc's line about it. The two are shown
+ * together, but only the first is history.
+ */
+object InterruptedReply {
+    const val NOTE = "[afbrudt]"
+    // Rows saved before rev. 1 hold the line inside the text, as the last line.
+    private val OLD = Regex("""\n(\[afbrudt(?:: [^\n]*)?])$""")
+
+    /** A saved row's own text and, for an interrupted reply, the line under it. */
+    fun split(row: dk.ternedal.modelrig.desktop.data.DesktopChatDb.MsgRow): Pair<String, String?> {
+        if (row.role != "assistant") return row.content to null
+        val old = OLD.find(row.content)
+        return when {
+            old != null -> row.content.substring(0, old.range.first) to old.groupValues[1]
+            row.provisional -> row.content to NOTE
+            else -> row.content to null
+        }
+    }
+}
+
+/**
  * U1-S3c-4 (owner decision 20/12, #2541 comment 7886754545): "Prøv igen" on the Windows
  * desktop, as on Android (#2650).
  *
@@ -16,7 +37,8 @@ import dk.ternedal.modelrig.desktop.net.ConversationClient
  * - Only the last bubble offers a retry. A retry then always continues the conversation from
  *   its own question, never from under a later turn (P2.3 on Android).
  * - A message with no saved client id (saved before U1) is not retried. Its retry would need
- *   a new id, and the rig could then record the message twice.
+ *   a new id, and the rig could then record the message twice. An unrecorded tool turn gives
+ *   its id up before it is sent (rev. 1, P2.1), so it falls under the same rule.
  */
 object DesktopRetry {
     const val REOPEN_TEXT = "Beskeden blev ikke besvaret. Klik på Prøv igen for at sende den igen."
@@ -24,8 +46,8 @@ object DesktopRetry {
     /** A message as the chat shows it, for the decisions below. */
     data class Row(val role: String, val text: String, val error: Boolean, val clientMessageId: String?)
 
-    /** What a retry sends: the question again, under its own id; [errorIndex] is the bubble it replaces. */
-    data class Target(val errorIndex: Int, val text: String, val clientMessageId: String)
+    /** What a retry sends: the question again, in its own [conversation], under its own id; [errorIndex] is the bubble it replaces. */
+    data class Target(val conversation: Long, val errorIndex: Int, val text: String, val clientMessageId: String)
 
     /**
      * The retry a press on the bubble at [index] would run, or null when there is none: an
@@ -33,15 +55,15 @@ object DesktopRetry {
      * while a turn runs or a card waits (one turn at a time), and never in a conversation
      * deleted on the rig (it is read-only).
      */
-    fun target(rows: List<Row>, index: Int, busy: Boolean, cardOpen: Boolean, rigDeleted: Boolean): Target? {
-        if (busy || cardOpen || rigDeleted) return null
+    fun target(conversation: Long?, rows: List<Row>, index: Int, busy: Boolean, cardOpen: Boolean, rigDeleted: Boolean): Target? {
+        if (conversation == null || busy || cardOpen || rigDeleted) return null
         if (index < 1 || index != rows.lastIndex) return null
         val err = rows[index]
         if (err.role != "assistant" || !err.error) return null
         val user = rows[index - 1]
         if (user.role != "user" || user.text.isBlank()) return null
         val id = user.clientMessageId?.takeIf { ConversationClient.isUuid(it) } ?: return null
-        return Target(index, user.text, id)
+        return Target(conversation, index, user.text, id)
     }
 
     /** A saved message as the reopened chat shows it. */
@@ -52,6 +74,7 @@ object DesktopRetry {
         val mediaJobs: String,
         val clientMessageId: String?,
         val error: Boolean = false,
+        val note: String? = null,
     )
 
     /**
@@ -61,7 +84,8 @@ object DesktopRetry {
      */
     fun restore(stored: List<dk.ternedal.modelrig.desktop.data.DesktopChatDb.MsgRow>, rigDeleted: Boolean, now: Long): List<Restored> {
         val shown = stored.map { r ->
-            Restored(r.role, r.content, r.at, r.mediaJobs, clientMessageId = if (r.role == "user") r.clientId else null)
+            val (text, note) = InterruptedReply.split(r)
+            Restored(r.role, text, r.at, r.mediaJobs, clientMessageId = if (r.role == "user") r.clientId else null, note = note)
         }
         val last = shown.lastOrNull()
         val offer = !rigDeleted && last != null && last.role == "user" &&
