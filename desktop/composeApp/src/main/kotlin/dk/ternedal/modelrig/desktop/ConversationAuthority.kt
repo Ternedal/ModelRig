@@ -96,12 +96,14 @@ object ConversationRecording {
         // The route the turn is meant for: what a conversation created by this turn is
         // recorded as (Codex P2 on #2613: a cloud-first turn is not a "rig" conversation).
         source: String = "rig",
+        // The probe's answer when it is not AVAILABLE (the turn is then unrecorded).
+        onNotKept: (ConversationClient.Availability) -> Unit = {},
     ): RecordedTurn? {
         checkBinding(binding(), rigKey)
         val recorded = forRigTurn(
             client, localIsRig, conversationRef, userMessageId, userText, title = userText, model = model,
             source = source,
-            boundToThisRig = { rigKey != null && bind() },
+            boundToThisRig = { rigKey != null && bind() }, onNotKept = onNotKept,
         )
         checkBinding(binding(), rigKey)
         return recorded
@@ -123,9 +125,11 @@ object ConversationRecording {
         model: String,
         boundToThisRig: () -> Boolean = { true },
         source: String = "rig",
+        onNotKept: (ConversationClient.Availability) -> Unit = {},
     ): RecordedTurn? {
         if (!localIsRig || conversationRef == null || userText.isBlank()) return null
-        if (client.availability() != ConversationClient.Availability.AVAILABLE) return null
+        val kept = client.availability()
+        if (kept != ConversationClient.Availability.AVAILABLE) { onNotKept(kept); return null }
         if (!boundToThisRig()) throw ConversationTurnRefusedException(ConversationTurnRefusedException.OTHER_RIG)
         try {
             client.ensure(conversationRef, title, source, model)
@@ -367,6 +371,7 @@ internal object ChatErrorText {
     fun of(err: Throwable, safe: (String?) -> String): String = when (err) {
         is ConversationTurnRefusedException -> ConversationTurnRefusedException.textFor(err.reason)
         is ConversationGoneException -> ConversationGoneException.TEXT
+        is ToolTurnNotSentException -> err.message.orEmpty()
         else -> safe(err.message)
     }
 }
@@ -421,8 +426,21 @@ internal object DesktopTurnAdmission {
  * conversation deleted on the rig between admission and the request: the mark is read again
  * right before anything is sent, as the chat and tools paths do through the binding.
  */
+/** A tool turn this pc did not send; the message is the app's own sentence and is shown as it is. */
+internal sealed class ToolTurnNotSentException(text: String) : Exception(text)
+
 /** #2663 rev. 1 (P2.4): a tool turn outside the rig's own route; nothing was sent. */
-internal class ToolsNeedRigException : Exception("Værktøjer kræver forbindelse via riggen. Vælg \"Via riggen\" i indstillingerne.")
+internal class ToolsNeedRigException : ToolTurnNotSentException("Værktøjer kræver forbindelse via riggen. Vælg \"Via riggen\" i indstillingerne.")
+
+/** U1-S3c-4 rev. 1 (P2.1): the rig cannot be reached; the tool turn was not sent, so it may be retried. */
+internal class ToolsRigUnreachableException : ToolTurnNotSentException("Riggen kan ikke nås, så beskeden blev ikke sendt. Prøv igen, når den kan nås.")
+
+/** U1-S3c-4 rev. 1 (P2.1): a tool turn is sent again only when the rig records it, and so refuses a repeat. */
+internal class ToolRetryNeedsRecordException : ToolTurnNotSentException(
+    "Rig'en kan ikke sikre lige nu, at en handling ikke udføres to gange, så beskeden blev ikke sendt igen.")
+
+/** U1-S3c-4 rev. 1 (P2.1): the unrecorded turn could not be marked as one that is never retried; nothing was sent. */
+internal class ToolTurnNotMarkedException : ToolTurnNotSentException("Beskeden kunne ikke opdateres på denne pc, så den blev ikke sendt.")
 
 internal object DesktopToolTurn {
     /**
@@ -430,6 +448,13 @@ internal object DesktopToolTurn {
      * before and after the preflight, the O6 preflight (created as source "tools") -- through
      * [ConversationRecording.prepareTurn]. Without [conversations] or [userMessageId], or while
      * the rig keeps no conversations, the turn is unrecorded as before. [call] gets the record.
+     *
+     * U1-S3c-4 rev. 1 (P2.1): only a recorded turn is protected against running twice. A [retry]
+     * is therefore sent only with a record, and a first turn without one is marked as never to
+     * be sent again ([markNotRepeatable]) before the request: no later retry, in this session or
+     * after a reopen, can offer it to a rig that has begun to record meanwhile and would take it
+     * as new. A rig that did not answer the probe gets nothing, so that message stays repeatable.
+     * Rev. 2 (P2.1b): the one probe decides, and binding and mark are read last.
      */
     fun <T> run(
         text: String,
@@ -442,6 +467,8 @@ internal object DesktopToolTurn {
         rigKey: String? = null,
         binding: () -> ConversationRecording.Binding = { ConversationRecording.Binding.Unbound },
         bind: () -> Boolean = { false },
+        retry: Boolean = false,
+        markNotRepeatable: () -> Boolean = { false },
         call: (dk.ternedal.modelrig.desktop.net.RecordedTurn?) -> T,
     ): T {
         // #2663 rev. 1 (P2.4): tools run on the rig's own route only, as Android's fixed rig
@@ -449,14 +476,25 @@ internal object DesktopToolTurn {
         // answers unrecorded (O6 compatibility).
         if (!localIsRig) throw ToolsNeedRigException()
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        var notKept: ConversationClient.Availability? = null
         val record = if (conversations != null && userMessageId != null) {
             ConversationRecording.prepareTurn(
                 conversations, localIsRig, conversationRef, userMessageId, text,
                 model = model.orEmpty(), rigKey = rigKey, binding = binding, bind = bind, source = "tools",
+                onNotKept = { notKept = it },
             )
         } else null
         // The mark once more after the preflight (a sync may have marked it meanwhile).
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+        if (record == null) {
+            if (retry) throw ToolRetryNeedsRecordException()
+            if (notKept == ConversationClient.Availability.UNREACHABLE) throw ToolsRigUnreachableException()
+            val marked = userMessageId == null || markNotRepeatable()
+            // Rev. 2 (P2.1b): last before the request, whatever happened while the mark was set.
+            ConversationRecording.checkBinding(binding(), rigKey)
+            if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+            if (!marked) throw ToolTurnNotMarkedException()
+        }
         return call(record)
     }
 }

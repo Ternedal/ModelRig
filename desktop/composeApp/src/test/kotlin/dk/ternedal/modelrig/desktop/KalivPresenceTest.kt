@@ -187,6 +187,23 @@ class KalivPresenceTest {
         val confirmRequests = java.util.concurrent.atomic.AtomicInteger()
         private val pool = java.util.concurrent.Executors.newCachedThreadPool()
         val requests = java.util.concurrent.atomic.AtomicInteger()
+        /** What each chat request sent, in order. */
+        val chatBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val toolsBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        /** The conversation and message ids each answering request (chat or tools) named, in order. */
+        val turnIds = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String?>>()
+        private fun noteIds(ex: com.sun.net.httpserver.HttpExchange) {
+            turnIds += ex.requestHeaders.getFirst("X-Kaliv-Conversation-ID") to ex.requestHeaders.getFirst("X-Kaliv-Client-Message-ID")
+        }
+        /** The next answering requests fail with 500 / stop after the first words / say nothing. */
+        val failNext = java.util.concurrent.atomic.AtomicInteger()
+        val cutNext = java.util.concurrent.atomic.AtomicInteger()
+        val emptyNext = java.util.concurrent.atomic.AtomicInteger()
+        /** The next chat requests are answered with the authority's own 410. */
+        val goneNext = java.util.concurrent.atomic.AtomicInteger()
+        private fun java.util.concurrent.atomic.AtomicInteger.take() = getAndUpdate { if (it > 0) it - 1 else 0 } > 0
+        /** Whether the rig keeps conversations (asRig); off it answers 404, as a rig without them. */
+        val keeps = java.util.concurrent.atomic.AtomicBoolean(asRig)
         val preflights = java.util.concurrent.atomic.AtomicInteger()
         val received = CountDownLatch(1)
         val firstWords = CountDownLatch(1)
@@ -202,9 +219,11 @@ class KalivPresenceTest {
             executor = pool
             if (toolsTurn != null) {
                 createContext("/api/v1/tools/chat/stream") { ex ->
-                    ex.requestBody.readAllBytes()
+                    toolsBodies += String(ex.requestBody.readAllBytes())
+                    noteIds(ex)
                     toolsRequests.incrementAndGet()
                     check(toolsGate.await(20, TimeUnit.SECONDS))
+                    if (failNext.take()) { respond(ex, 500, "{}"); return@createContext }
                     // As the rig: a recorded turn (sent with the conversation header) is answered
                     // with the user message's sequence number in the conversation.
                     if (asRig && ex.requestHeaders.getFirst("X-Kaliv-Conversation-ID") != null) {
@@ -219,15 +238,25 @@ class KalivPresenceTest {
                 }
             }
             createContext(if (asRig) "/api/v1/chat" else "/api/chat") { ex ->
-                ex.requestBody.readAllBytes()
+                chatBodies += String(ex.requestBody.readAllBytes())
+                noteIds(ex)
                 requests.incrementAndGet()
                 received.countDown()
+                if (failNext.take()) { respond(ex, 500, "{}"); return@createContext }
+                if (goneNext.take()) { respond(ex, 410, """{"error":"conversation deleted"}"""); return@createContext }
+                val cut = cutNext.take()
+                val empty = emptyNext.take()
                 ex.responseHeaders.add("Content-Type", "application/x-ndjson")
                 ex.sendResponseHeaders(200, 0)
                 ex.responseBody.use { out ->
                     check(firstWords.await(20, TimeUnit.SECONDS))
+                    if (empty) {
+                        out.write("""{"model":"m","message":{"role":"assistant","content":""},"done":true}""".toByteArray() + 10)
+                        return@use
+                    }
                     out.write("""{"model":"m","message":{"role":"assistant","content":"Hej "},"done":false}""".toByteArray() + 10)
                     out.flush()
+                    if (cut) return@use
                     check(finish.await(20, TimeUnit.SECONDS))
                     out.write("""{"model":"m","message":{"role":"assistant","content":"der."},"done":true}""".toByteArray() + 10)
                     out.flush()
@@ -237,6 +266,7 @@ class KalivPresenceTest {
                 ex.requestBody.readAllBytes()
                 val path = ex.requestURI.path
                 when {
+                    !keeps.get() -> respond(ex, 404, "")
                     ex.requestMethod == "GET" && path == "/api/v1/conversations" ->
                         respond(ex, 200, """{"conversations":[],"has_more":false,"next_cursor":""}""")
                     ex.requestMethod == "GET" && goneOnRead && path.startsWith("/api/v1/conversations/") ->
@@ -426,11 +456,14 @@ class KalivPresenceTest {
     private fun failMessageWrites(db: DesktopChatDb, fail: java.util.concurrent.atomic.AtomicBoolean) =
         failMessageWrites(db) { fail.get() }
 
-    private fun failMessageWrites(db: DesktopChatDb, shouldFail: () -> Boolean) {
+    private fun failMessageWrites(db: DesktopChatDb, shouldFail: () -> Boolean) =
+        failStatements(db) { it.contains("INSERT INTO message", ignoreCase = true) && shouldFail() }
+
+    private fun failStatements(db: DesktopChatDb, fails: (String) -> Boolean) {
         val field = DesktopChatDb::class.java.getDeclaredField("conn").apply { isAccessible = true }
         val real = field.get(db) as java.sql.Connection
         val proxy = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(java.sql.Connection::class.java)) { _, m, args ->
-            if (m.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("INSERT INTO message", ignoreCase = true) == true && shouldFail()) {
+            if (m.name == "prepareStatement" && (args?.firstOrNull() as? String)?.let(fails) == true) {
                 throw java.sql.SQLException("disk I/O error")
             }
             try { m.invoke(real, *(args ?: emptyArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
@@ -795,8 +828,324 @@ class KalivPresenceTest {
                     assertFalse(scene.turnOver(), "the conversation is read-only on screen")
                     fail.set(false)
                 } finally {
-                    scene.close()
+                    ui { scene.close() }
                 }
+            }
+        }
+    }
+
+    /**
+     * U1-S3c-4: the line that says a turn was refused is shown, not said by Kaliv: the next turn
+     * does not send it to the model as history.
+     */
+    @Test
+    fun aRefusalLineIsNeverSentAsHistory() {
+        FakeRig().use { rig ->
+            DesktopChatDb(":memory:").use { db ->
+                rig.configure(db)
+                val fail = java.util.concurrent.atomic.AtomicBoolean(true)
+                failMessageWrites(db, fail)
+                val scene = workspace(db)
+                try {
+                    scene.settle()
+                    rig.firstWords.countDown(); rig.finish.countDown()
+                    scene.send("Den afviste")
+                    scene.awaitText("the refusal") { t -> t.any { "kunne ikke gemmes" in it } }
+                    scene.awaitIdle()
+                    assertEquals(0, rig.requests.get(), "nothing was sent")
+                    fail.set(false)
+                    scene.send("Den sendte")
+                    assertTrue(rig.received.await(10, TimeUnit.SECONDS))
+                    val body = rig.chatBodies.single()
+                    assertTrue("Den sendte" in body, body)
+                    assertFalse("kunne ikke gemmes" in body, "the refusal line was sent as history: $body")
+                    scene.awaitIdle()
+                } finally {
+                    ui { scene.close() }
+                }
+            }
+        }
+    }
+
+    // ---- #2668 rev. 1: a retry through the window ----
+
+    private fun ImageComposeScene.field() = nodes().first {
+        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
+            it.config.getOrNull(SemanticsActions.SetText) != null
+    }
+    private fun ImageComposeScene.type(text: String) {
+        val f = field()
+        ui { f.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)) }
+        settle()
+    }
+    private fun ImageComposeScene.draft() = nodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
+    private fun ImageComposeScene.offersRetry() = texts().any { it == "Prøv igen" }
+    private fun ImageComposeScene.awaitTurnOver() { settle(); awaitIdle(); settle() }
+    private fun userRows(db: DesktopChatDb, conv: Long) = db.loadMessages(conv).filter { it.role == "user" }
+    private fun json(body: String) = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+    private fun turns(body: String, key: String) = (json(body)[key] as kotlinx.serialization.json.JsonArray).map { m ->
+        val o = m as kotlinx.serialization.json.JsonObject
+        (o["role"] as kotlinx.serialization.json.JsonPrimitive).content to (o["content"] as kotlinx.serialization.json.JsonPrimitive).content
+    }.filter { it.first != "system" }
+    private fun withWorkspace(rig: FakeRig, db: DesktopChatDb, block: ImageComposeScene.() -> Unit) {
+        val scene = workspace(db)
+        try { scene.settle(); scene.block() } finally { ui { scene.close() } }
+    }
+    private fun FakeRig.open() { preflightGate.countDown(); firstWords.countDown(); finish.countDown(); toolsGate.countDown() }
+
+    /** P2.3: a failed chat turn, then "Prøv igen": the same message, once, with the history before it. */
+    @Test
+    fun aRetriedChatTurnSendsTheSameMessageOnce() = FakeRig(asRig = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            withWorkspace(rig, db) {
+                send("Den første"); awaitTurnOver()
+                rig.failNext.set(1)
+                send("Den anden"); awaitTurnOver()
+                assertTrue(offersRetry(), "${texts()}")
+                type("Min kladde")
+                decide("Prøv igen"); awaitTurnOver()
+                val conv = db.latestConversationId()!!
+                val asked = userRows(db, conv)
+                assertEquals(listOf("Den første", "Den anden"), asked.map { it.content }, "one row per message")
+                assertEquals(3, rig.requests.get())
+                assertEquals(db.conversationRef(conv) to asked[1].clientId, rig.turnIds[1])
+                assertEquals(rig.turnIds[1], rig.turnIds[2], "the retry names the same message in the same conversation")
+                val expected = listOf("user" to "Den første", "assistant" to "Hej der.", "user" to "Den anden")
+                assertEquals(expected, turns(rig.chatBodies[1], "messages"))
+                assertEquals(expected, turns(rig.chatBodies[2], "messages"), "the retry sends what the first send did")
+                assertEquals(1, texts().count { it == "Den anden" }, "one bubble: ${texts()}")
+                assertEquals("Min kladde", draft())
+                assertFalse(offersRetry())
+                assertEquals("Hej der.", db.loadMessages(conv).last().content)
+            }
+        }
+    }
+
+    /** P2.3: the same for a tool turn: the question is the message, never also history. */
+    @Test
+    fun aRetriedToolTurnSendsTheSameMessageOnce() =
+        FakeRig(asRig = true, toolsTurn = """{"status":"answered","answer":"Lampen er tændt."}""").use { rig ->
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                rig.configure(db); rig.open()
+                withWorkspace(rig, db) {
+                    send("Hvad er tændt?"); awaitTurnOver()
+                    rig.failNext.set(1)
+                    send("Tænd lampen"); awaitTurnOver()
+                    assertTrue(offersRetry(), "${texts()}")
+                    type("Min kladde")
+                    decide("Prøv igen"); awaitTurnOver()
+                    val conv = db.latestConversationId()!!
+                    val asked = userRows(db, conv)
+                    assertEquals(listOf("Hvad er tændt?", "Tænd lampen"), asked.map { it.content })
+                    assertEquals(3, rig.toolsRequests.get())
+                    assertEquals(db.conversationRef(conv) to asked[1].clientId, rig.turnIds[1])
+                    assertEquals(rig.turnIds[1], rig.turnIds[2])
+                    val before = listOf("user" to "Hvad er tændt?", "assistant" to "Lampen er tændt.")
+                    assertEquals(before, turns(rig.toolsBodies[1], "history"))
+                    assertEquals(before, turns(rig.toolsBodies[2], "history"), "the question is not also history")
+                    assertEquals(json(rig.toolsBodies[1])["message"], json(rig.toolsBodies[2])["message"])
+                    assertEquals(1, texts().count { it == "Tænd lampen" }, "${texts()}")
+                    assertEquals("Min kladde", draft())
+                }
+            }
+        }
+
+    /** P2.3: a refused retry ends, keeps the message and leaves the draft alone. */
+    @Test
+    fun aRefusedRetryKeepsTheMessageAndTheDraft() = FakeRig(asRig = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            withWorkspace(rig, db) {
+                rig.failNext.set(1)
+                send("Hej Kaliv"); awaitTurnOver()
+                type("Min kladde")
+                val conv = db.latestConversationId()!!
+                // Deleted on the rig, and the window has not heard of it yet.
+                assertTrue(db.markRigDeleted(conv, (db.bindingOf(conv) as ConversationRecording.Binding.Bound).rigKey))
+                decide("Prøv igen")
+                awaitText("the refusal") { t -> t.any { "slettet" in it } }
+                settle()
+                assertEquals(1, rig.requests.get(), "nothing was sent")
+                assertEquals(1, texts().count { it == "Hej Kaliv" }, "${texts()}")
+                assertEquals("Min kladde", draft())
+                assertFalse(offersRetry(), "read-only")
+                assertEquals(setOf(KalivPresence.Rest.description), presenceShown())
+                assertEquals(listOf("Hej Kaliv"), userRows(db, conv).map { it.content })
+            }
+        }
+    }
+
+    /** P2.1: a tool turn the rig did not record is never offered again -- also once the rig records. */
+    @Test
+    fun anUnrecordedToolTurnIsNotOfferedAgain() = FakeRig(asRig = true, toolsTurn = "{}").use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            rig.keeps.set(false)
+            withWorkspace(rig, db) {
+                rig.failNext.set(1)
+                send("Tænd lampen"); awaitTurnOver()
+                assertEquals(listOf<Pair<String?, String?>>(null to null), rig.turnIds.toList(), "sent, unrecorded (O6)")
+                assertTrue(texts().any { it.startsWith("Fejl:") }, "${texts()}")
+                assertFalse(offersRetry(), "${texts()}")
+            }
+            rig.keeps.set(true)
+            withWorkspace(rig, db) {
+                assertTrue(texts().any { it == "Tænd lampen" }, "${texts()}")
+                assertFalse(offersRetry(), "after a reopen: ${texts()}")
+            }
+            assertEquals(1, rig.toolsRequests.get())
+        }
+    }
+
+    /** P2.1: a recorded tool turn is not sent again to a rig that no longer records, in the session or reopened. */
+    @Test
+    fun aToolRetryNeedsARigThatRecords() = FakeRig(asRig = true, toolsTurn = """{"status":"answered","answer":"Tændt."}""").use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            withWorkspace(rig, db) {
+                rig.failNext.set(1)
+                send("Tænd lampen"); awaitTurnOver()
+                rig.keeps.set(false)
+                decide("Prøv igen"); awaitTurnOver()
+                assertEquals(1, rig.toolsRequests.get(), "nothing was sent again")
+                assertTrue(texts().any { "ikke sendt igen" in it }, "${texts()}")
+            }
+            withWorkspace(rig, db) {
+                assertTrue(offersRetry(), "${texts()}")
+                decide("Prøv igen"); awaitTurnOver()
+                assertEquals(1, rig.toolsRequests.get(), "nor after a reopen")
+                // The rig records again: now the same message may go.
+                rig.keeps.set(true)
+                decide("Prøv igen"); awaitTurnOver()
+                assertEquals(2, rig.toolsRequests.get())
+                assertEquals(rig.turnIds[0], rig.turnIds[1])
+            }
+        }
+    }
+
+    /** P2.2: why an answer stopped, or was not saved, is shown under it and never sent to the model. */
+    @Test
+    fun aStatusLineUnderAnAnswerIsNeverSentAsHistory() = FakeRig().use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            val fail = java.util.concurrent.atomic.AtomicBoolean(false)
+            failMessageWrites(db) { fail.get() && rig.requests.get() == 3 }
+            withWorkspace(rig, db) {
+                rig.cutNext.set(1)
+                send("Den første"); awaitTurnOver()
+                assertTrue(texts().any { "Hej " in it && "[afbrudt: " in it }, "${texts()}")
+                send("Den anden"); awaitTurnOver()
+                assertEquals(listOf("user" to "Den første", "assistant" to "Hej ", "user" to "Den anden"), turns(rig.chatBodies[1], "messages"))
+            }
+            // Reopened, with nothing synced: the interruption still shows, and still is not history.
+            withWorkspace(rig, db) {
+                assertTrue(texts().any { "Hej " in it && "[afbrudt]" in it }, "${texts()}")
+                fail.set(true)
+                send("Den tredje"); awaitTurnOver()
+                assertTrue(texts().any { "[ikke gemt på denne pc: " in it }, "${texts()}")
+                fail.set(false)
+                send("Den fjerde"); awaitTurnOver()
+                val sent = turns(rig.chatBodies[3], "messages")
+                assertEquals(listOf("Den første", "Hej ", "Den anden", "Hej der.", "Den tredje", "Hej der.", "Den fjerde"), sent.map { it.second })
+            }
+        }
+    }
+
+    /** N1: a turn that ended without a word is no answer: it is not saved, and it can be retried. */
+    @Test
+    fun anEmptyAnswerIsNotAnAnswer() = FakeRig().use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            withWorkspace(rig, db) {
+                rig.emptyNext.set(1)
+                send("Hej Kaliv"); awaitTurnOver()
+                assertTrue(offersRetry(), "${texts()}")
+                val conv = db.latestConversationId()!!
+                assertEquals(listOf("user"), db.loadMessages(conv).map { it.role })
+                decide("Prøv igen"); awaitTurnOver()
+                assertEquals(listOf("Hej Kaliv", "Hej der."), db.loadMessages(conv).map { it.content })
+            }
+        }
+    }
+
+    /**
+     * Rev. 3-4: the bubble's updates and the turn's end are tasks of their own, in no promised
+     * order. Here the newest waiting task always runs first, so the end overtakes the answer's
+     * parts. The rig's gates show which task is which: the first words alone queue one, the rest
+     * of the answer (or the broken stream) queues the end last. [cut]: the stream breaks off.
+     */
+    private fun endBeforeTheParts(cut: Boolean, check: (ImageComposeScene, DesktopChatDb) -> Unit) = FakeRig().use { rig ->
+        val waiting = java.util.ArrayDeque<Runnable>()
+        fun queued() = synchronized(waiting) { waiting.size }
+        val newestFirst = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                synchronized(waiting) { waiting.addLast(block) }
+                java.awt.EventQueue.invokeLater { synchronized(waiting) { waiting.pollLast() }?.run() }
+            }
+        }
+        DesktopChatDb(":memory:").use { db ->
+            rig.configure(db)
+            if (cut) rig.cutNext.set(1)
+            val scene = ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = newestFirst) { DesktopWorkspace(db) { null } } }
+            try {
+                scene.settle()
+                scene.send("Hej Kaliv")
+                assertTrue(rig.received.await(10, TimeUnit.SECONDS))
+                scene.settle()
+                // The UI thread is held while the answer arrives and the turn's end queues up.
+                ui {
+                    fun awaitMore(than: Int, what: String) {
+                        val deadline = System.nanoTime() + 10_000_000_000
+                        while (System.nanoTime() < deadline && queued() <= than) Thread.sleep(5)
+                        assertTrue(queued() > than, what)
+                        Thread.sleep(100)
+                    }
+                    val before = queued()
+                    rig.firstWords.countDown()
+                    awaitMore(before, "the first words are waiting")
+                    if (!cut) { val first = queued(); rig.finish.countDown(); awaitMore(first, "the rest and the end are waiting") }
+                    assertTrue(queued() - before >= if (cut) 2 else 3, "every part and the end: ${queued() - before}")
+                }
+                scene.awaitTurnOver()
+                check(scene, db)
+            } finally {
+                ui { scene.close() }
+            }
+        }
+    }
+
+    @Test
+    fun anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn() = endBeforeTheParts(cut = false) { scene, db ->
+        assertTrue(scene.texts().any { it == "Hej der." }, "${scene.texts()}")
+        assertEquals(listOf("Hej Kaliv", "Hej der."), db.loadMessages(db.latestConversationId()!!).map { it.content })
+        assertFalse(scene.offersRetry())
+    }
+
+    @Test
+    fun aBrokenAnswerKeepsWhatArrivedWhateverTheOrder() = endBeforeTheParts(cut = true) { scene, db ->
+        assertTrue(scene.texts().any { "Hej " in it && "[afbrudt: " in it }, "${scene.texts()}")
+        val saved = db.loadMessages(db.latestConversationId()!!)
+        assertEquals(listOf("Hej Kaliv", "Hej "), saved.map { it.content })
+        assertEquals(DesktopChatDb.PROVISIONAL_TEXT_ONLY, saved.last().provisional)
+        assertFalse(scene.offersRetry())
+    }
+
+    /**
+     * Rev. 4 (P2.3b): the rig's 410 is confirmed, but this pc cannot mark it. That ends in the
+     * turn's own ending (the rig's sentence, an error bubble), not in the general failure.
+     */
+    @Test
+    fun aDeletionThatCannotBeMarkedStillEndsTheTurn() = FakeRig(asRig = true, goneOnRead = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            rig.goneNext.set(1)
+            failStatements(db) { it.contains("SET rig_deleted_at", ignoreCase = true) }
+            withWorkspace(rig, db) {
+                send("Hej Kaliv"); awaitTurnOver()
+                assertTrue(texts().any { "slettet" in it }, "${texts()}")
+                assertEquals(false, db.isRigDeleted(db.latestConversationId()!!))
+                assertTrue(offersRetry(), "not marked, so not read-only: ${texts()}")
             }
         }
     }

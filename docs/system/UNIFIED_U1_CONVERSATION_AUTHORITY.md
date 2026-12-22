@@ -888,3 +888,100 @@ It then reads the mark once more and sends the document turn with the record. `R
   - N6: client actions run before the card's state is updated.
   - N7: a behavioural test of the whole card lifecycle (begun with the P2.1a test).
   - N8: a non-rig route still saves the user message before it is refused.
+
+## 24. Slice 3c-4: the Windows desktop offers "Prøv igen"
+
+Owner decision 20/12 (#2541 comment 7886754545): build retry as on Android. It builds on the
+desktop's recorded tool turns (section 23), so a retried tool message is recorded with its id.
+
+- **During the session.** A turn that gave nothing (tools, document or chat) leaves an error
+  bubble with "Prøv igen". A cut-off reply is kept (provisional) and the sync brings the rig's
+  whole one, so it offers no retry.
+- **After a reopen.** `DesktopRetry.restore` shows the saved rows. User messages keep their
+  saved client ids (`loadMessages` now returns `client_id`). An unanswered last message with a
+  saved id gets an error bubble that offers "Prøv igen". A conversation deleted on the rig gets
+  none, and a failed read of that mark counts as deleted.
+- **One path.** `send(retry)` runs a retry on the same path as a new message. A retry drops its
+  error bubble, keeps the composer, and sends under the message's saved id on every route. The
+  history is what came before the message. Storing the user message again is the same row
+  (`addMessage` is idempotent by client id). The rig refuses an answer it already has
+  (`turn_already_recorded`), and the sync brings that answer.
+- **Error bubbles are never history.** This holds for a first send too (Android parity), and for
+  every line that only says a turn failed: a failure outside the request
+  (`endTurnAfterFailure`), a card's failure without a bubble, and a refused new message.
+- **Deliberate limits (fail-closed).** Only the last bubble offers a retry, so a retry never
+  runs under a later turn. A message saved before U1 has no client id and is not retried,
+  because a new id could make the rig record it twice. A refused retry keeps the message, and its
+  bubble offers the retry again unless the conversation is now read-only.
+- Tests: `DesktopRetryTest` (5, including the chain on the real `DesktopChatDb`). Mutants: 7 of 7
+  caught. Full desktop suite green.
+
+### Rev. 1 (ChatGPT review on `1e8bf70e`, NO ACCEPT: P2.1-P2.3; N1-N3)
+
+- **P2.1: only a recorded tool turn may be sent again.** A saved id protects against running an
+  action twice only if the rig recorded the turn. `DesktopToolTurn.run` therefore:
+  - refuses a retry that gets no record (`ToolRetryNeedsRecordException`); nothing is sent;
+  - lets a first turn without a record give up its saved id (`forgetClientId`) before the request.
+    It is then never offered again, in the session or after a reopen. Checking only at the retry
+    would not be enough: a rig that has begun to record meanwhile would take the id as new;
+  - sends nothing to a rig that does not answer the probe at all. That message keeps its id, so
+    "Prøv igen" works when the rig is back. O6 is unchanged for a rig that answers.
+- **P2.2: this pc's status line is not part of the answer.** `UiMessage.note` holds
+  "[afbrudt: ...]" and "[ikke gemt på denne pc: ...]"; it is shown under the text and never sent.
+  An interrupted reply is saved as what arrived, with `provisional`; reopened, it shows
+  "[afbrudt]" (the reason is not saved). Rows saved earlier are split by `InterruptedReply`.
+- **P2.3: the retry is tested through the window** against a simulated rig: the request's ids and
+  history, one user row and one bubble, the draft, and a refused retry, on the chat and tool routes.
+- **N1:** a turn that ends without a word is an error, is not saved, and can be retried.
+- **N2:** `DesktopRetry.Target` names its conversation.
+- **Found on the way:** the chat showed the general error text for `ToolsNeedRigException` (#2663).
+  Every `ToolTurnNotSentException` now shows its own sentence.
+- **Open, Android:** the same P2.1 gap is on main since the retry there; it is fixed in the Android
+  follow-ups PR. A card's failure line is still saved as a message: it states what became of the
+  proposed action.
+- Mutants: 14 of 14 caught, the three from the review included. Full desktop suite green (827).
+
+### Rev. 2 (ChatGPT review on `fd3deee1`, NO ACCEPT: P2.1a, P2.1b, P2.2a; N4-N6)
+
+- **P2.1a: whether a message may be sent again is saved, not inferred.** `message.repeatable` is
+  set when a user message is stored and cleared (`markNotRepeatable`) before an unrecorded tool
+  turn is sent. This replaces rev. 1's removal of the id; the id stays for the sync. Messages from
+  before the column are 0, whatever route they took: kept and shown, never offered.
+- **P2.1b, N4: one probe, and the checks come last.** The preflight's own probe also decides
+  whether the rig is unreachable (`onNotKept`). The mark is written only in a writable
+  conversation, under the same lock. Binding and deletion are read again after it, right before
+  the request.
+- **P2.2a: a row is split by how it was saved.** `provisional` is 2 when the text is only what
+  arrived and 1 for rows saved before this PR, whose last line is "[afbrudt: ...]". Any other row
+  is its whole text, also when it ends in "[afbrudt]".
+- **Known limit:** a reply interrupted before `provisional` existed (U1-S4) keeps the line in its
+  text; nothing in the row tells it from an answer.
+- **N6:** the UI tests ran 7 times under full CPU load without the failure; its cause is not found.
+- Mutants: 12 of 12 caught. Full desktop suite green (829).
+
+### Rev. 3 (found by the author after the ACCEPT on `d4d51ae2`)
+
+- **The answer is kept apart from the bubble.** Each part of a streamed answer was added to the
+  bubble by a task of its own, and the turn's end read the bubble to decide what to save. The end
+  can run first: 29,875 of 128,594 rounds in a test scene whose work all ran on the UI thread. An
+  answer that had arrived was then called empty and not saved (since rev. 1, N1); before that, its
+  last words could be missing in the database. The turn now collects the text itself
+  (`arrived`), and the end reads that. How often it happens in the app's window is not measured.
+- Test: `anAnswerIsWholeWhateverOrderItsPartsAreDrawnIn` runs the newest waiting task first.
+- **N7:** `bothFormatsOfAnInterruptedReplyGiveWay` covers `provisional` 1 and 2 in the sync.
+
+### Rev. 4 (ChatGPT review on `e93dd3f1`, NO ACCEPT: P2.3a, P2.3b; N8, N9)
+
+- **P2.3a: a turn owns its answer and its updates.** `StreamedTurn` collects text, source and
+  document sources. Every update a turn launches runs through `whileOpen` and does nothing after
+  `end()`, which is the first thing after the request. A late one cannot change the finished
+  bubble, the source badge, or a later turn's bubble at the same place. Shown, saved and judged
+  empty is `end()`'s one snapshot. The tool turn's status updates are bound the same way.
+- **P2.3b: a failure while a deletion is confirmed or marked never skips the turn's end.** The chat
+  turn uses `DesktopConfirmedDeletion.mark`, as the tool turn and the card do. A conversation that
+  is marked still takes no reply.
+- **N8:** the test queues the first words and the rest separately, by the rig's gates.
+- **N9:** a broken stream is covered in the reversed order too. `ChatRouter` never changes source
+  after part of an answer (it throws), so a fallback cannot mix two. The document route shares
+  `StreamedTurn` and is covered by its unit test and the wiring test, not through the window.
+- Mutants: 6 of 6 caught. Full desktop suite green (836).
