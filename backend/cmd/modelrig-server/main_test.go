@@ -33,15 +33,31 @@ func loopbackServer(t *testing.T, handler http.Handler) (port int, closeFn func(
 	}
 }
 
-func unusedLoopbackPort(t *testing.T) int {
+// deadLoopbackPort is a loopback port where nothing answers HTTP: it accepts each
+// connection and closes it at once. The listener stays bound until the test ends.
+//
+// It used to be a port that was listened on and closed again ("unused"). Go runs the
+// packages' tests in parallel, and the freed port could be handed straight to another
+// package's httptest server: the offline pair below then POSTed /api/v1/pair/start into
+// the updater's fake GitHub (#2664, exact-head-core job 157151220930:
+// "updater asked the wrong endpoint: /api/v1/pair/start").
+func deadLoopbackPort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
 }
 
 func TestPairServerBaseURLUsesConfiguredOwnerAddress(t *testing.T) {
@@ -78,7 +94,7 @@ func TestPairCLIOfflineFailsClosedWithoutTouchingStore(t *testing.T) {
 	dataPath := filepath.Join(t.TempDir(), "must-not-be-created.json")
 	cfg := config.Default()
 	cfg.ServerHost = "127.0.0.1"
-	cfg.ServerPort = unusedLoopbackPort(t)
+	cfg.ServerPort = deadLoopbackPort(t)
 	cfg.DataPath = dataPath
 
 	if err := pairCLI(cfg); err == nil {
