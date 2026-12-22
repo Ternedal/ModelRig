@@ -15,6 +15,9 @@ import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -100,8 +103,10 @@ class KalivPresenceTest {
 
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
     /**
-     * The workspace's coroutines resume on the Swing EDT; the scene is rendered, read and acted
-     * on there too, so the two take turns instead of racing (measure-during-layout, lost frames).
+     * The scene is rendered, read and acted on on the Swing EDT, and its coroutines resume there
+     * ([edt]), as in the app's window. ImageComposeScene's own default is Unconfined: a turn then
+     * changes the message list on an IO thread while the EDT draws it, and a line in the list may
+     * never be shown (main f2de28ec: "the turn was not refused").
      */
     private fun <T> ui(block: () -> T): T {
         if (java.awt.EventQueue.isDispatchThread()) return block()
@@ -110,8 +115,39 @@ class KalivPresenceTest {
         return result!!.getOrThrow()
     }
 
-    private fun workspace(db: DesktopChatDb): ImageComposeScene =
-        ui { ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } } }
+    private val edt = object : kotlinx.coroutines.CoroutineDispatcher() {
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) =
+            java.awt.EventQueue.invokeLater(block)
+    }
+
+    private fun scene(content: @androidx.compose.runtime.Composable () -> Unit): ImageComposeScene =
+        ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = edt, content = content) }
+
+    private fun workspace(db: DesktopChatDb): ImageComposeScene = scene { DesktopWorkspace(db) { null } }
+
+    /** The harness itself: work after an IO step is back on the thread that draws. */
+    @Test
+    fun aTurnsCoroutineResumesOnTheThreadThatDraws() {
+        lateinit var scope: kotlinx.coroutines.CoroutineScope
+        val scene = scene { scope = androidx.compose.runtime.rememberCoroutineScope() }
+        try {
+            val resumed = java.util.concurrent.CompletableFuture<Boolean>()
+            // Released only when the launching ui {} has returned: the coroutine must suspend.
+            val launched = CountDownLatch(1)
+            ui {
+                scope.launch {
+                    withContext(Dispatchers.IO) { check(launched.await(10, TimeUnit.SECONDS)) }
+                    resumed.complete(java.awt.EventQueue.isDispatchThread())
+                }
+            }
+            launched.countDown()
+            val deadline = System.nanoTime() + 10_000_000_000
+            while (System.nanoTime() < deadline && !resumed.isDone) scene.settle()
+            assertTrue(resumed.get(1, TimeUnit.SECONDS), "the turn's coroutine resumed off the UI thread")
+        } finally {
+            ui { scene.close() }
+        }
+    }
 
     // Every owner: a dialog (the confirmation card) has its own.
     private fun ImageComposeScene.nodes() = ui { semanticsOwners.flatMap { tree(it.rootSemanticsNode) } }
