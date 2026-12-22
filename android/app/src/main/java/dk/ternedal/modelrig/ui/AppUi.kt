@@ -1913,6 +1913,15 @@ private fun ChatScreen(
             // U1-S3f rev. 1: the rig's answer and this device's line under it, kept apart when saved.
             var toolAnswer: String? = null
             var toolFollowUp: String? = null
+            // P2.1 on #2668: an unrecorded tool turn gives up its saved id and is never offered again.
+            val forgetToolId = {
+                db.forgetClientId(cid, userMessageId).also { done ->
+                    if (done) scope.launch {
+                        val at = messages.indexOfFirst { it.clientMessageId == userMessageId }
+                        if (at >= 0) messages[at] = messages[at].copy(clientMessageId = null)
+                    }
+                }
+            }
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     // U1-S3c (P1.1 on #2629): read-only is checked against the database before anything
@@ -1952,6 +1961,7 @@ private fun ChatScreen(
                                 model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cid) },
                                 bind = { rigKey != null && db.bindRig(cid, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
+                                forgetId = forgetToolId,
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,
@@ -2231,6 +2241,7 @@ private fun ChatScreen(
                                 model = if (viaCloud) cModel else rigModel, binding = { db.bindingOf(cidNow) },
                                 bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) }, stop = turnStop, viaCloud = viaCloud,
                                 unreachable = { dk.ternedal.modelrig.net.ModelRigException("Riggen kan ikke nås, og Tools er slået til — tool-kørsel går gennem riggens sikkerhedsgate. Prøv igen når riggen kan nås (Tailscale/hjemmenetværk), eller slå Tools fra for at chatte direkte med cloud uden tools.") },
+                                retry = true,
                             ) { rigClient, recorded -> toolRecord = recorded; rigClient
                                 .toolsChatStream(
                                     t,

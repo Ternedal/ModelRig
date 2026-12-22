@@ -210,4 +210,20 @@ class RecordedToolSavePersistenceTest {
         // The answer is cleaned as the screen cleans it.
         assertEquals("SVAR", RecordedToolSave.plan("x", false, true, true, "svar", "l", reply) { it.uppercase() }.replyText)
     }
+
+    /** P2.1 on #2668: the id an unrecorded tool turn gave up is gone, so a reopen offers no retry. */
+    @Test
+    fun aForgottenIdIsNeverOfferedAgain() {
+        val id = chatDb.newConversation("tools", "qwen", "t")
+        val first = "dddddddd-0000-4000-8000-000000000002"
+        chatDb.addMessage(id, "user", "Hej", clientId = first)
+        chatDb.addMessage(id, "user", "Slet model x", clientId = u)
+        fun offered() = dk.ternedal.modelrig.logic.ReopenRetry
+            .restore(chatDb.loadMessagesWithMedia(id), busy = false, rigDeleted = false) { it }.last().error
+        assertEquals(true, offered())
+        assertEquals(true, chatDb.forgetClientId(id, u))
+        assertEquals(listOf(first, null), chatDb.loadMessagesWithMedia(id).map { it.clientId })
+        assertEquals(false, offered())
+        assertEquals(false, chatDb.forgetClientId(id, u))
+    }
 }

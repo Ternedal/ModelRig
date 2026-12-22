@@ -86,11 +86,13 @@ class RecordedToolTurnTest {
         bind: () -> Boolean = { true },
         stop: RecordedRigTurn.Stop = RecordedRigTurn.Stop(),
         viaCloud: Boolean = false,
+        retry: Boolean = false,
+        forgetId: () -> Boolean = { true },
     ): ToolTurn = RecordedRigTurn.tools(
         target = RecordedRigTurn.Target(rig.url("/").toString(), "t"),
         conversationRef = conv, userMessageId = idA, userText = "Tænd lampen", model = "qwen",
         binding = binding, bind = bind, stop = stop, viaCloud = viaCloud,
-        unreachable = { ModelRigException("unreachable") },
+        unreachable = { ModelRigException("unreachable") }, retry = retry, forgetId = forgetId,
     ) { client, recorded ->
         lastRecord = recorded
         client.toolsChatStream("Tænd lampen", model = "qwen", registerCall = stop::register, record = recorded)
@@ -121,6 +123,56 @@ class RecordedToolTurnTest {
         assertNull(plain.getHeader(ConversationClient.MESSAGE_HEADER))
         assertNull(lastRecord)
         assertEquals(JSONObject(sent.body.readUtf8()).toString(), JSONObject(plain.body.readUtf8()).toString())
+    }
+
+    private fun failsWith(text: String, block: () -> Unit) {
+        try {
+            block(); fail("expected: $text")
+        } catch (e: ModelRigException) {
+            assertEquals(text, e.message)
+        }
+    }
+
+    /** P2.1 on #2668: only a recorded tool turn is protected against running twice. */
+    @Test
+    fun anUnrecordedToolTurnIsNeverSentTwice() {
+        var forgotten = 0
+        turn(forgetId = { forgotten++; true })
+        turn(retry = true, forgetId = { forgotten++; true })
+        assertEquals("a recorded turn keeps its id", 0, forgotten)
+        assertEquals(2, toolRequests.size)
+        tools = { MockResponse().setBody(answered("Ja.")) }
+        for (code in listOf(404, 503, 401)) {
+            probe = MockResponse().setResponseCode(code)
+            val before = toolRequests.size
+            failsWith("Rig'en kan ikke sikre lige nu, at en handling ikke udføres to gange, så beskeden blev ikke sendt igen.") { turn(retry = true) }
+            failsWith("Beskeden kunne ikke opdateres på telefonen, så den blev ikke sendt.") { turn(forgetId = { false }) }
+            assertEquals("nothing was sent ($code)", before, toolRequests.size)
+            var sentWhenForgotten = -1
+            turn(forgetId = { sentWhenForgotten = toolRequests.size; true })
+            assertEquals("the id goes before the request ($code)", before, sentWhenForgotten)
+            assertEquals(before + 1, toolRequests.size)
+        }
+        // A rig that does not answer gets nothing, and the message keeps its id.
+        probe = MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        val before = toolRequests.size
+        failsWith("unreachable") { turn(forgetId = { forgotten++; true }) }
+        assertEquals(0, forgotten)
+        assertEquals(before, toolRequests.size)
+    }
+
+    /** The screen: the first send gives up the saved id, the retry says that it is one. */
+    @Test
+    fun theChatScreenNeverRepeatsAnUnrecordedToolTurn() {
+        val src = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
+        val routes = src.split("RecordedRigTurn.tools(").drop(1).map { it.substringBefore(".toolsChatStream(") }
+            .map { r -> r.lines().filterNot { it.trim().startsWith("//") }.joinToString("\n") }
+        assertEquals(2, routes.size)
+        assertTrue(routes[0].lines().any { it.trim() == "forgetId = forgetToolId," })
+        assertTrue(src.contains("            val forgetToolId = {\n                db.forgetClientId(cid, userMessageId).also { done ->"))
+        assertTrue(src.contains("if (at >= 0) messages[at] = messages[at].copy(clientMessageId = null)"))
+        assertEquals(false, routes[0].contains("retry = "))
+        assertTrue(routes[1].lines().any { it.trim() == "retry = true," })
     }
 
     @Test

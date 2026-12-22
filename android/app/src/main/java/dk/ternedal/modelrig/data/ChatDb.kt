@@ -615,6 +615,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * statement under the lock every write takes, so a sync that brings the rig's messages
      * cannot land between the check and the delete. True if it was removed.
      */
+    /**
+     * P2.1 on #2668: a user message about to be sent as an unrecorded tool turn gives up its
+     * saved id, so it is never offered as a retry. False when no such row is there.
+     */
+    fun forgetClientId(convId: Long, clientId: String): Boolean = synchronized(persistLock) {
+        writableDatabase.update(
+            "message", android.content.ContentValues().apply { putNull("client_id") },
+            "conv_id=? AND client_id=? AND role='user'", arrayOf(convId.toString(), clientId),
+        ) == 1
+    }
+
     /** U1-S3e rev. 4: whether [convId] holds a message with [clientId] (a receipt's check). */
     fun hasClientMessage(convId: Long, clientId: String): Boolean =
         readableDatabase.rawQuery(

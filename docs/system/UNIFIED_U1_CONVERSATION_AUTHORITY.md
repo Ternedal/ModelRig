@@ -806,3 +806,10 @@ It then reads the mark once more and sends the document turn with the record. `R
 - Mutants: 9 of 9 caught. They include one per route (tools, document, chat each given a fresh
   id), a fresh-id fallback in the retry, the arrow without the id check, and `retryId`,
   `offers` and `canRetry` without the id check.
+
+**P2.1 of the review of #2668, on Android.** The phone's retry (#2650) had the same gap: a saved id
+protects against running an action twice only if the rig recorded the turn. `RecordedRigTurn.tools`
+now refuses a retry without a record, lets an unrecorded first turn give up its saved id
+(`ChatDb.forgetClientId`) before the request, and sends nothing to a rig that does not answer.
+Tests: `anUnrecordedToolTurnIsNeverSentTwice`, `theChatScreenNeverRepeatsAnUnrecordedToolTurn`,
+`aForgottenIdIsNeverOfferedAgain`. Mutants: 5 of 5 caught.

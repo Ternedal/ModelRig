@@ -86,6 +86,12 @@ object RecordedRigTurn {
      * and the binding again after it. [call] gets the record for the turn's headers (null:
      * the rig keeps no conversations now; the turn is unrecorded, exactly as before). A turn
      * on a cloud model passes the rig too, so it is recorded on the rig only.
+     *
+     * P2.1 on #2668 (the desktop's retry; the same here): only a recorded turn is protected
+     * against running an action twice. A [retry] is sent only with a record, and a first turn
+     * without one gives up its saved id ([forgetId]) before it is sent, so no later retry can
+     * offer it to a rig that records by then and would take it as new. A rig that does not
+     * answer at all gets nothing, and the message keeps its id.
      */
     fun <T> tools(
         target: Target,
@@ -98,6 +104,8 @@ object RecordedRigTurn {
         stop: Stop,
         viaCloud: Boolean,
         unreachable: () -> Exception,
+        retry: Boolean = false,
+        forgetId: () -> Boolean = { true },
         call: (dk.ternedal.modelrig.net.ModelRigClient, dk.ternedal.modelrig.net.RecordedTurn?) -> T,
     ): T {
         stop.check()
@@ -119,6 +127,13 @@ object RecordedRigTurn {
         stop.check()
         // The binding again after the preflight: a sync may have bound or marked it meanwhile.
         checkBinding(binding(), target.key)
+        if (recorded == null) {
+            if (retry) throw dk.ternedal.modelrig.net.ModelRigException("Rig'en kan ikke sikre lige nu, at en handling ikke udføres to gange, så beskeden blev ikke sendt igen.")
+            val probe = target.conversations().availability(stop::register)
+            stop.check()
+            if (probe == dk.ternedal.modelrig.net.ConversationClient.Availability.UNREACHABLE) throw unreachable()
+            if (!forgetId()) throw dk.ternedal.modelrig.net.ModelRigException("Beskeden kunne ikke opdateres på telefonen, så den blev ikke sendt.")
+        }
         return call(client, recorded)
     }
 
