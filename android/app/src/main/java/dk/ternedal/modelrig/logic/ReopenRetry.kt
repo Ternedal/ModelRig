@@ -55,7 +55,7 @@ object ReopenRetry {
     ): List<Restored> = stored.map { m ->
         Restored(
             m.role, if (m.role == "assistant") clean(m.content) else m.content, m.mediaJobs,
-            clientMessageId = if (m.role == "user") m.clientId else null,
+            clientMessageId = if (m.role == "user" && m.repeatable) m.clientId else null,
         )
-    } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
+    } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" && it.repeatable }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()
 }

@@ -807,9 +807,9 @@ It then reads the mark once more and sends the document turn with the record. `R
   id), a fresh-id fallback in the retry, the arrow without the id check, and `retryId`,
   `offers` and `canRetry` without the id check.
 
-**P2.1 of the review of #2668, on Android.** The phone's retry (#2650) had the same gap: a saved id
-protects against running an action twice only if the rig recorded the turn. `RecordedRigTurn.tools`
-now refuses a retry without a record, lets an unrecorded first turn give up its saved id
-(`ChatDb.forgetClientId`) before the request, and sends nothing to a rig that does not answer.
-Tests: `anUnrecordedToolTurnIsNeverSentTwice`, `theChatScreenNeverRepeatsAnUnrecordedToolTurn`,
-`aForgottenIdIsNeverOfferedAgain`. Mutants: 5 of 5 caught.
+**P2.1, P2.1a and P2.1b of the reviews of #2668, on Android.** The phone's retry (#2650) had the
+same gap: a saved id protects against running an action twice only if the rig recorded the turn.
+`RecordedRigTurn.tools` now refuses a retry without a record, marks an unrecorded first turn as
+never to be sent again (`message.repeatable`, `ChatDb.markNotRepeatable`) before the request, and
+sends nothing to a rig that did not answer its one probe. Stop and the binding are read last.
+Messages saved before the column are kept and shown, never offered after a reopen.

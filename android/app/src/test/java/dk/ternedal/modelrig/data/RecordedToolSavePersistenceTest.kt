@@ -211,19 +211,42 @@ class RecordedToolSavePersistenceTest {
         assertEquals("SVAR", RecordedToolSave.plan("x", false, true, true, "svar", "l", reply) { it.uppercase() }.replyText)
     }
 
-    /** P2.1 on #2668: the id an unrecorded tool turn gave up is gone, so a reopen offers no retry. */
+    private fun offered(id: Long) = dk.ternedal.modelrig.logic.ReopenRetry
+        .restore(chatDb.loadMessagesWithMedia(id), busy = false, rigDeleted = false) { it }.last().error
+
+    /** P2.1 on #2668: only the named message in the named conversation, and nothing in a read-only one. */
     @Test
-    fun aForgottenIdIsNeverOfferedAgain() {
+    fun aMessageMarkedNotRepeatableIsNeverOffered() {
         val id = chatDb.newConversation("tools", "qwen", "t")
-        val first = "dddddddd-0000-4000-8000-000000000002"
-        chatDb.addMessage(id, "user", "Hej", clientId = first)
+        val other = chatDb.newConversation("tools", "qwen", "t2")
         chatDb.addMessage(id, "user", "Slet model x", clientId = u)
-        fun offered() = dk.ternedal.modelrig.logic.ReopenRetry
-            .restore(chatDb.loadMessagesWithMedia(id), busy = false, rigDeleted = false) { it }.last().error
-        assertEquals(true, offered())
-        assertEquals(true, chatDb.forgetClientId(id, u))
-        assertEquals(listOf(first, null), chatDb.loadMessagesWithMedia(id).map { it.clientId })
-        assertEquals(false, offered())
-        assertEquals(false, chatDb.forgetClientId(id, u))
+        chatDb.addMessage(other, "user", "Slet model x", clientId = u)
+        assertEquals(true, offered(id) && offered(other))
+        assertEquals(true, chatDb.markNotRepeatable(id, u))
+        assertEquals(false, offered(id))
+        assertEquals("the same id in another conversation", true, offered(other))
+        assertEquals("the id stays for the sync", listOf(u), chatDb.loadMessagesWithMedia(id).map { it.clientId })
+        // Storing it again does not make it repeatable.
+        assertEquals(true, chatDb.addMessage(id, "user", "Slet model x", clientId = u))
+        assertEquals(false, offered(id))
+        assertEquals(false, chatDb.markNotRepeatable(id, "dddddddd-0000-4000-8000-000000000009"))
+        assertEquals(true, chatDb.bindRig(other, rigA) && chatDb.markRigDeleted(other, rigA))
+        assertEquals("read-only", false, chatDb.markNotRepeatable(other, u))
+        assertEquals(listOf(true), chatDb.loadMessagesWithMedia(other).map { it.repeatable })
+    }
+
+    /** P2.1a on #2668: a message saved before the mark existed is kept and shown, never offered. */
+    @Test
+    fun aMessageFromBeforeTheMarkIsNeverOffered() {
+        val id = chatDb.newConversation("tools", "qwen", "t")
+        chatDb.addMessage(id, "user", "Slet model x", clientId = u)
+        // The file as an earlier version left it: no such column.
+        chatDb.writableDatabase.execSQL("ALTER TABLE message RENAME COLUMN repeatable TO before_the_mark")
+        chatDb.close()
+        chatDb = ChatDb(context)
+        assertEquals(listOf("Slet model x"), chatDb.loadMessagesWithMedia(id).map { it.content })
+        assertEquals(false, offered(id))
+        chatDb.addMessage(id, "user", "Ny", clientId = "dddddddd-0000-4000-8000-000000000003")
+        assertEquals(true, offered(id))
     }
 }
