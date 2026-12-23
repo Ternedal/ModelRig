@@ -25,23 +25,47 @@ class ConversationOpen {
 
     val failed: Boolean get() = state == State.FAILED
 
+    /**
+     * The whole step, run by the screen's effect each time [requested] or the attempt changes.
+     * Only a conversation that is [shown] and READY is left as it is: the send path has just made
+     * it, and its list must not be replaced under the reply (#789). While it is loading, the same
+     * id is read again: a second attempt cancels the first one's effect, and skipping the read
+     * then would leave the chat closed with nothing under way (P2.3b). Otherwise [clear] empties
+     * the screen, and [read] and [publish] fill it. Returns whether they did.
+     */
+    suspend fun <T : Any> open(
+        requested: Long?,
+        shown: Long?,
+        clear: () -> Unit,
+        ready: suspend () -> Unit,
+        read: suspend (Long) -> T?,
+        publish: (T) -> Unit,
+    ): Boolean {
+        if (requested != null && requested == shown && state == State.READY) return false
+        clear()
+        if (requested == null) { none(); return false }
+        return load(begin(), ready, { read(requested) }, publish)
+    }
+
     /** A saved conversation is being opened, in the same step as the list is cleared. */
-    fun begin(): Int { state = State.LOADING; return ++current }
+    internal fun begin(): Int { state = State.LOADING; return ++current }
 
     /** No saved conversation on screen: nothing to wait for. */
     fun none() { current++; state = State.READY }
 
     /**
-     * Waits for [ready] and [read], then lets [publish] fill the screen in one step. Returns
+     * Waits for [ready] and [read], then lets [publish] fill the screen in one step. [read] gives
+     * null for a conversation that is not here, which is a failure, not an empty one. Returns
      * whether it did: false when the user went on meanwhile, or when it failed ([State.FAILED]).
      * A failure is never thrown on (the caller is the screen's own effect); a cancellation is,
      * and leaves the state to the opening that took over.
      */
-    suspend fun <T> load(opening: Int, ready: suspend () -> Unit, read: suspend () -> T, publish: (T) -> Unit): Boolean {
+    internal suspend fun <T : Any> load(opening: Int, ready: suspend () -> Unit, read: suspend () -> T?, publish: (T) -> Unit): Boolean {
         try {
             ready()
             val rows = read()
             if (opening != current) return false
+            if (rows == null) { state = State.FAILED; return false }
             publish(rows)
             state = State.READY
             return true

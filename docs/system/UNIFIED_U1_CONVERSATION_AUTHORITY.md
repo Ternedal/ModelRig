@@ -1130,3 +1130,16 @@ Rev. 3 (ChatGPT review 6486866136 on `035d6818`, NO ACCEPT: P2.3a; P2.2a closed)
 - **N5:** read-only is published with the messages, not by a read of its own. A mark that lands while
   the rows are read is kept.
 - Mutants: 8 of 8 caught, one only after a test for a cancelled opening was added.
+
+Rev. 4 (ChatGPT review 6487350047 on `9e5ea7a1`, NO ACCEPT: P2.3a missing metadata, P2.3b):
+
+- **P2.3a: a conversation that is not here is a failure.** The read gives null when there is no
+  metadata, and `ConversationOpen` ends as failed. An existing conversation without messages opens
+  as before. The metadata is read last, so one deleted during the read is missing, not empty.
+- **P2.3b: only a READY conversation is left as it is.** "Prøv igen" twice cancelled the first read,
+  and the second was skipped because the id was the same: closed, with nothing under way. The whole
+  step (skip or not, clear, wait, read, publish) is now `ConversationOpen.open`, which the screen's
+  effect only calls; it is tested by cancelling and restarting it on the same id.
+- **N5:** the retry offer uses the read-only state on screen, so a mark that landed during the read
+  removes it too.
+- Mutants: 6 of 6 caught.

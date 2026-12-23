@@ -273,6 +273,61 @@ class LocalSaveTest {
         assertTrue("a new conversation is not held by a failed one", mayStart())
     }
 
+    /** The chat screen's effect on [opening], with the real reads: each [run] cancels the one before, as Compose does. */
+    private inner class Screen(private val scope: CoroutineScope, val opening: ConversationOpen = ConversationOpen()) {
+        var shown: Long? = null
+        val list = mutableListOf<String>()
+        var reads = 0
+        private var effect: Job? = null
+        fun run(requested: Long?, ready: suspend () -> Unit = {}): Job {
+            effect?.cancel()
+            return scope.launch {
+                opening.open(requested, shown, clear = { list.clear(); shown = requested }, ready = ready, read = { id ->
+                    reads++
+                    db.conversationMeta(id)?.let { texts(id) }
+                }) { list += it }
+            }.also { effect = it }
+        }
+        fun mayStart() = TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = opening.closed)
+    }
+
+    /** P2.3a, second part: a conversation that is not here is not the same as one without messages. */
+    @Test
+    fun aMissingConversationIsNotAnEmptyOne() = runBlocking {
+        val screen = Screen(this)
+        val empty = db.newConversation("rig", "m", "Tom")
+        screen.run(empty).join()
+        assertEquals(ConversationOpen.State.READY, screen.opening.state)
+        assertTrue(screen.mayStart())
+        screen.run(987654L).join()
+        assertEquals(ConversationOpen.State.FAILED, screen.opening.state)
+        assertFalse(screen.mayStart())
+        screen.run(null).join()
+        assertTrue("a new conversation can be started from there", screen.mayStart())
+    }
+
+    /** P2.3b: "Prøv igen" twice. The second cancels the first while the same conversation is loading. */
+    @Test
+    fun aSecondAttemptOnTheSameConversationReadsItAgain() = runBlocking {
+        val a = db.newConversation("rig", "m", "A").also { db.addMessage(it, "user", "Fra A") }
+        val screen = Screen(this)
+        val never = CompletableDeferred<Unit>()
+        val first = screen.run(a, ready = { never.await() })
+        yield()
+        assertEquals(ConversationOpen.State.LOADING, screen.opening.state)
+        val second = screen.run(a)
+        withTimeout(5_000) { joinAll(first, second) }
+        assertEquals(ConversationOpen.State.READY, screen.opening.state)
+        assertEquals(listOf("Fra A"), screen.list)
+        assertTrue(screen.mayStart())
+        // On screen and ready: the same id again leaves the list alone (#789).
+        screen.list += "et svar undervejs"
+        val reads = screen.reads
+        screen.run(a).join()
+        assertEquals(reads, screen.reads)
+        assertEquals(listOf("Fra A", "et svar undervejs"), screen.list)
+    }
+
     /** The effect is cancelled before the next opening has begun: that is no failure, and it is passed on. */
     @Test
     fun aCancelledOpeningIsNotAFailedOne() = runBlocking {
@@ -365,8 +420,11 @@ class LocalSaveTest {
         assertEquals("val receipt = withContext(Dispatchers.IO) {", waits[0].first)
         assertEquals("val admission = withContext(Dispatchers.IO) {", waits[1].first)
         assertEquals("scope.launch {", waits[2].second)
-        val load = lines.indexOf("val published = opening.load(mine, ready = { $L.cards.settled() }, read = { withContext(Dispatchers.IO) {")
-        assertTrue(load > lines.indexOf("val mine = opening.begin()") && lines.indexOf("val mine = opening.begin()") > 0)
+        val open = lines.indexOf("LaunchedEffect(openConvId, openAttempt) {")
+        assertEquals("the effect decides nothing itself", "val published = opening.open(openConvId, shown = convId, clear = {", lines[open + 1])
+        val load = lines.indexOf("}, ready = { $L.cards.settled() }, read = { id -> withContext(Dispatchers.IO) {")
+        assertTrue(load > open)
+        assertTrue("convId = openConvId" in lines.subList(open, load))
         // Everything that starts a turn asks the gate.
         for (guard in listOf(
             "if (rigDeleted || opening.closed) return@onSend",
@@ -378,10 +436,8 @@ class LocalSaveTest {
         val failed = lines.indexOf("if (opening.failed) {")
         assertEquals("} else if (messages.isEmpty()) {", lines.drop(failed).first { it.startsWith("} else if") })
         assertTrue(lines.drop(failed).take(10).any { it.startsWith("TextButton(onClick = { openAttempt++ })") })
-        assertTrue("LaunchedEffect(openConvId, openAttempt) {" in lines)
-        assertTrue("if (openConvId != null && openConvId == convId && !opening.failed) return@LaunchedEffect" in lines)
         // N5: read-only is published with the messages, and a mark that landed meanwhile is kept.
-        assertEquals("if (deletedOnRig) rigDeleted = true", lines[load + 3])
+        assertEquals("if (deletedOnRig) rigDeleted = true", lines[lines.indexOf("} }) { (meta, msgs, deletedOnRig) ->") + 1])
         assertEquals("if (opening.closed) {", lines[lines.indexOf("fun startVoiceCaptureGuarded(): Boolean {") + 1])
     }
 }

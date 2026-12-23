@@ -1680,55 +1680,52 @@ private fun ChatScreen(
         // the first send after a fresh pairing, never after a restart, where
         // convId already exists). Only a switch to a DIFFERENT conversation
         // reloads; the id this screen just minted is already on screen.
-        if (openConvId != null && openConvId == convId && !opening.failed) return@LaunchedEffect
-        voiceNavigationRevision++
-        pendingToolOwner = null
-        // A voice turn belongs to the conversation it started in.
-        stopVoiceTurn()
-        messages.clear()
-        // A pending confirmation belongs to the conversation that proposed it.
-        // Leaving it on screen across a switch means approving an action in the
-        // wrong context -- the confirmation_id still points at the old thread.
-        // The rig would happily execute it: it parked the arguments, not the UI.
-        pendingTool = null
-        showToolCtl = false
-        convId = openConvId
-        rigDeleted = false // read with the conversation, below (N5 on #2689)
-        if (openConvId == null) opening.none()
-        if (openConvId != null) {
-            // P2.3 on #2689: no turn starts from this screen until the conversation is on it.
-            val mine = opening.begin()
-            val published = opening.load(mine, ready = { dk.ternedal.modelrig.logic.LocalSave.cards.settled() }, read = { withContext(Dispatchers.IO) {
-                Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))
-            } }) { (meta, msgs, deletedOnRig) ->
-                // A mark that landed while the rows were read is kept.
-                if (deletedOnRig) rigDeleted = true
-                // Strip emojis from OLD assistant replies on load too. The finalize-time
-                // strip only cleans new replies; without this, opening a conversation
-                // made before the persona/strip landed still shows the old 🌟✨ filler.
-                // #2419: stored image-job ids come back as bubbles, which re-poll the rig.
-                // U1-S3c-3: saved ids come back, so a retry names the same message; an unanswered
-                // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
-                dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
-                    messages.add(
-                        Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
-                    )
-                }
-                if (meta != null) {
-                    // NB: for cloud we deliberately do NOT restore the model from
-                    // the conversation's metadata. store.cloudModel (set in the
-                    // picker) is the single authority for which cloud model runs;
-                    // restoring per-conversation here fought the picker and left
-                    // the chip showing a stale model after a switch (Anders, 8/7).
-                    if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
-                    if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-                    if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-                }
-                // Cloud model always reflects the current default, even after
-                // loading an old conversation.
-                cloudModel = store.cloudModel
+        // P2.3 on #2689: the decision, and no turn until the conversation is on screen: ConversationOpen.
+        val published = opening.open(openConvId, shown = convId, clear = {
+            voiceNavigationRevision++
+            pendingToolOwner = null
+            // A voice turn belongs to the conversation it started in.
+            stopVoiceTurn()
+            messages.clear()
+            // A pending confirmation belongs to the conversation that proposed it.
+            // Leaving it on screen across a switch means approving an action in the
+            // wrong context -- the confirmation_id still points at the old thread.
+            // The rig would happily execute it: it parked the arguments, not the UI.
+            pendingTool = null
+            showToolCtl = false
+            convId = openConvId
+            rigDeleted = false // read with the conversation, below (N5 on #2689)
+        }, ready = { dk.ternedal.modelrig.logic.LocalSave.cards.settled() }, read = { id -> withContext(Dispatchers.IO) {
+            val rows = db.loadMessagesWithMedia(id) to db.isRigDeleted(id)
+            // Last: a conversation deleted while it was read is missing, not empty.
+            db.conversationMeta(id)?.let { Triple(it, rows.first, rows.second) }
+        } }) { (meta, msgs, deletedOnRig) ->
+            // A mark that landed while the rows were read is kept.
+            if (deletedOnRig) rigDeleted = true
+            // Strip emojis from OLD assistant replies on load too. The finalize-time
+            // strip only cleans new replies; without this, opening a conversation
+            // made before the persona/strip landed still shows the old 🌟✨ filler.
+            // #2419: stored image-job ids come back as bubbles, which re-poll the rig.
+            // U1-S3c-3: saved ids come back, so a retry names the same message; an unanswered
+            // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
+            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, rigDeleted, ::stripEmojis).forEach { r ->
+                messages.add(
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
+                )
             }
-            if (!published) return@LaunchedEffect
+            // NB: for cloud we deliberately do NOT restore the model from
+            // the conversation's metadata. store.cloudModel (set in the
+            // picker) is the single authority for which cloud model runs;
+            // restoring per-conversation here fought the picker and left
+            // the chip showing a stale model after a switch (Anders, 8/7).
+            if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
+            if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+            if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+            // Cloud model always reflects the current default, even after
+            // loading an old conversation.
+            cloudModel = store.cloudModel
+        }
+        if (published && openConvId != null) {
             // #2475: jobs the rig recorded for this conversation that no message shows -- the
             // app died between the rig's answer and its own save. Older rigs, no pairing, no
             // network: nothing happens. Ownership (this conversation still open, nothing in
