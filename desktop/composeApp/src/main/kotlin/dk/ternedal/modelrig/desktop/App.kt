@@ -544,7 +544,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                             followUp = turn.refusalNotice(),
                                             replyId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(toolUserMessageId),
                                         )
-                                        requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note))
+                                        requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)) { db.takesMessages(cid) }
                                     }
                                 }
                             }
@@ -708,22 +708,29 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         note = if (cancelled) "[afbrudt: ${ChatErrorText.of(err!!, ::apiErrorHint)}]" else null)
                     if (said.text.isNotEmpty()) {
                         val finalText = said.text
-                        withContext(Dispatchers.IO) {
-                            // An interrupted reply is provisional: the rig's complete one under the
-                            // same id replaces it on the next sync.
-                            // N13 on #2668: a reply that was not stored is shown as not saved.
-                            requireSaved(db.addMessage(cid, "assistant", finalText,
-                                clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
-                                provisional = err != null), readOnly = { db.isRigDeleted(cid) })
-                            answeredSource?.let { source ->
-                                val provenance = turnConfig.completedProvenance(source)
-                                // Provenance failure must not relabel an already-produced answer as interrupted.
-                                // Leaving pending/previous provenance is safer than persisting a guessed route.
-                                runCatching {
-                                    db.updateConversationRoute(cid, provenance.source, provenance.model)
-                                }
-                            }
+                        val notSaved = withContext(Dispatchers.IO) {
+                            saveReply(
+                                // An interrupted reply is provisional: the rig's complete one under the
+                                // same id replaces it on the next sync.
+                                save = {
+                                    requireSaved(db.addMessage(cid, "assistant", finalText,
+                                        clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
+                                        provisional = err != null)) { db.takesMessages(cid) }
+                                },
+                                afterwards = {
+                                    answeredSource?.let { source ->
+                                        val provenance = turnConfig.completedProvenance(source)
+                                        // Provenance failure must not relabel an already-produced answer as interrupted.
+                                        // Leaving pending/previous provenance is safer than persisting a guessed route.
+                                        runCatching {
+                                            db.updateConversationRoute(cid, provenance.source, provenance.model)
+                                        }
+                                    }
+                                },
+                            )
                         }
+                        // N13 on #2668: said under the answer; the turn goes on (P2.1 on #2679).
+                        if (notSaved != null) endTurnAfterFailure(assistantIdx, notSaved)
                         // O5: a turn the cloud answered did not pass the rig; write it there, to
                         // the rig only, in the background.
                         if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {
@@ -1154,7 +1161,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     // U1-S3f-2: the confirmation's final answer of a recorded turn under the
                                     // reply id the rig records it under; the refused-call line a note.
                                     val plan = DesktopCardChain.finalPlan(cardRecord, shown = text, answer = next.answer, followUp = next.refusalNotice())
-                                    requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note))
+                                    requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)) { db.takesMessages(cid) }
                                 }
                             }
                             saveFailure?.let { e ->

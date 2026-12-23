@@ -23,13 +23,28 @@ internal object DesktopToolSave {
  * `addReplyAndNote` answers false when the conversation is gone or read-only on this pc; the
  * turn then ends as "not saved", with the rig's answer still shown.
  */
-internal class LocalSaveRefused(readOnly: Boolean = true) : Exception(
+internal class LocalSaveRefused(readOnly: Boolean) : Exception(
     if (readOnly) "samtalen er slettet eller skrivebeskyttet på denne pc" else "beskeden kunne ikke skrives i databasen",
 )
 
-/** [readOnly]: whether the conversation takes no messages; if not, the write itself failed (N13 on #2668). */
-internal fun requireSaved(ok: Boolean, readOnly: () -> Boolean = { true }) {
-    if (!ok) throw LocalSaveRefused(readOnly())
+/**
+ * [takesMessages]: whether the conversation can be written to now; if it can, the write itself
+ * failed (N13 on #2668). Every save says it, so none can blame the conversation by default
+ * (P2.2 on #2679).
+ */
+internal fun requireSaved(ok: Boolean, takesMessages: () -> Boolean) {
+    if (!ok) throw LocalSaveRefused(readOnly = !takesMessages())
+}
+
+/**
+ * P2.1 on #2679: a reply this pc cannot store is still the turn's answer. [afterwards] (the
+ * conversation's route) runs whatever the save did, and the failure is given back to be shown,
+ * not thrown past what follows (O5: the rig's record of a cloud answer).
+ */
+internal fun saveReply(save: () -> Unit, afterwards: () -> Unit): Exception? {
+    val failure = try { save(); null } catch (e: Exception) { e }
+    afterwards()
+    return failure
 }
 
 /**

@@ -1031,3 +1031,10 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   the status line, before the first word. No test pretends otherwise.
 - **N9:** the document route is tested through the window: a retry, the source, a cut-off answer.
 - Mutants: 4 of 4 caught.
+
+Rev. 1 (ChatGPT review on `1e0ec6a0` of #2679, NO ACCEPT: P2.1, P2.2):
+- **P2.1:** a failed local save no longer ends the turn early. `saveReply` runs the route update
+  whatever the save did and gives the failure back; it is shown, and O5 still writes a cloud answer
+  to the rig, under its own binding and read-only rules.
+- **P2.2:** every save asks the conversation why it was refused (`takesMessages`), so a failed write
+  is never called a deleted conversation. There is no default.
