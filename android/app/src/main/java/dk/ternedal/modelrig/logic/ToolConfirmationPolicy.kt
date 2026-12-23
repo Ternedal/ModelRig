@@ -80,6 +80,17 @@ object ToolConfirmationPolicy {
      */
     fun localExpiryMayResolve(decisionSent: Boolean, inFlight: Boolean): Boolean = !decisionSent && !inFlight
 
+    /**
+     * The line about time on the card. "Nothing happens, and the action is refused" is only true
+     * until a decision is sent; after that only the rig knows, whatever the clock says.
+     */
+    fun clockText(remaining: Int, decisionSent: Boolean, inFlight: Boolean): String = when {
+        inFlight -> "Beslutningen er sendt — venter på riggens svar."
+        remaining <= 0 -> "Tiden er gået på telefonen — tryk igen for at få riggens svar."
+        decisionSent -> "Udfaldet er ukendt — tryk igen for at få riggens svar."
+        else -> "Udløber om $remaining s — sker der intet, bliver handlingen afvist."
+    }
+
     /** What the card does with the rig's answer to a decision. */
     sealed interface Result {
         /** Nothing is known about the rig: keep the card for a retry. */
