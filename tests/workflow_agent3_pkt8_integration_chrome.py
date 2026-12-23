@@ -195,7 +195,7 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
     #    The rail's ankh comes from AnswerTurn.answering and the newest message. Exactly the
     #    answering requests run in it, after the binding check, preflight and marks: the tools
     #    turn and a confirmation's continuation (Codex 6439721799) in answerTurn.during; the chat
-    #    request in ChatRouter's answering wrapper (local and cloud); the RAG request in
+    #    request in OllamaClient's answering wrapper, passed by ChatRouter (local and cloud); the RAG request in
     #    DesktopRagTurn's. Each turn coroutine ends in catch (failure) and finally (busy); the
     #    rig's answer decides the card before anything is stored (P2-A3b). P2-A5: deterministic
     #    checks on whitespace-collapsed code (substrings, brace scanning), no backtracking
@@ -243,6 +243,7 @@ def presence_violations(sources: dict[str, str]) -> list[str]:
     found = []
     app = collapse(sources.get("App.kt", ""))
     router = collapse(sources.get("ChatRouter.kt", ""))
+    ollama = collapse(sources.get("OllamaClient.kt", ""))
     authority = collapse(sources.get("ConversationAuthority.kt", ""))
     presence = collapse(sources.get("KalivPresence.kt", ""))
     if "presence=messages.lastOrNull().let{kalivPresenceOf(answerTurn.answering,it?.role,it?.streaming==true,it?.text.orEmpty())}" not in app:
@@ -259,8 +260,10 @@ def presence_violations(sources: dict[str, str]) -> list[str]:
             found.append(f"{call} {len(wrapped)} of {len(hits)} calls in answerTurn.during (expected {n})")
     if app.count("answering={answerTurn.during(it)}") != 2:
         found.append("the chat and RAG turns are not given answerTurn.during as their answering wrapper")
-    if "val record=if(t==Target.LOCAL)localRecordNow()else null answering{client.chatStream(" not in router:
-        found.append("ChatRouter's answering wrapper is not exactly around the request, after the preflight")
+    if ("val record=if(t==Target.LOCAL)localRecordNow()else null client.chatStream(model,messagesFor(t,messages),record=record,answering=answering)" not in router
+            or "requireLocalModel(model)answering{streamAnswer(model,messages,record,onDelta)}" not in ollama
+            or "private fun streamAnswer(" not in ollama):
+        found.append("chat answering lifecycle must be passed after rig preflight and entered only after local model proof")
     if "if(!stillWritable())throw ConversationGoneException(fromRig=false)answering{client.chatStream(" not in authority:
         found.append("DesktopRagTurn's answering wrapper is not exactly around the request, after the marks")
     ending = ("}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e endTurnAfterFailure(",
@@ -379,9 +382,12 @@ cases = {
                                  "        val answerTurn = remember { AnswerTurn() }\n        val otherTurn = remember { AnswerTurn() }\n"),
     "the chat turn without the answering wrapper": mutate(sources, "App.kt", """                                    answering = { answerTurn.during(it) },
                                 ) { src, delta ->""", """                                ) { src, delta ->"""),
-    "the preflight inside the answering phase": mutate(sources, "ChatRouter.kt", """val record = if (t == Target.LOCAL) localRecordNow() else null
-                answering {""", """answering {
-                val record = if (t == Target.LOCAL) localRecordNow() else null"""),
+    "the rig preflight no longer before the answer request": mutate(sources, "ChatRouter.kt", """val record = if (t == Target.LOCAL) localRecordNow() else null
+                client.chatStream(model, messagesFor(t, messages), record = record, answering = answering)""", """client.chatStream(model, messagesFor(t, messages), record = localRecordNow(), answering = answering)"""),
+    "the local model proof inside the answering phase": mutate(sources, "OllamaClient.kt", """        requireLocalModel(model)
+        answering { streamAnswer(model, messages, record, onDelta) }""", """        answering { requireLocalModel(model); streamAnswer(model, messages, record, onDelta) }"""),
+    "the chat request without the answering wrapper": mutate(sources, "OllamaClient.kt",
+        "answering { streamAnswer(model, messages, record, onDelta) }", "streamAnswer(model, messages, record, onDelta)"),
     "the RAG mark inside the answering phase": mutate(sources, "ConversationAuthority.kt", """        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
         answering { client.chatStream(""", """        answering { if (!stillWritable()) throw ConversationGoneException(fromRig = false)
         client.chatStream("""),
