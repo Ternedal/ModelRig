@@ -3,7 +3,8 @@
 
 AppUi.kt cannot be driven in a unit test, so its wiring is read here: both turns (send and
 retry) start as PREPARING, and every answering request reports through `hook` or `sent(...)`.
-A new route that forgets it would stand on "Gør klar" for the whole answer.
+A new route that forgets it would stand on "Gør klar" for the whole answer. What reporting does,
+Stop included, is AnswerSending's and is tested in AnswerSendingTest.
 """
 import pathlib
 import re
@@ -35,8 +36,14 @@ def problems(src: str) -> list[str]:
         out.append("send and retry must both start as PREPARING")
     if "TurnStatus.forPlan(" in src:
         out.append("forPlan is used directly: the status must come from onSent")
-    if src.count("val hook: (okhttp3.Call) -> Unit = sent {") != 2:
-        out.append("hook must report through sent in both turns")
+    for line in ("val hook = sending.sent {", "val sent = sending::sent", "val onPhase = sending::phase",
+                 "isCurrent = { activeStop === turnStop && shown() }", "turnPlan, turnStop,"):
+        if src.count(line) != 2:
+            out.append(f"send and retry must both have: {line}")
+    if len(re.findall(r"logic\.AnswerSending\(", src)) != 2:
+        out.append("send and retry must each build their own AnswerSending")
+    if "TurnStatus.onSent(" in src or "TurnStatus.forPhase(" in src:
+        out.append("the status is changed past AnswerSending, which knows about Stop")
     return out
 
 
@@ -48,9 +55,12 @@ for old, new in (
     ("registerCall = sent(register)", "registerCall = register"),
     ("registerCall = hook", "registerCall = { activeCall = it }"),
     ("status = TurnStatus.PREPARING)", "status = TurnStatus.THINKING)"),
-    ("Unit = sent { activeCall", "Unit = { activeCall"),
+    ("val hook = sending.sent {", "val hook: (okhttp3.Call) -> Unit = {"),
+    ("activeStop === turnStop && shown()", "shown()"),
+    ("turnPlan, turnStop,", "turnPlan, RecordedRigTurn.Stop(),"),
+    ("val onPhase = sending::phase", "val onPhase: (String) -> Unit = {}"),
 ):
     assert old in APP and problems(APP.replace(old, new, 1)), f"not caught: {old}"
 
 assert not (MAIN / "res/drawable-nodpi/kaliv_thinking.webp").exists(), "the animated WebP hid the status in words"
-print("OK: 10 answering requests report when they are sent; 4 mutations caught")
+print("OK: 10 answering requests report when they are sent; 7 mutations caught; AnswerSendingTest covers what sending does")

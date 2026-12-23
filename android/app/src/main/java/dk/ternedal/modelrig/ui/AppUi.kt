@@ -1872,28 +1872,17 @@ private fun ChatScreen(
                     messages[idx] = cur.copy(mediaJobs = ids)
                 }
             }
-            // Riggens egen fase erstatter startgaettet fra TurnStatus.forPlan.
-            // Ukendt fase -> null -> statussen staar; en nyere worker maa ikke
-            // kunne blanke indikatoren.
-            val onPhase: (String) -> Unit = { name ->
-                TurnStatus.forPhase(name)?.let { label ->
-                    scope.launch {
-                        val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
-                        if (cur.streaming) messages[idx] = cur.copy(status = label)
-                    }
-                }
-            }
-            // U5-V3: the bubble says "Gør klar" until a request for the answer is really sent. Every
-            // answering request of the turn is registered through [hook] or [sent]. A call
-            // cancelled at registration (Stop came first) is not sent.
-            val onSent: () -> Unit = {
-                scope.launch {
-                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
-                    if (cur.streaming) messages[idx] = cur.copy(status = TurnStatus.onSent(cur.status, turnPlan))
-                }
-            }
-            val sent: ((okhttp3.Call) -> Unit) -> (okhttp3.Call) -> Unit = { register -> { call -> register(call); if (!call.isCanceled()) onSent() } }
-            val hook: (okhttp3.Call) -> Unit = sent { activeCall = it; turnStop.register(it) }
+            // U5-V3: "Gør klar" until a request for the answer is really sent, then the plan's status
+            // and the rig's own phases. Every answering request goes through [hook] or [sent].
+            val sending = dk.ternedal.modelrig.logic.AnswerSending(
+                turnPlan, turnStop,
+                isCurrent = { activeStop === turnStop && shown() },
+                post = { block -> scope.launch { block() } },
+                update = { next -> messages.getOrNull(idx)?.let { if (it.streaming) messages[idx] = it.copy(status = next(it.status)) } },
+            )
+            val onPhase = sending::phase
+            val sent = sending::sent
+            val hook = sending.sent { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
             val rigBase = rigTarget.base
@@ -2213,25 +2202,17 @@ private fun ChatScreen(
                 owner.mediaJobs = ids
                 scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(mediaJobs = ids) }
             }
-            val onPhase: (String) -> Unit = { name ->
-                TurnStatus.forPhase(name)?.let { label ->
-                    scope.launch {
-                        val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch
-                        if (cur.streaming) messages[i] = cur.copy(status = label)
-                    }
-                }
-            }
-            // U5-V3: the bubble says "Gør klar" until a request for the answer is really sent. Every
-            // answering request of the turn is registered through [hook] or [sent]. A call
-            // cancelled at registration (Stop came first) is not sent.
-            val onSent: () -> Unit = {
-                scope.launch {
-                    val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch
-                    if (cur.streaming) messages[i] = cur.copy(status = TurnStatus.onSent(cur.status, turnPlan))
-                }
-            }
-            val sent: ((okhttp3.Call) -> Unit) -> (okhttp3.Call) -> Unit = { register -> { call -> register(call); if (!call.isCanceled()) onSent() } }
-            val hook: (okhttp3.Call) -> Unit = sent { activeCall = it; turnStop.register(it) }
+            // U5-V3: "Gør klar" until a request for the answer is really sent, then the plan's status
+            // and the rig's own phases. Every answering request goes through [hook] or [sent].
+            val sending = dk.ternedal.modelrig.logic.AnswerSending(
+                turnPlan, turnStop,
+                isCurrent = { activeStop === turnStop && shown() },
+                post = { block -> scope.launch { block() } },
+                update = { next -> messages.getOrNull(i)?.let { if (it.streaming) messages[i] = it.copy(status = next(it.status)) } },
+            )
+            val onPhase = sending::phase
+            val sent = sending::sent
+            val hook = sending.sent { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
             val rigBase = rigTarget.base
