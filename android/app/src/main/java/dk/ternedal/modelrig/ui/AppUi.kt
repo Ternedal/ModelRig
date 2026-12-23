@@ -1711,8 +1711,9 @@ private fun ChatScreen(
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
             dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, rigDeleted, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note, cloud = r.cloud),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
                 )
+                r.cloud?.let { by -> messages[messages.lastIndex] = messages.last().copy(cloud = by) }
             }
             // NB: for cloud we deliberately do NOT restore the model from
             // the conversation's metadata. store.cloudModel (set in the

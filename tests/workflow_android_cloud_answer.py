@@ -60,7 +60,7 @@ def problems(files: dict[str, str]) -> list[str]:
         out.append("onCloud must put the mark on the bubble in send and retry")
     if app.count("turnCloud = by") != 2 or len(re.findall(r"db\.addReplyAndNote\([^\n]*, turnCloud\)", app)) != 2:
         out.append("the mark must be saved with the reply in send and retry")
-    if app.count("cloud = r.cloud)") != 1:
+    if app.count("r.cloud?.let { by -> messages[messages.lastIndex] = messages.last().copy(cloud = by) }") != 1:
         out.append("a reopened conversation must show the saved mark")
     if app.count("val viaCloud = useCloud") != 2 or 'val viaCloud = mode == "cloud"' in app:
         out.append("a tool turn must use the plan it was sent with")
@@ -89,7 +89,7 @@ MUTATIONS = {
     "a mark on error text": ("CloudAnswer.shown(m.cloud, m.error, m.text)", "CloudAnswer.shown(m.cloud, false, m.text)"),
     "a mark that is not saved": ("plan.note, turnCloud)", "plan.note)"),
     "a mark never handed to the save": ("turnCloud = by", ""),
-    "a reopened answer without its mark": (", cloud = r.cloud)", ")"),
+    "a reopened answer without its mark": ("r.cloud?.let { by ->", "null?.let { by ->"),
     "an onCloud that does nothing": ("cur.copy(cloud = by)", "cur"),
 }
 for what, (old, new) in MUTATIONS.items():
