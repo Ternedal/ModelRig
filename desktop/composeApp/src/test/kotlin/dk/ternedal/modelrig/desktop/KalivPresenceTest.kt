@@ -3,13 +3,10 @@
 package dk.ternedal.modelrig.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.Density
 import com.sun.net.httpserver.HttpServer
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import java.net.InetSocketAddress
@@ -53,7 +50,7 @@ class KalivPresenceTest {
 
     /** The mark alone, rendered at two moments; returns both frames' pixels. */
     private fun frames(presence: KalivPresence, motion: Boolean, focused: Boolean, dark: Boolean = true): Pair<IntArray, IntArray> {
-        val scene = ImageComposeScene(64, 64, Density(1f)) {
+        val scene = UiThreadScene(64, 64) {
             KalivTheme(dark = dark) { KalivPresenceMark(48, presence, motion, focused) }
         }
         try {
@@ -69,7 +66,7 @@ class KalivPresenceTest {
             wantsFrames = scene.hasInvalidations()
             return pair
         } finally {
-            ui { scene.close() }
+            scene.close()
         }
     }
 
@@ -101,14 +98,13 @@ class KalivPresenceTest {
 
     // ---- The real source: a turn against a simulated rig, end to end through the workspace.
 
-    private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
     // One thread for the whole scene, see UiThreadScene.kt.
     private fun <T> ui(block: () -> T): T = onUiThread(block)
 
-    private fun scene(content: @androidx.compose.runtime.Composable () -> Unit): ImageComposeScene =
-        uiThreadScene(content = content)
+    private fun scene(content: @androidx.compose.runtime.Composable () -> Unit): UiThreadScene =
+        UiThreadScene(content = content)
 
-    private fun workspace(db: DesktopChatDb): ImageComposeScene = scene { DesktopWorkspace(db) { null } }
+    private fun workspace(db: DesktopChatDb): UiThreadScene = scene { DesktopWorkspace(db) { null } }
 
     /** The harness itself: work after an IO step is back on the thread that draws. */
     @Test
@@ -130,18 +126,17 @@ class KalivPresenceTest {
             while (System.nanoTime() < deadline && !resumed.isDone) scene.settle()
             assertTrue(resumed.get(1, TimeUnit.SECONDS), "the turn's coroutine resumed off the UI thread")
         } finally {
-            ui { scene.close() }
+            scene.close()
         }
     }
 
     // Every owner: a dialog (the confirmation card) has its own.
-    private fun ImageComposeScene.nodes() = ui { semanticsOwners.flatMap { tree(it.rootSemanticsNode) } }
-    private fun ImageComposeScene.settle() = repeat(6) { ui { clock += 50_000_000; render(clock).close() }; Thread.sleep(20) }
-    private fun ImageComposeScene.presenceShown(): Set<String> = nodes().mapNotNull { n ->
+    private fun UiThreadScene.settle() = repeat(6) { clock += 50_000_000; render(clock).close(); Thread.sleep(20) }
+    private fun UiThreadScene.presenceShown(): Set<String> = nodes().mapNotNull { n ->
         n.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull { it.startsWith("Kaliv ") &&
             KalivPresence.entries.any { p -> p.description == it } }
     }.toSet()
-    private fun ImageComposeScene.awaitPresence(p: KalivPresence) {
+    private fun UiThreadScene.awaitPresence(p: KalivPresence) {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && presenceShown() != setOf(p.description)) settle()
         assertEquals(setOf(p.description), presenceShown(), "the rail's ankh")
@@ -280,18 +275,18 @@ class KalivPresenceTest {
         }
     }
 
-    private fun ImageComposeScene.sendEnabled(): Boolean = nodes().any {
+    private fun UiThreadScene.sendEnabled(): Boolean = nodes().any {
         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true &&
             it.config.getOrNull(SemanticsProperties.Disabled) == null
     }
 
     /** The composer takes a new turn: its text field is enabled (newTurnEnabled = !busy && no card). */
-    private fun ImageComposeScene.turnOver(): Boolean = nodes().any {
+    private fun UiThreadScene.turnOver(): Boolean = nodes().any {
         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
             it.config.getOrNull(SemanticsActions.SetText) != null && it.config.getOrNull(SemanticsProperties.Disabled) == null
     }
 
-    private fun ImageComposeScene.send(text: String) {
+    private fun UiThreadScene.send(text: String) {
         val input = nodes().first {
             it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
                 it.config.getOrNull(SemanticsActions.SetText) != null
@@ -305,13 +300,13 @@ class KalivPresenceTest {
     }
 
     /** Waits until the workspace takes a new turn again (the last one fully over, saved included). */
-    private fun ImageComposeScene.awaitIdle() {
+    private fun UiThreadScene.awaitIdle() {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && !turnOver()) settle()
         assertTrue(turnOver(), "the turn never ended")
     }
 
-    private fun ImageComposeScene.texts() = nodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
+    private fun UiThreadScene.texts() = nodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
 
     @Test
     fun theRailFollowsATurnFromTheRigAndNotBeforeItIsAdmitted() {
@@ -337,7 +332,7 @@ class KalivPresenceTest {
                     rig.finish.countDown()
                     scene.awaitPresence(KalivPresence.Rest)
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -377,7 +372,7 @@ class KalivPresenceTest {
                     assertEquals(1, rig.requests.get(), "the refused turn reached the rig")
                     assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused turn")
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -465,7 +460,7 @@ class KalivPresenceTest {
                 failMessageWrites(db, fail)
                 val errors = mutableListOf<Throwable>()
                 val scene = workspace(db)
-                fun ImageComposeScene.step() = runCatching { settle() }.onFailure { errors += it }
+                fun UiThreadScene.step() = runCatching { settle() }.onFailure { errors += it }
                 try {
                     scene.step()
                     scene.send("Hej Kaliv")
@@ -496,7 +491,7 @@ class KalivPresenceTest {
                     while (System.nanoTime() < next && rig.requests.get() < 2) scene.step()
                     assertEquals(2, rig.requests.get(), "the turn after a storing failure never reached the rig")
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -542,7 +537,7 @@ class KalivPresenceTest {
                     scene.awaitIdle()
                     assertEquals(setOf(KalivPresence.Rest.description), scene.presenceShown())
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -568,7 +563,7 @@ class KalivPresenceTest {
                     assertTrue(scene.texts().any { it.startsWith("Fejl:") }, "the refusal is not shown: ${scene.texts()}")
                     assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused preflight")
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -582,20 +577,20 @@ class KalivPresenceTest {
     private fun card(id: String, summary: String, jobs: String = "[]") =
         """{"status":"confirmation_required","confirmation_id":"$id","summary":"$summary","tool":"note_append","risk":"write","impact":"write","media_jobs":$jobs}"""
 
-    private fun ImageComposeScene.cardShown(summary: String) = texts().any { it == summary } && texts().any { it == "Godkend" }
-    private fun ImageComposeScene.decide(label: String) {
+    private fun UiThreadScene.cardShown(summary: String) = texts().any { it == summary } && texts().any { it == "Godkend" }
+    private fun UiThreadScene.decide(label: String) {
         val button = nodes().first { n -> n.config.getOrNull(SemanticsActions.OnClick) != null &&
-            tree(n).any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label } &&
+            n.tree().any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label } &&
             n.config.getOrNull(SemanticsProperties.Disabled) == null }
         assertTrue(ui { button.config[SemanticsActions.OnClick].action!!.invoke() }, "$label was not taken")
     }
     /** The card's decision is offered and enabled (its Godkend button takes a click). */
-    private fun ImageComposeScene.decisionEnabled(): Boolean = nodes().any { n ->
+    private fun UiThreadScene.decisionEnabled(): Boolean = nodes().any { n ->
         n.config.getOrNull(SemanticsActions.OnClick) != null && n.config.getOrNull(SemanticsProperties.Disabled) == null &&
-            tree(n).any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == "Godkend" }
+            n.tree().any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == "Godkend" }
     }
 
-    private fun ImageComposeScene.awaitText(what: String, p: (List<String>) -> Boolean) {
+    private fun UiThreadScene.awaitText(what: String, p: (List<String>) -> Boolean) {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && !p(texts())) settle()
         assertTrue(p(texts()), "$what: ${texts()}")
@@ -606,7 +601,7 @@ class KalivPresenceTest {
      * [failBeforeCard] it is set while the rig holds the card back, so the card's own save fails.
      */
     private fun withToolsTurn(rig: FakeRig, failBeforeCard: Boolean = false,
-                              body: (ImageComposeScene, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
+                              body: (UiThreadScene, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
         DesktopChatDb(":memory:", TestProtector).use { db ->
             rig.configure(db)
             val fail = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -622,7 +617,7 @@ class KalivPresenceTest {
                 rig.toolsGate.countDown()
                 body(scene, fail)
             } finally {
-                ui { scene.close() }
+                scene.close()
             }
         }
     }
@@ -717,7 +712,7 @@ class KalivPresenceTest {
 
     /** A tools turn whose confirmation answers with [confirm]; from the decision on, the first [failing] message saves fail. */
     private fun confirmWithFailingSaves(confirm: String, failing: Int,
-                                        check: (ImageComposeScene, DesktopChatDb) -> Unit) = withTestTimers { scheduled ->
+                                        check: (UiThreadScene, DesktopChatDb) -> Unit) = withTestTimers { scheduled ->
         FakeRig(toolsTurn = card("c1", "Sæt en timer"), confirms = listOf(200 to confirm)).use { rig ->
             DesktopChatDb(":memory:", TestProtector).use { db ->
                 rig.configure(db)
@@ -739,7 +734,7 @@ class KalivPresenceTest {
                     assertEquals(listOf(600_000L), scheduled.toList(), "the timer was not armed once (in the test scheduler)")
                     check(scene, db)
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -813,7 +808,7 @@ class KalivPresenceTest {
                     assertFalse(scene.turnOver(), "the conversation is read-only on screen")
                     fail.set(false)
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -846,7 +841,7 @@ class KalivPresenceTest {
                     assertFalse("kunne ikke gemmes" in body, "the refusal line was sent as history: $body")
                     scene.awaitIdle()
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -854,27 +849,27 @@ class KalivPresenceTest {
 
     // ---- #2668 rev. 1: a retry through the window ----
 
-    private fun ImageComposeScene.field() = nodes().first {
+    private fun UiThreadScene.field() = nodes().first {
         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
             it.config.getOrNull(SemanticsActions.SetText) != null
     }
-    private fun ImageComposeScene.type(text: String) {
+    private fun UiThreadScene.type(text: String) {
         val f = field()
         ui { f.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)) }
         settle()
     }
-    private fun ImageComposeScene.draft() = nodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
-    private fun ImageComposeScene.offersRetry() = texts().any { it == "Prøv igen" }
-    private fun ImageComposeScene.awaitTurnOver() { settle(); awaitIdle(); settle() }
+    private fun UiThreadScene.draft() = nodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
+    private fun UiThreadScene.offersRetry() = texts().any { it == "Prøv igen" }
+    private fun UiThreadScene.awaitTurnOver() { settle(); awaitIdle(); settle() }
     private fun userRows(db: DesktopChatDb, conv: Long) = db.loadMessages(conv).filter { it.role == "user" }
     private fun json(body: String) = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
     private fun turns(body: String, key: String) = (json(body)[key] as kotlinx.serialization.json.JsonArray).map { m ->
         val o = m as kotlinx.serialization.json.JsonObject
         (o["role"] as kotlinx.serialization.json.JsonPrimitive).content to (o["content"] as kotlinx.serialization.json.JsonPrimitive).content
     }.filter { it.first != "system" }
-    private fun withWorkspace(rig: FakeRig, db: DesktopChatDb, block: ImageComposeScene.() -> Unit) {
+    private fun withWorkspace(rig: FakeRig, db: DesktopChatDb, block: UiThreadScene.() -> Unit) {
         val scene = workspace(db)
-        try { scene.settle(); scene.block() } finally { ui { scene.close() } }
+        try { scene.settle(); scene.block() } finally { scene.close() }
     }
     private fun FakeRig.open() { preflightGate.countDown(); firstWords.countDown(); finish.countDown(); toolsGate.countDown() }
 
@@ -1060,7 +1055,7 @@ class KalivPresenceTest {
      * parts. The rig's gates show which task is which: the first words alone queue one, the rest
      * of the answer (or the broken stream) queues the end last. [cut]: the stream breaks off.
      */
-    private fun endBeforeTheParts(cut: Boolean, check: (ImageComposeScene, DesktopChatDb) -> Unit) = FakeRig().use { rig ->
+    private fun endBeforeTheParts(cut: Boolean, check: (UiThreadScene, DesktopChatDb) -> Unit) = FakeRig().use { rig ->
         val waiting = java.util.ArrayDeque<Runnable>()
         fun queued() = synchronized(waiting) { waiting.size }
         val newestFirst = object : kotlinx.coroutines.CoroutineDispatcher() {
@@ -1072,7 +1067,7 @@ class KalivPresenceTest {
         DesktopChatDb(":memory:").use { db ->
             rig.configure(db)
             if (cut) rig.cutNext.set(1)
-            val scene = ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = newestFirst) { DesktopWorkspace(db) { null } } }
+            val scene = UiThreadScene(dispatcher = newestFirst) { DesktopWorkspace(db) { null } }
             try {
                 scene.settle()
                 scene.send("Hej Kaliv")
@@ -1095,7 +1090,7 @@ class KalivPresenceTest {
                 scene.awaitTurnOver()
                 check(scene, db)
             } finally {
-                ui { scene.close() }
+                scene.close()
             }
         }
     }

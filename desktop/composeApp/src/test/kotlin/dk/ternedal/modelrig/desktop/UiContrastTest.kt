@@ -2,11 +2,9 @@
 
 package dk.ternedal.modelrig.desktop
 
-import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
@@ -22,12 +20,11 @@ import kotlin.test.assertTrue
  * removed glass backing, a changed panel role or a new overlay is measured as it is drawn.
  */
 class UiContrastTest {
-    private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { onUiThread { clock += 50_000_000; render(clock).close() }; Thread.sleep(25) }
-    private fun ImageComposeScene.click(label: String): Boolean {
+    private fun UiThreadScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun UiThreadScene.click(label: String): Boolean {
         val clicked = onUiThread {
-            tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
+            roots().first().tree().firstOrNull {
                 it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
                     it.config.getOrNull(SemanticsActions.OnClick) != null
             }?.also { it.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke() } != null
@@ -43,16 +40,16 @@ class UiContrastTest {
     }
 
     /** Worst text contrast found on the current screen, with the text that has it. */
-    private fun ImageComposeScene.measure(where: String, failures: MutableList<String>) = onUiThread {
+    private fun UiThreadScene.measure(where: String, failures: MutableList<String>) = onUiThread {
         clock += 50_000_000
         val image = render(clock)
         val bitmap = Bitmap.makeFromImage(image)
         try {
             // A disabled control is exempt from AA (WCAG 1.4.3), so it and its children are skipped.
-            fun enabled(n: SemanticsNode): List<SemanticsNode> =
+            fun enabled(n: SeenNode): List<SeenNode> =
                 if (n.config.getOrNull(SemanticsProperties.Disabled) != null) emptyList()
                 else listOf(n) + n.children.flatMap(::enabled)
-            for (node in enabled(semanticsOwners.first().rootSemanticsNode)) {
+            for (node in enabled(roots().first())) {
                 val text = node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } ?: continue
                 if (text.isBlank()) continue
                 if (text.startsWith("Værktøjer kræver parring")) noticeSeen = true
@@ -93,7 +90,7 @@ class UiContrastTest {
                     db.addMessage(id, "user", "Kan du lave en plan for backup?")
                     db.addMessage(id, "assistant", "Ja.\n\n1. Kontrollér disken.\n2. Kopiér med verifikation.\n\nSkal jeg skrive kommandoerne?")
                 }
-                val scene = uiThreadScene {
+                val scene = UiThreadScene {
                     androidx.compose.runtime.CompositionLocalProvider(LocalBackdropTestPhase provides phase) {
                         DesktopWorkspace(db) { null }
                     }
@@ -111,7 +108,7 @@ class UiContrastTest {
                         }
                     }
                 } finally {
-                    scene.closeOnUiThread()
+                    scene.close()
                 }
             }
         }
