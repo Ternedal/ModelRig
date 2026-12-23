@@ -1,6 +1,9 @@
 package dk.ternedal.modelrig.desktop.net
 
 import com.sun.net.httpserver.HttpServer
+import dk.ternedal.modelrig.desktop.AnswerTurn
+import dk.ternedal.modelrig.desktop.KalivPresence
+import dk.ternedal.modelrig.desktop.kalivPresenceOf
 import dk.ternedal.modelrig.desktop.ClientErrorCopy
 import dk.ternedal.modelrig.desktop.ConversationRecording
 import dk.ternedal.modelrig.desktop.DesktopChatTurn
@@ -8,6 +11,10 @@ import dk.ternedal.modelrig.desktop.KalivChatTurnConfig
 import dk.ternedal.modelrig.desktop.net.LocalModelProof.Verdict
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -60,6 +67,7 @@ class DirectOllamaLocalProofTest {
     private fun run(
         local: String, cloud: Server, model: String = "qwen3:14b", path: String = "/api/chat",
         preferLocal: Boolean = true, autoFallback: Boolean = true,
+        answering: (() -> Unit) -> Unit = { it() },
     ) = DesktopChatTurn.run(
         KalivChatTurnConfig(
             localUrl = local, localPath = path, localModel = model, deviceToken = "",
@@ -68,9 +76,71 @@ class DirectOllamaLocalProofTest {
         ),
         null, "11111111-2222-4333-8444-555555555555", "ny besked", history,
         binding = { ConversationRecording.Binding.Unbound }, bind = { true }, cloudBaseUrl = cloud.base,
+        answering = answering,
     ) { _, _ -> }
 
     private fun cloud() = Server { 200 to reply }
+
+    @Test
+    fun directModelPreflightIsNotAnswering() {
+        for (allowed in listOf(true, false)) {
+            val turn = AnswerTurn()
+            fun presence() = kalivPresenceOf(turn.answering, "assistant", true, "")
+            val proofReached = CountDownLatch(1)
+            val releaseProof = CountDownLatch(1)
+            val chatReached = CountDownLatch(1)
+            val releaseChat = CountDownLatch(1)
+            val observations = ConcurrentLinkedQueue<Pair<String, KalivPresence>>()
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                Server { path ->
+                    observations.add(path to presence())
+                    when (path) {
+                        "/api/tags" -> {
+                            proofReached.countDown()
+                            if (releaseProof.await(10, TimeUnit.SECONDS)) 200 to tags("qwen3:14b") else 503 to ""
+                        }
+                        "/api/show" -> 200 to (if (allowed) localShow else "{}")
+                        "/api/chat" -> {
+                            chatReached.countDown()
+                            if (releaseChat.await(10, TimeUnit.SECONDS)) 200 to reply else 503 to ""
+                        }
+                        else -> 404 to ""
+                    }
+                }.use { ollama ->
+                    cloud().use { cloud ->
+                        val result = pool.submit<ChatResult.Source> {
+                            run(ollama.base, cloud, answering = { turn.during(it) })
+                        }
+                        try {
+                            assertTrue(proofReached.await(5, TimeUnit.SECONDS), "preflight did not start")
+                            assertEquals(KalivPresence.Rest, presence(), "model preflight must remain at rest")
+                            releaseProof.countDown()
+                            if (allowed) {
+                                assertTrue(chatReached.await(5, TimeUnit.SECONDS), "answer request did not start")
+                                assertEquals(KalivPresence.Thinking, presence(), "an actual answer request is active")
+                                releaseChat.countDown()
+                                assertEquals(ChatResult.Source.LOCAL, result.get(5, TimeUnit.SECONDS))
+                                assertEquals(listOf("/api/tags" to KalivPresence.Rest, "/api/show" to KalivPresence.Rest,
+                                    "/api/chat" to KalivPresence.Thinking), observations.toList())
+                            } else {
+                                val failure = assertFailsWith<ExecutionException> { result.get(5, TimeUnit.SECONDS) }
+                                assertTrue(failure.cause is ModelNotLocalException)
+                                assertEquals(listOf("/api/tags" to KalivPresence.Rest, "/api/show" to KalivPresence.Rest), observations.toList())
+                            }
+                            assertEquals(KalivPresence.Rest, presence(), "the lifecycle always ends")
+                            assertEquals(0, cloud.seen.size)
+                        } finally {
+                            releaseProof.countDown()
+                            releaseChat.countDown()
+                        }
+                    }
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+    }
 
     @Test
     fun aModelProvenLocalGetsTheWholeConversation() = daemon(200 to tags("qwen3:14b")).use { ollama ->

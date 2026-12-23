@@ -258,8 +258,21 @@ class OllamaClient(
      * Uses stream=true; each line is a partial ChatResponse whose message.content
      * is the delta.
      */
-    fun chatStream(model: String, messages: List<ChatMessage>, record: RecordedTurn? = null, onDelta: (String) -> Unit) {
+    fun chatStream(model: String, messages: List<ChatMessage>, record: RecordedTurn? = null, onDelta: (String) -> Unit) =
+        chatStream(model, messages, record, answering = { it() }, onDelta = onDelta)
+
+    /** The model check is preflight, not a request for an answer (P2-T1 on #2683). */
+    fun chatStream(
+        model: String, messages: List<ChatMessage>, record: RecordedTurn? = null,
+        answering: (() -> Unit) -> Unit, onDelta: (String) -> Unit,
+    ) {
         requireLocalModel(model)
+        answering { streamAnswer(model, messages, record, onDelta) }
+    }
+
+    private fun streamAnswer(
+        model: String, messages: List<ChatMessage>, record: RecordedTurn?, onDelta: (String) -> Unit,
+    ) {
         var emitted = false
         val reply = StringBuilder()
         // #2613 P2.3: the whole recorded request -- building it included -- is inside the

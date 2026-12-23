@@ -204,10 +204,8 @@ class ChatRouter(
             var emitted = 0
             try {
                 val record = if (t == Target.LOCAL) localRecordNow() else null
-                answering {
-                    client.chatStream(model, messagesFor(t, messages), record = record) { d ->
-                        emitted++; onDelta(src, d)
-                    }
+                client.chatStream(model, messagesFor(t, messages), record = record, answering = answering) { d ->
+                    emitted++; onDelta(src, d)
                 }
                 return src
             } catch (e: Exception) {
