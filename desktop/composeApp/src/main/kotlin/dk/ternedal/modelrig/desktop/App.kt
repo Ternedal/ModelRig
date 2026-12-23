@@ -250,7 +250,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     text = cur.text.ifEmpty { "Fejl: $note" }, note = when {
                         cur.text.isEmpty() -> null
                         cur.streaming -> "[afbrudt: $note]"
-                        else -> "[ikke gemt på denne pc: $note]"
+                        // Beside why it was cut off, when it was.
+                        else -> listOfNotNull(cur.note, "[ikke gemt på denne pc: $note]").joinToString("\n")
                     })
             } else {
                 messages.add(UiMessage("assistant", "Fejl: $note", error = true))
@@ -569,6 +570,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         endTurnAfterFailure(assistantIdxT, e)
                     } finally {
                         // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                        toolTurn.end() // N11 on #2668: also when the turn was cancelled
                         busy = false
                     }
                 }
@@ -709,9 +711,10 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         withContext(Dispatchers.IO) {
                             // An interrupted reply is provisional: the rig's complete one under the
                             // same id replaces it on the next sync.
-                            db.addMessage(cid, "assistant", finalText,
+                            // N13 on #2668: a reply that was not stored is shown as not saved.
+                            requireSaved(db.addMessage(cid, "assistant", finalText,
                                 clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
-                                provisional = err != null)
+                                provisional = err != null), readOnly = { db.isRigDeleted(cid) })
                             answeredSource?.let { source ->
                                 val provenance = turnConfig.completedProvenance(source)
                                 // Provenance failure must not relabel an already-produced answer as interrupted.
@@ -748,6 +751,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     endTurnAfterFailure(assistantIdx, e)
                 } finally {
                     // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                    streamed.end() // N11 on #2668: also when the turn was cancelled
                     busy = false
                 }
             }

@@ -372,6 +372,7 @@ internal object ChatErrorText {
         is ConversationTurnRefusedException -> ConversationTurnRefusedException.textFor(err.reason)
         is ConversationGoneException -> ConversationGoneException.TEXT
         is ToolTurnNotSentException -> err.message.orEmpty()
+        is LocalSaveRefused -> err.message.orEmpty()
         else -> safe(err.message)
     }
 }

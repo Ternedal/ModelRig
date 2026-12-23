@@ -23,10 +23,13 @@ internal object DesktopToolSave {
  * `addReplyAndNote` answers false when the conversation is gone or read-only on this pc; the
  * turn then ends as "not saved", with the rig's answer still shown.
  */
-internal class LocalSaveRefused : Exception("samtalen er slettet eller skrivebeskyttet på denne pc")
+internal class LocalSaveRefused(readOnly: Boolean = true) : Exception(
+    if (readOnly) "samtalen er slettet eller skrivebeskyttet på denne pc" else "beskeden kunne ikke skrives i databasen",
+)
 
-internal fun requireSaved(ok: Boolean) {
-    if (!ok) throw LocalSaveRefused()
+/** [readOnly]: whether the conversation takes no messages; if not, the write itself failed (N13 on #2668). */
+internal fun requireSaved(ok: Boolean, readOnly: () -> Boolean = { true }) {
+    if (!ok) throw LocalSaveRefused(readOnly())
 }
 
 /**

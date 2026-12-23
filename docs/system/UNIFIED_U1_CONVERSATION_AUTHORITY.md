@@ -1017,3 +1017,16 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   after part of an answer (it throws), so a fallback cannot mix two. The document route shares
   `StreamedTurn` and is covered by its unit test and the wiring test, not through the window.
 - Mutants: 6 of 6 caught. Full desktop suite green (836).
+
+### Follow-ups after the landing of #2668 (N10-N13)
+
+- **N13: a reply this pc did not store says so.** The chat turn checks what `addMessage` answers.
+  A read-only conversation and a failed write have texts of their own; an interruption's line stays
+  beside it. The chat showed the general error text for `LocalSaveRefused` (also from the tool turn
+  and the card, #2663); it now shows the sentence.
+- **N11:** the chat and tool turns also end their `StreamedTurn` in `finally`; the shared guard
+  (`workflow_agent3_pkt8_integration_chrome.py`) requires it.
+- **N10:** `StreamedTurn` keeps its documented contract: `whileOpen` and `end` on the UI thread.
+- **N12:** a deletion that fails after part of an answer cannot occur: the rig's 410 is read from
+  the status line, before the first word. No test pretends otherwise.
+- Mutants: 4 of 4 caught.
