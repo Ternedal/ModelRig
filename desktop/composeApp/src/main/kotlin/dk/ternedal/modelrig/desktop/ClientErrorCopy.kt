@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.desktop
 
+import dk.ternedal.modelrig.desktop.net.ModelNotLocalText
 import dk.ternedal.modelrig.desktop.net.RagStreamParser
 import dk.ternedal.modelrig.desktop.net.RigRefusalText
 import dk.ternedal.modelrig.desktop.net.ToolsClientErrors
@@ -52,6 +53,8 @@ internal object ClientErrorCopy {
         ToolsClientErrors.PAIR_START_NEEDS_ADMIN_KEY,
         RigRefusalText.EGRESS_LOCK,
         RigRefusalText.EGRESS_LOCK_INTERRUPTED,
+        ModelNotLocalText.CLOUD,
+        ModelNotLocalText.UNPROVEN,
     )
 
     /** The message itself when it is entirely known vocabulary, otherwise null. */

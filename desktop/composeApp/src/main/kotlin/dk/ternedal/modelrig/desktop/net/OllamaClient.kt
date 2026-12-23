@@ -2,6 +2,7 @@ package dk.ternedal.modelrig.desktop.net
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -55,6 +56,12 @@ private data class RunningModelsResponse(val models: List<RunningModelInfo> = em
 private data class PullRequest(val model: String)
 
 @Serializable
+private data class ShowRequest(val model: String)
+
+/** As the rig's own bound on model metadata (local_model_guard.go). */
+private const val PROOF_MAX_BYTES = 4 shl 20
+
+@Serializable
 private data class PullProgressLine(
     val status: String = "",
     val total: Long = 0,
@@ -83,6 +90,9 @@ internal object OllamaClientErrors {
  *
  * Streaming is intentionally omitted for V1; add an NDJSON reader for token
  * streaming in V1.1.
+ *
+ * [proveLocalModel] is for a source shown as local that is an Ollama daemon and not the rig
+ * (#2545): the model must be proven local before every message ([LocalModelProof]).
  */
 class OllamaClient(
     private val baseUrl: String,
@@ -91,6 +101,7 @@ class OllamaClient(
     private val think: Boolean? = null,
     connectTimeout: Duration = Duration.ofSeconds(5),
     private val requestTimeout: Duration = Duration.ofSeconds(120),
+    private val proveLocalModel: Boolean = false,
 ) {
     private val http: HttpClient = HttpClient.newBuilder()
         .connectTimeout(connectTimeout)
@@ -132,7 +143,56 @@ class OllamaClient(
             throw OllamaException(OllamaClientErrors.transport(operation))
         }
 
+    /**
+     * #2545: throws unless [model] is proven to run on the daemon itself. Asks the daemon's own
+     * /api/tags and /api/show, beside [chatPath], each time -- an answer is never remembered.
+     *
+     * A daemon that cannot be reached or answers with an error is a source that is down, and a
+     * model it does not have is the 404 it would have answered: both stay the failures they
+     * were, so the opt-in fallback works as before. Nothing of the conversation is sent.
+     */
+    private fun requireLocalModel(model: String) {
+        if (!proveLocalModel) return
+        fun refuse(verdict: LocalModelProof.Verdict): Nothing = throw ModelNotLocalException(verdict)
+        if (LocalModelProof.isCloudTagged(model)) refuse(LocalModelProof.Verdict.CLOUD_TAGGED)
+        // Another path shape has no known place to ask, so nothing can be proven.
+        val root = chatPath.trimEnd('/').takeIf { it.endsWith("/api/chat") }?.removeSuffix("/chat")
+            ?: refuse(LocalModelProof.Verdict.UNVERIFIED)
+        val tags = proofJson("$root/tags", null)
+        when (val listed = LocalModelProof.assessInventory(model, tags)) {
+            LocalModelProof.Verdict.LOCAL -> Unit
+            LocalModelProof.Verdict.NOT_INSTALLED -> throw OllamaException(OllamaClientErrors.http("chat", 404))
+            else -> refuse(listed)
+        }
+        val show = proofJson("$root/show", json.encodeToString(ShowRequest.serializer(), ShowRequest(model)))
+        val verdict = LocalModelProof.assess(model, tags, show)
+        if (verdict != LocalModelProof.Verdict.LOCAL) refuse(verdict)
+    }
+
+    /** One metadata answer, bounded. Null when it is not JSON or is too long: not a proof. */
+    private fun proofJson(path: String, body: String?): JsonElement? {
+        val builder = HttpRequest.newBuilder()
+            .uri(endpoint(path, "chat"))
+            .timeout(Duration.ofSeconds(10))
+        if (body == null) builder.GET()
+        else builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))
+        authorize(builder, "chat")
+        val (status, bytes) = try {
+            val resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            resp.statusCode() to resp.body().use { it.readNBytes(PROOF_MAX_BYTES + 1) }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw OllamaException(OllamaClientErrors.transport("chat"))
+        } catch (_: Exception) {
+            throw OllamaException(OllamaClientErrors.transport("chat"))
+        }
+        if (status !in 200..299) throw OllamaException(OllamaClientErrors.http("chat", status))
+        if (bytes.size > PROOF_MAX_BYTES) return null
+        return runCatching { json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+    }
+
     fun chat(model: String, messages: List<ChatMessage>): String {
+        requireLocalModel(model)
         val payload = json.encodeToString(
             ChatRequest.serializer(),
             ChatRequest(model = model, messages = messages, stream = false, think = think),
@@ -162,6 +222,7 @@ class OllamaClient(
      * is the delta.
      */
     fun chatStream(model: String, messages: List<ChatMessage>, record: RecordedTurn? = null, onDelta: (String) -> Unit) {
+        requireLocalModel(model)
         var emitted = false
         val reply = StringBuilder()
         // #2613 P2.3: the whole recorded request -- building it included -- is inside the
