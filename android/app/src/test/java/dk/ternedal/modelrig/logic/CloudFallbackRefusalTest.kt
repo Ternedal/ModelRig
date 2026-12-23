@@ -100,6 +100,33 @@ class CloudFallbackRefusalTest {
         }
     }
 
+    // #2545: the backend says the chosen model is not local. It read as "(403)" -- the tool
+    // layer being off -- and the opt-in fallback answered it.
+    @Test
+    fun aModelTheRigWillNotRunIsARefusalWithItsOwnSentence() {
+        val cases = mapOf(
+            "model_cloud_tagged" to (RigRefusal.MODEL_CLOUD to RigRefusalText.MODEL_CLOUD),
+            "model_not_local" to (RigRefusal.MODEL_NOT_LOCAL to RigRefusalText.MODEL_NOT_LOCAL),
+        )
+        for ((reason, expected) in cases) {
+            rigServer.enqueue(
+                MockResponse().setResponseCode(403)
+                    .setBody("""{"error":"the model is not verified as local; nothing was sent","reason":"$reason"}"""),
+            )
+            try {
+                run()
+                fail("$reason must surface as a refusal, not be answered")
+            } catch (e: RigRefusedException) {
+                assertSame(reason, expected.first, e.refusal)
+                assertEquals(expected.second, e.message)
+                assertFalse("no status code may leak into the status mapping", e.message.orEmpty().any { it.isDigit() })
+            }
+            assertEquals(reason, 0, cloudServer.requestCount)
+        }
+        assertTrue(RigRefusalText.MODEL_CLOUD.contains("Ollama Cloud"))
+        assertFalse(RigRefusalText.MODEL_NOT_LOCAL.contains("Ollama Cloud"))
+    }
+
     @Test
     fun otherFailuresStillFallBack() {
         val padded = """{"reason":"egress_lock_unverified","detail":"${"x".repeat(RigRefusal.MAX_BODY_BYTES.toInt())}"}"""
@@ -107,6 +134,7 @@ class CloudFallbackRefusalTest {
             502 to """{"detail":"cannot reach Ollama"}""",
             403 to """{"detail":"the tool layer is disabled"}""",
             403 to """{"error":"the model is not verified as local; nothing was sent","reason":"model_unverified"}""",
+            403 to """{"error":"the model is not verified as local; nothing was sent","reason":"model_not_installed"}""",
             403 to "not json at all",
             403 to """{"reason":42}""",
             403 to """["egress_lock_unverified"]""",

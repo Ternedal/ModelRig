@@ -50,6 +50,8 @@ internal object ClientErrorCopy {
         RagStreamParser.EMPTY,
         ToolsClientErrors.INTERRUPTED,
         ToolsClientErrors.PAIR_START_NEEDS_ADMIN_KEY,
+        RigRefusalText.MODEL_CLOUD,
+        RigRefusalText.MODEL_NOT_LOCAL,
         RigRefusalText.EGRESS_LOCK,
         RigRefusalText.EGRESS_LOCK_INTERRUPTED,
     )

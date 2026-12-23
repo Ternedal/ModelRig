@@ -21,6 +21,18 @@ import kotlinx.serialization.json.intOrNull
 enum class RigRefusal(val reason: String) {
     /** The Ollama egress lock is required and not verified (#2554). */
     EGRESS_LOCK("egress_lock_unverified"),
+
+    /**
+     * The chosen model is an Ollama Cloud model: the rig's Ollama would have sent the whole
+     * conversation on (#2545). Answered by the backend's chat path before anything is sent.
+     *
+     * `model_unverified` and `model_not_installed` are not here: they also cover an Ollama
+     * that is down or a model that is gone, which is what the opt-in fallback answers.
+     */
+    MODEL_CLOUD("model_cloud_tagged"),
+
+    /** The model is listed, but as one that does not run on the rig itself (#2545). */
+    MODEL_NOT_LOCAL("model_not_local"),
     ;
 
     companion object {
@@ -112,12 +124,27 @@ internal object RigRefusalText {
     const val EGRESS_LOCK_INTERRUPTED =
         "Rig'en afbrød svaret, fordi Ollama-låsen ikke er verificeret."
 
+    /**
+     * #2545: the backend's chat path refuses the model before it sends anything, so these hold
+     * whatever was asked for. No model name: it is the user's own choice, shown beside the chat.
+     */
+    const val MODEL_CLOUD =
+        "Rig'en afviste beskeden, fordi den valgte model kører i Ollama Cloud, ikke lokalt. " +
+            "Vælg en lokal model."
+    const val MODEL_NOT_LOCAL =
+        "Rig'en afviste beskeden, fordi den valgte model ikke kører lokalt på rig'en. " +
+            "Vælg en anden model."
+
     fun of(refusal: RigRefusal, afterContent: Boolean = false): String = when (refusal) {
         RigRefusal.EGRESS_LOCK -> if (afterContent) EGRESS_LOCK_INTERRUPTED else EGRESS_LOCK
+        RigRefusal.MODEL_CLOUD -> MODEL_CLOUD
+        RigRefusal.MODEL_NOT_LOCAL -> MODEL_NOT_LOCAL
     }
 
     fun followUp(refusal: RigRefusal): String = when (refusal) {
         RigRefusal.EGRESS_LOCK -> EGRESS_LOCK_FOLLOW_UP
+        RigRefusal.MODEL_CLOUD -> MODEL_CLOUD
+        RigRefusal.MODEL_NOT_LOCAL -> MODEL_NOT_LOCAL
     }
 }
 

@@ -10,6 +10,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /**
  * A refusal by the rig is never answered by the cloud (#2576).
@@ -105,12 +106,37 @@ class ChatRouterRefusalTest {
         }
     }
 
+    // #2545: the backend says the chosen model is not local. It read as "(403)" -- the tool
+    // layer being off -- and the opt-in fallback answered it.
+    @Test
+    fun aModelTheRigWillNotRunIsARefusalWithItsOwnSentence() {
+        val cases = mapOf(
+            "model_cloud_tagged" to (RigRefusal.MODEL_CLOUD to RigRefusalText.MODEL_CLOUD),
+            "model_not_local" to (RigRefusal.MODEL_NOT_LOCAL to RigRefusalText.MODEL_NOT_LOCAL),
+        )
+        for ((reason, expected) in cases) {
+            Fake(403, "{\"error\":\"the model is not verified as local; nothing was sent\",\"reason\":\"$reason\"}").use { rig ->
+                Fake(200, cloudStream).use { cloud ->
+                    val e = assertFailsWith<RigRefusedException>(reason) { router(rig, cloud).chatStream(turn) { _, _ -> } }
+                    assertSame(expected.first, e.refusal)
+                    assertEquals(expected.second, e.message)
+                    assertEquals(e.message, ClientErrorCopy.safeOrNull(e.message.orEmpty()), "the screen shows it verbatim")
+                    assertFalse(e.message.orEmpty().any { it.isDigit() }, "no status code may leak into the status mapping")
+                    assertEquals(0, cloud.hits.get(), reason)
+                }
+            }
+        }
+        assertTrue("Ollama Cloud" in RigRefusalText.MODEL_CLOUD)
+        assertFalse("Ollama Cloud" in RigRefusalText.MODEL_NOT_LOCAL)
+    }
+
     @Test
     fun otherFailuresStillFallBack() {
         val cases = listOf(
             502 to "{\"detail\":\"cannot reach Ollama\"}",
             403 to "{\"detail\":\"the tool layer is disabled\"}",
             403 to "{\"error\":\"the model is not verified as local; nothing was sent\",\"reason\":\"model_unverified\"}",
+            403 to "{\"error\":\"the model is not verified as local; nothing was sent\",\"reason\":\"model_not_installed\"}",
             403 to "not json at all",
             403 to "{\"reason\":42}",
             403 to "[\"egress_lock_unverified\"]",
