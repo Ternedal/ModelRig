@@ -191,6 +191,31 @@ class ChatRouterRefusalTest {
         assertEquals(403, RigRefusal.chatStatus(403, null))
     }
 
+    // #2684 P2.1: the same client talks to a direct Ollama and to the cloud. Only the rig's own
+    // endpoint, also behind a prefix, answers with these reasons.
+    @Test
+    fun theModelReasonsAreReadOnTheRigsEndpointOnly() {
+        for (reason in listOf("model_not_installed", "model_unverified")) {
+            Fake(403, "{\"reason\":\"$reason\"}").use { server ->
+                val status = if (reason == "model_not_installed") 404 else 502
+                for ((path, expected) in listOf("/api/chat" to 403, "/ollama/api/chat" to 403, "/other" to 403,
+                    "/api/v1/chat" to status, "/kaliv/api/v1/chat" to status, "/api/v1/chat/" to status)) {
+                    val client = OllamaClient(server.base, path, "k")
+                    for (call in listOf<() -> Unit>({ client.chat("m", turn) }, { client.chatStream("m", turn) {} })) {
+                        assertEquals("chat failed ($expected)", assertFailsWith<OllamaException> { call() }.message, "$path $reason")
+                    }
+                }
+            }
+        }
+        // Through the router: the cloud's 403 is the cloud's.
+        Fake(403, "{\"reason\":\"model_not_installed\"}").use { cloud ->
+            Fake(502, "{}").use { rig ->
+                val e = assertFailsWith<OllamaException> { router(rig, cloud).chatStream(turn) { _, _ -> } }
+                assertEquals("all chat sources failed: chat failed (403)", e.message)
+            }
+        }
+    }
+
     @Test
     fun withoutTheOptInNothingReachesTheCloudEitherWay() = Fake(502, "{}").use { rig ->
         Fake(200, cloudStream).use { cloud ->
