@@ -824,6 +824,25 @@ Rev. 1 (ChatGPT review on `971697f2` of #2671, NO ACCEPT: P2.1, P2.2; N1-N4):
   contract is tested as false, not an exception.
 - Mutants: 5 of 5 caught.
 
+### Android: the line under an interrupted reply is never history (P2.2 of the review of #2668)
+
+As on the desktop (section 24). A stopped or cut-off reply was kept as "text + _[afbrudt]_",
+so the line went to the model as Kaliv's own words in the next chat turn, a retry and a spoken
+turn's history.
+
+- `logic.InterruptedReply`: the line is `Msg.note`, shown under the text and never part of it.
+- `message.provisional` is 2 for a reply saved as only what arrived. 1 is a row from an earlier
+  version, whose last paragraph is the line. A row is split by that value, never by its words.
+- Sharing, export, the list's preview and the import's duplicate check see the text with its
+  line, as before (`ChatDb.loadMessages`).
+- Known limits: a conversation imported from a file holds the line in its text, as does a row from
+  before `provisional`; nothing in them tells it from an answer.
+
+Rev. 1 (ChatGPT review on `e373b5fb` of #2680, NO ACCEPT: P2.1): a reply cut off after only spaces or
+an emoji is empty once cleaned. It was shown with its line but not saved. It is now a failed turn
+everywhere (`InterruptedReply.ending`, used by send and retry): an error with a retry, not saved,
+not shared, not history.
+
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 
 **What changes (as Android, section 21, with its review rounds' lessons).**
@@ -1017,3 +1036,24 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   after part of an answer (it throws), so a fallback cannot mix two. The document route shares
   `StreamedTurn` and is covered by its unit test and the wiring test, not through the window.
 - Mutants: 6 of 6 caught. Full desktop suite green (836).
+
+### Follow-ups after the landing of #2668 (N10-N13)
+
+- **N13: a reply this pc did not store says so.** The chat turn checks what `addMessage` answers.
+  A read-only conversation and a failed write have texts of their own; an interruption's line stays
+  beside it. The chat showed the general error text for `LocalSaveRefused` (also from the tool turn
+  and the card, #2663); it now shows the sentence.
+- **N11:** the chat and tool turns also end their `StreamedTurn` in `finally`; the shared guard
+  (`workflow_agent3_pkt8_integration_chrome.py`) requires it.
+- **N10:** `StreamedTurn` keeps its documented contract: `whileOpen` and `end` on the UI thread.
+- **N12:** a deletion that fails after part of an answer cannot occur: the rig's 410 is read from
+  the status line, before the first word. No test pretends otherwise.
+- **N9:** the document route is tested through the window: a retry, the source, a cut-off answer.
+- Mutants: 4 of 4 caught.
+
+Rev. 1 (ChatGPT review on `1e0ec6a0` of #2679, NO ACCEPT: P2.1, P2.2):
+- **P2.1:** a failed local save no longer ends the turn early. `saveReply` runs the route update
+  whatever the save did and gives the failure back; it is shown, and O5 still writes a cloud answer
+  to the rig, under its own binding and read-only rules.
+- **P2.2:** every save asks the conversation why it was refused (`takesMessages`), so a failed write
+  is never called a deleted conversation. There is no default.

@@ -6,11 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import android.graphics.ImageDecoder
-import android.graphics.drawable.AnimatedImageDrawable
 import android.os.Build
-import android.widget.ImageView
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -713,6 +709,9 @@ private data class Msg(
     // Stemplet naar pladsholderen oprettes, hvor turens plan er kendt.
     val status: String = TurnStatus.THINKING,
     val error: Boolean = false, // shown in UI, but never persisted or sent as history
+    // This phone's line about the reply ("[afbrudt]"): shown under [text], never history
+    // (logic.InterruptedReply).
+    val note: String? = null,
     val sources: List<String> = emptyList(), // RAG source names, if this reply used RAG
     // De udsnit riggen FAKTISK hentede til svaret. Tom på ældre rigge —
     // så viser fladen kun kildechips, som hidtil.
@@ -1700,7 +1699,7 @@ private fun ChatScreen(
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
             dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
                 )
             }
             if (meta != null) {
@@ -1772,7 +1771,7 @@ private fun ChatScreen(
         // The pictures this conversation holds, for the rig's "det billede" (#2459).
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(messages.map { it.mediaJobs })
         val idx = messages.size
-        messages.add(Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan)))
+        messages.add(Msg("assistant", "", streaming = true, status = TurnStatus.PREPARING))
         val rigModel = currentModel
         val cModel = cloudModel
         val srcFilter = ragSourceFilter
@@ -1876,18 +1875,17 @@ private fun ChatScreen(
                     messages[idx] = cur.copy(mediaJobs = ids)
                 }
             }
-            // Riggens egen fase erstatter startgaettet fra TurnStatus.forPlan.
-            // Ukendt fase -> null -> statussen staar; en nyere worker maa ikke
-            // kunne blanke indikatoren.
-            val onPhase: (String) -> Unit = { name ->
-                TurnStatus.forPhase(name)?.let { label ->
-                    scope.launch {
-                        val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
-                        if (cur.streaming) messages[idx] = cur.copy(status = label)
-                    }
-                }
-            }
-            val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
+            // U5-V3: "Gør klar" until a request for the answer is really sent, then the plan's status
+            // and the rig's own phases. Every answering request goes through [hook] or [sent].
+            val sending = dk.ternedal.modelrig.logic.AnswerSending(
+                turnPlan, turnStop,
+                isCurrent = { activeStop === turnStop && shown() },
+                post = { block -> scope.launch { block() } },
+                update = { next -> messages.getOrNull(idx)?.let { if (it.streaming) messages[idx] = it.copy(status = next(it.status)) } },
+            )
+            val onPhase = sending::phase
+            val sent = sending::sent
+            val hook = sending.sent { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
             val rigBase = rigTarget.base
@@ -2034,11 +2032,11 @@ private fun ChatScreen(
                                 optedIn = { store.autoCloudFallback },
                                 chat = { rigClient, recorded, register, onEmit ->
                                     rigClient
-                                        .chatStream(rigModel, history, registerCall = register, imageB64 = imageB64,
+                                        .chatStream(rigModel, history, registerCall = sent(register), imageB64 = imageB64,
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
+                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = onDelta)
                                 } },
                             )
                         }
@@ -2069,14 +2067,15 @@ private fun ChatScreen(
             // The reply saved is the turn's own (TurnOwner), never read back from the list on
             // screen, which a switch replaces.
             val raw = owner.text()
-            val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)
+            val cancelled = ending.interrupted
+            val finalText = ending.text
             if (shown()) {
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
                         err == null -> cur.copy(streaming = false, text = finalText, fellBackToCloud = didFallback)
-                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                        else -> cur.copy(streaming = false, text = finalText)
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
             }
@@ -2171,7 +2170,7 @@ private fun ChatScreen(
         val navAtRetry = voiceNavigationRevision // U1-S3c (P2.4 on #2629, rev. 2)
         // U1-S3c (P2.4 on #2629): the rig is fixed with the conversation, before anything suspends.
         val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
-        messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan))
+        messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.PREPARING)
         busy = true
         val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
         activeStop = turnStop
@@ -2207,15 +2206,17 @@ private fun ChatScreen(
                 owner.mediaJobs = ids
                 scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(mediaJobs = ids) }
             }
-            val onPhase: (String) -> Unit = { name ->
-                TurnStatus.forPhase(name)?.let { label ->
-                    scope.launch {
-                        val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch
-                        if (cur.streaming) messages[i] = cur.copy(status = label)
-                    }
-                }
-            }
-            val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
+            // U5-V3: "Gør klar" until a request for the answer is really sent, then the plan's status
+            // and the rig's own phases. Every answering request goes through [hook] or [sent].
+            val sending = dk.ternedal.modelrig.logic.AnswerSending(
+                turnPlan, turnStop,
+                isCurrent = { activeStop === turnStop && shown() },
+                post = { block -> scope.launch { block() } },
+                update = { next -> messages.getOrNull(i)?.let { if (it.streaming) messages[i] = it.copy(status = next(it.status)) } },
+            )
+            val onPhase = sending::phase
+            val sent = sending::sent
+            val hook = sending.sent { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
             val rigBase = rigTarget.base
@@ -2306,11 +2307,11 @@ private fun ChatScreen(
                                 optedIn = { store.autoCloudFallback },
                                 chat = { rigClient, recorded, register, onEmit ->
                                     rigClient
-                                        .chatStream(rigModel, history, registerCall = register,
+                                        .chatStream(rigModel, history, registerCall = sent(register),
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
+                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = onDelta)
                                 } },
                             )
                         }
@@ -2334,14 +2335,15 @@ private fun ChatScreen(
             }
             // The reply saved is the turn's own (TurnOwner), not read back from the list.
             val raw = owner.text()
-            val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)
+            val cancelled = ending.interrupted
+            val finalText = ending.text
             if (shown()) {
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                        else -> cur.copy(streaming = false, text = finalText)
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
             }
@@ -3087,7 +3089,9 @@ private fun ChatScreen(
                     .graphicsLayer { alpha = if (rigOffline) 0.45f else 1f },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                itemsIndexed(messages) { i, m ->
+                itemsIndexed(messages) { i, saved ->
+                    // Drawn with its line under it; the message itself keeps the two apart.
+                    val m = if (saved.note == null) saved else saved.copy(text = dk.ternedal.modelrig.logic.InterruptedReply.shown(saved.text, saved.note))
                     if (m.role == "user") {
                         UserMessage(m.text)
                     } else {
@@ -3109,7 +3113,7 @@ private fun ChatScreen(
                                 error = m.error,
                                 pills = pills,
                             ),
-                            thinking = { ThinkingIndicator(m.status) },
+                            thinking = { dk.ternedal.modelrig.ui.chat.AnswerStatus(m.status) },
                             body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
                             // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
                             onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
@@ -4655,34 +4659,6 @@ private fun SourceBadge(mode: String) {
             fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
-    }
-}
-
-// The Kaliv "thinking" animation -- shown in the assistant bubble while the
-// reply is still empty (the moment before the first streamed token), the same
-// place Claude shows its thinking indicator. The asset is an animated WebP;
-// Compose's painterResource would only draw the first (static) frame, so we
-// play it via AnimatedImageDrawable in a tiny ImageView. That API is 28+, so on
-// API 26-27 we fall back to the plain ellipsis rather than crash.
-@Composable
-private fun ThinkingIndicator(status: String = TurnStatus.THINKING) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        AndroidView(
-            modifier = Modifier.size(52.dp),
-            factory = { ctx ->
-                ImageView(ctx).apply {
-                    val src = ImageDecoder.createSource(ctx.resources, R.drawable.kaliv_thinking)
-                    val d = ImageDecoder.decodeDrawable(src)
-                    setImageDrawable(d)
-                    if (d is AnimatedImageDrawable) {
-                        d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                        d.start()
-                    }
-                }
-            },
-        )
-    } else {
-        Text(status, color = KalivTheme.colors.textMuted, fontSize = 15.sp, lineHeight = 21.sp)
     }
 }
 

@@ -220,6 +220,31 @@ class ConversationAuthorityClientTest {
     }
 
     // O5: user first, the reply under the rig's own derived id; not for another rig's conversation.
+    /**
+     * P2.1 on #2679: this pc's database drops the reply, the conversation is writable and the rig
+     * is up: the rig still gets the cloud's answer (O5). A read-only conversation is not written.
+     */
+    @Test
+    fun aReplyThisPcCouldNotStoreIsStillRecordedOnTheRig() = Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
+        val path = java.nio.file.Files.createTempFile("modelrig-o5-", ".db").toString()
+        dk.ternedal.modelrig.desktop.data.DesktopChatDb(path).use { db ->
+            val cid = db.newConversation("cloud", "c", "Hej")
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use {
+                it.executeUpdate("CREATE TRIGGER dropped BEFORE INSERT ON message BEGIN SELECT RAISE(IGNORE); END")
+            } }
+            fun turn(): Pair<String?, Boolean> {
+                val failure = dk.ternedal.modelrig.desktop.saveReply(
+                    save = { dk.ternedal.modelrig.desktop.requireSaved(db.addMessage(cid, "assistant", "Sky")) { db.takesMessages(cid) } }, afterwards = {},
+                )
+                return failure?.message to ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c",
+                    stillWritable = { !db.isRigDeleted(cid) })
+            }
+            assertEquals("beskeden kunne ikke skrives i databasen" to true, turn())
+            assertTrue(db.bindRig(cid, "rig-a") && db.markRigDeleted(cid, "rig-a"))
+            assertEquals("samtalen er slettet eller skrivebeskyttet på denne pc" to false, turn())
+        }
+    }
+
     @Test
     fun aCloudTurnIsWrittenToTheRig() = Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
         assertTrue(ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c"))
@@ -503,7 +528,14 @@ class ConversationAuthorityClientTest {
 
     // An unbound conversation on a direct Ollama works as before: no conversation probe.
     @Test
-    fun anUnboundConversationOnADirectOllamaIsUnchanged() = Rig { _, _ -> 200 to reply }.use { ollama ->
+    fun anUnboundConversationOnADirectOllamaIsUnchanged() = Rig { _, p ->
+        // #2545: a direct Ollama is first asked whether the model runs on it.
+        when (p) {
+            "/api/tags" -> 200 to """{"models":[{"name":"qwen:latest","size":5,"details":{"format":"gguf"}}]}"""
+            "/api/show" -> 200 to """{"details":{"format":"gguf"},"modelfile":"FROM x"}"""
+            else -> 200 to reply
+        }
+    }.use { ollama ->
         Rig { _, _ -> 200 to reply }.use { cloud ->
             var bound = false
             val src = dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
@@ -513,7 +545,8 @@ class ConversationAuthorityClientTest {
             ) { _, _ -> }
             assertEquals(ChatResult.Source.LOCAL, src)
             assertTrue(ollama.seen.none { it.path.startsWith("/api/v1/conversations") })
-            assertNull(ollama.seen.single().headers["x-kaliv-conversation-id"])
+            assertEquals(1, ollama.seen.count { it.path == "/api/chat" })
+            assertTrue(ollama.seen.none { "x-kaliv-conversation-id" in it.headers })
             assertTrue(!bound)
         }
     }

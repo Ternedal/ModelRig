@@ -138,6 +138,7 @@ class ChatRouter(
      * keep the conversation on the machine, so the next source is not tried and
      * the refusal is not wrapped as "all chat sources failed": it is rethrown as
      * it is. Only for the local source; the cloud client talks to no rig.
+     * A model that is not proven local (#2545) ends it the same way: nothing was sent.
      */
     private fun localRecordNow(): RecordedTurn? {
         val provide = localRecordFor ?: return localRecord
@@ -153,7 +154,7 @@ class ChatRouter(
     }
 
     private fun isLocalRefusal(target: Target, e: Exception): Boolean =
-        target == Target.LOCAL && (e is RigRefusedException || e is ConversationTurnRefusedException || e is ConversationGoneException)
+        target == Target.LOCAL && (e is RigRefusedException || e is ModelNotLocalException || e is ConversationTurnRefusedException || e is ConversationGoneException)
 
     fun chat(messages: List<ChatMessage>): ChatResult {
         val order =
@@ -203,10 +204,8 @@ class ChatRouter(
             var emitted = 0
             try {
                 val record = if (t == Target.LOCAL) localRecordNow() else null
-                answering {
-                    client.chatStream(model, messagesFor(t, messages), record = record) { d ->
-                        emitted++; onDelta(src, d)
-                    }
+                client.chatStream(model, messagesFor(t, messages), record = record, answering = answering) { d ->
+                    emitted++; onDelta(src, d)
                 }
                 return src
             } catch (e: Exception) {

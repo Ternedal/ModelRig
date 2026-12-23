@@ -214,6 +214,23 @@ class DesktopRetryTest {
         refusals.forEach { assertEquals("true", SourceReader.named(it)["error"], it) }
     }
 
+    /** P2.1 on #2679: what follows a save runs whatever the save did, and the failure is given back. */
+    @Test
+    fun aReplyThatCannotBeStoredDoesNotStopTheTurn() {
+        val order = mutableListOf<String>()
+        val refused = saveReply(save = { order += "save"; requireSaved(false) { true } }, afterwards = { order += "route" })
+        assertEquals("beskeden kunne ikke skrives i databasen", refused?.message)
+        val broken = saveReply(save = { error("disk") }, afterwards = { order += "route" })
+        assertEquals("disk", broken?.message)
+        assertNull(saveReply(save = {}, afterwards = { order += "route" }))
+        assertEquals(listOf("save", "route", "route", "route"), order)
+        // The chat turn: the failure is shown, and the rig's record of a cloud answer (O5) follows unconditionally.
+        val lines = sendBody(File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()).lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }
+        val shown = lines.indexOf("if (notSaved != null) endTurnAfterFailure(assistantIdx, notSaved)")
+        assertEquals("val notSaved = withContext(Dispatchers.IO) {", lines.subList(0, shown).last { it.startsWith("val notSaved") })
+        assertEquals("if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {", lines[shown + 1])
+    }
+
     /**
      * Rev. 4 (P2.3a): every update a turn launches for its bubble runs only while the turn is
      * open, and the turn is ended first thing after its request, before anything reads the answer.

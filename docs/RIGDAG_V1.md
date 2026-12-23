@@ -1,4 +1,4 @@
-# RIGDAG V1 — Kaliv V1 på 2.0.21
+# RIGDAG V1 — Kaliv V1 på 2.0.23
 
 Kommandoerne til de syv V1-gates (ADR-SYS-001), gate for gate og i den
 rækkefølge der virker. Hvert trin peger på sin autoritative vejledning; står
@@ -7,23 +7,27 @@ der noget andet dér, gælder den. Udskiftede værdier står som `<…>`.
 > **Status:** samlet 19/11-2026, gate 3's webcam-vej tilføjet samme aften fra vejledningerne nedenfor. **Ikke kørt som
 > helhed.** Stak-kommandolinjerne til gate 2, 3 og 8 og workerens opstart med
 > dem er kørt i rig-simulatoren på windows-latest (#2437, #2438). Ingen gate er
-> kørt på 2.0.21.
+> kørt på 2.0.23. Evidens fra 2.0.21 og 2.0.22 gælder ikke her: hver ref binder
+> til sin egen ModelRig-pin. Dagens samlede trin står på riglisten i #2390.
 
 ## Rækkefølgen og hvorfor
 
 1. **Gate 2, 3, 8 først, på valideringsstakken.** Stakken bruger samme porte
    som appliancen (8080/8099; `Wait-PortFree` i stakken), og gate 2 genstarter
-   workeren med vilje. Kørt under soaken ville det give røde prøver.
+   workeren med vilje. Kørt under soaken ville det give røde prøver. Tages de
+   efter Stage B i stedet, så først når soaken er slut.
 2. **Gate 5 (VoiceRig)** kan køres når som helst før manifestet.
 3. **Gate 9 (soak) omkring Stage B.** Prøverne skal starte **før** Stage B's
    første forsøg og løbe mindst 6 timer; Stage B's genstarter skal ligge inde i
    vinduet ([KALIV_RECOVERY_SOAK_QUALIFICATION.md](KALIV_RECOVERY_SOAK_QUALIFICATION.md)).
-   Gate 9 kræver altså en Stage B på 2.0.21-kandidaten.
+   Gate 9 kræver altså en Stage B på 2.0.23-kandidaten.
 4. **Gate 10 tidligt, så snart hver pin står.** En verdict kan kun tages,
-   mens det repos `main` stadig står på pinnen. For 2.0.21 er bumpet allerede
-   merget (`e73f80a4`, 17/11), og main er gået videre; **ModelRig-pinnen er
-   derfor main, som den står, når du fryser**: meld landingspausen på #2275
-   først, tag så verdicten, og lad intet lande før manifestet er samlet.
+   mens det repos `main` stadig står på pinnen; `verify-repository-authority.ps1`
+   afviser enhver anden SHA. **ModelRig-pinnen er RC-SHA'en**: meld
+   landingspausen på #2275, når RC'en er valgt, tag verdicten lige efter tagget,
+   mens releasen bygger, og lad intet lande, før manifestet er samlet. Det
+   gælder **også docs-only commits**: ADR-SYS-002's undtagelse gælder
+   `candidate_freeze_check.py`, ikke denne gate.
    BodyRig, VisionRig og VoiceRig, så snart deres pins er valgt. Selve
    assembleren kan køres senere.
 5. **Gate 1 sidst**, når alle fire pins har grøn exact-head.
@@ -233,11 +237,10 @@ python scripts\kaliv_software_exact_green_assembler.py `
 
 Vejledning: [KALIV_REPOSITORY_AUTHORITY_QUALIFICATION.md](KALIV_REPOSITORY_AUTHORITY_QUALIFICATION.md).
 **Tages når pinnen står, ikke her** (se rækkefølgen): ModelRig på main under
-landingspausen (bumpet til 2.0.21 er allerede merget), de tre andre når deres
-pins er valgt. En
+landingspausen, lige efter tagget, de tre andre når deres pins er valgt. En
 verdict pr. repo fra en ren `main`-checkout, gemt uden for alle checkouts.
 
-**VisionRig-pinnen til 2.0.21 skal være `07c47ca8` eller nyere** (ellers
+**VisionRig-pinnen til 2.0.23 skal være `07c47ca8` eller nyere** (ellers
 mangler `-QualifySourceId` til gate 3). VisionRig-verdicten skal være taget på
 præcis den pin, der står i manifestet; en verdict fra en anden VisionRig-SHA
 gælder ikke. Det samme gælder gate 3's ref og gate 1.
@@ -263,9 +266,9 @@ siden af manifestet. Den endelige gate genberegner hver ref ud fra filen
   Appliancen og valideringsstakken er begge gyldige; `MODELRIG_VOICES_DIR` skal
   være den samme for VoiceRig og ModelRig-workeren (VoiceRig
   `docs/MODELRIG_INTEGRATION.md`).
-- Gate 9 betyder en fuld Stage B på 2.0.21 med soak omkring. **Kilden er den
-  signerede 2.0.20**, som riggen står på (målt 19/11); Anders valgte 19/11 at
+- Gate 9 betyder en fuld Stage B på 2.0.23 med soak omkring. **Kilden er den
+  signerede 2.0.20**, som riggen svarede som den 20/12 (#2275, 7887490859); Anders valgte 19/11 at
   flytte Stage B-kilden fra 2.0.12 til 2.0.20 frem for at rulle appliancen
   tilbage. `stage_b_one_click_v2.py` kræver backend og worker på præcis 2.0.20
   (`EXPECTED_SOURCE_VERSION`), og `STAGE_B_UPDATER_EVIDENCE.md` kræver
-  overgangen 2.0.20 → 2.0.21.
+  overgangen 2.0.20 → 2.0.23.

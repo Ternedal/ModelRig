@@ -250,7 +250,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     text = cur.text.ifEmpty { "Fejl: $note" }, note = when {
                         cur.text.isEmpty() -> null
                         cur.streaming -> "[afbrudt: $note]"
-                        else -> "[ikke gemt på denne pc: $note]"
+                        // Beside why it was cut off, when it was.
+                        else -> listOfNotNull(cur.note, "[ikke gemt på denne pc: $note]").joinToString("\n")
                     })
             } else {
                 messages.add(UiMessage("assistant", "Fejl: $note", error = true))
@@ -543,7 +544,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                             followUp = turn.refusalNotice(),
                                             replyId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(toolUserMessageId),
                                         )
-                                        requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note))
+                                        requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)) { db.takesMessages(cid) }
                                     }
                                 }
                             }
@@ -569,6 +570,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         endTurnAfterFailure(assistantIdxT, e)
                     } finally {
                         // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                        toolTurn.end() // N11 on #2668: also when the turn was cancelled
                         busy = false
                     }
                 }
@@ -706,21 +708,29 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                         note = if (cancelled) "[afbrudt: ${ChatErrorText.of(err!!, ::apiErrorHint)}]" else null)
                     if (said.text.isNotEmpty()) {
                         val finalText = said.text
-                        withContext(Dispatchers.IO) {
-                            // An interrupted reply is provisional: the rig's complete one under the
-                            // same id replaces it on the next sync.
-                            db.addMessage(cid, "assistant", finalText,
-                                clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
-                                provisional = err != null)
-                            answeredSource?.let { source ->
-                                val provenance = turnConfig.completedProvenance(source)
-                                // Provenance failure must not relabel an already-produced answer as interrupted.
-                                // Leaving pending/previous provenance is safer than persisting a guessed route.
-                                runCatching {
-                                    db.updateConversationRoute(cid, provenance.source, provenance.model)
-                                }
-                            }
+                        val notSaved = withContext(Dispatchers.IO) {
+                            saveReply(
+                                // An interrupted reply is provisional: the rig's complete one under the
+                                // same id replaces it on the next sync.
+                                save = {
+                                    requireSaved(db.addMessage(cid, "assistant", finalText,
+                                        clientId = dk.ternedal.modelrig.desktop.net.ConversationClient.replyMessageId(userMessageId),
+                                        provisional = err != null)) { db.takesMessages(cid) }
+                                },
+                                afterwards = {
+                                    answeredSource?.let { source ->
+                                        val provenance = turnConfig.completedProvenance(source)
+                                        // Provenance failure must not relabel an already-produced answer as interrupted.
+                                        // Leaving pending/previous provenance is safer than persisting a guessed route.
+                                        runCatching {
+                                            db.updateConversationRoute(cid, provenance.source, provenance.model)
+                                        }
+                                    }
+                                },
+                            )
                         }
+                        // N13 on #2668: said under the answer; the turn goes on (P2.1 on #2679).
+                        if (notSaved != null) endTurnAfterFailure(assistantIdx, notSaved)
                         // O5: a turn the cloud answered did not pass the rig; write it there, to
                         // the rig only, in the background.
                         if (err == null && !useRag && answeredSource == ChatResult.Source.CLOUD) {
@@ -748,6 +758,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     endTurnAfterFailure(assistantIdx, e)
                 } finally {
                     // P2-A3 (ChatGPT 6439908603): the turn ends here however it ends.
+                    streamed.end() // N11 on #2668: also when the turn was cancelled
                     busy = false
                 }
             }
@@ -1150,7 +1161,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     // U1-S3f-2: the confirmation's final answer of a recorded turn under the
                                     // reply id the rig records it under; the refused-call line a note.
                                     val plan = DesktopCardChain.finalPlan(cardRecord, shown = text, answer = next.answer, followUp = next.refusalNotice())
-                                    requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note))
+                                    requireSaved(db.addReplyAndNote(cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note)) { db.takesMessages(cid) }
                                 }
                             }
                             saveFailure?.let { e ->

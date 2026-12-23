@@ -848,7 +848,23 @@ streams) → Worker :8099 (RAG · voice · tools · eval) → Ollama :11434 (lok
     tiende ikke dit arbejde. `git status --short` før `git add`, og vær
     særligt mistroisk efter en testkørsel — suiter skriver tilstand.
 
-## 9. Kø — hvem har bolden (16/7, opdateret 21/12)
+## 9. Kø — hvem har bolden (16/7, opdateret 23/12)
+
+### 23/12: RC-valg og gate 10 — `main` står helt stille, også for docs
+
+**[23/12. Retter 21/12-blokken nedenfor på to punkter; resten af den gælder.]**
+
+- **RC-SHA'en** er `main`, som den står, når RC'en vælges efter de sidste
+  landinger, og kun hvis dens egen exact-head CI med Stage B er grøn. Den er
+  ikke merge-SHA'en for #2659. Riglisten (#2390, kommentar 7836505622) har den
+  forventede SHA.
+- **"Derefter lander kun docs" gælder ikke mellem RC-valget og gate 10.**
+  `verify-repository-authority.ps1` kræver, at GitHubs `main` er præcis den
+  SHA, der verificeres. En docs-only commit gør gate 10 umulig på 2.0.23.
+  ADR-SYS-002's docs-undtagelse gælder `candidate_freeze_check.py`, ikke denne
+  gate. Gate 10 tages derfor lige efter tagget (riglisten, trin 2b).
+- **Landingsvinduet er åbent til kodestoppet 25/12 kl. 20** (Anders 23/12
+  kl. 07:48: så meget med som muligt).
 
 ### 21/12: 2.0.23 er næste kandidat — rigdag 26/12
 

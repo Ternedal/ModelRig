@@ -3,13 +3,10 @@
 package dk.ternedal.modelrig.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.Density
 import com.sun.net.httpserver.HttpServer
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import java.net.InetSocketAddress
@@ -23,6 +20,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+
+private const val LOCAL_MODEL = "kaliv-test:1b"
 
 /** #2646 Opfølgning A: the ankh's states come from the turn itself, and only from it. */
 class KalivPresenceTest {
@@ -53,7 +52,7 @@ class KalivPresenceTest {
 
     /** The mark alone, rendered at two moments; returns both frames' pixels. */
     private fun frames(presence: KalivPresence, motion: Boolean, focused: Boolean, dark: Boolean = true): Pair<IntArray, IntArray> {
-        val scene = ImageComposeScene(64, 64, Density(1f)) {
+        val scene = UiThreadScene(64, 64) {
             KalivTheme(dark = dark) { KalivPresenceMark(48, presence, motion, focused) }
         }
         try {
@@ -69,7 +68,7 @@ class KalivPresenceTest {
             wantsFrames = scene.hasInvalidations()
             return pair
         } finally {
-            ui { scene.close() }
+            scene.close()
         }
     }
 
@@ -101,29 +100,13 @@ class KalivPresenceTest {
 
     // ---- The real source: a turn against a simulated rig, end to end through the workspace.
 
-    private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    /**
-     * The scene is rendered, read and acted on on the Swing EDT, and its coroutines resume there
-     * ([edt]), as in the app's window. ImageComposeScene's own default is Unconfined: a turn then
-     * changes the message list on an IO thread while the EDT draws it, and a line in the list may
-     * never be shown (main f2de28ec: "the turn was not refused").
-     */
-    private fun <T> ui(block: () -> T): T {
-        if (java.awt.EventQueue.isDispatchThread()) return block()
-        var result: Result<T>? = null
-        java.awt.EventQueue.invokeAndWait { result = runCatching(block) }
-        return result!!.getOrThrow()
-    }
+    // One thread for the whole scene, see UiThreadScene.kt.
+    private fun <T> ui(block: () -> T): T = onUiThread(block)
 
-    private val edt = object : kotlinx.coroutines.CoroutineDispatcher() {
-        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) =
-            java.awt.EventQueue.invokeLater(block)
-    }
+    private fun scene(content: @androidx.compose.runtime.Composable () -> Unit): UiThreadScene =
+        UiThreadScene(content = content)
 
-    private fun scene(content: @androidx.compose.runtime.Composable () -> Unit): ImageComposeScene =
-        ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = edt, content = content) }
-
-    private fun workspace(db: DesktopChatDb): ImageComposeScene = scene { DesktopWorkspace(db) { null } }
+    private fun workspace(db: DesktopChatDb): UiThreadScene = scene { DesktopWorkspace(db) { null } }
 
     /** The harness itself: work after an IO step is back on the thread that draws. */
     @Test
@@ -145,18 +128,17 @@ class KalivPresenceTest {
             while (System.nanoTime() < deadline && !resumed.isDone) scene.settle()
             assertTrue(resumed.get(1, TimeUnit.SECONDS), "the turn's coroutine resumed off the UI thread")
         } finally {
-            ui { scene.close() }
+            scene.close()
         }
     }
 
     // Every owner: a dialog (the confirmation card) has its own.
-    private fun ImageComposeScene.nodes() = ui { semanticsOwners.flatMap { tree(it.rootSemanticsNode) } }
-    private fun ImageComposeScene.settle() = repeat(6) { ui { clock += 50_000_000; render(clock).close() }; Thread.sleep(20) }
-    private fun ImageComposeScene.presenceShown(): Set<String> = nodes().mapNotNull { n ->
+    private fun UiThreadScene.settle() = repeat(6) { clock += 50_000_000; render(clock).close(); Thread.sleep(20) }
+    private fun UiThreadScene.presenceShown(): Set<String> = nodes().mapNotNull { n ->
         n.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull { it.startsWith("Kaliv ") &&
             KalivPresence.entries.any { p -> p.description == it } }
     }.toSet()
-    private fun ImageComposeScene.awaitPresence(p: KalivPresence) {
+    private fun UiThreadScene.awaitPresence(p: KalivPresence) {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && presenceShown() != setOf(p.description)) settle()
         assertEquals(setOf(p.description), presenceShown(), "the rail's ankh")
@@ -189,6 +171,7 @@ class KalivPresenceTest {
         val requests = java.util.concurrent.atomic.AtomicInteger()
         /** What each chat request sent, in order. */
         val chatBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val ragBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         val toolsBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         /** The conversation and message ids each answering request (chat or tools) named, in order. */
         val turnIds = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String?>>()
@@ -262,6 +245,27 @@ class KalivPresenceTest {
                     out.flush()
                 }
             }
+            // Documents: one source, and an answer that names it before the words.
+            if (asRig) createContext("/api/v1/rag/sources") { ex -> respond(ex, 200, """{"sources":[{"source":"noter.pdf"}]}""") }
+            if (asRig) createContext("/api/v1/rag/chat") { ex ->
+                ragBodies += String(ex.requestBody.readAllBytes())
+                noteIds(ex)
+                if (failNext.take()) { respond(ex, 500, "{}"); return@createContext }
+                val cut = cutNext.take()
+                ex.responseHeaders.add("Content-Type", "application/x-ndjson")
+                if (ex.requestHeaders.getFirst("X-Kaliv-Conversation-ID") != null) ex.responseHeaders.add("X-Kaliv-Conversation-User-Seq", "1")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { out ->
+                    fun line(json: String) { out.write((json + "\n").toByteArray()); out.flush() }
+                    line("""{"sources":[{"source":"noter.pdf"}]}""")
+                    line("""{"phase":"generating"}""")
+                    line("""{"message":{"content":"Ifølge "},"done":false}""")
+                    if (!cut) {
+                        line("""{"message":{"content":"noterne."},"done":false}""")
+                        line("""{"message":{"content":""},"done":true}""")
+                    }
+                }
+            }
             if (asRig) createContext("/api/v1/conversations") { ex ->
                 ex.requestBody.readAllBytes()
                 val path = ex.requestURI.path
@@ -279,12 +283,23 @@ class KalivPresenceTest {
                     else -> respond(ex, 404, "")
                 }
             }
+            // #2545: a direct Ollama is asked whether the model runs on it before each message.
+            if (!asRig) {
+                createContext("/api/tags") { ex ->
+                    respond(ex, 200, """{"models":[{"name":"$LOCAL_MODEL","size":5,"details":{"format":"gguf"}}]}""")
+                }
+                createContext("/api/show") { ex ->
+                    ex.requestBody.readAllBytes()
+                    respond(ex, 200, """{"details":{"format":"gguf"},"modelfile":"FROM x"}""")
+                }
+            }
             createContext("/") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }
             start()
         }
         val url get() = "http://127.0.0.1:${server.address.port}"
         fun configure(db: DesktopChatDb) {
             db.putSetting("localUrl", url)
+            db.putSetting("localModel", LOCAL_MODEL)
             if (asRig || toolsTurn != null) { db.putSetting("localPath", "/api/v1/chat"); db.putSetting("deviceToken", "kaliv-test-token") }
             if (toolsTurn != null) db.putSetting("toolsMode", "true")
         }
@@ -295,18 +310,18 @@ class KalivPresenceTest {
         }
     }
 
-    private fun ImageComposeScene.sendEnabled(): Boolean = nodes().any {
+    private fun UiThreadScene.sendEnabled(): Boolean = nodes().any {
         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Send besked (Ctrl+Enter)") == true &&
             it.config.getOrNull(SemanticsProperties.Disabled) == null
     }
 
     /** The composer takes a new turn: its text field is enabled (newTurnEnabled = !busy && no card). */
-    private fun ImageComposeScene.turnOver(): Boolean = nodes().any {
+    private fun UiThreadScene.turnOver(): Boolean = nodes().any {
         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
             it.config.getOrNull(SemanticsActions.SetText) != null && it.config.getOrNull(SemanticsProperties.Disabled) == null
     }
 
-    private fun ImageComposeScene.send(text: String) {
+    private fun UiThreadScene.send(text: String) {
         val input = nodes().first {
             it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
                 it.config.getOrNull(SemanticsActions.SetText) != null
@@ -320,13 +335,13 @@ class KalivPresenceTest {
     }
 
     /** Waits until the workspace takes a new turn again (the last one fully over, saved included). */
-    private fun ImageComposeScene.awaitIdle() {
+    private fun UiThreadScene.awaitIdle() {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && !turnOver()) settle()
         assertTrue(turnOver(), "the turn never ended")
     }
 
-    private fun ImageComposeScene.texts() = nodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
+    private fun UiThreadScene.texts() = nodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
 
     @Test
     fun theRailFollowsATurnFromTheRigAndNotBeforeItIsAdmitted() {
@@ -352,7 +367,7 @@ class KalivPresenceTest {
                     rig.finish.countDown()
                     scene.awaitPresence(KalivPresence.Rest)
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -392,7 +407,7 @@ class KalivPresenceTest {
                     assertEquals(1, rig.requests.get(), "the refused turn reached the rig")
                     assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused turn")
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -480,7 +495,7 @@ class KalivPresenceTest {
                 failMessageWrites(db, fail)
                 val errors = mutableListOf<Throwable>()
                 val scene = workspace(db)
-                fun ImageComposeScene.step() = runCatching { settle() }.onFailure { errors += it }
+                fun UiThreadScene.step() = runCatching { settle() }.onFailure { errors += it }
                 try {
                     scene.step()
                     scene.send("Hej Kaliv")
@@ -511,7 +526,7 @@ class KalivPresenceTest {
                     while (System.nanoTime() < next && rig.requests.get() < 2) scene.step()
                     assertEquals(2, rig.requests.get(), "the turn after a storing failure never reached the rig")
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -557,7 +572,7 @@ class KalivPresenceTest {
                     scene.awaitIdle()
                     assertEquals(setOf(KalivPresence.Rest.description), scene.presenceShown())
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -583,7 +598,7 @@ class KalivPresenceTest {
                     assertTrue(scene.texts().any { it.startsWith("Fejl:") }, "the refusal is not shown: ${scene.texts()}")
                     assertEquals(setOf(KalivPresence.Rest.description), seen, "the ankh during a refused preflight")
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -597,20 +612,20 @@ class KalivPresenceTest {
     private fun card(id: String, summary: String, jobs: String = "[]") =
         """{"status":"confirmation_required","confirmation_id":"$id","summary":"$summary","tool":"note_append","risk":"write","impact":"write","media_jobs":$jobs}"""
 
-    private fun ImageComposeScene.cardShown(summary: String) = texts().any { it == summary } && texts().any { it == "Godkend" }
-    private fun ImageComposeScene.decide(label: String) {
+    private fun UiThreadScene.cardShown(summary: String) = texts().any { it == summary } && texts().any { it == "Godkend" }
+    private fun UiThreadScene.decide(label: String) {
         val button = nodes().first { n -> n.config.getOrNull(SemanticsActions.OnClick) != null &&
-            tree(n).any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label } &&
+            n.tree().any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label } &&
             n.config.getOrNull(SemanticsProperties.Disabled) == null }
         assertTrue(ui { button.config[SemanticsActions.OnClick].action!!.invoke() }, "$label was not taken")
     }
     /** The card's decision is offered and enabled (its Godkend button takes a click). */
-    private fun ImageComposeScene.decisionEnabled(): Boolean = nodes().any { n ->
+    private fun UiThreadScene.decisionEnabled(): Boolean = nodes().any { n ->
         n.config.getOrNull(SemanticsActions.OnClick) != null && n.config.getOrNull(SemanticsProperties.Disabled) == null &&
-            tree(n).any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == "Godkend" }
+            n.tree().any { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == "Godkend" }
     }
 
-    private fun ImageComposeScene.awaitText(what: String, p: (List<String>) -> Boolean) {
+    private fun UiThreadScene.awaitText(what: String, p: (List<String>) -> Boolean) {
         val deadline = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < deadline && !p(texts())) settle()
         assertTrue(p(texts()), "$what: ${texts()}")
@@ -621,7 +636,7 @@ class KalivPresenceTest {
      * [failBeforeCard] it is set while the rig holds the card back, so the card's own save fails.
      */
     private fun withToolsTurn(rig: FakeRig, failBeforeCard: Boolean = false,
-                              body: (ImageComposeScene, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
+                              body: (UiThreadScene, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
         DesktopChatDb(":memory:", TestProtector).use { db ->
             rig.configure(db)
             val fail = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -637,7 +652,7 @@ class KalivPresenceTest {
                 rig.toolsGate.countDown()
                 body(scene, fail)
             } finally {
-                ui { scene.close() }
+                scene.close()
             }
         }
     }
@@ -732,7 +747,7 @@ class KalivPresenceTest {
 
     /** A tools turn whose confirmation answers with [confirm]; from the decision on, the first [failing] message saves fail. */
     private fun confirmWithFailingSaves(confirm: String, failing: Int,
-                                        check: (ImageComposeScene, DesktopChatDb) -> Unit) = withTestTimers { scheduled ->
+                                        check: (UiThreadScene, DesktopChatDb) -> Unit) = withTestTimers { scheduled ->
         FakeRig(toolsTurn = card("c1", "Sæt en timer"), confirms = listOf(200 to confirm)).use { rig ->
             DesktopChatDb(":memory:", TestProtector).use { db ->
                 rig.configure(db)
@@ -754,7 +769,7 @@ class KalivPresenceTest {
                     assertEquals(listOf(600_000L), scheduled.toList(), "the timer was not armed once (in the test scheduler)")
                     check(scene, db)
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -828,7 +843,7 @@ class KalivPresenceTest {
                     assertFalse(scene.turnOver(), "the conversation is read-only on screen")
                     fail.set(false)
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -861,7 +876,7 @@ class KalivPresenceTest {
                     assertFalse("kunne ikke gemmes" in body, "the refusal line was sent as history: $body")
                     scene.awaitIdle()
                 } finally {
-                    ui { scene.close() }
+                    scene.close()
                 }
             }
         }
@@ -869,27 +884,27 @@ class KalivPresenceTest {
 
     // ---- #2668 rev. 1: a retry through the window ----
 
-    private fun ImageComposeScene.field() = nodes().first {
+    private fun UiThreadScene.field() = nodes().first {
         it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Skriv til Kaliv") == true &&
             it.config.getOrNull(SemanticsActions.SetText) != null
     }
-    private fun ImageComposeScene.type(text: String) {
+    private fun UiThreadScene.type(text: String) {
         val f = field()
         ui { f.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)) }
         settle()
     }
-    private fun ImageComposeScene.draft() = nodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
-    private fun ImageComposeScene.offersRetry() = texts().any { it == "Prøv igen" }
-    private fun ImageComposeScene.awaitTurnOver() { settle(); awaitIdle(); settle() }
+    private fun UiThreadScene.draft() = nodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
+    private fun UiThreadScene.offersRetry() = texts().any { it == "Prøv igen" }
+    private fun UiThreadScene.awaitTurnOver() { settle(); awaitIdle(); settle() }
     private fun userRows(db: DesktopChatDb, conv: Long) = db.loadMessages(conv).filter { it.role == "user" }
     private fun json(body: String) = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
     private fun turns(body: String, key: String) = (json(body)[key] as kotlinx.serialization.json.JsonArray).map { m ->
         val o = m as kotlinx.serialization.json.JsonObject
         (o["role"] as kotlinx.serialization.json.JsonPrimitive).content to (o["content"] as kotlinx.serialization.json.JsonPrimitive).content
     }.filter { it.first != "system" }
-    private fun withWorkspace(rig: FakeRig, db: DesktopChatDb, block: ImageComposeScene.() -> Unit) {
+    private fun withWorkspace(rig: FakeRig, db: DesktopChatDb, block: UiThreadScene.() -> Unit) {
         val scene = workspace(db)
-        try { scene.settle(); scene.block() } finally { ui { scene.close() } }
+        try { scene.settle(); scene.block() } finally { scene.close() }
     }
     private fun FakeRig.open() { preflightGate.countDown(); firstWords.countDown(); finish.countDown(); toolsGate.countDown() }
 
@@ -1075,7 +1090,7 @@ class KalivPresenceTest {
      * parts. The rig's gates show which task is which: the first words alone queue one, the rest
      * of the answer (or the broken stream) queues the end last. [cut]: the stream breaks off.
      */
-    private fun endBeforeTheParts(cut: Boolean, check: (ImageComposeScene, DesktopChatDb) -> Unit) = FakeRig().use { rig ->
+    private fun endBeforeTheParts(cut: Boolean, check: (UiThreadScene, DesktopChatDb) -> Unit) = FakeRig().use { rig ->
         val waiting = java.util.ArrayDeque<Runnable>()
         fun queued() = synchronized(waiting) { waiting.size }
         val newestFirst = object : kotlinx.coroutines.CoroutineDispatcher() {
@@ -1087,7 +1102,7 @@ class KalivPresenceTest {
         DesktopChatDb(":memory:").use { db ->
             rig.configure(db)
             if (cut) rig.cutNext.set(1)
-            val scene = ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = newestFirst) { DesktopWorkspace(db) { null } } }
+            val scene = UiThreadScene(dispatcher = newestFirst) { DesktopWorkspace(db) { null } }
             try {
                 scene.settle()
                 scene.send("Hej Kaliv")
@@ -1110,7 +1125,7 @@ class KalivPresenceTest {
                 scene.awaitTurnOver()
                 check(scene, db)
             } finally {
-                ui { scene.close() }
+                scene.close()
             }
         }
     }
@@ -1146,6 +1161,76 @@ class KalivPresenceTest {
                 assertTrue(texts().any { "slettet" in it }, "${texts()}")
                 assertEquals(false, db.isRigDeleted(db.latestConversationId()!!))
                 assertTrue(offersRetry(), "not marked, so not read-only: ${texts()}")
+            }
+        }
+    }
+
+    // ---- N13 on #2668: a reply this pc did not store says so ----
+
+    /** The conversation is marked deleted while the answer streams: the whole answer is shown, and that it is not kept. */
+    @Test
+    fun aReplyRefusedByAReadOnlyConversationIsShownAsNotSaved() = FakeRig(asRig = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.preflightGate.countDown(); rig.firstWords.countDown()
+            withWorkspace(rig, db) {
+                send("Hej Kaliv")
+                awaitText("the first words") { t -> t.any { it.startsWith("Hej ") && it != "Hej Kaliv" } }
+                val conv = db.latestConversationId()!!
+                assertTrue(db.markRigDeleted(conv, (db.bindingOf(conv) as ConversationRecording.Binding.Bound).rigKey))
+                rig.finish.countDown(); awaitTurnOver()
+                assertTrue(texts().any { it == "Hej der. [ikke gemt på denne pc: samtalen er slettet eller skrivebeskyttet på denne pc]" }, "${texts()}")
+                assertEquals(listOf("user"), db.loadMessages(conv).map { it.role })
+            }
+        }
+    }
+
+    /** The database takes no reply (no error, no row): said beside why the answer was cut off. */
+    @Test
+    fun aReplyTheDatabaseDroppedIsShownAsNotSaved() = FakeRig().use { rig ->
+        val path = java.nio.file.Files.createTempFile("modelrig-dropped-", ".db").toString()
+        DesktopChatDb(path).use { db ->
+            rig.configure(db); rig.open()
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use {
+                it.executeUpdate("CREATE TRIGGER dropped BEFORE INSERT ON message WHEN NEW.role='assistant' BEGIN SELECT RAISE(IGNORE); END")
+            } }
+            withWorkspace(rig, db) {
+                rig.cutNext.set(1)
+                send("Hej Kaliv"); awaitTurnOver()
+                assertTrue(texts().any { "[afbrudt: " in it && "] [ikke gemt på denne pc: beskeden kunne ikke skrives i databasen]" in it }, "${texts()}")
+                assertEquals(listOf("user"), db.loadMessages(db.latestConversationId()!!).map { it.role })
+            }
+        }
+    }
+
+    /**
+     * N9 on #2668: the document route through the window. A failed question is retried as the same
+     * message; the whole answer and its source are shown and saved; a cut one keeps what arrived.
+     */
+    @Test
+    fun aDocumentTurnIsRetriedWholeAndKeptWhenCutOff() = FakeRig(asRig = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            withWorkspace(rig, db) {
+                decide("Dokumenter")
+                awaitText("the sources") { t -> t.any { it == "Alle kilder" } }
+                decide("Alle kilder"); settle()
+                rig.failNext.set(1)
+                send("Hvad står der?"); awaitTurnOver()
+                assertTrue(offersRetry(), "${texts()}")
+                decide("Prøv igen"); awaitTurnOver()
+                assertTrue(texts().any { it == "Ifølge noterne." }, "${texts()}")
+                assertTrue(texts().any { "noter.pdf" in it }, "the source: ${texts()}")
+                val conv = db.latestConversationId()!!
+                assertEquals(listOf("Hvad står der?", "Ifølge noterne."), db.loadMessages(conv).map { it.content })
+                assertEquals(db.conversationRef(conv) to db.loadMessages(conv).first().clientId, rig.turnIds[0])
+                assertEquals(rig.turnIds[0], rig.turnIds[1], "the same message in the same conversation")
+                assertEquals(rig.ragBodies[0], rig.ragBodies[1], "the retry asks what the first send did")
+                rig.cutNext.set(1)
+                send("Og mere?"); awaitTurnOver()
+                assertTrue(texts().any { "Ifølge" in it && "[afbrudt: " in it }, "${texts()}")
+                assertEquals("Ifølge ", db.loadMessages(conv).last().content)
+                assertEquals(3, rig.ragBodies.size)
+                assertEquals(0, rig.requests.get(), "nothing went to the chat route")
             }
         }
     }

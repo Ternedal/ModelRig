@@ -195,7 +195,7 @@ def violations(sources: dict[str, str], policy_test: str) -> list[str]:
     #    The rail's ankh comes from AnswerTurn.answering and the newest message. Exactly the
     #    answering requests run in it, after the binding check, preflight and marks: the tools
     #    turn and a confirmation's continuation (Codex 6439721799) in answerTurn.during; the chat
-    #    request in ChatRouter's answering wrapper (local and cloud); the RAG request in
+    #    request in OllamaClient's answering wrapper, passed by ChatRouter (local and cloud); the RAG request in
     #    DesktopRagTurn's. Each turn coroutine ends in catch (failure) and finally (busy); the
     #    rig's answer decides the card before anything is stored (P2-A3b). P2-A5: deterministic
     #    checks on whitespace-collapsed code (substrings, brace scanning), no backtracking
@@ -243,6 +243,7 @@ def presence_violations(sources: dict[str, str]) -> list[str]:
     found = []
     app = collapse(sources.get("App.kt", ""))
     router = collapse(sources.get("ChatRouter.kt", ""))
+    ollama = collapse(sources.get("OllamaClient.kt", ""))
     authority = collapse(sources.get("ConversationAuthority.kt", ""))
     presence = collapse(sources.get("KalivPresence.kt", ""))
     if "presence=messages.lastOrNull().let{kalivPresenceOf(answerTurn.answering,it?.role,it?.streaming==true,it?.text.orEmpty())}" not in app:
@@ -259,21 +260,23 @@ def presence_violations(sources: dict[str, str]) -> list[str]:
             found.append(f"{call} {len(wrapped)} of {len(hits)} calls in answerTurn.during (expected {n})")
     if app.count("answering={answerTurn.during(it)}") != 2:
         found.append("the chat and RAG turns are not given answerTurn.during as their answering wrapper")
-    if "val record=if(t==Target.LOCAL)localRecordNow()else null answering{client.chatStream(" not in router:
-        found.append("ChatRouter's answering wrapper is not exactly around the request, after the preflight")
+    if ("val record=if(t==Target.LOCAL)localRecordNow()else null client.chatStream(model,messagesFor(t,messages),record=record,answering=answering)" not in router
+            or "requireLocalModel(model)answering{streamAnswer(model,messages,record,onDelta)}" not in ollama
+            or "private fun streamAnswer(" not in ollama):
+        found.append("chat answering lifecycle must be passed after rig preflight and entered only after local model proof")
     if "if(!stillWritable())throw ConversationGoneException(fromRig=false)answering{client.chatStream(" not in authority:
         found.append("DesktopRagTurn's answering wrapper is not exactly around the request, after the marks")
     ending = ("}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e endTurnAfterFailure(",
-              ")}finally{busy=false}")
-    turns = 0
+              # The chat and tool turns also end their answer's updates (N11 on #2668); the card has none.
+              (")}finally{streamed.end()busy=false}", ")}finally{toolTurn.end()busy=false}", ")}finally{busy=false}"))
+    ended = []
     at = app.find(ending[0])
     while at >= 0:
         close = app.find(")", at + len(ending[0]))
-        if close >= 0 and app.startswith(ending[1], close):
-            turns += 1
+        ended += [e for e in ending[1] if close >= 0 and app.startswith(e, close)]
         at = app.find(ending[0], at + 1)
-    if turns != 3:
-        found.append(f"{turns} of 3 turns end in catch (failure) and finally (busy)")
+    if sorted(ended) != sorted(ending[1]):
+        found.append(f"{len(ended)} of 3 turns end in catch (failure) and finally (own updates, busy)")
     # P2-A3b: the card follows the rig's answer before any save of the same branch.
     first = app.find("pendingCard=turn")
     if first < 0 or app.find("QUEUED_BEFORE_CARD_TEXT", app.rfind("val queued=turn.mediaJobRefs()", 0, first)) < first:
@@ -379,9 +382,12 @@ cases = {
                                  "        val answerTurn = remember { AnswerTurn() }\n        val otherTurn = remember { AnswerTurn() }\n"),
     "the chat turn without the answering wrapper": mutate(sources, "App.kt", """                                    answering = { answerTurn.during(it) },
                                 ) { src, delta ->""", """                                ) { src, delta ->"""),
-    "the preflight inside the answering phase": mutate(sources, "ChatRouter.kt", """val record = if (t == Target.LOCAL) localRecordNow() else null
-                answering {""", """answering {
-                val record = if (t == Target.LOCAL) localRecordNow() else null"""),
+    "the rig preflight no longer before the answer request": mutate(sources, "ChatRouter.kt", """val record = if (t == Target.LOCAL) localRecordNow() else null
+                client.chatStream(model, messagesFor(t, messages), record = record, answering = answering)""", """client.chatStream(model, messagesFor(t, messages), record = localRecordNow(), answering = answering)"""),
+    "the local model proof inside the answering phase": mutate(sources, "OllamaClient.kt", """        requireLocalModel(model)
+        answering { streamAnswer(model, messages, record, onDelta) }""", """        answering { requireLocalModel(model); streamAnswer(model, messages, record, onDelta) }"""),
+    "the chat request without the answering wrapper": mutate(sources, "OllamaClient.kt",
+        "answering { streamAnswer(model, messages, record, onDelta) }", "streamAnswer(model, messages, record, onDelta)"),
     "the RAG mark inside the answering phase": mutate(sources, "ConversationAuthority.kt", """        if (!stillWritable()) throw ConversationGoneException(fromRig = false)
         answering { client.chatStream(""", """        answering { if (!stillWritable()) throw ConversationGoneException(fromRig = false)
         client.chatStream("""),
@@ -390,6 +396,7 @@ cases = {
                                     ToolsClient(""", """                                run {
                                     ToolsClient("""), "App.kt", ").toolsConfirm(id, approve,", ").toolsConfirm (id, approve,"),
     "a turn without its failure catch": mutate(sources, "App.kt", "endTurnAfterFailure(assistantIdx, e)", "Unit"),
+    "a chat turn not ended in finally": mutate(sources, "App.kt", "streamed.end() \n", "\n"),
     "a turn without busy in finally": without_busy_after(sources, "endTurnAfterFailure(assistantIdx, e)"),
     # ChatGPT 6440338800: the card before the save (P2-A3b), one lock (P2-A4)
     "the first card set after its media is saved": first_card_after_save(sources),

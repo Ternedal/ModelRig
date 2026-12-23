@@ -206,6 +206,25 @@ def py_blocked(exe: Path, url: str) -> bool:
     return _probe(exe, url) == "failed"
 
 
+def py_blocked_with_control(exe: Path, urls: tuple[str, ...], attempts: int = 6) -> tuple[bool, bool]:
+    """(blocked in EVERY attempt, the control interpreter reached the same site in the last one).
+
+    As blocked_with_control, for the Python probe. Each round asks one site, the next round the
+    next: on #2676 www.microsoft.com let curl through and timed out for Python three times in a
+    row, so the control failed with the lock intact. Both sides of a round ask the SAME site, so
+    a block is only ever proven against a site that answers the control in that round."""
+    blocked_all = True
+    for attempt in range(attempts):
+        url = urls[attempt % len(urls)]
+        still_blocked = py_blocked(exe, url)  # probed in EVERY round, no short-circuit; unknown is not blocked
+        blocked_all = blocked_all and still_blocked
+        if py_reach(Path(sys.executable), url):
+            return blocked_all, True
+        if attempt < attempts - 1:
+            time.sleep(3)
+    return blocked_all, False
+
+
 # An IPv4-mapped IPv6 connection (#2545, condition 3 before activation): a real dual-stack
 # socket, AF_INET6 with IPV6_V6ONLY off, connected to ::ffff:<IPv4>. The address is IPv6 on
 # the socket and IPv4 on the wire, so it is the case where a rule written as separate IPv4
@@ -286,6 +305,8 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 loop_url = f"http://127.0.0.1:{port}/"
 lan_url = f"http://{outside_address()}:{port}/"
 NET_URL = "https://www.microsoft.com/"
+# For the Python probe, which one site can turn away while it answers curl (#2676).
+NET_URLS = (NET_URL, "https://github.com/", "https://www.cloudflare.com/")
 background: list[subprocess.Popen] = []
 profile_touched = False
 override_rule = f"KalivCI-override-{uuid.uuid4().hex[:8]}"
@@ -508,7 +529,7 @@ try:
         pre = {"app -> loopback": reach(fake, loop_url),
                "app -> internet": retry(lambda: reach(fake, NET_URL)),
                "runner -> internet": retry(lambda: reach(runner, NET_URL)),
-               "daemon executable -> internet": retry(lambda: py_reach(daemon_exe, NET_URL))}
+               "daemon executable -> internet": retry(lambda: any(py_reach(daemon_exe, url) for url in NET_URLS))}
         check(all(pre.values()),
               f"the fake daemon, app and runner reach loopback and the internet (not vacuous) ({pre})")
         mapped_ip = public_ipv4(urllib.parse.urlsplit(NET_URL).hostname or "")
@@ -533,13 +554,7 @@ try:
         for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
             blocked, control = blocked_with_control(exe, NET_URL)
             check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
-        blocked, control = True, False
-        for _ in range(3):
-            daemon_blocked = py_blocked(daemon_exe, NET_URL)
-            blocked = blocked and daemon_blocked
-            control = py_reach(Path(sys.executable), NET_URL)
-            if control:
-                break
+        blocked, control = py_blocked_with_control(daemon_exe, NET_URLS)
         check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
         # The same executable, the same kind of socket, two targets. The public one must be
         # refused in every round while the unblocked interpreter connects to the same address
@@ -1179,15 +1194,7 @@ try:
     # The runner's internet flakes now and then (#2597: control unreachable three times in a
     # row). As in blocked_with_control: the daemon executable is probed in EVERY round and must
     # be refused in every one; only the control is allowed to need another round.
-    blocked, control = True, False
-    for attempt in range(6):
-        still_blocked = py_blocked(daemon_exe, NET_URL)  # probed in EVERY round, no short-circuit; unknown is not blocked
-        blocked = blocked and still_blocked
-        control = py_reach(Path(sys.executable), NET_URL)
-        if control:
-            break
-        if attempt < 5:
-            time.sleep(3)
+    blocked, control = py_blocked_with_control(daemon_exe, NET_URLS)
     check(len(rule_names()) > 0 and blocked and control,
           f"after the window the daemon executable is blocked again, control gets through ({blocked}, {control})")
     # The task also fires every minute on its own, so the first new attestation can be a pass
