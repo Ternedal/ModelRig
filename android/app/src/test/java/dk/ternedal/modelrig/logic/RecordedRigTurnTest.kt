@@ -92,7 +92,7 @@ class RecordedRigTurnTest {
             )
         },
         cloud = { register ->
-            CloudClient("k", cloud.url("/").toString()).chatStream("m", history, registerCall = register) { out.append(it) }
+            CloudClient("k", cloud.url("/").toString()).chatStream("m", history, registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, { out.append(it) }))
         },
         checkpoint = checkpoint,
     )
@@ -152,7 +152,7 @@ class RecordedRigTurnTest {
                 client.chatStream("qwen", listOf("user" to "A"),
                     registerCall = register, record = recorded, onDelta = { onEmit() })
             },
-            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register) {} },
+            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {})) },
         ) }
         assertTrue("stopped, got $result", result.isFailure)
         assertEquals(0, cloud.requestCount)
@@ -340,7 +340,7 @@ class RecordedRigTurnTest {
                 client.chatStream("qwen", listOf("user" to "A"),
                     registerCall = register, record = recorded, onDelta = { onEmit() })
             },
-            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register) {} },
+            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {})) },
         ) }
         val e = result.exceptionOrNull()
         assertTrue("refused as deleted, got $result", e is dk.ternedal.modelrig.net.ConversationGoneException)
@@ -356,7 +356,7 @@ class RecordedRigTurnTest {
                 client.chatStream("qwen", listOf("user" to "A"),
                     registerCall = register, record = recorded, onDelta = { onEmit() })
             },
-            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register) {} },
+            cloud = { register -> CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "A"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {})) },
         )
         assertTrue("the control case falls back", fell)
         assertEquals(1, cloud.requestCount)
