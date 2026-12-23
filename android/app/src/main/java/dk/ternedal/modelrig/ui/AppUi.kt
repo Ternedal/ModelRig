@@ -1991,7 +1991,8 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
-                                (if (useCloud && turn.answer.isNotBlank()) fromCloud(false) else onDelta)(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
+                                if (useCloud && turn.answer.isNotBlank()) onCloud(dk.ternedal.modelrig.logic.CloudAnswer(cModel, fallback = false))
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
                         // RAG: single-shot retrieval over the current question, not the
@@ -2080,7 +2081,7 @@ private fun ChatScreen(
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        ending.failed -> cur.copy(streaming = false, error = true, cloud = null, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
@@ -2280,7 +2281,8 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
-                                (if (useCloud && turn.answer.isNotBlank()) fromCloud(false) else onDelta)(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
+                                if (useCloud && turn.answer.isNotBlank()) onCloud(dk.ternedal.modelrig.logic.CloudAnswer(cModel, fallback = false))
+                                onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
                         // U1-S3d: the same message again for the rig (the saved id), recorded.
@@ -2353,7 +2355,7 @@ private fun ChatScreen(
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        ending.failed -> cur.copy(streaming = false, error = true, cloud = null, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
@@ -3110,7 +3112,8 @@ private fun ChatScreen(
                             if (m.voiceModel != null) {
                                 add((if (m.voiceViaCloud) "\u2601 " else "\u25c8 ") + "\ud83c\udf99 ${m.voiceModel}")
                             }
-                            m.cloud?.let { add(it.label) }
+                            // Not on the app's own error text.
+                            m.cloud?.takeIf { !m.error }?.let { add(it.label) }
                             // Hvem der svarede (#752) -- kun naar riggen sagde det.
                             if (m.personLabel != null) add("\u25c8 ${m.personLabel}")
                         }

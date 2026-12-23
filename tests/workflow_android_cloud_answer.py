@@ -14,6 +14,11 @@ from source_code import code_of  # noqa: E402
 
 APP = code_of(ROOT / "android/app/src/main/java/dk/ternedal/modelrig/ui/AppUi.kt")
 
+TOOL_MARK = (
+    "if (useCloud && turn.answer.isNotBlank()) "
+    "onCloud(dk.ternedal.modelrig.logic.CloudAnswer(cModel, fallback = false))"
+)
+
 
 def problems(src: str) -> list[str]:
     out = []
@@ -22,14 +27,12 @@ def problems(src: str) -> list[str]:
         out.append(f"typed cloud requests: {calls}")
     if src.count("CloudClient(key).chatStream(") != 4:
         out.append("a new typed cloud request: mark its answer and update this")
-    if src.count("(if (useCloud && turn.answer.isNotBlank()) fromCloud(false) else onDelta)(") != 2:
+    if src.count(TOOL_MARK) != 2:
         out.append("a tool turn through the cloud must be marked in send and retry")
     if src.count("val viaCloud = useCloud") != 2 or 'val viaCloud = mode == "cloud"' in src:
         out.append("a tool turn must use the plan it was sent with")
-    if src.count("m.cloud?.let { add(it.label) }") != 1:
-        out.append("the mark is not shown")
-    if src.count("error = true, cloud = null, text = friendlyError(err!!)") != 2:
-        out.append("the app's own error text must not carry the cloud's mark")
+    if src.count("m.cloud?.takeIf { !m.error }?.let { add(it.label) }") != 1:
+        out.append("the mark is not shown, or is shown on the app's own error text")
     if src.count("ToolConfirmationPolicy.clockText(") != 1 or "Udløber om" in src:
         out.append("the card's line about time must come from ToolConfirmationPolicy")
     return out
@@ -40,10 +43,10 @@ assert not found, "\n".join(found)
 for old, new in (
     ("onDelta = fromCloud(true)", "onDelta = onDelta"),
     ("onDelta = fromCloud(false)", "onDelta = onDelta"),
-    ("(if (useCloud && turn.answer.isNotBlank()) fromCloud(false) else onDelta)(", "onDelta("),
+    (TOOL_MARK, ""),
     ("val viaCloud = useCloud", 'val viaCloud = mode == "cloud"'),
-    ("m.cloud?.let { add(it.label) }", ""),
-    ("cloud = null, text = friendlyError", "text = friendlyError"),
+    ("m.cloud?.takeIf { !m.error }?.let { add(it.label) }", ""),
+    ("m.cloud?.takeIf { !m.error }?.let", "m.cloud?.let"),
 ):
     assert old in APP and problems(APP.replace(old, new, 1)), f"not caught: {old}"
 print("OK: 4 cloud requests and 2 tool turns mark their answer; 6 mutations caught")
