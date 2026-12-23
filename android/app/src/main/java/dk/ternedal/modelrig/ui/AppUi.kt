@@ -6,11 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import android.graphics.ImageDecoder
-import android.graphics.drawable.AnimatedImageDrawable
 import android.os.Build
-import android.widget.ImageView
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -1772,7 +1768,7 @@ private fun ChatScreen(
         // The pictures this conversation holds, for the rig's "det billede" (#2459).
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(messages.map { it.mediaJobs })
         val idx = messages.size
-        messages.add(Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan)))
+        messages.add(Msg("assistant", "", streaming = true, status = TurnStatus.PREPARING))
         val rigModel = currentModel
         val cModel = cloudModel
         val srcFilter = ragSourceFilter
@@ -1887,7 +1883,17 @@ private fun ChatScreen(
                     }
                 }
             }
-            val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
+            // U5-V3: the bubble says "Gør klar" until a request for the answer is really sent. Every
+            // answering request of the turn is registered through [hook] or [sent]. A call
+            // cancelled at registration (Stop came first) is not sent.
+            val onSent: () -> Unit = {
+                scope.launch {
+                    val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch
+                    if (cur.streaming) messages[idx] = cur.copy(status = TurnStatus.onSent(cur.status, turnPlan))
+                }
+            }
+            val sent: ((okhttp3.Call) -> Unit) -> (okhttp3.Call) -> Unit = { register -> { call -> register(call); if (!call.isCanceled()) onSent() } }
+            val hook: (okhttp3.Call) -> Unit = sent { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
             val rigBase = rigTarget.base
@@ -2034,11 +2040,11 @@ private fun ChatScreen(
                                 optedIn = { store.autoCloudFallback },
                                 chat = { rigClient, recorded, register, onEmit ->
                                     rigClient
-                                        .chatStream(rigModel, history, registerCall = register, imageB64 = imageB64,
+                                        .chatStream(rigModel, history, registerCall = sent(register), imageB64 = imageB64,
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
+                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = onDelta)
                                 } },
                             )
                         }
@@ -2171,7 +2177,7 @@ private fun ChatScreen(
         val navAtRetry = voiceNavigationRevision // U1-S3c (P2.4 on #2629, rev. 2)
         // U1-S3c (P2.4 on #2629): the rig is fixed with the conversation, before anything suspends.
         val rigTarget = dk.ternedal.modelrig.logic.RecordedRigTurn.Target(store.baseUrl ?: "", store.token)
-        messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.forPlan(turnPlan))
+        messages[i] = Msg("assistant", "", streaming = true, status = TurnStatus.PREPARING)
         busy = true
         val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
         activeStop = turnStop
@@ -2215,7 +2221,17 @@ private fun ChatScreen(
                     }
                 }
             }
-            val hook: (okhttp3.Call) -> Unit = { activeCall = it; turnStop.register(it) }
+            // U5-V3: the bubble says "Gør klar" until a request for the answer is really sent. Every
+            // answering request of the turn is registered through [hook] or [sent]. A call
+            // cancelled at registration (Stop came first) is not sent.
+            val onSent: () -> Unit = {
+                scope.launch {
+                    val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch
+                    if (cur.streaming) messages[i] = cur.copy(status = TurnStatus.onSent(cur.status, turnPlan))
+                }
+            }
+            val sent: ((okhttp3.Call) -> Unit) -> (okhttp3.Call) -> Unit = { register -> { call -> register(call); if (!call.isCanceled()) onSent() } }
+            val hook: (okhttp3.Call) -> Unit = sent { activeCall = it; turnStop.register(it) }
             // U1-S3 (P2.5): one rig for the whole turn -- its probe, create, chat and the
             // background write -- however the settings change meanwhile.
             val rigBase = rigTarget.base
@@ -2306,11 +2322,11 @@ private fun ChatScreen(
                                 optedIn = { store.autoCloudFallback },
                                 chat = { rigClient, recorded, register, onEmit ->
                                     rigClient
-                                        .chatStream(rigModel, history, registerCall = register,
+                                        .chatStream(rigModel, history, registerCall = sent(register),
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = register, onDelta = onDelta)
+                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = onDelta)
                                 } },
                             )
                         }
@@ -3109,7 +3125,7 @@ private fun ChatScreen(
                                 error = m.error,
                                 pills = pills,
                             ),
-                            thinking = { ThinkingIndicator(m.status) },
+                            thinking = { dk.ternedal.modelrig.ui.chat.AnswerStatus(m.status) },
                             body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
                             // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
                             onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
@@ -4655,34 +4671,6 @@ private fun SourceBadge(mode: String) {
             fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
-    }
-}
-
-// The Kaliv "thinking" animation -- shown in the assistant bubble while the
-// reply is still empty (the moment before the first streamed token), the same
-// place Claude shows its thinking indicator. The asset is an animated WebP;
-// Compose's painterResource would only draw the first (static) frame, so we
-// play it via AnimatedImageDrawable in a tiny ImageView. That API is 28+, so on
-// API 26-27 we fall back to the plain ellipsis rather than crash.
-@Composable
-private fun ThinkingIndicator(status: String = TurnStatus.THINKING) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        AndroidView(
-            modifier = Modifier.size(52.dp),
-            factory = { ctx ->
-                ImageView(ctx).apply {
-                    val src = ImageDecoder.createSource(ctx.resources, R.drawable.kaliv_thinking)
-                    val d = ImageDecoder.decodeDrawable(src)
-                    setImageDrawable(d)
-                    if (d is AnimatedImageDrawable) {
-                        d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                        d.start()
-                    }
-                }
-            },
-        )
-    } else {
-        Text(status, color = KalivTheme.colors.textMuted, fontSize = 15.sp, lineHeight = 21.sp)
     }
 }
 

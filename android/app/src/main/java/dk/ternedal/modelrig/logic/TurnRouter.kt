@@ -52,6 +52,8 @@ data class TurnInput(
  * oversaetter det. [forPlan] er stadig startgaettet, foer riggen har sagt noget.
  */
 object TurnStatus {
+    /** Foer forespoergslen er sendt: turen kan stadig blive afvist, saa Kaliv taenker ikke endnu. */
+    const val PREPARING = "Gør klar …"
     const val THINKING = "Kaliv tænker …"
     const val RAG = "Søger i din viden …"
     const val TOOLS = "Kører værktøj …"
@@ -66,6 +68,14 @@ object TurnStatus {
         p.useRag -> RAG
         else -> THINKING
     }
+
+    /**
+     * Forespoergslen om svaret er sendt. Kun det foerste skridt vaek fra [PREPARING]: en fase,
+     * riggen allerede har naevnt, og et senere kald i samme tur (cloud-reserven) roerer den ikke.
+     */
+    fun onSent(current: String, p: TurnPlan): String = if (current == PREPARING) forPlan(p) else current
+
+    fun requestIsOut(status: String): Boolean = status != PREPARING
 
     /**
      * Serverens egen fase, oversat til den streng brugeren ser.

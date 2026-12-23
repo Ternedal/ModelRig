@@ -131,6 +131,8 @@ fun AssistantMessage(
             Spacer(Modifier.width(10.dp))
             Text(
                 when {
+                    // No words yet: the status under this line says what is going on.
+                    m.streaming && m.text.isEmpty() && thinking != null -> ""
                     m.streaming -> "skriver \u2026"
                     m.atMillis != null -> TimeFmt.format(Date(m.atMillis))
                     else -> ""
