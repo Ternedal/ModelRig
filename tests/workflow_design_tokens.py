@@ -71,11 +71,14 @@ check(run_check() == 0, "with the files restored, the check returns to green")
 import json  # noqa: E402
 import re  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+from source_code import code_of  # noqa: E402
+
 colours = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
 shared = {**colours["ember"], **colours["signal"]}
 check(sorted(shared) == ["core", "deep", "gold", "ink", "soft"], "Ember and Signal carry their five roles")
 for g in GENERATED:
-    text = g.read_text(encoding="utf-8")
+    text = code_of(g)
     for name, hexv in shared.items():
         check(f"val {name}: Color = Color(0xFF{hexv.lstrip('#').upper()})" in text,
               f"{g.relative_to(ROOT).parts[0]}: {name} is generated")

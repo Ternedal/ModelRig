@@ -7,10 +7,14 @@ A new route that forgets it would stand on "Gør klar" for the whole answer.
 """
 import pathlib
 import re
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+from source_code import code_of  # noqa: E402
+
 MAIN = ROOT / "android/app/src/main"
-APP = (MAIN / "java/dk/ternedal/modelrig/ui/AppUi.kt").read_text(encoding="utf-8")
+APP = code_of(MAIN / "java/dk/ternedal/modelrig/ui/AppUi.kt")
 CALL = re.compile(r"\.(toolsChatStream|ragChatStream|chatStream)\(")
 EXPECTED = 10  # send and retry, each: tools, documents, cloud, rig, cloud reserve
 
