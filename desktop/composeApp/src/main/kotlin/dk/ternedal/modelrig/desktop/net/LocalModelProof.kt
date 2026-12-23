@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.desktop.net
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -7,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -24,6 +26,7 @@ import kotlinx.serialization.json.longOrNull
  *   - /api/show reports `details.format == "gguf"`, a non-empty modelfile and no non-empty
  *     `remote*` field.
  *
+ * The answers are read as the other two read them ([parse]): UTF-8, one document, no key twice.
  * Only the model's name leaves for the proof.
  */
 internal object LocalModelProof {
@@ -39,6 +42,51 @@ internal object LocalModelProof {
     fun canonicalName(model: String): String =
         if (':' in model.substringAfterLast('/')) model else "$model:latest"
 
+    /**
+     * The metadata as the rig's guards read it (#2546 P2.3): valid UTF-8, one JSON document and
+     * no key twice in an object at any level -- readers disagree on which of two wins. Null
+     * otherwise, which proves nothing.
+     */
+    fun parse(bytes: ByteArray): JsonElement? = runCatching {
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        Json.parseToJsonElement(text).takeIf { onlyJsonLiterals(it) && !hasDuplicateKey(text) }
+    }.getOrNull()
+
+    private val literal = Regex("""null|true|false|-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?""")
+
+    /** kotlinx reads any unquoted word as a primitive (`<html>`, `False`); JSON has only these. */
+    private fun onlyJsonLiterals(value: JsonElement): Boolean = when (value) {
+        is JsonArray -> value.all(::onlyJsonLiterals)
+        is JsonObject -> value.values.all(::onlyJsonLiterals)
+        is JsonPrimitive -> value.isString || literal.matches(value.content)
+    }
+
+    /** [text] is already known to be valid JSON, so strings and brackets are all there is to follow. */
+    private fun hasDuplicateKey(text: String): Boolean {
+        val open = ArrayDeque<MutableSet<String>?>() // the keys of each open object; null for an array
+        var i = 0
+        while (i < text.length) {
+            when (text[i]) {
+                '{' -> open.addLast(HashSet())
+                '[' -> open.addLast(null)
+                '}', ']' -> open.removeLast()
+                '"' -> {
+                    val start = i++
+                    while (text[i] != '"') i += if (text[i] == '\\') 2 else 1
+                    var next = i + 1
+                    while (next < text.length && text[next].isWhitespace()) next++
+                    if (next < text.length && text[next] == ':') {
+                        // Decoded, so that an escaped spelling of the same key is the same key.
+                        val key = Json.parseToJsonElement(text.substring(start, i + 1)).jsonPrimitive.content
+                        if (open.last()?.add(key) == false) return true
+                    }
+                }
+            }
+            i++
+        }
+        return false
+    }
+
     /** The inventory alone. LOCAL here means "ask /api/show", never a proof by itself. */
     fun assessInventory(model: String, tags: JsonElement?): Verdict {
         if (model.isBlank()) return Verdict.UNVERIFIED
@@ -47,7 +95,9 @@ internal object LocalModelProof {
         val name = canonicalName(model)
         val entry = models.firstOrNull { ((it as? JsonObject)?.get("name")).text() == name } as? JsonObject
             ?: return Verdict.NOT_INSTALLED
-        val size = (entry["size"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+        // An integer as written: 5.0 and 5e0 are not one, as in the other two.
+        val size = (entry["size"] as? JsonPrimitive)
+            ?.takeIf { !it.isString && it.content.all { c -> c in '0'..'9' } }?.longOrNull
         return if (looksLocal(entry) && size != null && size > 0) Verdict.LOCAL else Verdict.NOT_LOCAL
     }
 

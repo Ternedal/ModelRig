@@ -3,11 +3,17 @@ package dk.ternedal.modelrig.desktop.net
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
 
 @Serializable
 data class ChatMessage(val role: String, val content: String)
@@ -61,6 +67,32 @@ private data class ShowRequest(val model: String)
 /** As the rig's own bound on model metadata (local_model_guard.go). */
 private const val PROOF_MAX_BYTES = 4 shl 20
 
+/** The whole body, or null -- and the rest is not read -- once it is longer than [max]. */
+private class BoundedBody(private val max: Int) : HttpResponse.BodySubscriber<ByteArray?> {
+    private val result = CompletableFuture<ByteArray?>()
+    private val out = ByteArrayOutputStream()
+    private lateinit var subscription: Flow.Subscription
+
+    override fun getBody(): CompletionStage<ByteArray?> = result
+    override fun onSubscribe(s: Flow.Subscription) {
+        subscription = s
+        s.request(Long.MAX_VALUE)
+    }
+    override fun onNext(item: List<ByteBuffer>) {
+        for (buffer in item) {
+            if (result.isDone) return
+            if (buffer.remaining() > max - out.size()) {
+                subscription.cancel()
+                result.complete(null)
+                return
+            }
+            out.write(ByteArray(buffer.remaining()).also { buffer.get(it) })
+        }
+    }
+    override fun onError(t: Throwable) { result.completeExceptionally(t) }
+    override fun onComplete() { result.complete(out.toByteArray()) }
+}
+
 @Serializable
 private data class PullProgressLine(
     val status: String = "",
@@ -102,6 +134,7 @@ class OllamaClient(
     connectTimeout: Duration = Duration.ofSeconds(5),
     private val requestTimeout: Duration = Duration.ofSeconds(120),
     private val proveLocalModel: Boolean = false,
+    private val proofTimeout: Duration = Duration.ofSeconds(10),
 ) {
     private val http: HttpClient = HttpClient.newBuilder()
         .connectTimeout(connectTimeout)
@@ -169,26 +202,30 @@ class OllamaClient(
         if (verdict != LocalModelProof.Verdict.LOCAL) refuse(verdict)
     }
 
-    /** One metadata answer, bounded. Null when it is not JSON or is too long: not a proof. */
+    /**
+     * One metadata answer, bounded in size and in time -- the time covers the body too, which
+     * HttpRequest.timeout does not. Null when it cannot be read as one: not a proof.
+     */
     private fun proofJson(path: String, body: String?): JsonElement? {
         val builder = HttpRequest.newBuilder()
             .uri(endpoint(path, "chat"))
-            .timeout(Duration.ofSeconds(10))
+            .timeout(proofTimeout)
         if (body == null) builder.GET()
         else builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))
         authorize(builder, "chat")
-        val (status, bytes) = try {
-            val resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
-            resp.statusCode() to resp.body().use { it.readNBytes(PROOF_MAX_BYTES + 1) }
+        val pending = http.sendAsync(builder.build()) { BoundedBody(PROOF_MAX_BYTES) }
+        val resp = try {
+            pending.get(proofTimeout.toMillis(), TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
+            pending.cancel(true)
             Thread.currentThread().interrupt()
             throw OllamaException(OllamaClientErrors.transport("chat"))
         } catch (_: Exception) {
+            pending.cancel(true)
             throw OllamaException(OllamaClientErrors.transport("chat"))
         }
-        if (status !in 200..299) throw OllamaException(OllamaClientErrors.http("chat", status))
-        if (bytes.size > PROOF_MAX_BYTES) return null
-        return runCatching { json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+        if (resp.statusCode() !in 200..299) throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
+        return resp.body()?.let(LocalModelProof::parse)
     }
 
     fun chat(model: String, messages: List<ChatMessage>): String {

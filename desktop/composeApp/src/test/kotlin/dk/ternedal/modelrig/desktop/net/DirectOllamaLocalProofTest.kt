@@ -108,6 +108,10 @@ class DirectOllamaLocalProofTest {
             Triple("no size", 200 to tags("qwen3:14b", size = "0"), 200 to localShow) to Verdict.NOT_LOCAL,
             Triple("size as text", 200 to tags("qwen3:14b", size = "\"5\""), 200 to localShow) to Verdict.NOT_LOCAL,
             Triple("size as a fraction", 200 to tags("qwen3:14b", size = "5.0"), 200 to localShow) to Verdict.NOT_LOCAL,
+            Triple("size with an exponent", 200 to tags("qwen3:14b", size = "5e0"), 200 to localShow) to Verdict.NOT_LOCAL,
+            Triple("a remote field given twice", 200 to tags("qwen3:14b", ""","remote_host":"x","remote_host":"""""), 200 to localShow) to Verdict.UNVERIFIED,
+            Triple("the same key escaped", good, 200 to """{"details":{"format":"gguf"},"modelfile":"FROM x","remote_model":"y","remote\u005fmodel":""}""") to Verdict.UNVERIFIED,
+            Triple("two documents", good, 200 to "$localShow $localShow") to Verdict.UNVERIFIED,
             Triple("remote in show", good, 200 to """{"details":{"format":"gguf"},"modelfile":"FROM x","remote_model":"gpt-oss:120b"}""") to Verdict.NOT_LOCAL,
             Triple("no modelfile", good, 200 to """{"details":{"format":"gguf"}}""") to Verdict.NOT_LOCAL,
             Triple("show without details", good, 200 to "{}") to Verdict.UNVERIFIED,
@@ -173,6 +177,66 @@ class DirectOllamaLocalProofTest {
             assertFalse("/api/chat" in ollama.paths)
             assertFalse(cloud.saw("SECRET-HISTORY"))
         }
+    }
+
+    // Headers at once, then silence: the bound on time covers the body, and nothing is sent.
+    @Test
+    fun aDaemonThatStallsInTheBodyIsGivenUpOn() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val chats = java.util.concurrent.atomic.AtomicInteger()
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/api/tags") { ex ->
+                ex.sendResponseHeaders(200, 0)
+                runCatching { ex.responseBody.use { it.write("{".toByteArray()); it.flush(); release.await() } }
+            }
+            createContext("/api/chat") { ex -> chats.incrementAndGet(); ex.sendResponseHeaders(200, -1); ex.close() }
+            start()
+        }
+        try {
+            val client = OllamaClient("http://127.0.0.1:${server.address.port}", proveLocalModel = true,
+                proofTimeout = java.time.Duration.ofMillis(400))
+            val started = System.nanoTime()
+            val e = assertFailsWith<OllamaException> { client.chatStream("qwen3:14b", history) {} }
+            assertEquals("chat unavailable", e.message, "a source that is down, not a verdict on the model")
+            assertTrue(System.nanoTime() - started < 8_000_000_000)
+            assertEquals(0, chats.get())
+        } finally {
+            release.countDown()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun theMetadataIsReadStrictly() {
+        fun read(text: String) = LocalModelProof.parse(text.toByteArray())
+        for (twice in listOf("""{"a":1,"a":1}""", """[{"b":{"a":1,"c":[],"a":2}}]""", """{"a":1,"\u0061":2}""", """{"a" : 1 , "a" : 2}""")) {
+            assertEquals(null, read(twice), twice)
+        }
+        for (fine in listOf("""{"a":{"a":1},"b":[{"a":1},{"a":1}]}""", """{"a":"a","b":"a"}""", """{"x":"{\"a\":1,\"a\":2}"}""", """{"\\":1,"b":"\\"}""", "[]", """{"a":[null,true,false,-1.5e+3,0]}""")) {
+            assertTrue(read(fine) != null, fine)
+        }
+        for (broken in listOf("", "{", """{"a":1} {"a":1}""", "<html>", """{"remote_host":False}""", """{"a":[{"b":gguf}]}""")) assertEquals(null, read(broken), broken)
+        assertEquals(null, LocalModelProof.parse(byteArrayOf('"'.code.toByte(), 0xC3.toByte(), '"'.code.toByte())), "not UTF-8")
+    }
+
+    // Every message the desktop sends to a model goes through the router, and the router's
+    // clients are built in one place: a new way round the proof has to change this test.
+    @Test
+    fun theSharedTurnIsTheOnlyPlaceAChatClientIsBuilt() {
+        val main = java.io.File("src/main/kotlin")
+        val lines = main.walkTopDown().filter { it.extension == "kt" }.flatMap { f ->
+            f.readLines().filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("//") }.map { f.name to it }
+        }.toList()
+        assertEquals(listOf("ConversationAuthority.kt"),
+            lines.filter { (_, l) -> Regex("""(?<!class )\bChatRouter\(""").containsMatchIn(l) }.map { it.first })
+        // The other clients list, pull and delete models; none is handed a conversation.
+        val built = lines.filter { (_, l) -> Regex("""(?<!class )\bOllamaClient\(""").containsMatchIn(l) }
+        assertEquals(mapOf("App.kt" to 4, "ConversationAuthority.kt" to 2), built.groupingBy { it.first }.eachCount())
+        val app = lines.filter { it.first == "App.kt" }.joinToString("\n") { it.second }
+        assertFalse(Regex("""\bclient\.chat(Stream)?\(""").containsMatchIn(app))
     }
 
     // The answer is asked for before every message, never remembered.
