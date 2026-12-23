@@ -1294,6 +1294,42 @@ class KalivPresenceTest {
                     assertFalse(texts().any { "slettet på rig" in it }, "${texts()}")
                     assertTrue(texts().any { it == "Godkend" }, "the card stays: ${texts()}")
                     assertEquals(0, rig.confirmRequests.get(), "no decision was sent")
+                    // N2 on #2685: once it can be read, the same card is decided, once, and closes.
+                    broken.set(false)
+                    decide("Godkend")
+                    awaitText("the outcome") { t -> t.any { it == "Slettet." } }; settle()
+                    assertEquals(1, rig.confirmRequests.get())
+                    assertFalse(texts().any { it == "Godkend" }, "the card is closed: ${texts()}")
+                }
+            }
+        }
+
+    /** P2.1 on #2685: an unrecorded tool turn whose last read fails was not sent, and is retried once it can be. */
+    @Test
+    fun aLateReadFailureKeepsTheRetryOfAnUnsentToolTurn() =
+        FakeRig(asRig = true, toolsTurn = """{"status":"answered","answer":"Tændt."}""").use { rig ->
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                rig.configure(db); rig.open()
+                rig.keeps.set(false) // the rig keeps no conversations: the turn is unrecorded
+                val phase = java.util.concurrent.atomic.AtomicReference("stored")
+                failStatements(db) { sql ->
+                    if ("SET repeatable=0" in sql) phase.set("marked")
+                    phase.get() == "marked" && marked in sql
+                }
+                withWorkspace(rig, db) {
+                    send("Tænd lampen"); awaitTurnOver()
+                    assertEquals("marked", phase.get(), "the read failed after the mark")
+                    assertEquals(0, rig.toolsRequests.get(), "nothing was sent")
+                    assertTrue(texts().any { "Prøv igen om lidt" in it } && offersRetry(), "${texts()}")
+                    val conv = db.latestConversationId()!!
+                    assertEquals(listOf(true), db.loadMessages(conv).map { it.repeatable }, "after a reopen too")
+                    // A retry still needs a rig that records (P2.1 on #2668).
+                    phase.set("readable")
+                    decide("Prøv igen"); awaitTurnOver()
+                    assertEquals(0, rig.toolsRequests.get())
+                    rig.keeps.set(true)
+                    decide("Prøv igen"); awaitTurnOver()
+                    assertEquals(1, rig.toolsRequests.get(), "${texts()}")
                 }
             }
         }

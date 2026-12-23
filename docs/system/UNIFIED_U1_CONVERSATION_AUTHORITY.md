@@ -923,6 +923,11 @@ not shared, not history.
   tool routes and the card's decision now refuse with `ConversationUnreadableException`: nothing is
   sent, the text says that this pc could not read the conversation, a retry or the card stays, and
   nothing is locked. `STORE_UNAVAILABLE` speaks of the rig's store, so it was not used.
+  "Nothing is sent" means neither the turn nor a card's decision; the preflight may already have
+  asked the rig and created the conversation there when a late read fails (N3 on #2685).
+  P2.1 on #2685: a read that fails after an unrecorded tool turn was marked takes the mark back
+  (`undoNotRepeatable`): it was the first send and nothing left this pc. If that fails too, the
+  mark stays and the text asks for the message to be written again.
 - Mutants: 14 of 14 caught. They include the review's: the card's record always null, and the
   refusal line not passed on.
 

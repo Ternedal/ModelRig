@@ -476,6 +476,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
                                     retry = retry != null,
                                     markNotRepeatable = { db.markNotRepeatable(cid, toolUserMessageId).also { notRepeatable = it } },
+                                    undoMark = { db.undoNotRepeatable(cid, toolUserMessageId).also { if (it) notRepeatable = false } },
                                 ) { record -> toolRecord = record
                                 answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                     .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,

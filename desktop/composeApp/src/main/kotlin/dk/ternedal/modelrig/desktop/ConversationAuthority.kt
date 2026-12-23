@@ -380,7 +380,7 @@ internal object ChatErrorText {
         is ConversationGoneException -> ConversationGoneException.TEXT
         is ToolTurnNotSentException -> err.message.orEmpty()
         is LocalSaveRefused -> err.message.orEmpty()
-        is ConversationUnreadableException -> ConversationUnreadableException.TEXT
+        is ConversationUnreadableException -> err.message.orEmpty()
         else -> safe(err.message)
     }
 }
@@ -439,8 +439,10 @@ internal object DesktopTurnAdmission {
  * N1 on #2663: this pc could not read whether the conversation is read-only. Nothing is sent
  * (fail closed), but it is not a deletion: the conversation is not locked, and a retry may work.
  */
-internal class ConversationUnreadableException : Exception(TEXT) {
+internal class ConversationUnreadableException(text: String = TEXT) : Exception(text) {
     companion object {
+        /** When the message can no longer be offered as a retry: nothing was sent, and it is written anew. */
+        const val WRITE_AGAIN = "Samtalen kan ikke læses på denne pc lige nu, så intet blev sendt. Skriv beskeden igen om lidt."
         const val TEXT = "Samtalen kan ikke læses på denne pc lige nu, så intet blev sendt. Prøv igen om lidt."
     }
 }
@@ -492,6 +494,7 @@ internal object DesktopToolTurn {
         bind: () -> Boolean = { false },
         retry: Boolean = false,
         markNotRepeatable: () -> Boolean = { false },
+        undoMark: () -> Boolean = { false },
         call: (dk.ternedal.modelrig.desktop.net.RecordedTurn?) -> T,
     ): T {
         // #2663 rev. 1 (P2.4): tools run on the rig's own route only, as Android's fixed rig
@@ -514,8 +517,21 @@ internal object DesktopToolTurn {
             if (notKept == ConversationClient.Availability.UNREACHABLE) throw ToolsRigUnreachableException()
             val marked = userMessageId == null || markNotRepeatable()
             // Rev. 2 (P2.1b): last before the request, whatever happened while the mark was set.
-            ConversationRecording.checkBinding(binding(), rigKey)
-            if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+            try {
+                ConversationRecording.checkBinding(binding(), rigKey)
+                if (!stillWritable()) throw ConversationGoneException(fromRig = false)
+            } catch (e: ConversationTurnRefusedException) {
+                throw e
+            } catch (e: ConversationGoneException) {
+                throw e
+            } catch (_: Exception) {
+                // P2.1 on #2685: a read failed. This was the message's first send ([retry] ended
+                // above) and nothing left this pc, so the mark is taken back: "Prøv igen" is as
+                // safe as before it. When that fails too, the mark stays and the text says so.
+                val undone = userMessageId == null || !marked || runCatching(undoMark).getOrDefault(false)
+                throw ConversationUnreadableException(
+                    if (undone) ConversationUnreadableException.TEXT else ConversationUnreadableException.WRITE_AGAIN)
+            }
             if (!marked) throw ToolTurnNotMarkedException()
         }
         return call(record)

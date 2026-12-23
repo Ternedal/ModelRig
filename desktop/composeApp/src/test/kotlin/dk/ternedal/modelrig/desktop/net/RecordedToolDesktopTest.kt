@@ -89,11 +89,12 @@ class RecordedToolDesktopTest {
         bind: () -> Boolean = { true },
         retry: Boolean = false,
         markNotRepeatable: () -> Boolean = { true },
+        undoMark: () -> Boolean = { true },
     ): ToolTurn = DesktopToolTurn.run(
         "Tænd lampen", "qwen", stillWritable = stillWritable,
         conversations = ConversationClient(rig.base, "t"), localIsRig = true,
         conversationRef = conv, userMessageId = idA, rigKey = keyA, binding = binding, bind = bind,
-        retry = retry, markNotRepeatable = markNotRepeatable,
+        retry = retry, markNotRepeatable = markNotRepeatable, undoMark = undoMark,
     ) { record ->
         lastRecord = record
         ToolsClient(rig.base, "t").toolsChatStream("Tænd lampen", "qwen", emptyList(), null, record = record)
@@ -391,6 +392,34 @@ class RecordedToolDesktopTest {
         turn(rig)
         assertEquals(before + 1, rig.seen.count { it.method == "GET" })
         assertEquals(1, rig.toolRequests().size)
+    }
+
+    /**
+     * P2.1 on #2685: a read that fails after the mark was set, on the binding or the deletion.
+     * Nothing was sent, so the mark is taken back; if it cannot be, the text does not offer a retry.
+     * A refusal that was read keeps the mark, and so does a request that was sent.
+     */
+    @Test
+    fun aReadThatFailsAfterTheMarkTakesTheMarkBack() = Rig(tools = { Triple(500, "{}", null) }).use { rig ->
+        rig.probe = 404
+        val unreadable = dk.ternedal.modelrig.desktop.ConversationUnreadableException
+        for (broken in listOf("binding", "deletion")) for (undoWorks in listOf(true, false)) {
+            var marked = false
+            val e = assertFailsWith<dk.ternedal.modelrig.desktop.ConversationUnreadableException>("$broken $undoWorks") {
+                turn(rig, binding = { if (marked && broken == "binding") error("disk") else Binding.Unbound },
+                    stillWritable = { dk.ternedal.modelrig.desktop.writableOrUnreadable { if (marked && broken == "deletion") error("disk") else false } },
+                    markNotRepeatable = { marked = true; true }, undoMark = { if (undoWorks) { marked = false; true } else error("disk") })
+            }
+            assertEquals(!undoWorks, marked, "$broken $undoWorks")
+            assertEquals(if (undoWorks) unreadable.TEXT else unreadable.WRITE_AGAIN, e.message)
+        }
+        assertEquals(0, rig.toolRequests().size)
+        var undone = 0
+        var gone = false
+        assertFailsWith<ConversationGoneException> { turn(rig, stillWritable = { !gone }, markNotRepeatable = { gone = true; true }, undoMark = { undone++; true }) }
+        assertTrue(runCatching { turn(rig, undoMark = { undone++; true }) }.isFailure)
+        assertEquals(1, rig.toolRequests().size, "sent, and failed there")
+        assertEquals(0, undone, "neither a deletion nor a sent turn takes the mark back")
     }
 
     /** #2668 rev. 1 (P2.1): a rig that does not answer gets nothing, so the message keeps its id. */
