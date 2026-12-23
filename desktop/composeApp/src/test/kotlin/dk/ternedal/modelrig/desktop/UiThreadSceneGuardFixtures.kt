@@ -31,3 +31,9 @@ internal class FixtureOneShot { fun build() = androidx.compose.ui.renderComposeS
 /** Only names it: ImageComposeScene(1, 1) in a comment or a string is no scene. */
 @Suppress("unused")
 internal class FixtureInnocent { val text = "ImageComposeScene(1, 1)" }
+
+/** Compose moves a lambda like this into a class named after the file, not after this one. */
+@Suppress("unused")
+internal class FixtureComposableLambda {
+    val content: @androidx.compose.runtime.Composable () -> Unit = { ImageComposeScene(1, 1, Density(1f)) { } }
+}

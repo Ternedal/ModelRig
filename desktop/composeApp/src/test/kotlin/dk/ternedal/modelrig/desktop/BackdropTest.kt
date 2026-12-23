@@ -5,11 +5,9 @@ package dk.ternedal.modelrig.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.unit.Density
 import org.jetbrains.skia.Bitmap
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -37,7 +35,7 @@ class BackdropTest {
         val out = ArrayList<Color>()
         // .18 is the phase the product shows whenever it is not animating (#2656 review).
         for (phase in listOf(0f, .18f, .25f, .5f, .75f)) {
-            val scene = ImageComposeScene(1240, 820, Density(1f)) {
+            val scene = UiThreadScene {
                 DesktopExperienceTheme(dark) { KalivBackdrop(motion = false, calm = calm, fixedPhase = phase) {} }
             }
             try {
@@ -103,7 +101,7 @@ class BackdropTest {
     @Test
     fun theNetworkIsBuiltOncePerSizeNotPerFrameOrRecomposition() {
         var tick by mutableStateOf(0)
-        val scene = ImageComposeScene(1240, 820, Density(1f)) {
+        val scene = UiThreadScene {
             DesktopExperienceTheme(true) {
                 KalivBackdrop(motion = true, calm = false, focusOverride = true) {
                     // A child that recomposes on every tick, like typing in the composer.
@@ -121,7 +119,7 @@ class BackdropTest {
             }
             assertTrue(scene.hasInvalidations(), "the start screen should animate with motion on and focus")
             assertEquals(1, BackdropNetwork.builds - before, "network rebuilt during animation or recomposition")
-            scene.constraints = androidx.compose.ui.unit.Constraints.fixed(1100, 700)
+            scene.resize(1100, 700)
             time += 16_000_000
             scene.render(time).close()
             assertEquals(2, BackdropNetwork.builds - before, "a new size builds the network once more")
@@ -133,7 +131,7 @@ class BackdropTest {
     @Test
     fun withMotionOffNothingAnimatesNotEvenTheCalmChange() {
         var calm by mutableStateOf(false)
-        val scene = ImageComposeScene(1240, 820, Density(1f)) {
+        val scene = UiThreadScene {
             DesktopExperienceTheme(true) { KalivBackdrop(motion = false, calm = calm, focusOverride = true) {} }
         }
         try {
@@ -152,7 +150,7 @@ class BackdropTest {
     fun losingFocusMidFadeEndsTheFadeAtOnce() {
         var calm by mutableStateOf(false)
         var focused by mutableStateOf(true)
-        val scene = ImageComposeScene(1240, 820, Density(1f)) {
+        val scene = UiThreadScene {
             DesktopExperienceTheme(true) {
                 // calm is set on the start screen after a first frame, so the start screen's own
                 // animation is not running and only the fade can invalidate.

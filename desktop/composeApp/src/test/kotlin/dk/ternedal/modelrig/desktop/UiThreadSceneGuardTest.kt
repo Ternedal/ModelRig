@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * A test that builds its own scene around the workspace would bring the race back unseen. The
+ * A test that builds its own scene would bring the race back unseen, so none may. The
  * compiled test classes are read, not their source: an import alias, a typealias or a constructor
  * reference calls the same constructor there. Reflection is not covered.
  */
@@ -39,31 +39,31 @@ class UiThreadSceneGuardTest {
 
     /** All test classes with their calls; nested classes and lambdas count for the class around them. */
     private val classes: Map<String, Set<Pair<String, String>>> = root.walkTopDown().filter { it.extension == "class" }
-        .groupBy { it.relativeTo(root).invariantSeparatorsPath.removeSuffix(".class").substringBefore('$') }
+        .groupBy { it.relativeTo(root).invariantSeparatorsPath.removeSuffix(".class")
+            // Compose keeps a file's constant lambdas in ComposableSingletons$<File>Kt.
+            .replace("ComposableSingletons${'$'}", "").substringBefore('$') }
         .mapValues { (_, files) -> files.flatMapTo(HashSet(), ::calls) }
 
     private fun buildsAScene(c: Pair<String, String>) =
         c.first == "androidx/compose/ui/ImageComposeScene" && c.second == "<init>" ||
             c.first.startsWith("androidx/compose/ui/") && (c.second.startsWith("renderComposeScene") || "LayersComposeScene" in c.second)
 
-    private fun rendersTheWorkspace(c: Pair<String, String>) = c.second.startsWith("DesktopWorkspace")
-
     private val here = "dk/ternedal/modelrig/desktop/"
 
+    private fun isFixture(name: String) = name.startsWith("${here}Fixture") || name == "${here}UiThreadSceneGuardFixturesKt"
+
     @Test
-    fun onlyTheSharedSceneIsBuiltAroundTheWorkspace() {
-        val builders = classes.filterValues { it.any(::buildsAScene) }.keys.filterNot { it.startsWith("${here}Fixture") }
-        // The backdrop alone has no IO work, and its frames are timed by the test.
-        assertEquals(setOf("${here}UiThreadScene", "${here}BackdropTest"), builders.toSet(), "scenes built outside UiThreadScene.kt")
-        assertTrue(classes.getValue("${here}BackdropTest").none(::rendersTheWorkspace), "BackdropTest renders the workspace in its own scene")
+    fun onlyTheSharedSceneBuildsOne() {
+        val builders = classes.filterValues { it.any(::buildsAScene) }.keys.filterNot(::isFixture)
+        assertEquals(setOf("${here}UiThreadScene"), builders.toSet(), "scenes built outside UiThreadScene.kt")
     }
 
     @Test
     fun theGuardSeesEveryWayRound() {
-        val found = classes.filterKeys { it.startsWith("${here}Fixture") }.filterValues { it.any(::buildsAScene) }.keys
-        val expected = listOf("Direct", "Alias", "Typealias", "Reference", "OneShot").map { "${here}Fixture$it" }
+        val found = classes.filterKeys(::isFixture).filterValues { it.any(::buildsAScene) }.keys
+        val expected = listOf("Direct", "Alias", "Typealias", "Reference", "OneShot").map { "${here}Fixture$it" } +
+            "${here}UiThreadSceneGuardFixturesKt" // FixtureComposableLambda
         assertEquals(expected.toSet(), found)
         assertTrue("${here}FixtureInnocent" in classes, "the innocent fixture was not read")
-        assertTrue(classes.getValue("${here}DesktopExperienceTest").any(::rendersTheWorkspace), "a workspace test is not recognised")
     }
 }

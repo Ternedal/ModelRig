@@ -7,6 +7,7 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsConfiguration
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import java.awt.EventQueue
 import kotlin.coroutines.CoroutineContext
@@ -35,6 +36,8 @@ internal class UiThreadScene(
     fun render(nanoTime: Long = 0): Image = onUiThread { scene.render(nanoTime) }
 
     fun hasInvalidations(): Boolean = onUiThread { scene.hasInvalidations() }
+
+    fun resize(width: Int, height: Int) = onUiThread { scene.constraints = Constraints.fixed(width, height) }
 
     fun close() = onUiThread { scene.close() }
 
