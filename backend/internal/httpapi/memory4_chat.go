@@ -73,7 +73,14 @@ type memory4ContextReceipt struct {
 // handleMemory4Chat keeps the original R05 read path byte-for-byte when W04-B is
 // disabled. Exact W04-B opt-in adds only the response observer/post-turn write
 // boundary and delegates all model/context semantics to handleMemory4ChatRead.
+//
+// U2-M1: a device without the personal memory grant gets the ordinary chat, with
+// nothing read from memory and nothing written to it. The answer does not say so.
 func (s *server) handleMemory4Chat(w http.ResponseWriter, r *http.Request) {
+	if !s.memory4Allowed(r) {
+		s.handleChat(w, r)
+		return
+	}
 	if memory4ChatWriteEnabled() {
 		s.handleMemory4ChatWrite(w, r)
 		return
@@ -132,7 +139,7 @@ func (s *server) handleMemory4ChatRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "memory context unavailable")
 		return
 	}
-	if ctx.Context == "" {
+	if ctx.Context == "" || !s.memory4Allowed(r) { // revoked while the context was fetched
 		restoreMemory4ChatBody(r, probe, originalLength)
 		s.handleChat(w, r)
 		return

@@ -88,6 +88,9 @@ func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if !s.memory4Allowed(r) { // revoked or unpaired while the model answered
+		return
+	}
 	sourceRef, err := memory4NewChatSourceRef()
 	if err != nil {
 		return
