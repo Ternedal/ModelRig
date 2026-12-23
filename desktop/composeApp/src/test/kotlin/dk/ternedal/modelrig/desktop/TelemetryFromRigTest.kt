@@ -7,7 +7,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.Density
 import com.sun.net.httpserver.HttpServer
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import java.net.InetSocketAddress
@@ -24,17 +23,19 @@ import kotlin.test.assertTrue
  */
 class TelemetryFromRigTest {
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    private fun ImageComposeScene.texts() = tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
+    private fun ImageComposeScene.texts() = onUiThread { tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
         node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-    }
+    } }
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun ImageComposeScene.settle() = repeat(8) { onUiThread { clock += 50_000_000; render(clock).close() }; Thread.sleep(25) }
     private fun ImageComposeScene.click(label: String): Boolean {
-        val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
-            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
-                it.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: return false
-        node.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
+        val clicked = onUiThread {
+            tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
+                    it.config.getOrNull(SemanticsActions.OnClick) != null
+            }?.also { it.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke() } != null
+        }
+        if (!clicked) return false
         settle()
         return true
     }
@@ -63,7 +64,7 @@ class TelemetryFromRigTest {
         try {
             DesktopChatDb(":memory:").use { db ->
                 db.putSetting("localUrl", "http://127.0.0.1:${server.address.port}")
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = uiThreadScene { DesktopWorkspace(db) { null } }
                 try {
                     scene.settle()
                     assertTrue(scene.click("Modeller"), "Modeller not reachable")
@@ -75,7 +76,7 @@ class TelemetryFromRigTest {
                     while (System.nanoTime() < deadline && figures(scene.texts()) < rows) scene.settle()
                     return scene.texts()
                 } finally {
-                    scene.close()
+                    scene.closeOnUiThread()
                 }
             }
         } finally {

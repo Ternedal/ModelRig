@@ -9,7 +9,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.Density
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import org.jetbrains.skia.Bitmap
 import kotlin.test.Test
@@ -25,13 +24,15 @@ import kotlin.test.assertTrue
 class UiContrastTest {
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun ImageComposeScene.settle() = repeat(8) { onUiThread { clock += 50_000_000; render(clock).close() }; Thread.sleep(25) }
     private fun ImageComposeScene.click(label: String): Boolean {
-        val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
-            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
-                it.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: return false
-        node.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
+        val clicked = onUiThread {
+            tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
+                    it.config.getOrNull(SemanticsActions.OnClick) != null
+            }?.also { it.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke() } != null
+        }
+        if (!clicked) return false
         settle()
         return true
     }
@@ -42,7 +43,7 @@ class UiContrastTest {
     }
 
     /** Worst text contrast found on the current screen, with the text that has it. */
-    private fun ImageComposeScene.measure(where: String, failures: MutableList<String>) {
+    private fun ImageComposeScene.measure(where: String, failures: MutableList<String>) = onUiThread {
         clock += 50_000_000
         val image = render(clock)
         val bitmap = Bitmap.makeFromImage(image)
@@ -92,7 +93,7 @@ class UiContrastTest {
                     db.addMessage(id, "user", "Kan du lave en plan for backup?")
                     db.addMessage(id, "assistant", "Ja.\n\n1. Kontrollér disken.\n2. Kopiér med verifikation.\n\nSkal jeg skrive kommandoerne?")
                 }
-                val scene = ImageComposeScene(1240, 820, Density(1f)) {
+                val scene = uiThreadScene {
                     androidx.compose.runtime.CompositionLocalProvider(LocalBackdropTestPhase provides phase) {
                         DesktopWorkspace(db) { null }
                     }
@@ -110,7 +111,7 @@ class UiContrastTest {
                         }
                     }
                 } finally {
-                    scene.close()
+                    scene.closeOnUiThread()
                 }
             }
         }

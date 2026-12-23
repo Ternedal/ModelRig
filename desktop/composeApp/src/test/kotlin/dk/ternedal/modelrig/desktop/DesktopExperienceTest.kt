@@ -7,7 +7,6 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.unit.Density
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,18 +17,20 @@ import kotlin.test.assertTrue
 class DesktopExperienceTest {
     private fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
 
-    private fun ImageComposeScene.nodes() = tree(semanticsOwners.first().rootSemanticsNode)
+    private fun ImageComposeScene.nodes() = onUiThread { tree(semanticsOwners.first().rootSemanticsNode) }
 
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text
 
     private fun ImageComposeScene.drawFrame() {
-        repeat(3) { render().close() }
+        repeat(3) { onUiThread { render().close() } }
     }
 
     private fun ImageComposeScene.click(label: String) {
-        val button = nodes().first { it.label() == label && it.config.getOrNull(SemanticsActions.OnClick) != null }
-        assertTrue(button.boundsInRoot.width > 32f, "Clipped control: $label")
-        assertTrue(button.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke())
+        onUiThread {
+            val button = nodes().first { it.label() == label && it.config.getOrNull(SemanticsActions.OnClick) != null }
+            assertTrue(button.boundsInRoot.width > 32f, "Clipped control: $label")
+            assertTrue(button.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke())
+        }
         drawFrame()
     }
 
@@ -40,13 +41,12 @@ class DesktopExperienceTest {
     private fun withScene(
         width: Int, height: Int, scale: Float, content: @Composable () -> Unit, check: ImageComposeScene.() -> Unit,
     ) {
-        val scene = ImageComposeScene((width * scale).toInt(), (height * scale).toInt(), density = Density(scale),
-            content = content)
+        val scene = uiThreadScene((width * scale).toInt(), (height * scale).toInt(), scale, content)
         try {
             scene.drawFrame()
             scene.check()
         } finally {
-            scene.close()
+            scene.closeOnUiThread()
         }
     }
 
@@ -66,7 +66,7 @@ class DesktopExperienceTest {
                     assertTrue(hasComposer())
                     assertFalse(nodes().any { it.label() == "Computer-use" })
                     for (toggle in listOf("Lyst tema", "Mørkt tema")) {
-                        val log = nodes().single { it.label() == "Handlingslog" }.boundsInRoot
+                        val log = onUiThread { nodes().single { it.label() == "Handlingslog" }.boundsInRoot }
                         assertTrue(log.width > 130 * density && log.height <= 48 * density)
                         assertTrue(log.left >= 0 && log.bottom <= height * density)
                         click(toggle)
@@ -113,11 +113,13 @@ class DesktopExperienceTest {
                     toolsOn = false, toolsReady = true, onTools = {}, onSettings = {}, onSend = { sent = true })
             }
         }) {
-            val send = nodes().single {
-                it.config.getOrNull(SemanticsProperties.ContentDescription)?.any { label -> label.startsWith("Send besked") } == true
+            val send = onUiThread {
+                nodes().single {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription)?.any { label -> label.startsWith("Send besked") } == true
+                }.boundsInRoot
             }
-            assertTrue(send.boundsInRoot.width >= 40 && send.boundsInRoot.right <= 740)
-            assertTrue(nodes().single { it.label() == longName }.boundsInRoot.height <= 48)
+            assertTrue(send.width >= 40 && send.right <= 740)
+            assertTrue(onUiThread { nodes().single { it.label() == longName }.boundsInRoot.height } <= 48)
             click("Fravælg")
             assertTrue(cleared)
             assertFalse(sent)

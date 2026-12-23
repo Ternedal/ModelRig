@@ -102,26 +102,11 @@ class KalivPresenceTest {
     // ---- The real source: a turn against a simulated rig, end to end through the workspace.
 
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    /**
-     * The scene is rendered, read and acted on on the Swing EDT, and its coroutines resume there
-     * ([edt]), as in the app's window. ImageComposeScene's own default is Unconfined: a turn then
-     * changes the message list on an IO thread while the EDT draws it, and a line in the list may
-     * never be shown (main f2de28ec: "the turn was not refused").
-     */
-    private fun <T> ui(block: () -> T): T {
-        if (java.awt.EventQueue.isDispatchThread()) return block()
-        var result: Result<T>? = null
-        java.awt.EventQueue.invokeAndWait { result = runCatching(block) }
-        return result!!.getOrThrow()
-    }
-
-    private val edt = object : kotlinx.coroutines.CoroutineDispatcher() {
-        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) =
-            java.awt.EventQueue.invokeLater(block)
-    }
+    // One thread for the whole scene, see UiThreadScene.kt.
+    private fun <T> ui(block: () -> T): T = onUiThread(block)
 
     private fun scene(content: @androidx.compose.runtime.Composable () -> Unit): ImageComposeScene =
-        ui { ImageComposeScene(1240, 820, Density(1f), coroutineContext = edt, content = content) }
+        uiThreadScene(content = content)
 
     private fun workspace(db: DesktopChatDb): ImageComposeScene = scene { DesktopWorkspace(db) { null } }
 
