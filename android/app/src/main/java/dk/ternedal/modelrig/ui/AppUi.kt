@@ -2072,13 +2072,14 @@ private fun ChatScreen(
             // The reply saved is the turn's own (TurnOwner), never read back from the list on
             // screen, which a switch replaces.
             val raw = owner.text()
-            val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null || cancelled) stripEmojis(raw) else ""
+            val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)
+            val cancelled = ending.interrupted
+            val finalText = ending.text
             if (shown()) {
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
                         err == null -> cur.copy(streaming = false, text = finalText, fellBackToCloud = didFallback)
-                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
@@ -2337,13 +2338,14 @@ private fun ChatScreen(
             }
             // The reply saved is the turn's own (TurnOwner), not read back from the list.
             val raw = owner.text()
-            val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null || cancelled) stripEmojis(raw) else ""
+            val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)
+            val cancelled = ending.interrupted
+            val finalText = ending.text
             if (shown()) {
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }

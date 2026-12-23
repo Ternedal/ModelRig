@@ -838,6 +838,11 @@ turn's history.
 - Known limits: a conversation imported from a file holds the line in its text, as does a row from
   before `provisional`; nothing in them tells it from an answer.
 
+Rev. 1 (ChatGPT review on `e373b5fb` of #2680, NO ACCEPT: P2.1): a reply cut off after only spaces or
+an emoji is empty once cleaned. It was shown with its line but not saved. It is now a failed turn
+everywhere (`InterruptedReply.ending`, used by send and retry): an error with a retry, not saved,
+not shared, not history.
+
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 
 **What changes (as Android, section 21, with its review rounds' lessons).**
