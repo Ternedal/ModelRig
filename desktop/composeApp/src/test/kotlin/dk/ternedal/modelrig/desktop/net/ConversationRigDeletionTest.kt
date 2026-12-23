@@ -415,7 +415,7 @@ class ConversationRigDeletionTest {
         assertTrue(send.contains("stillWritable = { !db.isRigDeleted(cid) }"))
         // Rev. 3: the RAG request goes only through DesktopRagTurn, which reads the mark first.
         assertTrue(send.contains("DesktopRagTurn.run("))
-        assertTrue(send.contains("stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) }"))
+        assertTrue(send.contains("stillWritable = { writableOrUnreadable { db.isRigDeleted(cid) } }"))
         assertFalse(send.contains(".chatStream(text, turnConfig.localModel, srcFilter"), "no direct RAG request")
         val decide = ui.substring(ui.indexOf("fun decide(approve: Boolean)"))
         assertTrue(decide.indexOf("db.isRigDeleted(convId)") in 0 until decide.indexOf("busy = true"))

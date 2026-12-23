@@ -42,13 +42,34 @@ enum class RigRefusal(val reason: String) {
         private val json = Json { ignoreUnknownKeys = true }
 
         fun fromErrorBody(status: Int, body: String?): RigRefusal? {
-            if (status != 403 || body == null || body.length > MAX_BODY_CHARS) return null
-            val reason = runCatching {
-                val root = json.parseToJsonElement(body) as? JsonObject
-                (root?.get("reason") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            }.getOrNull() ?: return null
+            if (status != 403) return null
+            val reason = reasonIn(body) ?: return null
             return entries.firstOrNull { it.reason == reason }
         }
+
+        private fun reasonIn(body: String?): String? {
+            if (body == null || body.length > MAX_BODY_CHARS) return null
+            return runCatching {
+                val root = json.parseToJsonElement(body) as? JsonObject
+                (root?.get("reason") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            }.getOrNull()
+        }
+
+        /**
+         * What a failed /api/v1/chat is, as the status the screens already explain (#2545). The
+         * backend answers 403 for every model it will not run, and the screens read a 403 as the
+         * tool layer being off. A model that is not there is a 404, and one the rig could not
+         * check, mostly because Ollama is down, is a 502. Neither is a refusal: the opt-in
+         * fallback answers them as before.
+         */
+        fun chatStatus(status: Int, body: String?): Int = when (if (status == 403) reasonIn(body) else null) {
+            MODEL_NOT_INSTALLED -> 404
+            MODEL_UNVERIFIED -> 502
+            else -> status
+        }
+
+        const val MODEL_NOT_INSTALLED = "model_not_installed"
+        const val MODEL_UNVERIFIED = "model_unverified"
 
         private fun known(reason: JsonElement?): RigRefusal? {
             val text = (reason as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null

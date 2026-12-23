@@ -397,6 +397,9 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val LIMIT = "conversation_limit"
         const val INVALID = "conversation_invalid"
         const val REFUSED = "conversation_refused"
+        /** The rig does not have the chosen model, or could not check it (403 before the model, #2545). */
+        const val MODEL_MISSING = RigRefusal.MODEL_NOT_INSTALLED
+        const val MODEL_UNCHECKED = RigRefusal.MODEL_UNVERIFIED
         const val UNCERTAIN = "conversation_uncertain"
         const val OTHER_RIG = "conversation_other_rig"
         /** U1-S3d: the rig answered a recorded document turn without recording it (a rig without #2628). */
@@ -427,6 +430,8 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             CARD_BOUND_TO_TURN -> "Kortet hører til en tur, rig'en gemmer, og blev ikke sendt."
             CARD_UNAVAILABLE -> "Rig'en kan ikke afgøre kortet lige nu. Intet blev sendt – prøv igen om lidt."
             STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
+            MODEL_MISSING -> "Den valgte model findes ikke på rig'en, så beskeden blev ikke sendt. Vælg en anden model."
+            MODEL_UNCHECKED -> "Rig'en kunne ikke kontrollere modellen, så beskeden blev ikke sendt. Tjek, at Ollama kører på rig'en."
             else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
 
@@ -443,6 +448,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             val code = when (status) {
                 409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS || reason == CONFIRMING) reason else CONFLICT
                 400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
+                403 -> if (reason == MODEL_MISSING || reason == MODEL_UNCHECKED) reason else REFUSED
                 413 -> INVALID
                 404, 503 -> STORE_UNAVAILABLE
                 507 -> LIMIT
