@@ -1076,10 +1076,29 @@ Rev. 1 (ChatGPT review on `1e0ec6a0` of #2679, NO ACCEPT: P2.1, P2.2):
 - **Now.** `logic.LocalSave` runs every save of an assistant line: send, retry, a card's answer and
   notes, a card's expiry. A failure is a line under the bubble, `[ikke gemt på telefonen: ...]`,
   after any `[afbrudt]`. As a `note` it is never history. The turn goes on, so O5 still runs.
-  `ChatDb.takesMessages` decides the reason; an unreadable answer never blames the conversation.
+  The reason comes from the write itself (rev. 1).
 - **After a switch** only the very message is marked, never an equal row in the reloaded list.
 - **A card's expiry line** was saved in the card's own effect, which ends when the card goes. It is
   now saved in the screen's scope.
 - **Not covered.** The screen wiring is checked in the source, not through a running window. The
   user message (`TurnAdmission`) and spoken turns (`VoiceSave`) have their own checks already.
 - Mutants: 8 of 8 caught.
+
+Rev. 1 (ChatGPT review 6484514634 on `bde012d0`, NO ACCEPT: P2.1, P2.2):
+
+- **P2.1: the reason is the write's own.** `addReplyAndNote` and `saveLine` answer `LocalSave.Outcome`
+  (stored, read-only, failed), decided inside the locked write. Nothing is read afterwards, so a
+  deletion that lands after a failed write cannot rename the failure. `takesMessages` is gone.
+- **P2.2: a card's lines have an order and an owner.** `LocalSave.cards` is a queue that lives with
+  the app: an expiry line, a card's answer and its notes are added in the step that shows them, so
+  leaving the screen does not stop them. Send, retry, a spoken turn's save and a reopen wait until it
+  is empty, so the line is never stored after the next question. (The same gap existed for a card's
+  answer: the card went before the answer was stored.) The expiry line is saved to
+  the card's owner, not to the conversation shown.
+- **N1:** send and retry end through one function, `LocalSave.finishTurn`: save, line, O5, release
+  in `finally`. It is tested with a failing database.
+- **N2:** the comments on O5 and on screen changes after a suspension say what happens now.
+- **Not covered.** The queue is in memory: if the process dies before a queued line is written, the
+  line is lost. A card whose screen is left before its time is up still leaves no line, as before.
+- Mutants: 10 of 10 caught, after the leaving test was tightened (a save that starts only when asked
+  for had survived it).

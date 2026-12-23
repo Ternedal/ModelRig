@@ -126,9 +126,9 @@ object ToolConfirmationPolicy {
      *
      * Every screen change re-reads the current conversation and card right
      * before it happens, and all of them happen BEFORE the first suspension
-     * (persistence). Nothing after a suspension changes the screen, so a
-     * navigation during persistence can never move a card or message into
-     * another conversation.
+     * (persistence). After a suspension the host may only mark the very message
+     * it could not store (LocalSave.mark), so a navigation during persistence can
+     * never move a card or message into another conversation.
      */
     suspend fun apply(
         cid: String,
@@ -171,7 +171,7 @@ object ToolConfirmationPolicy {
         }
         val notice = notices.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotEmpty() }
         if (notice != null && ownerOnScreen()) host.show(notice, emptyList())
-        // The only suspensions. No screen change follows them.
+        // The only suspensions. No card or message is put on screen after them.
         if (save != null && ownerConv != null) {
             val answered = error == null && res is Result.Resolved
             if (answered && replyId != null) host.persistReply(ownerConv, save.first, save.second, replyId)

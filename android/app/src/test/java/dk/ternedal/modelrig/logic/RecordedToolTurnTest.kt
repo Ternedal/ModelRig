@@ -395,7 +395,7 @@ class RecordedToolTurnTest {
         assertEquals("both cards keep it", 2, Regex("""CardOwner\([^)]*record = toolRecord\)""").findAll(ui).count())
         assertTrue(ui.contains(".toolsConfirm(cid, approve, record = cardOwner.record)"))
         assertTrue(Regex("""replyId = cardOwner\.record\?\.let \{\s*dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(it\.clientMessageId\)""").containsMatchIn(ui))
-        assertTrue(ui.contains("db.addMessage(conv, \"assistant\", text, media, clientId = clientId)"))
+        assertTrue(ui.contains("db.saveLine(conv, text, media, clientId)"))
         assertEquals("no unrecorded tools call is left", 0, Regex("""\{ rigClient -> rigClient\s*\.toolsChatStream""").findAll(ui).count())
         // Rev. 1 (P2.1, P2.2): both routes save by the plan; the reply id only from it.
         assertEquals(2, Regex("""RecordedToolSave\.plan\(\s*finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,\s*answer = toolAnswer, followUp = toolFollowUp,""").findAll(ui).count())

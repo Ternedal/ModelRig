@@ -437,11 +437,15 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         provisional: Boolean = false,
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
+    /** An assistant line, with what the write itself found (P2.1 on #2689). */
+    fun saveLine(convId: Long, text: String, mediaJobs: List<MediaJobRef>, clientId: String? = null): dk.ternedal.modelrig.logic.LocalSave.Outcome =
+        synchronized(persistLock) { storeLocked(convId, "assistant", text, mediaJobs, clientId, false) }
+
     /**
      * U1-S3f rev. 2 (P2.2a on #2649): a finished tool turn's reply row ([replyText] null: none)
      * and this device's [note] under it, in one transaction: both are kept or neither, so the
-     * note cannot be lost between two writes. Returns false (nothing written) when either
-     * cannot be written, e.g. the conversation is gone or read-only.
+     * note cannot be lost between two writes. Unless stored, nothing is written, and the
+     * answer is why: the conversation is gone or read-only, or the write failed.
      */
     fun addReplyAndNote(
         convId: Long,
@@ -450,31 +454,36 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         clientId: String?,
         provisional: Boolean,
         note: String?,
-    ): Boolean = synchronized(persistLock) {
+    ): dk.ternedal.modelrig.logic.LocalSave.Outcome = synchronized(persistLock) {
+        val stored = dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val ok = (replyText == null || addMessageLocked(convId, "assistant", replyText, mediaJobs, clientId, provisional)) &&
-                (note == null || addMessageLocked(convId, "assistant", note, emptyList(), null, false))
-            if (ok) db.setTransactionSuccessful()
-            ok
+            var result = if (replyText == null) stored else storeLocked(convId, "assistant", replyText, mediaJobs, clientId, provisional)
+            if (result == stored && note != null) result = storeLocked(convId, "assistant", note, emptyList(), null, false)
+            if (result == stored) db.setTransactionSuccessful()
+            result
         } finally {
             db.endTransaction()
         }
     }
 
     private fun addMessageLocked(
+        convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef>, clientId: String? = null, provisional: Boolean = false,
+    ): Boolean = storeLocked(convId, role, content, mediaJobs, clientId, provisional) == dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED
+
+    private fun storeLocked(
         convId: Long,
         role: String,
         content: String,
         mediaJobs: List<MediaJobRef>,
         clientId: String? = null,
         provisional: Boolean = false,
-    ): Boolean {
+    ): dk.ternedal.modelrig.logic.LocalSave.Outcome {
         val media = if (mediaJobs.isEmpty()) emptyList() else {
             val known = mediaJobIds(convId)
             val fresh = mediaJobs.filter { it.jobId !in known }
-            if (fresh.isEmpty() && content.isEmpty()) return true // nothing new: already there
+            if (fresh.isEmpty() && content.isEmpty()) return dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED // nothing new: already there
             fresh
         }
         val now = System.currentTimeMillis()
@@ -486,7 +495,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // written to it, also by a turn already under way when it was marked. The mark and
         // this check both run under persistLock, so neither can slip between the other.
         db.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString())).use {
-            if (!it.moveToFirst()) return false // gone, or deleted on the rig (read-only)
+            if (!it.moveToFirst()) return dk.ternedal.modelrig.logic.LocalSave.Outcome.READ_ONLY // gone, or deleted on the rig (read-only)
         }
         val id = clientId?.takeIf { isConversationRef(it) }
         // U1-S3 (P2.2): one client id is one row. If a sync already brought this message
@@ -505,7 +514,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                         arrayOf<Any>(encodeMediaJobs(present.second + media), present.first),
                     )
                 }
-                return true // already there
+                return dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED // already there
             }
         }
         val rowId = db.insert("message", null, ContentValues().apply {
@@ -520,14 +529,14 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         })
         // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
         // only a stored row counts as the message being in the conversation.
-        if (rowId == -1L) return false
+        if (rowId == -1L) return dk.ternedal.modelrig.logic.LocalSave.Outcome.FAILED
         // The row is stored: the message is in the conversation. Moving the conversation up the
         // list is secondary; if that fails the message is still taken (P1.1 on #2629, rev. 5).
         try {
             db.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf(now, convId))
         } catch (_: android.database.SQLException) {
         }
-        return true
+        return dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED
     }
 
     /** One stored message with what the bubble needs; [loadMessages] is the text-only view of the same rows. */
@@ -706,11 +715,6 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         readableDatabase.rawQuery("SELECT rig_deleted_at FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
             c.moveToFirst() && !c.isNull(0)
         }
-
-    /** Whether [convId] takes messages now: it exists here and is not deleted on the rig. */
-    fun takesMessages(convId: Long): Boolean =
-        readableDatabase.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString()))
-            .use { it.moveToFirst() }
 
     /** U1-S3c: a turn on this conversation was answered 410 by the rig it is bound to. */
     fun markRigDeleted(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {

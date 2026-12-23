@@ -96,13 +96,13 @@ class RecordedToolSavePersistenceTest {
         runCatching { chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje") }
         assertEquals("neither row", emptyList<Triple<String, String, Int>>(), assistant(id))
         chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
-        assert(chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje"))
+        assertEquals(dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED, chatDb.addReplyAndNote(id, "Svar", emptyList(), reply, false, "Linje"))
         assertEquals(listOf(Triple(reply, "Svar", 0), Triple("", "Linje", 0)), assistant(id))
         // A conversation that is gone: nothing written, false.
-        assertEquals(false, chatDb.addReplyAndNote(987654L, "Svar", emptyList(), reply, false, "Linje"))
+        assertEquals(dk.ternedal.modelrig.logic.LocalSave.Outcome.READ_ONLY, chatDb.addReplyAndNote(987654L, "Svar", emptyList(), reply, false, "Linje"))
         // Only a note (no reply row): the note alone.
         val other = bound2()
-        assert(chatDb.addReplyAndNote(other, null, emptyList(), null, false, "Linje"))
+        assertEquals(dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED, chatDb.addReplyAndNote(other, null, emptyList(), null, false, "Linje"))
         assertEquals(listOf(Triple("", "Linje", 0)), assistant(other))
     }
 
@@ -125,11 +125,11 @@ class RecordedToolSavePersistenceTest {
                     "BEGIN SELECT RAISE(ABORT, 'no'); END",
             )
             val r = runCatching { chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje") }
-            // N7: the contract is false, not an exception (insert() reports a refused row as -1).
-            assertEquals("sync first: $syncFirst", Result.success(false), r)
+            // N7: the contract is an answer, not an exception (insert() reports a refused row as -1).
+            assertEquals("sync first: $syncFirst", Result.success(dk.ternedal.modelrig.logic.LocalSave.Outcome.FAILED), r)
             assertEquals("unchanged, sync first: $syncFirst", before, assistant(id))
             chatDb.writableDatabase.execSQL("DROP TRIGGER refuse_note")
-            assertEquals(true, chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje"))
+            assertEquals(dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED, chatDb.addReplyAndNote(id, "Billedet er bestilt.", listOf(image), reply, false, "Linje"))
             sync(rigReply)
             assertEquals(
                 "sync first: $syncFirst",
@@ -137,8 +137,8 @@ class RecordedToolSavePersistenceTest {
                 assistant(id),
             )
         }
-        // N7: a gone conversation answers false and writes nothing.
-        assertEquals(false, chatDb.addReplyAndNote(424242L, "x", listOf(image), reply, false, "y"))
+        // N7: a gone conversation answers READ_ONLY and writes nothing.
+        assertEquals(dk.ternedal.modelrig.logic.LocalSave.Outcome.READ_ONLY, chatDb.addReplyAndNote(424242L, "x", listOf(image), reply, false, "y"))
     }
 
     @Test
