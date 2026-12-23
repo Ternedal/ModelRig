@@ -713,6 +713,9 @@ private data class Msg(
     // Stemplet naar pladsholderen oprettes, hvor turens plan er kendt.
     val status: String = TurnStatus.THINKING,
     val error: Boolean = false, // shown in UI, but never persisted or sent as history
+    // This phone's line about the reply ("[afbrudt]"): shown under [text], never history
+    // (logic.InterruptedReply).
+    val note: String? = null,
     val sources: List<String> = emptyList(), // RAG source names, if this reply used RAG
     // De udsnit riggen FAKTISK hentede til svaret. Tom på ældre rigge —
     // så viser fladen kun kildechips, som hidtil.
@@ -1700,7 +1703,7 @@ private fun ChatScreen(
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
             dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
                 )
             }
             if (meta != null) {
@@ -2070,13 +2073,13 @@ private fun ChatScreen(
             // screen, which a switch replaces.
             val raw = owner.text()
             val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            val finalText = if (err == null || cancelled) stripEmojis(raw) else ""
             if (shown()) {
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
                         err == null -> cur.copy(streaming = false, text = finalText, fellBackToCloud = didFallback)
                         raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                        else -> cur.copy(streaming = false, text = finalText)
+                        else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
             }
@@ -2335,13 +2338,13 @@ private fun ChatScreen(
             // The reply saved is the turn's own (TurnOwner), not read back from the list.
             val raw = owner.text()
             val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            val finalText = if (err == null || cancelled) stripEmojis(raw) else ""
             if (shown()) {
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
                         raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                        else -> cur.copy(streaming = false, text = finalText)
+                        else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
             }
@@ -3102,7 +3105,7 @@ private fun ChatScreen(
                         AssistantMessage(
                             m = ChatMessageUi(
                                 isUser = false,
-                                text = m.text,
+                                text = dk.ternedal.modelrig.logic.InterruptedReply.shown(m.text, m.note),
                                 streaming = m.streaming,
                                 atMillis = m.at,
                                 sources = m.sources,
@@ -3110,7 +3113,7 @@ private fun ChatScreen(
                                 pills = pills,
                             ),
                             thinking = { ThinkingIndicator(m.status) },
-                            body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
+                            body = { MarkdownText(dk.ternedal.modelrig.logic.InterruptedReply.shown(m.text, m.note), color = KalivTheme.colors.textBody) },
                             // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
                             onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
                         )

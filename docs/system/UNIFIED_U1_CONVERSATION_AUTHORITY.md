@@ -1017,3 +1017,17 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   after part of an answer (it throws), so a fallback cannot mix two. The document route shares
   `StreamedTurn` and is covered by its unit test and the wiring test, not through the window.
 - Mutants: 6 of 6 caught. Full desktop suite green (836).
+
+## 25. Android: the line under an interrupted reply is never history
+
+As on the desktop (section 24, P2.2). A stopped or cut-off reply was kept as "text + _[afbrudt]_",
+so the line went to the model as Kaliv's own words in the next chat turn, a retry and a spoken
+turn's history.
+
+- `logic.InterruptedReply`: the line is `Msg.note`, shown under the text and never part of it.
+- `message.provisional` is 2 for a reply saved as only what arrived. 1 is a row from an earlier
+  version, whose last paragraph is the line. A row is split by that value, never by its words.
+- Sharing, export, the list's preview and the import's duplicate check see the text with its
+  line, as before (`ChatDb.loadMessages`).
+- Known limits: a conversation imported from a file holds the line in its text, as does a row from
+  before `provisional`; nothing in them tells it from an answer.

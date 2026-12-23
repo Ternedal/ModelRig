@@ -28,7 +28,7 @@ class ReopenRetryTest {
         val load = ui.indexOf("dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->")
         assertTrue(load > 0)
         assertTrue(ui.substring(load, load + 300)
-            .contains("Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error),"))
+            .contains("Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),"))
         assertEquals("one restore", 1, Regex("""ReopenRetry\.restore\(""").findAll(ui).count())
         assertEquals("no second offer", 0, Regex("""ReopenRetry\.offers\(""").findAll(ui).count())
         // The bubble is an error bubble: it offers retry, and retry sends under the saved id.

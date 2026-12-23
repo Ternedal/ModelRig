@@ -515,7 +515,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             put("created_at", now)
             put("media_jobs", encodeMediaJobs(media))
             if (id != null) put("client_id", id)
-            put("provisional", if (provisional) 1 else 0)
+            put("provisional", if (provisional) dk.ternedal.modelrig.logic.InterruptedReply.TEXT_ONLY else 0)
             put("repeatable", if (role == "user" && id != null) 1 else 0)
         })
         // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
@@ -533,16 +533,18 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     /** One stored message with what the bubble needs; [loadMessages] is the text-only view of the same rows. */
     // U1-S3c-3: [clientId] is the message's id in the rig's conversation authority, if it has
     // one; a retry after a reopen sends the message under it again.
-    data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>, val clientId: String? = null, val repeatable: Boolean = false)
+    data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>, val clientId: String? = null, val repeatable: Boolean = false,
+        // How an interrupted reply was saved (logic.InterruptedReply; 0: not interrupted).
+        val provisional: Int = 0)
 
     fun loadMessagesWithMedia(convId: Long): List<StoredMessage> {
         val out = mutableListOf<StoredMessage>()
         readableDatabase.rawQuery(
-            "SELECT role, content, media_jobs, client_id, repeatable FROM message WHERE conv_id=? ORDER BY id ASC",
+            "SELECT role, content, media_jobs, client_id, repeatable, provisional FROM message WHERE conv_id=? ORDER BY id ASC",
             arrayOf(convId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0))
+                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0, c.getInt(5)))
             }
         }
         return out
@@ -658,13 +660,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
     }
 
+    /** The messages as they are shown (an interrupted reply with its line): for sharing, export and the import's check. */
     fun loadMessages(convId: Long): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
         readableDatabase.rawQuery(
-            "SELECT role, content FROM message WHERE conv_id=? ORDER BY id ASC",
+            "SELECT role, content, provisional FROM message WHERE conv_id=? ORDER BY id ASC",
             arrayOf(convId.toString()),
         ).use { c ->
-            while (c.moveToNext()) out.add(c.getString(0) to c.getString(1))
+            while (c.moveToNext()) {
+                val (text, note) = dk.ternedal.modelrig.logic.InterruptedReply.split(c.getString(0), c.getString(1), c.getInt(2))
+                out.add(c.getString(0) to dk.ternedal.modelrig.logic.InterruptedReply.shown(text, note))
+            }
         }
         return out
     }
