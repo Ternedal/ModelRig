@@ -123,7 +123,7 @@ class TurnAdmissionTest {
         assertEquals("send (settleQueued), edit and discard only", 3, removals)
         // Rev. 5: the queue's send does not write the draft at all; the send takes its text
         // through take() and a refusal puts the draft back through restore().
-        assertTrue(ui.indexOf("TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.loading)") >= 0)
+        assertTrue(ui.indexOf("TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.closed)") >= 0)
         assertEquals(-1, ui.indexOf("input = item.text"))
         val take = ui.indexOf("TurnAdmission.take(input, pendingImageB64, fromQueue?.text)")
         assertTrue(take in 0 until admit)

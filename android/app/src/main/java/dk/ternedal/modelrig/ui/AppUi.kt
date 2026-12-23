@@ -697,8 +697,6 @@ private fun PresetRow(db: ChatDb, source: String, currentPrompt: String, onApply
     }
     presetError?.let { Text(it, color = KalivTheme.colors.danger, fontSize = 11.sp) }
 }
-private const val CONVERSATION_LOADING = "Samtalen er ved at blive hentet. Prøv igen om et øjeblik."
-
 private data class Msg(
     val role: String,
     val text: String,
@@ -889,14 +887,12 @@ private fun ChatScreen(
     // U1-S3c: the rig reported this conversation deleted; it is kept here, read-only, until
     // the user deletes it (#2541, 17/12). Nothing can be sent in it, to the rig or the cloud.
     var rigDeleted by remember { mutableStateOf(false) }
-    LaunchedEffect(convId) {
-        val id = convId
-        rigDeleted = id != null && withContext(Dispatchers.IO) { db.isRigDeleted(id) }
-    }
     // Navigation generation distinguishes A -> B -> A from an unchanged target.
     var voiceNavigationRevision by remember { mutableStateOf(0) }
     // The saved conversation being opened; no turn starts before it is on screen.
     val opening = remember { dk.ternedal.modelrig.logic.ConversationOpen() }
+    // "Prøv igen" on a conversation that could not be read (P2.3a on #2689).
+    var openAttempt by remember { mutableStateOf(0) }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<okhttp3.Call?>(null) }
@@ -985,8 +981,8 @@ private fun ChatScreen(
      * Returnerer true hvis optagelsen faktisk koerer.
      */
     fun startVoiceCaptureGuarded(): Boolean {
-        if (opening.loading) {
-            voiceError = CONVERSATION_LOADING
+        if (opening.closed) {
+            voiceError = opening.closedText
             return false
         }
         if (rigDeleted) {
@@ -1235,7 +1231,7 @@ private fun ChatScreen(
         val conversationAtVoiceStart = convId
         val navigationRevisionAtVoiceStart = voiceNavigationRevision
         // Its history is read from the screen (P2.3 on #2689).
-        if (opening.loading) { voiceError = CONVERSATION_LOADING; return }
+        if (opening.closed) { voiceError = opening.closedText; return }
         val modelAtVoiceStart = currentModel
         // U1-S3c (P1.1 on #2629, rev. 2): what the turn sends is fixed here, on the UI thread,
         // with its owner: the history shown now (not whatever the list holds later on IO),
@@ -1675,7 +1671,7 @@ private fun ChatScreen(
 
     LaunchedEffect(cloudModelTick) { cloudModel = store.cloudModel }
 
-    LaunchedEffect(openConvId) {
+    LaunchedEffect(openConvId, openAttempt) {
         // The send path creates the conversation lazily and reports its id
         // through onConvChanged -- which lands right here, while the first
         // reply is still streaming. Clearing and reloading on THAT change
@@ -1684,7 +1680,7 @@ private fun ChatScreen(
         // the first send after a fresh pairing, never after a restart, where
         // convId already exists). Only a switch to a DIFFERENT conversation
         // reloads; the id this screen just minted is already on screen.
-        if (openConvId != null && openConvId == convId) return@LaunchedEffect
+        if (openConvId != null && openConvId == convId && !opening.failed) return@LaunchedEffect
         voiceNavigationRevision++
         pendingToolOwner = null
         // A voice turn belongs to the conversation it started in.
@@ -1697,6 +1693,7 @@ private fun ChatScreen(
         pendingTool = null
         showToolCtl = false
         convId = openConvId
+        rigDeleted = false // read with the conversation, below (N5 on #2689)
         if (openConvId == null) opening.none()
         if (openConvId != null) {
             // P2.3 on #2689: no turn starts from this screen until the conversation is on it.
@@ -1704,6 +1701,8 @@ private fun ChatScreen(
             val published = opening.load(mine, ready = { dk.ternedal.modelrig.logic.LocalSave.cards.settled() }, read = { withContext(Dispatchers.IO) {
                 Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))
             } }) { (meta, msgs, deletedOnRig) ->
+                // A mark that landed while the rows were read is kept.
+                if (deletedOnRig) rigDeleted = true
                 // Strip emojis from OLD assistant replies on load too. The finalize-time
                 // strip only cleans new replies; without this, opening a conversation
                 // made before the persona/strip landed still shows the old 🌟✨ filler.
@@ -1767,7 +1766,7 @@ private fun ChatScreen(
         val t = taken.text
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && taken.image == null) || busy) return@onSend
-        if (rigDeleted || opening.loading) return@onSend
+        if (rigDeleted || opening.closed) return@onSend
         // An open confirmation card blocks a new turn (desktop #933).
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
@@ -2160,7 +2159,7 @@ private fun ChatScreen(
     // duplicate DB row. Uses the CURRENT mode/model/RAG settings, which is
     // usually what you want (you just hit retry right after the failure).
     val retry: (Int) -> Unit = retry@{ i ->
-        if (busy || rigDeleted || opening.loading) return@retry
+        if (busy || rigDeleted || opening.closed) return@retry
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
         if (!errMsg.error) return@retry
@@ -2434,7 +2433,7 @@ private fun ChatScreen(
                             // stop it, and bump the revision even when convId is
                             // already null (the switch effect does not run then).
                             overflow = false; voiceNavigationRevision++; stopVoiceTurn()
-                            opening.none()
+                            opening.none(); rigDeleted = false
                             messages.clear(); convId = null; onConvChanged(null)
                         })
                         DropdownMenuItem(text = { Text("Samtaler") }, onClick = { overflow = false; onOpenConversations() })
@@ -2969,7 +2968,7 @@ private fun ChatScreen(
                     // turn is accepted for its conversation (onSend); a refusal keeps it.
                     // A turn that cannot start now leaves the queue and the draft untouched.
                     // It is sent as itself: the draft is not touched (rev. 5).
-                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.loading)) {
+                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.closed)) {
                         queueSendItem = item
                         onSend()
                     }
@@ -3091,7 +3090,17 @@ private fun ChatScreen(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
         )
         // messages
-        if (messages.isEmpty()) {
+        if (opening.failed) {
+            // Not an empty conversation: nothing can be sent in it until it has been read.
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(dk.ternedal.modelrig.logic.ConversationOpen.FAILED_TEXT, color = KalivTheme.colors.danger, fontSize = 14.sp)
+                TextButton(onClick = { openAttempt++ }) { Text("Prøv igen", color = KalivTheme.colors.signal) }
+            }
+        } else if (messages.isEmpty()) {
             Column(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.Center,
@@ -3706,7 +3715,7 @@ private fun ChatScreen(
                             onSend()
                         }
                     },
-                    sendEnabled = canSendNow && !busy && !opening.loading &&
+                    sendEnabled = canSendNow && !busy && !opening.closed &&
                         dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
                     onStop = { activeStop?.stop(); activeCall?.cancel() },

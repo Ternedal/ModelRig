@@ -1118,3 +1118,15 @@ Rev. 2 (ChatGPT review 6485527610 on `26b07632`, NO ACCEPT: P2.2a, P2.3; P2.1 cl
   as it would hold every other read and write of the same database.
 - **O5 when the screen is left** during a turn's end is not guaranteed, as before.
 - Mutants: 10 of 10 caught (one by `ToolConfirmationPolicyTest`, the rest by `LocalSaveTest`).
+
+Rev. 3 (ChatGPT review 6486866136 on `035d6818`, NO ACCEPT: P2.3a; P2.2a closed):
+
+- **P2.3a: a conversation that could not be read is not an empty one.** `ConversationOpen` has three
+  states: ready, loading, failed. A failed read is not thrown into the screen's effect any more; the
+  chat stays closed for turns, says "Samtalen kunne ikke hentes på telefonen." and offers "Prøv igen",
+  which reads it again. This replaces rev. 2's rule that a failed read opened the gate.
+- **A -> B -> A:** only the last opening decides, whether the others end with rows, a failure or a
+  cancellation. Tested with held reads in each combination.
+- **N5:** read-only is published with the messages, not by a read of its own. A mark that lands while
+  the rows are read is kept.
+- Mutants: 8 of 8 caught, one only after a test for a cancelled opening was added.

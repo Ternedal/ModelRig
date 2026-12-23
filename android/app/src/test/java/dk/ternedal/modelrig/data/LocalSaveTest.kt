@@ -7,6 +7,7 @@ import dk.ternedal.modelrig.logic.LocalSave
 import dk.ternedal.modelrig.logic.ReopenRetry
 import dk.ternedal.modelrig.logic.ToolConfirmationPolicy
 import dk.ternedal.modelrig.logic.TurnAdmission
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -225,7 +226,7 @@ class LocalSaveTest {
             slow.queue.add { db.saveLine(a, "Udløbet", emptyList()) }
             val opening = ConversationOpen()
             val screen = mutableListOf<String>()
-            fun mayStart() = TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = opening.loading)
+            fun mayStart() = TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = opening.closed)
             suspend fun open(id: Long, mine: Int) = opening.load(mine, { slow.queue.settled() }, { texts(id) }) { screen += it }
             assertTrue(mayStart())
 
@@ -249,21 +250,70 @@ class LocalSaveTest {
         } finally { slow.close() }
     }
 
+    /** P2.3a on #2689: the database cannot be read. The chat stays closed until a new attempt has read it. */
     @Test
-    fun aLeftOrFailedOpeningNeverClosesOrOpensForItsSuccessor() = runBlocking {
+    fun aConversationThatCouldNotBeReadIsNotAnEmptyOne() = runBlocking {
+        val a = db.newConversation("rig", "m", "A").also { db.addMessage(it, "user", "Fra A") }
         val opening = ConversationOpen()
-        val left = opening.begin()
-        val next = opening.begin()
-        assertFalse(opening.load(left, {}, { 1 }) { error("published") })
-        assertTrue("the successor is still loading", opening.loading)
-        runCatching { opening.load(left, {}, { error("disk") }) {} }
-        assertTrue(opening.loading)
-        runCatching { opening.load(next, { throw kotlinx.coroutines.CancellationException() }, { 1 }) {} }
-        assertTrue("cancelled: whoever took over decides", opening.loading)
-        assertTrue(runCatching { opening.load(next, {}, { error("disk") }) {} }.isFailure)
-        assertFalse("a failed read does not close the chat for good", opening.loading)
-        opening.begin(); opening.none()
-        assertFalse("a new conversation has nothing to wait for", opening.loading)
+        val screen = mutableListOf<String>()
+        fun mayStart() = TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = opening.closed)
+        suspend fun open() = opening.load(opening.begin(), {}, { texts(a) }) { screen += it }
+        db.writableDatabase.execSQL("ALTER TABLE message RENAME TO away")
+        assertFalse("a failure is not thrown into the screen", open())
+        assertEquals(ConversationOpen.State.FAILED, opening.state)
+        assertFalse("no turn from a conversation that is not on screen", mayStart())
+        assertFalse("a second attempt that fails keeps it closed", open())
+        assertFalse(mayStart())
+        db.writableDatabase.execSQL("ALTER TABLE away RENAME TO message")
+        assertTrue(open())
+        assertEquals(listOf("Fra A"), screen)
+        assertTrue(mayStart())
+        opening.load(opening.begin(), { error("queue") }, { 1 }) {}
+        opening.none()
+        assertTrue("a new conversation is not held by a failed one", mayStart())
+    }
+
+    /** The effect is cancelled before the next opening has begun: that is no failure, and it is passed on. */
+    @Test
+    fun aCancelledOpeningIsNotAFailedOne() = runBlocking {
+        val opening = ConversationOpen()
+        val mine = opening.begin()
+        var passedOn = false
+        val job = launch {
+            try { opening.load(mine, {}, { CompletableDeferred<Int>().await() }) {} } catch (e: kotlinx.coroutines.CancellationException) { passedOn = true; throw e }
+        }
+        yield()
+        job.cancel(); job.join()
+        assertEquals(ConversationOpen.State.LOADING, opening.state)
+        assertTrue(passedOn)
+    }
+
+    /** A -> B -> A, each read held back: only the last opening decides, whatever the others end as. */
+    @Test
+    fun onlyTheLastOpeningDecides() = runBlocking {
+        for (endings in listOf(listOf("rows", "fails"), listOf("fails", "cancelled"), listOf("cancelled", "rows"))) {
+            val opening = ConversationOpen()
+            val screen = mutableListOf<String>()
+            fun start(name: String, gate: CompletableDeferred<String>): Job {
+                val mine = opening.begin()
+                return launch { opening.load(mine, {}, { gate.await() }) { screen += "$name:$it" } }
+            }
+            val gates = List(3) { CompletableDeferred<String>() }
+            val a1 = start("A1", gates[0]); val b = start("B", gates[1]); val a2 = start("A2", gates[2])
+            yield()
+            for ((n, job) in listOf(a1, b).withIndex()) {
+                when (endings[n]) {
+                    "rows" -> gates[n].complete("x")
+                    "fails" -> gates[n].completeExceptionally(IllegalStateException("disk"))
+                    else -> job.cancel()
+                }
+                job.join()
+                assertEquals("$endings: still loading A", ConversationOpen.State.LOADING, opening.state)
+            }
+            gates[2].complete("y"); a2.join()
+            assertEquals(listOf("A2:y"), screen)
+            assertEquals(ConversationOpen.State.READY, opening.state)
+        }
     }
 
     @Test
@@ -319,11 +369,19 @@ class LocalSaveTest {
         assertTrue(load > lines.indexOf("val mine = opening.begin()") && lines.indexOf("val mine = opening.begin()") > 0)
         // Everything that starts a turn asks the gate.
         for (guard in listOf(
-            "if (rigDeleted || opening.loading) return@onSend",
-            "if (busy || rigDeleted || opening.loading) return@retry",
-            "if (opening.loading) { voiceError = CONVERSATION_LOADING; return }",
-            "sendEnabled = canSendNow && !busy && !opening.loading &&",
+            "if (rigDeleted || opening.closed) return@onSend",
+            "if (busy || rigDeleted || opening.closed) return@retry",
+            "if (opening.closed) { voiceError = opening.closedText; return }",
+            "sendEnabled = canSendNow && !busy && !opening.closed &&",
         )) assertEquals(guard, 1, lines.count { it == guard })
-        assertEquals("if (opening.loading) {", lines[lines.indexOf("fun startVoiceCaptureGuarded(): Boolean {") + 1])
+        // A failed read: its own screen with a new attempt, which the effect takes up.
+        val failed = lines.indexOf("if (opening.failed) {")
+        assertEquals("} else if (messages.isEmpty()) {", lines.drop(failed).first { it.startsWith("} else if") })
+        assertTrue(lines.drop(failed).take(10).any { it.startsWith("TextButton(onClick = { openAttempt++ })") })
+        assertTrue("LaunchedEffect(openConvId, openAttempt) {" in lines)
+        assertTrue("if (openConvId != null && openConvId == convId && !opening.failed) return@LaunchedEffect" in lines)
+        // N5: read-only is published with the messages, and a mark that landed meanwhile is kept.
+        assertEquals("if (deletedOnRig) rigDeleted = true", lines[load + 3])
+        assertEquals("if (opening.closed) {", lines[lines.indexOf("fun startVoiceCaptureGuarded(): Boolean {") + 1])
     }
 }
