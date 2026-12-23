@@ -709,6 +709,9 @@ private data class Msg(
     // Stemplet naar pladsholderen oprettes, hvor turens plan er kendt.
     val status: String = TurnStatus.THINKING,
     val error: Boolean = false, // shown in UI, but never persisted or sent as history
+    // This phone's line about the reply ("[afbrudt]"): shown under [text], never history
+    // (logic.InterruptedReply).
+    val note: String? = null,
     val sources: List<String> = emptyList(), // RAG source names, if this reply used RAG
     // De udsnit riggen FAKTISK hentede til svaret. Tom på ældre rigge —
     // så viser fladen kun kildechips, som hidtil.
@@ -1696,7 +1699,7 @@ private fun ChatScreen(
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
             dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
                 )
             }
             if (meta != null) {
@@ -2064,14 +2067,15 @@ private fun ChatScreen(
             // The reply saved is the turn's own (TurnOwner), never read back from the list on
             // screen, which a switch replaces.
             val raw = owner.text()
-            val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)
+            val cancelled = ending.interrupted
+            val finalText = ending.text
             if (shown()) {
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
                         err == null -> cur.copy(streaming = false, text = finalText, fellBackToCloud = didFallback)
-                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                        else -> cur.copy(streaming = false, text = finalText)
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
             }
@@ -2331,14 +2335,15 @@ private fun ChatScreen(
             }
             // The reply saved is the turn's own (TurnOwner), not read back from the list.
             val raw = owner.text()
-            val cancelled = err != null && raw.isNotEmpty()
-            val finalText = if (err == null) stripEmojis(raw) else if (cancelled) stripEmojis(raw) + "\n\n_[afbrudt]_" else ""
+            val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)
+            val cancelled = ending.interrupted
+            val finalText = ending.text
             if (shown()) {
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        raw.isEmpty() -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
-                        else -> cur.copy(streaming = false, text = finalText)
+                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
             }
@@ -3084,7 +3089,9 @@ private fun ChatScreen(
                     .graphicsLayer { alpha = if (rigOffline) 0.45f else 1f },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                itemsIndexed(messages) { i, m ->
+                itemsIndexed(messages) { i, saved ->
+                    // Drawn with its line under it; the message itself keeps the two apart.
+                    val m = if (saved.note == null) saved else saved.copy(text = dk.ternedal.modelrig.logic.InterruptedReply.shown(saved.text, saved.note))
                     if (m.role == "user") {
                         UserMessage(m.text)
                     } else {

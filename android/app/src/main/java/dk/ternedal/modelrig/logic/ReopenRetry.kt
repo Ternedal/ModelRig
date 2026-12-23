@@ -50,6 +50,7 @@ object ReopenRetry {
         val mediaJobs: List<dk.ternedal.modelrig.net.MediaJobRef>,
         val clientMessageId: String?,
         val error: Boolean = false,
+        val note: String? = null,
     )
 
     /**
@@ -64,8 +65,9 @@ object ReopenRetry {
         rigDeleted: Boolean,
         clean: (String) -> String,
     ): List<Restored> = stored.map { m ->
+        val (text, note) = InterruptedReply.split(m.role, m.content, m.provisional)
         Restored(
-            m.role, if (m.role == "assistant") clean(m.content) else m.content, m.mediaJobs,
+            m.role, if (m.role == "assistant") clean(text) else text, m.mediaJobs, note = note,
             clientMessageId = if (m.role == "user" && m.repeatable) m.clientId else null,
         )
     } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" && it.repeatable }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()

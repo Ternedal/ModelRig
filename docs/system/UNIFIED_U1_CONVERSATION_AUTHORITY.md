@@ -824,6 +824,25 @@ Rev. 1 (ChatGPT review on `971697f2` of #2671, NO ACCEPT: P2.1, P2.2; N1-N4):
   contract is tested as false, not an exception.
 - Mutants: 5 of 5 caught.
 
+### Android: the line under an interrupted reply is never history (P2.2 of the review of #2668)
+
+As on the desktop (section 24). A stopped or cut-off reply was kept as "text + _[afbrudt]_",
+so the line went to the model as Kaliv's own words in the next chat turn, a retry and a spoken
+turn's history.
+
+- `logic.InterruptedReply`: the line is `Msg.note`, shown under the text and never part of it.
+- `message.provisional` is 2 for a reply saved as only what arrived. 1 is a row from an earlier
+  version, whose last paragraph is the line. A row is split by that value, never by its words.
+- Sharing, export, the list's preview and the import's duplicate check see the text with its
+  line, as before (`ChatDb.loadMessages`).
+- Known limits: a conversation imported from a file holds the line in its text, as does a row from
+  before `provisional`; nothing in them tells it from an answer.
+
+Rev. 1 (ChatGPT review on `e373b5fb` of #2680, NO ACCEPT: P2.1): a reply cut off after only spaces or
+an emoji is empty once cleaned. It was shown with its line but not saved. It is now a failed turn
+everywhere (`InterruptedReply.ending`, used by send and retry): an error with a retry, not saved,
+not shared, not history.
+
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 
 **What changes (as Android, section 21, with its review rounds' lessons).**
