@@ -66,6 +66,33 @@ for g in GENERATED:
 
 check(run_check() == 0, "with the files restored, the check returns to green")
 
+# Ember and Signal (DDR-002) are one shared pair: every value is generated into both modules,
+# and none is retyped by hand next to them, which is how the two apps drifted apart before.
+import json  # noqa: E402
+import re  # noqa: E402
+
+colours = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
+shared = {**colours["ember"], **colours["signal"]}
+check(sorted(shared) == ["core", "deep", "gold", "ink", "soft"], "Ember and Signal carry their five roles")
+for g in GENERATED:
+    text = g.read_text(encoding="utf-8")
+    for name, hexv in shared.items():
+        check(f"val {name}: Color = Color(0xFF{hexv.lstrip('#').upper()})" in text,
+              f"{g.relative_to(ROOT).parts[0]}: {name} is generated")
+
+
+def retyped(source: str) -> list[str]:
+    """The Ember/Signal values written as a literal in a hand-written source."""
+    return [h for h in shared.values() if re.search(rf"0x[0-9A-F]{{2}}{h.lstrip('#')}\b", source, re.I)]
+
+
+mains = [ROOT / "desktop/composeApp/src/main/kotlin", ROOT / "android/app/src/main/java"]
+by_hand = [f"{p.relative_to(ROOT)}: {h}" for m in mains for p in sorted(m.rglob("*.kt"))
+           if p not in GENERATED for h in retyped(p.read_text(encoding="utf-8"))]
+check(not by_hand, f"no Ember or Signal value is retyped by hand {by_hand}")
+check(retyped("val core = Color(0xFF48C7FF)") == ["#48C7FF"], "a retyped Signal value is caught")
+check(retyped("val glow = Color(0x3348c7ff)") == ["#48C7FF"], "also with its own alpha, in lower case")
+
 print(f"design token contracts: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)

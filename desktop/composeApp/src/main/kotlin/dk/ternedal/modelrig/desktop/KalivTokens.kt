@@ -73,6 +73,17 @@ object KalivTokens {
         val tint: Color = Color(0x29D4AB52)
     }
 
+    object Ember {
+        val gold: Color = Color(0xFFC9A66B)
+    }
+
+    object Signal {
+        val core: Color = Color(0xFF48C7FF)
+        val soft: Color = Color(0xFF73D6FF)
+        val deep: Color = Color(0xFF159FDB)
+        val ink: Color = Color(0xFF0B5F8C)
+    }
+
     object Brand {
         val bronze: Color = Color(0xFF9A7136)
         val gold: Color = Color(0xFFC69A4B)

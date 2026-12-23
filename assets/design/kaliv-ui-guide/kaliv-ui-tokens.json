@@ -69,6 +69,15 @@
       "fill": "#B08A3E",
       "on": "#2B1C05",
       "tint": "#29D4AB52"
+    },
+    "ember": {
+      "gold": "#C9A66B"
+    },
+    "signal": {
+      "core": "#48C7FF",
+      "soft": "#73D6FF",
+      "deep": "#159FDB",
+      "ink": "#0B5F8C"
     }
   },
   "spacing": {

@@ -66,19 +66,18 @@ internal val daylight = KalivLight.copy(
 /**
  * Ember and Signal (DDR-002 B1 option 3, 13/12-2026): gold is who Kaliv is, blue is what Kaliv
  * does. Ember is identity, the mark and user actions; Signal is active AI: inference,
- * streaming, perception, tracking. The roles are decided; the hex values are not yet locked
- * in the token file (DDR-002 item 10), so they live here, in one place, until the generator
- * writes them into KalivTokens. Signal is BodyRig's four values on main.
+ * streaming, perception, tracking. The values come from the token file (DDR-002 item 10), so
+ * Android gets the same ones. Signal is BodyRig's four values on main.
  */
 internal object Ember {
-    val gold = Color(0xFFC9A66B)
+    val gold = KalivTokens.Ember.gold
 }
 
 internal object LaserSignal {
-    val core = Color(0xFF48C7FF)
-    val soft = Color(0xFF73D6FF)
-    val deep = Color(0xFF159FDB)
-    val ink = Color(0xFF0B5F8C)
+    val core = KalivTokens.Signal.core
+    val soft = KalivTokens.Signal.soft
+    val deep = KalivTokens.Signal.deep
+    val ink = KalivTokens.Signal.ink
 }
 
 /** EB Garamond for the wordmark and titles (DDR-002 B4: the Windows client ships it). */
