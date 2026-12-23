@@ -114,7 +114,7 @@ class BackdropTest {
             var time = 0L
             repeat(30) { i ->
                 time += 16_000_000
-                if (i % 3 == 0) tick++
+                if (i % 3 == 0) onUiThread { tick++ }
                 scene.render(time).close()
             }
             assertTrue(scene.hasInvalidations(), "the start screen should animate with motion on and focus")
@@ -137,7 +137,7 @@ class BackdropTest {
         try {
             repeat(2) { scene.render().close() }
             assertFalse(scene.hasInvalidations(), "motion off but the backdrop animates")
-            calm = true
+            onUiThread { calm = true }
             scene.render(16_000_000).close()
             scene.render(32_000_000).close()
             assertFalse(scene.hasInvalidations(), "motion off but the calm change animates")
@@ -159,10 +159,10 @@ class BackdropTest {
         }
         try {
             scene.render(0).close()
-            calm = true
+            onUiThread { calm = true }
             scene.render(16_000_000).close()
             assertTrue(scene.hasInvalidations(), "the calm change should fade with motion on and focus")
-            focused = false
+            onUiThread { focused = false }
             scene.render(32_000_000).close()
             scene.render(48_000_000).close()
             assertFalse(scene.hasInvalidations(), "the fade continued without window focus")
