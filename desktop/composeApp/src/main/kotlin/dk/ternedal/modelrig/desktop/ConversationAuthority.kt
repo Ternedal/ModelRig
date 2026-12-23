@@ -380,6 +380,7 @@ internal object ChatErrorText {
         is ConversationGoneException -> ConversationGoneException.TEXT
         is ToolTurnNotSentException -> err.message.orEmpty()
         is LocalSaveRefused -> err.message.orEmpty()
+        is ConversationUnreadableException -> ConversationUnreadableException.TEXT
         else -> safe(err.message)
     }
 }
@@ -434,6 +435,20 @@ internal object DesktopTurnAdmission {
  * conversation deleted on the rig between admission and the request: the mark is read again
  * right before anything is sent, as the chat and tools paths do through the binding.
  */
+/**
+ * N1 on #2663: this pc could not read whether the conversation is read-only. Nothing is sent
+ * (fail closed), but it is not a deletion: the conversation is not locked, and a retry may work.
+ */
+internal class ConversationUnreadableException : Exception(TEXT) {
+    companion object {
+        const val TEXT = "Samtalen kan ikke læses på denne pc lige nu, så intet blev sendt. Prøv igen om lidt."
+    }
+}
+
+/** Whether a conversation takes messages, by [isRigDeleted]; a read that fails is said as that. */
+internal fun writableOrUnreadable(isRigDeleted: () -> Boolean): Boolean =
+    try { !isRigDeleted() } catch (_: Exception) { throw ConversationUnreadableException() }
+
 /** A tool turn this pc did not send; the message is the app's own sentence and is shown as it is. */
 internal sealed class ToolTurnNotSentException(text: String) : Exception(text)
 

@@ -919,6 +919,10 @@ not shared, not history.
   unrecorded (O6 compatibility).
 - **N1 (follow-up, RAG and tools).** A failed read of the mark is reported as a deletion here,
   as on the document route. `STORE_UNAVAILABLE` would be truer; both routes change together.
+  **Closed after #2683:** a failed read also locked the conversation on screen. The document and
+  tool routes and the card's decision now refuse with `ConversationUnreadableException`: nothing is
+  sent, the text says that this pc could not read the conversation, a retry or the card stays, and
+  nothing is locked. `STORE_UNAVAILABLE` speaks of the rig's store, so it was not used.
 - Mutants: 14 of 14 caught. They include the review's: the card's record always null, and the
   refusal line not passed on.
 
