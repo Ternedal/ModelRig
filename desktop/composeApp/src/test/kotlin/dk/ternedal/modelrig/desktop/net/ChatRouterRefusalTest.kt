@@ -155,6 +155,42 @@ class ChatRouterRefusalTest {
         }
     }
 
+    // #2545: a model that is missing or could not be checked read as "(403)", which the screen
+    // explains as the tool layer being off. The status now is the one that explains it.
+    @Test
+    fun aMissingOrUncheckedModelIsNotTheToolLayer() {
+        val cases = listOf(
+            Triple("model_not_installed", 404, ConversationTurnRefusedException.MODEL_MISSING),
+            Triple("model_unverified", 502, ConversationTurnRefusedException.MODEL_UNCHECKED),
+        )
+        for ((reason, status, code) in cases) {
+            val body = "{\"error\":\"the model is not verified as local; nothing was sent\",\"reason\":\"$reason\"}"
+            Fake(403, body).use { rig ->
+                Fake(200, cloudStream).use { cloud ->
+                    val routed = router(rig, cloud, autoFallback = false)
+                    for (call in listOf<() -> Unit>({ routed.chatStream(turn) { _, _ -> } }, { routed.chat(turn) })) {
+                        val e = assertFailsWith<OllamaException>(reason) { call() }
+                        assertEquals("all chat sources failed: chat failed ($status)", e.message)
+                        assertEquals(e.message, ClientErrorCopy.safeOrNull(e.message.orEmpty()))
+                    }
+                    assertEquals(0, cloud.hits.get())
+                    // A recorded turn: the same reason, typed, in its own words.
+                    val recorded = assertFailsWith<ConversationTurnRefusedException> {
+                        OllamaClient(rig.base, "/api/v1/chat", "t").chatStream("m", turn, record = RecordedTurn("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "11111111-2222-4333-8444-555555555555")) {}
+                    }
+                    assertEquals(code, recorded.reason)
+                    assertTrue("blev ikke sendt" in recorded.message.orEmpty())
+                    assertFalse(recorded.message.orEmpty().any { it.isDigit() })
+                }
+            }
+            assertEquals(500, RigRefusal.chatStatus(500, body), "only on a 403")
+        }
+        val disabled = "{\"detail\":\"the tool layer is disabled\"}"
+        assertEquals(ConversationTurnRefusedException.REFUSED, ConversationTurnRefusedException.fromResponse(403, disabled).reason)
+        assertEquals(403, RigRefusal.chatStatus(403, disabled))
+        assertEquals(403, RigRefusal.chatStatus(403, null))
+    }
+
     @Test
     fun withoutTheOptInNothingReachesTheCloudEitherWay() = Fake(502, "{}").use { rig ->
         Fake(200, cloudStream).use { cloud ->

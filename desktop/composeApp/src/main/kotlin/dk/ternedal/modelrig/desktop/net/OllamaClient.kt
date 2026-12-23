@@ -244,7 +244,7 @@ class OllamaClient(
         val resp = sendText(builder.build(), "chat")
         if (resp.statusCode() !in 200..299) {
             RigRefusal.fromErrorBody(resp.statusCode(), resp.body())?.let { throw RigRefusedException(it) }
-            throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
+            throw OllamaException(OllamaClientErrors.http("chat", RigRefusal.chatStatus(resp.statusCode(), resp.body())))
         }
         return runCatching {
             json.decodeFromString(ChatResponse.serializer(), resp.body()).message.content
@@ -306,7 +306,7 @@ class OllamaClient(
                     // fails closed: the authority's decisions by status, any other 5xx uncertain.
                     throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
                 }
-                throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
+                throw OllamaException(OllamaClientErrors.http("chat", RigRefusal.chatStatus(resp.statusCode(), errorBody)))
             }
             // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not
             // success. A dropped socket or proxy timeout also ends the sequence

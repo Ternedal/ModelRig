@@ -155,9 +155,47 @@ class CloudFallbackRefusalTest {
         }
     }
 
+    // #2545: a model that is missing or could not be checked read as "(403)", which the screen
+    // explains as the tool layer being off. The status now is the one that explains it.
+    @Test
+    fun aMissingOrUncheckedModelIsNotTheToolLayer() {
+        val cases = listOf(
+            Triple("model_not_installed", 404, dk.ternedal.modelrig.net.ConversationTurnRefusedException.MODEL_MISSING),
+            Triple("model_unverified", 502, dk.ternedal.modelrig.net.ConversationTurnRefusedException.MODEL_UNCHECKED),
+        )
+        for ((reason, status, code) in cases) {
+            val body = """{"error":"the model is not verified as local; nothing was sent","reason":"$reason"}"""
+            rigServer.enqueue(MockResponse().setResponseCode(403).setBody(body))
+            try {
+                run(optedIn = false)
+                fail(reason)
+            } catch (e: ModelRigException) {
+                assertEquals("chat failed ($status)", e.message)
+            }
+            rigServer.enqueue(MockResponse().setResponseCode(403).setBody(body))
+            try {
+                ModelRigClient(rigServer.url("/").toString(), "test-token").chat("rig-model", history)
+                fail(reason)
+            } catch (e: ModelRigException) {
+                assertEquals("chat failed ($status)", e.message)
+            }
+            // A recorded turn: the same reason, typed, in its own words.
+            val recorded = dk.ternedal.modelrig.net.ConversationTurnRefusedException.fromResponse(403, body)
+            assertEquals(code, recorded.reason)
+            assertTrue(recorded.message.orEmpty(), recorded.message.orEmpty().contains("blev ikke sendt"))
+            assertFalse(recorded.message.orEmpty(), recorded.message.orEmpty().any { it.isDigit() })
+            assertEquals("only on a 403", 500, RigRefusal.chatStatus(500, body))
+        }
+        assertEquals(0, cloudServer.requestCount)
+        val other = dk.ternedal.modelrig.net.ConversationTurnRefusedException.fromResponse(403, """{"detail":"the tool layer is disabled"}""")
+        assertEquals(dk.ternedal.modelrig.net.ConversationTurnRefusedException.REFUSED, other.reason)
+        assertEquals(403, RigRefusal.chatStatus(403, """{"detail":"the tool layer is disabled"}"""))
+        assertEquals(403, RigRefusal.chatStatus(403, null))
+    }
+
     @Test
     fun anUnrecognised403StaysTheGenericFailure() {
-        rigServer.enqueue(MockResponse().setResponseCode(403).setBody("""{"reason":"model_unverified"}"""))
+        rigServer.enqueue(MockResponse().setResponseCode(403).setBody("""{"reason":"something_new"}"""))
         try {
             run(optedIn = false)
             fail("expected the generic failure")
