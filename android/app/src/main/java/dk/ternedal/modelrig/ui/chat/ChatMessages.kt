@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.ui.chat
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -222,10 +223,11 @@ fun AssistantMessage(
             }
         }
         if (!m.streaming && !m.error && m.text.isNotEmpty()) {
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            // Full touch targets side by side; the first icon still lines up with the text.
+            Row(Modifier.offset(x = -(KalivTokens.Layout.minTouch - 18.dp) / 2)) {
                 IconButton(
                     onClick = { clipboard.setText(AnnotatedString(m.text)) },
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(KalivTokens.Layout.minTouch),
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_kaliv_copy),
@@ -235,7 +237,7 @@ fun AssistantMessage(
                     )
                 }
                 if (onRetry != null) {
-                    IconButton(onClick = onRetry, modifier = Modifier.size(24.dp)) {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(KalivTokens.Layout.minTouch)) {
                         Icon(
                             painterResource(R.drawable.ic_kaliv_retry),
                             contentDescription = "Genk\u00f8r",

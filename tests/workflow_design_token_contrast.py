@@ -48,6 +48,11 @@ KNOWN_BELOW_AA = {
     "gold.fill on light.canvas",
 }
 
+# Roller med egen alpha (scrim, gold.tint) kan ikke maales uden kompositering og indgaar ikke.
+SURFACES = ("canvas", "surface", "elevated", "surfaceDim", "sheet", "userBubble", "selectedTint")
+TEXT_ROLES = ("text", "muted", "faint", "caps", "accent", "accentSoft", "ok", "warn", "danger",
+              "textSoft", "textBody", "userBubbleText")
+
 passed = failed = 0
 
 
@@ -81,19 +86,15 @@ def pairs(color: dict) -> list[tuple[str, str, str, float]]:
     out = []
     for theme in ("dark", "light"):
         t = color[theme]
-        for bg in ("canvas", "surface", "elevated"):
-            for fg in ("text", "muted"):
+        # U5-V2: every role that is used as text must be readable on every surface it can be put
+        # on. The old rule measured faint, caps and the status colours on one surface each, and
+        # the status colours only as icons; the light "Udløber" label was 3.4:1 on its badge.
+        for bg in SURFACES:
+            for fg in TEXT_ROLES:
                 out.append((f"{theme}.{fg} on {theme}.{bg}", t[fg], t[bg], AA_TEXT))
-        # DDR-001: nye tekstroller maales HVOR DE BRUGES (svag/caps/accent staar
-        # paa canvas; statusfarver paa surface). Roller med egen alpha (scrim,
-        # gold.tint) kan ikke maales uden kompositering og indgaar ikke.
-        for fg in ("faint", "caps", "accent", "accentSoft"):
-            out.append((f"{theme}.{fg} on {theme}.canvas", t[fg], t["canvas"], AA_TEXT))
-        out.append((f"{theme}.textSoft on {theme}.surfaceDim", t["textSoft"], t["surfaceDim"], AA_TEXT))
-        out.append((f"{theme}.textBody on {theme}.canvas", t["textBody"], t["canvas"], AA_TEXT))
-        out.append((f"{theme}.userBubbleText on {theme}.userBubble", t["userBubbleText"], t["userBubble"], AA_TEXT))
-        for fg in ("ok", "warn", "danger"):
-            out.append((f"{theme}.{fg} on {theme}.surface", t[fg], t["surface"], AA_UI))
+        # The status line of a running answer (AnswerStatus).
+        ink = color["signal"]["soft" if theme == "dark" else "ink"]
+        out.append((f"signal text on {theme}.canvas", ink, t["canvas"], AA_TEXT))
         out.append((f"gold.fill on {theme}.canvas", color["gold"]["fill"], t["canvas"], AA_UI))
         for group in ("brand", "semantic"):
             for name, hexv in color[group].items():
@@ -127,6 +128,10 @@ sab["dark"]["text"] = sab["dark"]["canvas"]          # tekst = baggrund -> ratio
 sab_below = {n for n, fg, bg, need in pairs(sab) if contrast(fg, bg) < need}
 check("dark.text on dark.canvas" in sab_below,
       "tekst i baggrundsfarve fanges som under AA")
+sab = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
+sab["light"]["warn"] = "#957620"                     # the value before U5-V2
+sab_below = {n for n, fg, bg, need in pairs(sab) if contrast(fg, bg) < need}
+check("light.warn on light.elevated" in sab_below, "den gamle lyse advarselstekst fanges")
 
 # #1270 er en desktop binding-kontrakt, ikke et nyt top-level testinventar.
 # Koer den fokuserede suite herfra, saa CURRENT_STATE's genererede tests/*.py
