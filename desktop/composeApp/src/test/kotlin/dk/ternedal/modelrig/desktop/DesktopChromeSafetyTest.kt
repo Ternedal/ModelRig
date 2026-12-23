@@ -20,20 +20,25 @@ import kotlin.test.assertTrue
  */
 class DesktopChromeSafetyTest {
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    private fun ImageComposeScene.texts() = tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
-        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
+    private fun ImageComposeScene.texts() = UiThread.run {
+        tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
+        }
     }
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun ImageComposeScene.settle() = repeat(8) { UiThread.run { clock += 50_000_000; render(clock).close() }; Thread.sleep(25) }
     private fun ImageComposeScene.click(label: String): Boolean {
-        val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
-            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
-                it.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: return false
-        node.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
-        settle()
-        return true
+        val found = UiThread.run {
+            val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
+                    it.config.getOrNull(SemanticsActions.OnClick) != null
+            }
+            node?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            node != null
+        }
+        if (found) settle()
+        return found
     }
 
     private val liveMarkers = listOf("Kaliv styrer skærmen", "Ingen aktiv computer-opgave", "arbejde live", "■ Stop")
@@ -45,7 +50,7 @@ class DesktopChromeSafetyTest {
             db.putSetting("localUrl", "http://127.0.0.1:9")
             for (dark in listOf("true", "false")) {
                 db.putSetting("darkMode", dark)
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = UiThread.run { ImageComposeScene(1240, 820, Density(1f), coroutineContext = UiThread) { DesktopWorkspace(db) { null } } }
                 try {
                     scene.settle()
                     val seen = mutableListOf<String>()
@@ -67,7 +72,7 @@ class DesktopChromeSafetyTest {
                         assertTrue(!figure.containsMatchIn(text), "a VRAM/GB figure is shown with nothing measured: $text")
                     }
                 } finally {
-                    scene.close()
+                    UiThread.run { scene.close() }
                 }
             }
         }

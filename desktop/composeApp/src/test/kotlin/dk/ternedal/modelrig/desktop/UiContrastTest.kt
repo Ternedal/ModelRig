@@ -25,15 +25,18 @@ import kotlin.test.assertTrue
 class UiContrastTest {
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun ImageComposeScene.settle() = repeat(8) { UiThread.run { clock += 50_000_000; render(clock).close() }; Thread.sleep(25) }
     private fun ImageComposeScene.click(label: String): Boolean {
-        val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
-            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
-                it.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: return false
-        node.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
-        settle()
-        return true
+        val found = UiThread.run {
+            val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
+                    it.config.getOrNull(SemanticsActions.OnClick) != null
+            }
+            node?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            node != null
+        }
+        if (found) settle()
+        return found
     }
 
     private fun contrast(a: Color, b: Color): Float {
@@ -42,7 +45,7 @@ class UiContrastTest {
     }
 
     /** Worst text contrast found on the current screen, with the text that has it. */
-    private fun ImageComposeScene.measure(where: String, failures: MutableList<String>) {
+    private fun ImageComposeScene.measure(where: String, failures: MutableList<String>) = UiThread.run {
         clock += 50_000_000
         val image = render(clock)
         val bitmap = Bitmap.makeFromImage(image)
@@ -92,9 +95,11 @@ class UiContrastTest {
                     db.addMessage(id, "user", "Kan du lave en plan for backup?")
                     db.addMessage(id, "assistant", "Ja.\n\n1. Kontrollér disken.\n2. Kopiér med verifikation.\n\nSkal jeg skrive kommandoerne?")
                 }
-                val scene = ImageComposeScene(1240, 820, Density(1f)) {
-                    androidx.compose.runtime.CompositionLocalProvider(LocalBackdropTestPhase provides phase) {
-                        DesktopWorkspace(db) { null }
+                val scene = UiThread.run {
+                    ImageComposeScene(1240, 820, Density(1f), coroutineContext = UiThread) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalBackdropTestPhase provides phase) {
+                            DesktopWorkspace(db) { null }
+                        }
                     }
                 }
                 try {
@@ -110,7 +115,7 @@ class UiContrastTest {
                         }
                     }
                 } finally {
-                    scene.close()
+                    UiThread.run { scene.close() }
                 }
             }
         }

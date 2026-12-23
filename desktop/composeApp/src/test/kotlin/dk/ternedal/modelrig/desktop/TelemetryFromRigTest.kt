@@ -24,19 +24,24 @@ import kotlin.test.assertTrue
  */
 class TelemetryFromRigTest {
     private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    private fun ImageComposeScene.texts() = tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
-        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+    private fun ImageComposeScene.texts() = UiThread.run {
+        tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        }
     }
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun ImageComposeScene.settle() = repeat(8) { UiThread.run { clock += 50_000_000; render(clock).close() }; Thread.sleep(25) }
     private fun ImageComposeScene.click(label: String): Boolean {
-        val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
-            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
-                it.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: return false
-        node.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
-        settle()
-        return true
+        val found = UiThread.run {
+            val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
+                    it.config.getOrNull(SemanticsActions.OnClick) != null
+            }
+            node?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            node != null
+        }
+        if (found) settle()
+        return found
     }
 
     private val figure = Regex("""(\d+(?:[.,]\d+)?)\s*GB\b""")
@@ -63,7 +68,7 @@ class TelemetryFromRigTest {
         try {
             DesktopChatDb(":memory:").use { db ->
                 db.putSetting("localUrl", "http://127.0.0.1:${server.address.port}")
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = UiThread.run { ImageComposeScene(1240, 820, Density(1f), coroutineContext = UiThread) { DesktopWorkspace(db) { null } } }
                 try {
                     scene.settle()
                     assertTrue(scene.click("Modeller"), "Modeller not reachable")
@@ -75,7 +80,7 @@ class TelemetryFromRigTest {
                     while (System.nanoTime() < deadline && figures(scene.texts()) < rows) scene.settle()
                     return scene.texts()
                 } finally {
-                    scene.close()
+                    UiThread.run { scene.close() }
                 }
             }
         } finally {

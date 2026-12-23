@@ -39,9 +39,10 @@ class DesktopExperienceTest {
 
     private fun withScene(
         width: Int, height: Int, scale: Float, content: @Composable () -> Unit, check: ImageComposeScene.() -> Unit,
-    ) {
+    ) = UiThread.run {
+        // One block on the UI thread: nothing loaded meanwhile can land between two steps.
         val scene = ImageComposeScene((width * scale).toInt(), (height * scale).toInt(), density = Density(scale),
-            content = content)
+            coroutineContext = UiThread, content = content)
         try {
             scene.drawFrame()
             scene.check()
