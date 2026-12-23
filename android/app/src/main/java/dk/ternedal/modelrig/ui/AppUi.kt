@@ -3090,7 +3090,9 @@ private fun ChatScreen(
                     .graphicsLayer { alpha = if (rigOffline) 0.45f else 1f },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                itemsIndexed(messages) { i, m ->
+                itemsIndexed(messages) { i, saved ->
+                    // Drawn with its line under it; the message itself keeps the two apart.
+                    val m = if (saved.note == null) saved else saved.copy(text = dk.ternedal.modelrig.logic.InterruptedReply.shown(saved.text, saved.note))
                     if (m.role == "user") {
                         UserMessage(m.text)
                     } else {
@@ -3105,7 +3107,7 @@ private fun ChatScreen(
                         AssistantMessage(
                             m = ChatMessageUi(
                                 isUser = false,
-                                text = dk.ternedal.modelrig.logic.InterruptedReply.shown(m.text, m.note),
+                                text = m.text,
                                 streaming = m.streaming,
                                 atMillis = m.at,
                                 sources = m.sources,
@@ -3113,7 +3115,7 @@ private fun ChatScreen(
                                 pills = pills,
                             ),
                             thinking = { ThinkingIndicator(m.status) },
-                            body = { MarkdownText(dk.ternedal.modelrig.logic.InterruptedReply.shown(m.text, m.note), color = KalivTheme.colors.textBody) },
+                            body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
                             // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
                             onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
                         )

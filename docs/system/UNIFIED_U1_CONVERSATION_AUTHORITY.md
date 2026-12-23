@@ -824,6 +824,20 @@ Rev. 1 (ChatGPT review on `971697f2` of #2671, NO ACCEPT: P2.1, P2.2; N1-N4):
   contract is tested as false, not an exception.
 - Mutants: 5 of 5 caught.
 
+### Android: the line under an interrupted reply is never history (P2.2 of the review of #2668)
+
+As on the desktop (section 24). A stopped or cut-off reply was kept as "text + _[afbrudt]_",
+so the line went to the model as Kaliv's own words in the next chat turn, a retry and a spoken
+turn's history.
+
+- `logic.InterruptedReply`: the line is `Msg.note`, shown under the text and never part of it.
+- `message.provisional` is 2 for a reply saved as only what arrived. 1 is a row from an earlier
+  version, whose last paragraph is the line. A row is split by that value, never by its words.
+- Sharing, export, the list's preview and the import's duplicate check see the text with its
+  line, as before (`ChatDb.loadMessages`).
+- Known limits: a conversation imported from a file holds the line in its text, as does a row from
+  before `provisional`; nothing in them tells it from an answer.
+
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 
 **What changes (as Android, section 21, with its review rounds' lessons).**
@@ -1017,17 +1031,3 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
   after part of an answer (it throws), so a fallback cannot mix two. The document route shares
   `StreamedTurn` and is covered by its unit test and the wiring test, not through the window.
 - Mutants: 6 of 6 caught. Full desktop suite green (836).
-
-## 25. Android: the line under an interrupted reply is never history
-
-As on the desktop (section 24, P2.2). A stopped or cut-off reply was kept as "text + _[afbrudt]_",
-so the line went to the model as Kaliv's own words in the next chat turn, a retry and a spoken
-turn's history.
-
-- `logic.InterruptedReply`: the line is `Msg.note`, shown under the text and never part of it.
-- `message.provisional` is 2 for a reply saved as only what arrived. 1 is a row from an earlier
-  version, whose last paragraph is the line. A row is split by that value, never by its words.
-- Sharing, export, the list's preview and the import's duplicate check see the text with its
-  line, as before (`ChatDb.loadMessages`).
-- Known limits: a conversation imported from a file holds the line in its text, as does a row from
-  before `provisional`; nothing in them tells it from an answer.

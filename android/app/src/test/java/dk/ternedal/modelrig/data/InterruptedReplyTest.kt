@@ -51,7 +51,9 @@ class InterruptedReplyTest {
         assertTrue("no line writes it into a text", lines.none { "[afbrudt]" in it && "_[" in it })
         assertEquals(2, lines.count { it == "val finalText = if (err == null || cancelled) stripEmojis(raw) else \"\"" })
         assertEquals(2, lines.count { it == "else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)" })
-        assertEquals(2, lines.count { "InterruptedReply.shown(m.text, m.note)" in it })
+        val drawn = lines.indexOf("itemsIndexed(messages) { i, saved ->")
+        assertEquals("val m = if (saved.note == null) saved else saved.copy(text = dk.ternedal.modelrig.logic.InterruptedReply.shown(saved.text, saved.note))",
+            lines.drop(drawn + 1).first { !it.startsWith("//") })
         assertTrue(lines.any { it.endsWith("error = r.error, note = r.note),") })
     }
 }
