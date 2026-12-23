@@ -126,9 +126,11 @@ def main() -> int:
                      and isinstance(n.operand, ast.Call) and isinstance(n.operand.func, ast.Name)
                      and n.operand.func.id == "py_reach"]
     check(not negated_reach, "no blocked check is 'not py_reach(...)' (unknown would count as blocked)")
-    blocked_on_daemon = [c for c in calls if c.func.id == "py_blocked"
-                         and c.args and isinstance(c.args[0], ast.Name) and c.args[0].id == "daemon_exe"]
-    check(len(blocked_on_daemon) == 2, f"both daemon-blocked checks call py_blocked(daemon_exe, ...) ({len(blocked_on_daemon)})")
+    blocked_on_daemon = [ast.unparse(c) for c in calls if c.func.id == "py_blocked_with_control"]
+    check(blocked_on_daemon == ["py_blocked_with_control(daemon_exe, NET_URLS)"] * 2,
+          f"both daemon-blocked checks go through py_blocked_with_control ({blocked_on_daemon})")
+    check([ast.unparse(c) for c in calls if c.func.id == "py_blocked"] == ["py_blocked(exe, url)"],
+          "py_blocked is called there and nowhere else")
     fn = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     def returns_probe_equals(name: str, value: str) -> bool:
         body = fn.get(name)
@@ -141,6 +143,36 @@ def main() -> int:
     check(returns_probe_equals("py_reach", "reached"), "py_reach is true only on 'reached'")
     probe_calls = [n for n in ast.walk(fn["_probe"]) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "probe_result"] if "_probe" in fn else []
     check(len(probe_calls) == 1, "_probe takes its verdict from probe_result (exit code and output)")
+
+    print("== py_blocked_with_control: every round, one site for both sides (#2676) ==")
+    helper = lift({"py_blocked_with_control"})
+    sites = ("a", "b", "c")
+
+    def run(daemon: dict, control: dict, attempts: int = 6) -> tuple:
+        asked = []
+
+        def answer(side: str, table: dict, url: str) -> str:
+            asked.append((side, url))
+            replies = table[url]
+            return replies.pop(0) if isinstance(replies, list) else replies
+
+        helper.update(Path=Path, sys=sys, time=type("T", (), {"sleep": staticmethod(lambda _s: None)}),
+                      py_blocked=lambda _exe, url: answer("daemon", daemon, url) == "failed",
+                      py_reach=lambda _exe, url: answer("control", control, url) == "reached")
+        return helper["py_blocked_with_control"]("daemon.exe", sites, attempts), asked
+
+    blocked, down, up = dict.fromkeys(sites, "failed"), dict.fromkeys(sites, "failed"), dict.fromkeys(sites, "reached")
+    out, asked = run(blocked, up)
+    check(out == (True, True) and asked == [("daemon", "a"), ("control", "a")], f"one good round is enough ({out}, {asked})")
+    out, asked = run(blocked, {**up, "a": "failed"})
+    check(out == (True, True) and asked == [("daemon", "a"), ("control", "a"), ("daemon", "b"), ("control", "b")],
+          f"a site that turns the control away: the next one, for both sides ({out}, {asked})")
+    out, asked = run(blocked, down)
+    check(out == (True, False) and len(asked) == 12, f"no site answers the control: six rounds, not proven ({out}, {len(asked)})")
+    out, _ = run({**blocked, "a": "reached"}, {**up, "a": "failed"})
+    check(out == (False, True), f"the daemon got through in an earlier round: not blocked ({out})")
+    out, _ = run({**blocked, "a": "unknown"}, up)
+    check(out == (False, True), f"an unknown answer is not a block ({out})")
 
     print("== PROBE against a local server ==")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Status)
