@@ -2,12 +2,9 @@
 
 package dk.ternedal.modelrig.desktop
 
-import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.Density
 import dk.ternedal.modelrig.desktop.data.DesktopChatDb
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -19,19 +16,20 @@ import kotlin.test.assertTrue
  * figure may be shown when nothing has been measured.
  */
 class DesktopChromeSafetyTest {
-    private fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
-    private fun ImageComposeScene.texts() = tree(semanticsOwners.first().rootSemanticsNode).flatMap { node ->
+    private fun UiThreadScene.texts() = roots().first().tree().flatMap { node ->
         node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
             listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
     }
     private var clock = 0L
-    private fun ImageComposeScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
-    private fun ImageComposeScene.click(label: String): Boolean {
-        val node = tree(semanticsOwners.first().rootSemanticsNode).firstOrNull {
-            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
-                it.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: return false
-        node.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
+    private fun UiThreadScene.settle() = repeat(8) { clock += 50_000_000; render(clock).close(); Thread.sleep(25) }
+    private fun UiThreadScene.click(label: String): Boolean {
+        val clicked = onUiThread {
+            roots().first().tree().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label &&
+                    it.config.getOrNull(SemanticsActions.OnClick) != null
+            }?.also { it.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke() } != null
+        }
+        if (!clicked) return false
         settle()
         return true
     }
@@ -45,7 +43,7 @@ class DesktopChromeSafetyTest {
             db.putSetting("localUrl", "http://127.0.0.1:9")
             for (dark in listOf("true", "false")) {
                 db.putSetting("darkMode", dark)
-                val scene = ImageComposeScene(1240, 820, Density(1f)) { DesktopWorkspace(db) { null } }
+                val scene = UiThreadScene { DesktopWorkspace(db) { null } }
                 try {
                     scene.settle()
                     val seen = mutableListOf<String>()
