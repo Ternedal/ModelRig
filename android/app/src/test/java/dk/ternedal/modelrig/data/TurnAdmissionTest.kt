@@ -89,10 +89,11 @@ class TurnAdmissionTest {
 
     @Test
     fun busyAnOpenCardOrAReadOnlyScreenDoNotStartATurn() {
-        assertTrue(TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false))
-        assertFalse(TurnAdmission.mayStart(busy = true, cardOpen = false, readOnlyOnScreen = false))
-        assertFalse(TurnAdmission.mayStart(busy = false, cardOpen = true, readOnlyOnScreen = false))
-        assertFalse(TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = true))
+        assertTrue(TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = false))
+        assertFalse(TurnAdmission.mayStart(busy = true, cardOpen = false, readOnlyOnScreen = false, loading = false))
+        assertFalse(TurnAdmission.mayStart(busy = false, cardOpen = true, readOnlyOnScreen = false, loading = false))
+        assertFalse(TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = true, loading = false))
+        assertFalse(TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = true))
     }
 
     @Test
@@ -122,7 +123,7 @@ class TurnAdmissionTest {
         assertEquals("send (settleQueued), edit and discard only", 3, removals)
         // Rev. 5: the queue's send does not write the draft at all; the send takes its text
         // through take() and a refusal puts the draft back through restore().
-        assertTrue(ui.indexOf("TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)") >= 0)
+        assertTrue(ui.indexOf("TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.loading)") >= 0)
         assertEquals(-1, ui.indexOf("input = item.text"))
         val take = ui.indexOf("TurnAdmission.take(input, pendingImageB64, fromQueue?.text)")
         assertTrue(take in 0 until admit)

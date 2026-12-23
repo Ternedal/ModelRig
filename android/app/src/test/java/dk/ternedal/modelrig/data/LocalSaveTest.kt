@@ -1,6 +1,7 @@
 package dk.ternedal.modelrig.data
 
 import android.content.Context
+import dk.ternedal.modelrig.logic.ConversationOpen
 import dk.ternedal.modelrig.logic.InterruptedReply
 import dk.ternedal.modelrig.logic.LocalSave
 import dk.ternedal.modelrig.logic.ReopenRetry
@@ -8,7 +9,6 @@ import dk.ternedal.modelrig.logic.ToolConfirmationPolicy
 import dk.ternedal.modelrig.logic.TurnAdmission
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -16,11 +16,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -167,15 +167,26 @@ class LocalSaveTest {
         } finally { slow.close() }
     }
 
-    /** A card's answer and its note, through the real policy: both come before the next question. */
+    /** A UI thread that runs a step only when told to. */
+    private class Steps : kotlinx.coroutines.CoroutineDispatcher() {
+        private val tasks = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { tasks.add(block) }
+        fun runAll() { while (true) (tasks.poll() ?: return).run() }
+    }
+
+    /**
+     * P2.2a on #2689: the card's step runs once, and then its coroutine never gets another turn.
+     * Whoever waits for the queue still sees both the answer and the note.
+     */
     @Test
-    fun aCardsAnswerAndNoteComeBeforeTheNextTurn() = runBlocking {
+    fun aCardsAnswerAndNoteAreOneStepInTheQueue() = runBlocking {
         val id = db.newConversation("rig", "m", "Kort")
         val slow = Slow()
+        val ui = Steps()
         try {
             slow.hold()
             var card: String? = "c1"
-            val apply = launch {
+            val apply = CoroutineScope(ui).launch {
                 ToolConfirmationPolicy.apply(
                     cid = "c1", ownerConv = id, next = null, error = dk.ternedal.modelrig.net.ModelRigClientException("expired", 410),
                     carried = emptyList(), notices = listOf("Note"),
@@ -185,20 +196,74 @@ class LocalSaveTest {
                         override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) = Unit
                         override fun setCard(card0: dk.ternedal.modelrig.net.ToolTurn?) { card = null }
                         override fun setCardError(text: String) = Unit
-                        override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                            withContext(NonCancellable) { slow.queue.add { db.saveLine(conv, text, media) }.await() }
+                        override suspend fun persist(conv: Long, lines: List<ToolConfirmationPolicy.Line>) {
+                            slow.queue.addAll(lines.map { l -> { db.saveLine(conv, l.text, l.media, l.replyId) } }).forEach { it.await() }
                         }
                     },
                 )
             }
-            yield()
+            ui.runAll()
             assertNull("the card is gone: a new turn may start", card)
-            val send = launch { slow.queue.settled(); db.addMessage(id, "user", "Næste") }
+            slow.open()
+            withTimeout(5_000) { slow.queue.settled() }
+            assertTrue("the card's coroutine has not come back", apply.isActive)
+            assertEquals("a reopen reads both", listOf(ToolConfirmationPolicy.EXPIRED_TEXT, "Note"), texts(id))
+            db.addMessage(id, "user", "Næste", clientId = ChatDb.newConversationRef())
+            assertTrue(ReopenRetry.restore(db.loadMessagesWithMedia(id), busy = false, rigDeleted = false) { it }.last().error)
+            apply.cancel(); ui.runAll()
+        } finally { slow.close() }
+    }
+
+    /** P2.3 on #2689: a slow card line, a reopen, an attempt to send, and on to another conversation. */
+    @Test
+    fun noTurnStartsBeforeTheConversationIsOnScreen() = runBlocking {
+        val a = db.newConversation("rig", "m", "A").also { db.addMessage(it, "user", "Fra A") }
+        val b = db.newConversation("rig", "m", "B").also { db.addMessage(it, "user", "Fra B") }
+        val slow = Slow()
+        try {
+            slow.hold()
+            slow.queue.add { db.saveLine(a, "Udløbet", emptyList()) }
+            val opening = ConversationOpen()
+            val screen = mutableListOf<String>()
+            fun mayStart() = TurnAdmission.mayStart(busy = false, cardOpen = false, readOnlyOnScreen = false, loading = opening.loading)
+            suspend fun open(id: Long, mine: Int) = opening.load(mine, { slow.queue.settled() }, { texts(id) }) { screen += it }
+            assertTrue(mayStart())
+
+            val first = opening.begin()
+            var firstShown: Boolean? = null
+            val loadA = launch { firstShown = open(a, first) }
+            repeat(20) { yield() }
+            assertFalse("A is not on screen yet", mayStart())
+
+            // On to B; A's load is not cancelled here, the worst case.
+            val second = opening.begin()
+            var secondShown: Boolean? = null
+            val loadB = launch { secondShown = open(b, second) }
             yield()
             slow.open()
-            withTimeout(5_000) { joinAll(apply, send) }
-            assertEquals(listOf(ToolConfirmationPolicy.EXPIRED_TEXT, "Note", "Næste"), texts(id))
+            withTimeout(5_000) { joinAll(loadA, loadB) }
+            assertEquals(false, firstShown)
+            assertEquals(true, secondShown)
+            assertEquals("only B's rows", listOf("Fra B"), screen)
+            assertTrue(mayStart())
         } finally { slow.close() }
+    }
+
+    @Test
+    fun aLeftOrFailedOpeningNeverClosesOrOpensForItsSuccessor() = runBlocking {
+        val opening = ConversationOpen()
+        val left = opening.begin()
+        val next = opening.begin()
+        assertFalse(opening.load(left, {}, { 1 }) { error("published") })
+        assertTrue("the successor is still loading", opening.loading)
+        runCatching { opening.load(left, {}, { error("disk") }) {} }
+        assertTrue(opening.loading)
+        runCatching { opening.load(next, { throw kotlinx.coroutines.CancellationException() }, { 1 }) {} }
+        assertTrue("cancelled: whoever took over decides", opening.loading)
+        assertTrue(runCatching { opening.load(next, {}, { error("disk") }) {} }.isFailure)
+        assertFalse("a failed read does not close the chat for good", opening.loading)
+        opening.begin(); opening.none()
+        assertFalse("a new conversation has nothing to wait for", opening.loading)
     }
 
     @Test
@@ -238,20 +303,27 @@ class LocalSaveTest {
         assertEquals(1, lines.count { it == "if (notSaved != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(note = $L.note(it.note, notSaved)) }" })
         assertEquals(listOf(
             "val stored = $L.cards.add { db.saveLine(expiredConv, line.text, line.mediaJobs) }",
-            "store(text) { db.saveLine(conv, text, media) }",
-            "store(text) { db.saveLine(conv, text, media, clientId) }",
+            "val stored = $L.cards.addAll(lines.map { l -> { db.saveLine(conv, l.text, l.media, l.replyId) } })",
         ), lines.filter { "db.saveLine(" in it })
-        assertTrue(lines.any { it == "val why = withContext(kotlinx.coroutines.NonCancellable) { $L.cards.add(save).await() } ?: return" })
         // The expiry belongs to the card's owner, read before the card goes.
         val owner = lines.indexOf("val expiredConv = pendingToolOwner?.conversation")
         assertEquals("pendingTool = null", lines[owner + 1])
         assertTrue(lines.any { it == "if (expiredConv == convId) messages.add(line)" })
-        // Voice, reopen, send and retry wait for a card's line.
+        // Voice, send and retry wait for a card's line; so does a reopen, behind its gate.
         val waits = lines.indices.filter { lines[it].startsWith("$L.cards.settled()") }.map { lines[it + 1] to lines[it - 1] }
-        assertEquals(4, waits.size)
+        assertEquals(3, waits.size)
         assertEquals("val receipt = withContext(Dispatchers.IO) {", waits[0].first)
-        assertEquals("val loaded = withContext(Dispatchers.IO) {", waits[1].first)
-        assertEquals("val admission = withContext(Dispatchers.IO) {", waits[2].first)
-        assertEquals("scope.launch {", waits[3].second)
+        assertEquals("val admission = withContext(Dispatchers.IO) {", waits[1].first)
+        assertEquals("scope.launch {", waits[2].second)
+        val load = lines.indexOf("val published = opening.load(mine, ready = { $L.cards.settled() }, read = { withContext(Dispatchers.IO) {")
+        assertTrue(load > lines.indexOf("val mine = opening.begin()") && lines.indexOf("val mine = opening.begin()") > 0)
+        // Everything that starts a turn asks the gate.
+        for (guard in listOf(
+            "if (rigDeleted || opening.loading) return@onSend",
+            "if (busy || rigDeleted || opening.loading) return@retry",
+            "if (opening.loading) { voiceError = CONVERSATION_LOADING; return }",
+            "sendEnabled = canSendNow && !busy && !opening.loading &&",
+        )) assertEquals(guard, 1, lines.count { it == guard })
+        assertEquals("if (opening.loading) {", lines[lines.indexOf("fun startVoiceCaptureGuarded(): Boolean {") + 1])
     }
 }

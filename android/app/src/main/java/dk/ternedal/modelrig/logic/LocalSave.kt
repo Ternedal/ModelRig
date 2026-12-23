@@ -83,6 +83,10 @@ object LocalSave {
             return scope.async { before?.join(); attempt(save) }.also { last = it }
         }
 
+        /** Several lines as one: all are in the queue before anyone can look at it (P2.2a on #2689). */
+        @Synchronized
+        fun addAll(saves: List<() -> Outcome>): List<Deferred<String?>> = saves.map(::add)
+
         @Synchronized
         private fun pending(): Deferred<String?>? = last?.takeIf { !it.isCompleted }
 

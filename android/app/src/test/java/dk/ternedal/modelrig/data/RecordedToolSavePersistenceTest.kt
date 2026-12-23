@@ -151,7 +151,7 @@ class RecordedToolSavePersistenceTest {
             // The rig records the confirmation's final answer under the reply id.
             val rigReply = RemoteMessage(2, "assistant", "Model x er slettet.", "phone", reply)
             if (syncFirst) sync(rigReply)
-            // The card is approved: the answer under the reply id (persistReply).
+            // The card is approved: the answer under the reply id (ToolConfirmationPolicy.Line).
             chatDb.addMessage(id, "assistant", "Model x er slettet.", emptyList(), clientId = reply)
             if (!syncFirst) sync(rigReply)
             sync(rigReply) // again: nothing changes

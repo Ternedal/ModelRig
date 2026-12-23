@@ -132,14 +132,13 @@ class ToolConfirmationPolicyTest {
         override fun show(text: String, media: List<MediaJobRef>) { shown += conv to text }
         override fun setCard(card: ToolTurn?) { cardsSet += conv to card; shownCard = card }
         override fun setCardError(text: String) { error = text }
-        override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) {
+        var steps = 0
+        val replies = mutableListOf<Pair<String, String>>()
+        override suspend fun persist(conv: Long, lines: List<ToolConfirmationPolicy.Line>) {
+            steps++
             kotlinx.coroutines.yield()
             onPersist()
-            persisted += Triple(conv, text, media)
-        }
-        val replies = mutableListOf<Pair<String, String>>()
-        override suspend fun persistReply(conv: Long, text: String, media: List<MediaJobRef>, clientId: String) {
-            replies += clientId to text
+            for (l in lines) if (l.replyId != null) replies += l.replyId!! to l.text else persisted += Triple(conv, l.text, l.media)
         }
     }
 
@@ -191,6 +190,7 @@ class ToolConfirmationPolicyTest {
         ToolConfirmationPolicy.apply("c1", 1L, done, null, emptyList(), d, notices = listOf("Timer sat."), replyId = replyId)
         assertEquals(listOf(replyId to "Slettet."), d.replies)
         assertEquals(listOf("Timer sat."), d.persisted.map { it.second })
+        assertEquals("the answer and its note are handed over as one", 1, d.steps)
         // Media carried to a next card: not the turn's answer, no reply id.
         val e = FakeHost(conv = 1L, shownCard = first)
         ToolConfirmationPolicy.apply("c1", 1L, nextCard("c2"), null, listOf(image), e, replyId = replyId)

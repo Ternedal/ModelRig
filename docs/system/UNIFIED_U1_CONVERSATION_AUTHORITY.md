@@ -1102,3 +1102,19 @@ Rev. 1 (ChatGPT review 6484514634 on `bde012d0`, NO ACCEPT: P2.1, P2.2):
   line is lost. A card whose screen is left before its time is up still leaves no line, as before.
 - Mutants: 10 of 10 caught, after the leaving test was tightened (a save that starts only when asked
   for had survived it).
+
+Rev. 2 (ChatGPT review 6485527610 on `26b07632`, NO ACCEPT: P2.2a, P2.3; P2.1 closed):
+
+- **P2.2a: a card's answer and note are one step.** `ToolConfirmationPolicy.Host.persist` gets every
+  line at once, and the screen puts them all in the queue (`Queue.addAll`) before its first
+  suspension. Tested with a UI thread that never gives the card's coroutine a second turn: whoever
+  waits for the queue still sees both lines.
+- **P2.3: no turn starts from a conversation that is not on screen yet.** `ConversationOpen` closes
+  send, retry, the offline queue and voice from the moment the list is cleared until its messages and
+  metadata are published in one step. An opening that was left publishes nothing and does not open
+  the gate for its successor; a failed read does not close it for good.
+- **N3, known:** the queue waits for every conversation's lines, without a time limit. A line that
+  fails lets the next one through; a storage thread that never returns would hold send and reopen,
+  as it would hold every other read and write of the same database.
+- **O5 when the screen is left** during a turn's end is not guaranteed, as before.
+- Mutants: 10 of 10 caught (one by `ToolConfirmationPolicyTest`, the rest by `LocalSaveTest`).
