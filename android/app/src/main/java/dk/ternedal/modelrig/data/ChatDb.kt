@@ -707,6 +707,11 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             c.moveToFirst() && !c.isNull(0)
         }
 
+    /** Whether [convId] takes messages now: it exists here and is not deleted on the rig. */
+    fun takesMessages(convId: Long): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL", arrayOf(convId.toString()))
+            .use { it.moveToFirst() }
+
     /** U1-S3c: a turn on this conversation was answered 410 by the rig it is bound to. */
     fun markRigDeleted(convId: Long, rigKey: String): Boolean = synchronized(persistLock) {
         writableDatabase.compileStatement(

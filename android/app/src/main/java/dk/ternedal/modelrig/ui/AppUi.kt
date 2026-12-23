@@ -2095,11 +2095,13 @@ private fun ChatScreen(
             )
             val saved = (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
-            withContext(Dispatchers.IO) {
+            val notSaved = withContext(Dispatchers.IO) {
                 // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
                 // the same id replaces it on the next sync. Rev. 2 (P2.2a): reply and note in one
                 // transaction.
-                db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                if (!saved && plan.note == null) null else dk.ternedal.modelrig.logic.LocalSave.attempt({ db.takesMessages(cid) }) {
+                    db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                }
             }
             if (proposal != null && shown()) {
                 // Nothing to show yet -- unless the turn queued media: then its bubble stays.
@@ -2108,6 +2110,8 @@ private fun ChatScreen(
                     else messages.removeAt(idx)
                 }
             }
+            // As the desktop: an answer this phone could not store says so under it.
+            if (notSaved != null && shown()) messages.getOrNull(idx)?.let { messages[idx] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
             // rig only. In the background: the answer is already on screen and saved here.
             if (err == null && !useTools && !useRag && (useCloud || didFallback)) {
@@ -2363,9 +2367,12 @@ private fun ChatScreen(
             }
             if (cidNow != null && (savedReply || plan.note != null)) {
                 // Rev. 2 (P2.2a): reply and note in one transaction, as the send path.
-                withContext(Dispatchers.IO) {
-                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                val notSaved = withContext(Dispatchers.IO) {
+                    dk.ternedal.modelrig.logic.LocalSave.attempt({ db.takesMessages(cidNow) }) {
+                        db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                    }
                 }
+                if (notSaved != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }
             }
             // O5: a turn the cloud answered did not pass the rig; write it there now, to the
             // rig only. In the background: the answer is already on screen and saved here.
@@ -3398,9 +3405,15 @@ private fun ChatScreen(
                                     // should still say that nothing was done. (A card carries no media
                                     // references any more; they were saved when they arrived.)
                                     val expired = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT
-                                    messages.add(Msg("assistant", expired, mediaJobs = prop.mediaJobs))
+                                    val line = Msg("assistant", expired, mediaJobs = prop.mediaJobs)
+                                    messages.add(line)
+                                    // In the screen's scope: this effect ends with the card it belongs to.
                                     convId?.let { id ->
-                                        withContext(Dispatchers.IO) { db.addMessage(id, "assistant", expired, prop.mediaJobs) }
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                dk.ternedal.modelrig.logic.LocalSave.attempt({ db.takesMessages(id) }) { db.addMessage(id, "assistant", expired, prop.mediaJobs) }
+                                            }?.let { why -> dk.ternedal.modelrig.logic.LocalSave.mark(messages, line) { it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, why)) } }
+                                        }
                                     }
                                 }
                             }
@@ -3492,10 +3505,17 @@ private fun ChatScreen(
                                                     dk.ternedal.modelrig.net.ConversationClient.replyMessageId(it.clientMessageId)
                                                 },
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                                                    // What this decision put on screen, so a line it could not store is marked there.
+                                                    private val put = mutableListOf<Msg>()
+                                                    private suspend fun store(conv: Long, text: String, save: () -> Boolean) {
+                                                        val line = put.firstOrNull { it.text == text }?.also { put.remove(it) }
+                                                        val why = withContext(Dispatchers.IO) { dk.ternedal.modelrig.logic.LocalSave.attempt({ db.takesMessages(conv) }, save) } ?: return
+                                                        dk.ternedal.modelrig.logic.LocalSave.mark(messages, line) { it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, why)) }
+                                                    }
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
                                                     override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                                                        messages.add(Msg("assistant", text, mediaJobs = media))
+                                                        messages.add(Msg("assistant", text, mediaJobs = media).also { put += it })
                                                     }
                                                     // A chained card keeps the owner and rig of the card it follows.
                                                     override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) {
@@ -3507,10 +3527,10 @@ private fun ChatScreen(
                                                     // belongs in the conversation that proposed it -- not only in
                                                     // RAM until the next app restart.
                                                     override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
+                                                        store(conv, text) { db.addMessage(conv, "assistant", text, media) }
                                                     }
                                                     override suspend fun persistReply(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>, clientId: String) {
-                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media, clientId = clientId) }
+                                                        store(conv, text) { db.addMessage(conv, "assistant", text, media, clientId = clientId) }
                                                     }
                                                 },
                                             )

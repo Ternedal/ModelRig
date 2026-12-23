@@ -1066,3 +1066,20 @@ Rev. 1 (ChatGPT review on `1e0ec6a0` of #2679, NO ACCEPT: P2.1, P2.2):
   to the rig, under its own binding and read-only rules.
 - **P2.2:** every save asks the conversation why it was refused (`takesMessages`), so a failed write
   is never called a deleted conversation. There is no default.
+
+### Android: a reply the phone did not store says so (parity with N13, #2663 P2.2 and #2679)
+
+- **The gap.** The phone ignored what `addReplyAndNote` and `addMessage` answered. A refused save
+  (read-only or gone conversation, failed insert) was silent: the answer was on screen and gone
+  after a reopen. A database exception was not caught where the turn ends: `busy` stayed set and
+  O5 was skipped.
+- **Now.** `logic.LocalSave` runs every save of an assistant line: send, retry, a card's answer and
+  notes, a card's expiry. A failure is a line under the bubble, `[ikke gemt på telefonen: ...]`,
+  after any `[afbrudt]`. As a `note` it is never history. The turn goes on, so O5 still runs.
+  `ChatDb.takesMessages` decides the reason; an unreadable answer never blames the conversation.
+- **After a switch** only the very message is marked, never an equal row in the reloaded list.
+- **A card's expiry line** was saved in the card's own effect, which ends when the card goes. It is
+  now saved in the screen's scope.
+- **Not covered.** The screen wiring is checked in the source, not through a running window. The
+  user message (`TurnAdmission`) and spoken turns (`VoiceSave`) have their own checks already.
+- Mutants: 8 of 8 caught.
