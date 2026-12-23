@@ -148,6 +148,10 @@ class OllamaClient(
         throw OllamaException(OllamaClientErrors.invalidEndpoint(operation))
     }
 
+    /** The model reasons are the rig's own; a direct Ollama's or the cloud's 403 stays a 403 (#2684 P2.1). */
+    private fun failedStatus(status: Int, body: String?): Int =
+        if (chatPath.trimEnd('/').endsWith("/api/v1/chat")) RigRefusal.chatStatus(status, body) else status
+
     private fun authorize(builder: HttpRequest.Builder, operation: String) {
         try {
             bearer?.let { builder.header("Authorization", "Bearer $it") }
@@ -244,7 +248,7 @@ class OllamaClient(
         val resp = sendText(builder.build(), "chat")
         if (resp.statusCode() !in 200..299) {
             RigRefusal.fromErrorBody(resp.statusCode(), resp.body())?.let { throw RigRefusedException(it) }
-            throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
+            throw OllamaException(OllamaClientErrors.http("chat", failedStatus(resp.statusCode(), resp.body())))
         }
         return runCatching {
             json.decodeFromString(ChatResponse.serializer(), resp.body()).message.content
@@ -306,7 +310,7 @@ class OllamaClient(
                     // fails closed: the authority's decisions by status, any other 5xx uncertain.
                     throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
                 }
-                throw OllamaException(OllamaClientErrors.http("chat", resp.statusCode()))
+                throw OllamaException(OllamaClientErrors.http("chat", failedStatus(resp.statusCode(), errorBody)))
             }
             // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not
             // success. A dropped socket or proxy timeout also ends the sequence

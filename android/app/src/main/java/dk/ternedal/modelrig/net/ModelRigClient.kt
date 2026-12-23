@@ -192,7 +192,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         http.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
                 RigRefusal.fromErrorBody(resp.code, boundedErrorText(resp))?.let { refusal -> throw RigRefusedException(refusal) }
-                throw ModelRigException("chat failed (${resp.code})")
+                val status = RigRefusal.chatStatus(resp.code, boundedErrorText(resp))
+                throw ModelRigException("chat failed ($status)")
             }
             return JSONObject(resp.body?.string().orEmpty()).optJSONObject("message")?.optString("content").orEmpty()
         }
@@ -454,7 +455,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         // authority's decisions by status, any other 5xx as uncertain.
                         throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
                     }
-                    throw ModelRigException("chat failed (${resp.code})")
+                    val status = RigRefusal.chatStatus(resp.code, errorBody)
+                    throw ModelRigException("chat failed ($status)")
                 }
                 val source = resp.body?.source() ?: throw ModelRigException("empty response body")
                 // One contract for every stream (StreamContract): the body running

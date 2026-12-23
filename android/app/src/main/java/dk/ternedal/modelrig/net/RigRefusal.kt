@@ -36,10 +36,31 @@ enum class RigRefusal(val reason: String) {
         const val MAX_BODY_BYTES = 4096L
 
         fun fromErrorBody(status: Int, body: String?): RigRefusal? {
-            if (status != 403 || body == null || body.toByteArray().size > MAX_BODY_BYTES) return null
-            val reason = runCatching { JSONObject(body).opt("reason") as? String }.getOrNull() ?: return null
+            if (status != 403) return null
+            val reason = reasonIn(body) ?: return null
             return entries.firstOrNull { it.reason == reason }
         }
+
+        private fun reasonIn(body: String?): String? {
+            if (body == null || body.toByteArray().size > MAX_BODY_BYTES) return null
+            return runCatching { JSONObject(body).opt("reason") as? String }.getOrNull()
+        }
+
+        /**
+         * What a failed /api/v1/chat is, as the status the screens already explain (#2545). The
+         * backend answers 403 for every model it will not run, and the screens read a 403 as the
+         * tool layer being off. A model that is not there is a 404, and one the rig could not
+         * check, mostly because Ollama is down, is a 502. Neither is a refusal: the opt-in
+         * fallback answers them as before.
+         */
+        fun chatStatus(status: Int, body: String?): Int = when (if (status == 403) reasonIn(body) else null) {
+            MODEL_NOT_INSTALLED -> 404
+            MODEL_UNVERIFIED -> 502
+            else -> status
+        }
+
+        const val MODEL_NOT_INSTALLED = "model_not_installed"
+        const val MODEL_UNVERIFIED = "model_unverified"
 
         /**
          * The same refusal on a stream (#2585). A stream has sent its headers, so the rig
