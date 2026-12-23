@@ -10,7 +10,18 @@ import dk.ternedal.modelrig.net.ToolTurn
 data class CloudAnswer(val model: String, val fallback: Boolean) {
     val label: String get() = if (fallback) "☁ via cloud (rig utilgængelig)" else "☁ Ollama Cloud · $model"
 
+    /** As the phone's database keeps it: one letter for how, then the model's name. */
+    val stored: String get() = (if (fallback) "f:" else "c:") + model
+
     companion object {
+        /** Null for anything this app did not write: no mark is better than a wrong one. */
+        fun fromStored(raw: String?): CloudAnswer? = when {
+            raw == null || raw.length <= 2 -> null
+            raw.startsWith("c:") -> CloudAnswer(raw.substring(2), fallback = false)
+            raw.startsWith("f:") -> CloudAnswer(raw.substring(2), fallback = true)
+            else -> null
+        }
+
         /**
          * Who wrote a tool turn's answer, from what the rig says about it and never from the
          * source that was chosen. The rig's own fixed text (`answer_fallback`: a receipt or a

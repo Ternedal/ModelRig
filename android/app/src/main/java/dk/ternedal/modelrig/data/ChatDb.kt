@@ -95,6 +95,9 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // stay 0: how they were sent is not known, so they are never retried after a reopen.
         if (!has("message", "repeatable")) db.execSQL("ALTER TABLE message ADD COLUMN repeatable INTEGER NOT NULL DEFAULT 0")
         if (!has("conversation", "rig_key")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_key TEXT")
+        // U5-V5c: the cloud model that wrote a reply (CloudAnswer.stored), null when none is known
+        // to have: the rig's replies, and every reply from before the column.
+        if (!has("message", "cloud")) db.execSQL("ALTER TABLE message ADD COLUMN cloud TEXT")
         // U1-S3c: set once the rig answers 410 for this conversation; never cleared.
         if (!has("conversation", "rig_deleted_at")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_deleted_at INTEGER")
         // Best effort on an existing file: if it already holds duplicates the index is not
@@ -295,8 +298,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                             }
                             if (ex.provisional || ex.content != m.content || merged != ex.media) {
                                 db.execSQL(
-                                    "UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?",
-                                    arrayOf<Any>(m.content, encodeMediaJobs(merged), ex.id),
+                                    // Other words are the rig's own (it may have answered a turn that
+                                    // fell back here), so the cloud's mark goes with the old ones.
+                                    "UPDATE message SET cloud=CASE WHEN content=? THEN cloud END, content=?, media_jobs=?, provisional=0 WHERE id=?",
+                                    arrayOf<Any>(m.content, m.content, encodeMediaJobs(merged), ex.id),
                                 )
                                 replaced++
                             }
@@ -454,12 +459,13 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         clientId: String?,
         provisional: Boolean,
         note: String?,
+        cloud: dk.ternedal.modelrig.logic.CloudAnswer? = null,
     ): dk.ternedal.modelrig.logic.LocalSave.Outcome = synchronized(persistLock) {
         val stored = dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED
         val db = writableDatabase
         db.beginTransaction()
         try {
-            var result = if (replyText == null) stored else storeLocked(convId, "assistant", replyText, mediaJobs, clientId, provisional)
+            var result = if (replyText == null) stored else storeLocked(convId, "assistant", replyText, mediaJobs, clientId, provisional, cloud)
             if (result == stored && note != null) result = storeLocked(convId, "assistant", note, emptyList(), null, false)
             if (result == stored) db.setTransactionSuccessful()
             result
@@ -479,6 +485,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         mediaJobs: List<MediaJobRef>,
         clientId: String? = null,
         provisional: Boolean = false,
+        cloud: dk.ternedal.modelrig.logic.CloudAnswer? = null,
     ): dk.ternedal.modelrig.logic.LocalSave.Outcome {
         val media = if (mediaJobs.isEmpty()) emptyList() else {
             val known = mediaJobIds(convId)
@@ -514,6 +521,8 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                         arrayOf<Any>(encodeMediaJobs(present.second + media), present.first),
                     )
                 }
+                // The mark belongs to the words: only if the rig's are the ones the cloud wrote.
+                if (cloud != null) db.execSQL("UPDATE message SET cloud=? WHERE id=? AND content=?", arrayOf<Any>(cloud.stored, present.first, content))
                 return dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED // already there
             }
         }
@@ -526,6 +535,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             if (id != null) put("client_id", id)
             put("provisional", if (provisional) dk.ternedal.modelrig.logic.InterruptedReply.TEXT_ONLY else 0)
             put("repeatable", if (role == "user" && id != null) 1 else 0)
+            if (cloud != null) put("cloud", cloud.stored)
         })
         // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
         // only a stored row counts as the message being in the conversation.
@@ -544,16 +554,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     // one; a retry after a reopen sends the message under it again.
     data class StoredMessage(val role: String, val content: String, val mediaJobs: List<MediaJobRef>, val clientId: String? = null, val repeatable: Boolean = false,
         // How an interrupted reply was saved (logic.InterruptedReply; 0: not interrupted).
-        val provisional: Int = 0)
+        val provisional: Int = 0,
+        val cloud: dk.ternedal.modelrig.logic.CloudAnswer? = null)
 
     fun loadMessagesWithMedia(convId: Long): List<StoredMessage> {
         val out = mutableListOf<StoredMessage>()
         readableDatabase.rawQuery(
-            "SELECT role, content, media_jobs, client_id, repeatable, provisional FROM message WHERE conv_id=? ORDER BY id ASC",
+            "SELECT role, content, media_jobs, client_id, repeatable, provisional, cloud FROM message WHERE conv_id=? ORDER BY id ASC",
             arrayOf(convId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0, c.getInt(5)))
+                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0, c.getInt(5), dk.ternedal.modelrig.logic.CloudAnswer.fromStored(if (c.isNull(6)) null else c.getString(6))))
             }
         }
         return out

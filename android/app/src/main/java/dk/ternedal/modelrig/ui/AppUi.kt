@@ -1711,7 +1711,7 @@ private fun ChatScreen(
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
             dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, rigDeleted, ::stripEmojis).forEach { r ->
                 messages.add(
-                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
+                    Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note, cloud = r.cloud),
                 )
             }
             // NB: for cloud we deliberately do NOT restore the model from
@@ -1898,7 +1898,9 @@ private fun ChatScreen(
                 update = { next -> messages.getOrNull(idx)?.let { if (it.streaming) messages[idx] = it.copy(status = next(it.status)) } },
             )
             // U5-V5: the bubble says which cloud model wrote it.
+            var turnCloud: dk.ternedal.modelrig.logic.CloudAnswer? = null // saved with the reply, whatever is on screen
             val onCloud: (dk.ternedal.modelrig.logic.CloudAnswer) -> Unit = { by ->
+                turnCloud = by
                 scope.launch { val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud = by) }
             }
             val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudWords(fallback, onCloud, onDelta) }
@@ -2120,7 +2122,7 @@ private fun ChatScreen(
                 // the same id replaces it on the next sync. Rev. 2 (P2.2a): reply and note in one
                 // transaction.
                 save = if (!saved && plan.note == null) null else ({
-                    db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                    db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)
                 }),
                 shown = { notSaved ->
                     if (proposal != null && shown()) {
@@ -2244,7 +2246,9 @@ private fun ChatScreen(
                 update = { next -> messages.getOrNull(i)?.let { if (it.streaming) messages[i] = it.copy(status = next(it.status)) } },
             )
             // U5-V5: the bubble says which cloud model wrote it.
+            var turnCloud: dk.ternedal.modelrig.logic.CloudAnswer? = null // saved with the reply, whatever is on screen
             val onCloud: (dk.ternedal.modelrig.logic.CloudAnswer) -> Unit = { by ->
+                turnCloud = by
                 scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(cloud = by) }
             }
             val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudWords(fallback, onCloud, onDelta) }
@@ -2399,7 +2403,7 @@ private fun ChatScreen(
             dk.ternedal.modelrig.logic.LocalSave.finishTurn(
                 // Rev. 2 (P2.2a): reply and note in one transaction, as the send path.
                 save = if (cidNow == null || (!savedReply && plan.note == null)) null else ({
-                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)
                 }),
                 shown = { notSaved ->
                     if (notSaved != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }

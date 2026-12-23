@@ -58,6 +58,10 @@ def problems(files: dict[str, str]) -> list[str]:
         out.append("a tool answer must be marked by what the rig says, in send and retry")
     if len(re.findall(r"messages\[(?:idx|i)\] = cur\.copy\(cloud = by\)", app)) != 2:
         out.append("onCloud must put the mark on the bubble in send and retry")
+    if app.count("turnCloud = by") != 2 or len(re.findall(r"db\.addReplyAndNote\([^\n]*, turnCloud\)", app)) != 2:
+        out.append("the mark must be saved with the reply in send and retry")
+    if app.count("cloud = r.cloud)") != 1:
+        out.append("a reopened conversation must show the saved mark")
     if app.count("val viaCloud = useCloud") != 2 or 'val viaCloud = mode == "cloud"' in app:
         out.append("a tool turn must use the plan it was sent with")
     if app.count("CloudAnswer.shown(m.cloud, m.error, m.text)?.let { add(it) }") != 1:
@@ -83,6 +87,9 @@ MUTATIONS = {
     "a tool answer marked by the chosen source": ("CloudAnswer.ofTool(turn, cModel)?.let(onCloud)", "if (useCloud) onCloud(CloudAnswer(cModel, false))"),
     "the switch instead of the plan": ("val viaCloud = useCloud", 'val viaCloud = mode == "cloud"'),
     "a mark on error text": ("CloudAnswer.shown(m.cloud, m.error, m.text)", "CloudAnswer.shown(m.cloud, false, m.text)"),
+    "a mark that is not saved": ("plan.note, turnCloud)", "plan.note)"),
+    "a mark never handed to the save": ("turnCloud = by", ""),
+    "a reopened answer without its mark": (", cloud = r.cloud)", ")"),
     "an onCloud that does nothing": ("cur.copy(cloud = by)", "cur"),
 }
 for what, (old, new) in MUTATIONS.items():
