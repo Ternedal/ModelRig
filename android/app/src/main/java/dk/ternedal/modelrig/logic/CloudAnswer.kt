@@ -1,30 +1,51 @@
 package dk.ternedal.modelrig.logic
 
+import dk.ternedal.modelrig.net.ToolTurn
+
 /**
- * Who in the cloud wrote an answer (U5-V5). Without it, an answer is the rig's: a typed answer
- * from a chosen cloud model looked exactly like one from the rig, and so did a retry that fell
- * back to the cloud.
- *
- * It is about the turn as it was sent. The answer after an approved card is not marked: the app
- * does not send the cloud key with a decision, so the cloud does not write that answer.
+ * The cloud model that wrote an answer (U5-V5). Without it, an answer is not claimed to be the
+ * cloud's: a typed answer from a chosen cloud model looked exactly like one from the rig, and so
+ * did a retry that fell back to the cloud.
  */
 data class CloudAnswer(val model: String, val fallback: Boolean) {
     val label: String get() = if (fallback) "☁ via cloud (rig utilgængelig)" else "☁ Ollama Cloud · $model"
 
     companion object {
         /**
-         * The words of a cloud request, marked as such with the first one. An answer that breaks
-         * off halfway is therefore marked too, and a request that delivered nothing is not.
+         * Who wrote a tool turn's answer, from what the rig says about it and never from the
+         * source that was chosen. The rig's own fixed text (`answer_fallback`: a receipt or a
+         * refusal in place of the model's words; `answer_source`: not the model) is not the
+         * cloud's, and neither is an answer without a stated origin (an older rig).
          */
-        fun marking(model: String, fallback: Boolean, mark: (CloudAnswer) -> Unit, onDelta: (String) -> Unit): (String) -> Unit {
-            var marked = false
-            return { words ->
-                if (!marked && words.isNotEmpty()) {
-                    marked = true
-                    mark(CloudAnswer(model, fallback))
-                }
-                onDelta(words)
-            }
+        fun ofTool(turn: ToolTurn, model: String): CloudAnswer? =
+            if (turn.origin == "cloud" && !turn.fixedAnswer && turn.answer.isNotBlank()) CloudAnswer(model, fallback = false) else null
+
+        /** The mark under a message. Not on the app's own error text, nor beside no words at all. */
+        fun shown(by: CloudAnswer?, error: Boolean, text: String): String? =
+            by?.label?.takeIf { !error && text.isNotBlank() }
+    }
+}
+
+/**
+ * Where a typed cloud request puts its words. `CloudClient.chatStream` takes this and not a plain
+ * function, so a cloud request that does not say whether it is the user's choice or the fallback,
+ * and where to put the mark, does not compile.
+ *
+ * The first words mark the answer: one that breaks off halfway is marked too, and a request that
+ * delivered nothing is not.
+ */
+class CloudWords(
+    private val fallback: Boolean,
+    private val mark: (CloudAnswer) -> Unit,
+    private val onDelta: (String) -> Unit,
+) {
+    private var marked = false
+
+    fun add(model: String, words: String) {
+        if (!marked && words.isNotEmpty()) {
+            marked = true
+            mark(CloudAnswer(model, fallback))
         }
+        onDelta(words)
     }
 }

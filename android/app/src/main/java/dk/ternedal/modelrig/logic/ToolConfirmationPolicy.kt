@@ -81,13 +81,17 @@ object ToolConfirmationPolicy {
     fun localExpiryMayResolve(decisionSent: Boolean, inFlight: Boolean): Boolean = !decisionSent && !inFlight
 
     /**
-     * The line about time on the card. "Nothing happens, and the action is refused" is only true
-     * until a decision is sent; after that only the rig knows, whatever the clock says.
+     * The line about time on the card [cardId]. [decidedFor] and [workingOn] are the cards a
+     * decision was attempted and is in progress for.
+     *
+     * They are set before the local checks and the network, so the line never says that anything
+     * was sent. "Nothing happens, and the action is refused" is only true until an attempt; after
+     * one only the rig knows. A card without an id has no decision, so null never matches null.
      */
-    fun clockText(remaining: Int, decisionSent: Boolean, inFlight: Boolean): String = when {
-        inFlight -> "Beslutningen er sendt — venter på riggens svar."
-        remaining <= 0 -> "Tiden er gået på telefonen — tryk igen for at få riggens svar."
-        decisionSent -> "Udfaldet er ukendt — tryk igen for at få riggens svar."
+    fun clockText(remaining: Int, cardId: String?, decidedFor: String?, workingOn: String?): String = when {
+        cardId != null && workingOn == cardId -> "Behandler din beslutning …"
+        cardId != null && decidedFor == cardId -> "Udfaldet er ikke bekræftet — tryk igen for at få riggens svar."
+        remaining <= 0 -> LOCAL_EXPIRY_TEXT
         else -> "Udløber om $remaining s — sker der intet, bliver handlingen afvist."
     }
 

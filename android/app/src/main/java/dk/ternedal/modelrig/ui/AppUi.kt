@@ -1884,11 +1884,11 @@ private fun ChatScreen(
                 post = { block -> scope.launch { block() } },
                 update = { next -> messages.getOrNull(idx)?.let { if (it.streaming) messages[idx] = it.copy(status = next(it.status)) } },
             )
-            // U5-V5: the bubble says which cloud model wrote it, from its first words.
+            // U5-V5: the bubble says which cloud model wrote it.
             val onCloud: (dk.ternedal.modelrig.logic.CloudAnswer) -> Unit = { by ->
                 scope.launch { val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud = by) }
             }
-            val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudAnswer.marking(cModel, fallback, onCloud, onDelta) }
+            val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudWords(fallback, onCloud, onDelta) }
             val onPhase = sending::phase
             val sent = sending::sent
             val hook = sending.sent { activeCall = it; turnStop.register(it) }
@@ -1991,7 +1991,7 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
-                                if (useCloud && turn.answer.isNotBlank()) onCloud(dk.ternedal.modelrig.logic.CloudAnswer(cModel, fallback = false))
+                                dk.ternedal.modelrig.logic.CloudAnswer.ofTool(turn, cModel)?.let(onCloud)
                                 onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
@@ -2221,11 +2221,11 @@ private fun ChatScreen(
                 post = { block -> scope.launch { block() } },
                 update = { next -> messages.getOrNull(i)?.let { if (it.streaming) messages[i] = it.copy(status = next(it.status)) } },
             )
-            // U5-V5: the bubble says which cloud model wrote it, from its first words.
+            // U5-V5: the bubble says which cloud model wrote it.
             val onCloud: (dk.ternedal.modelrig.logic.CloudAnswer) -> Unit = { by ->
                 scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(cloud = by) }
             }
-            val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudAnswer.marking(cModel, fallback, onCloud, onDelta) }
+            val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudWords(fallback, onCloud, onDelta) }
             val onPhase = sending::phase
             val sent = sending::sent
             val hook = sending.sent { activeCall = it; turnStop.register(it) }
@@ -2281,7 +2281,7 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
-                                if (useCloud && turn.answer.isNotBlank()) onCloud(dk.ternedal.modelrig.logic.CloudAnswer(cModel, fallback = false))
+                                dk.ternedal.modelrig.logic.CloudAnswer.ofTool(turn, cModel)?.let(onCloud)
                                 onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
@@ -3112,8 +3112,7 @@ private fun ChatScreen(
                             if (m.voiceModel != null) {
                                 add((if (m.voiceViaCloud) "\u2601 " else "\u25c8 ") + "\ud83c\udf99 ${m.voiceModel}")
                             }
-                            // Not on the app's own error text.
-                            m.cloud?.takeIf { !m.error }?.let { add(it.label) }
+                            dk.ternedal.modelrig.logic.CloudAnswer.shown(m.cloud, m.error, m.text)?.let { add(it) }
                             // Hvem der svarede (#752) -- kun naar riggen sagde det.
                             if (m.personLabel != null) add("\u25c8 ${m.personLabel}")
                         }
@@ -3423,9 +3422,7 @@ private fun ChatScreen(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 dk.ternedal.modelrig.logic.ToolConfirmationPolicy.clockText(
-                                    remaining,
-                                    decisionSent = toolDecisionSentFor == prop.confirmationId,
-                                    inFlight = toolInFlightFor == prop.confirmationId,
+                                    remaining, prop.confirmationId, decidedFor = toolDecisionSentFor, workingOn = toolInFlightFor,
                                 ),
                                 color = KalivTheme.colors.textMuted, fontSize = 12.sp,
                             )
