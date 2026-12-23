@@ -469,13 +469,14 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 // U1-S3f-2: the rig records the tool turn (O6), as a chat turn.
                                 DesktopToolTurn.run(
                                     text, turnConfig.localModel,
-                                    stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
+                                    stillWritable = { writableOrUnreadable { db.isRigDeleted(cid) } },
                                     conversations = toolConversations, localIsRig = turnConfig.localPath == "/api/v1/chat",
                                     conversationRef = convRef, userMessageId = toolUserMessageId, rigKey = toolRigKey,
                                     binding = { db.bindingOf(cid) },
                                     bind = { toolRigKey != null && db.bindRig(cid, toolRigKey) },
                                     retry = retry != null,
                                     markNotRepeatable = { db.markNotRepeatable(cid, toolUserMessageId).also { notRepeatable = it } },
+                                    undoMark = { db.undoNotRepeatable(cid, toolUserMessageId).also { if (it) notRepeatable = false } },
                                 ) { record -> toolRecord = record
                                 answerTurn.during { ToolsClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null })
                                     .toolsChatStream(text, turnConfig.localModel, priorPairs, sysT,
@@ -656,7 +657,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 DesktopRagTurn.run(
                                     RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
                                     text, turnConfig.localModel, srcFilter,
-                                    stillWritable = { runCatching { !db.isRigDeleted(cid) }.getOrDefault(false) },
+                                    stillWritable = { writableOrUnreadable { db.isRigDeleted(cid) } },
                                     onSources = onSources, onPhase = onPhase,
                                     conversations = rigConversations, localIsRig = localIsRig,
                                     conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,
@@ -1062,8 +1063,15 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     return
                 }
                 // U1-S3c-2: a card of a conversation deleted on the rig is not decided: the
-                // conversation is read-only, so nothing is sent for it. A failed read refuses too.
-                if (runCatching { db.isRigDeleted(convId) }.getOrDefault(true)) {
+                // conversation is read-only, so nothing is sent for it. A failed read refuses too, but
+                // keeps the card and says what it is (N1 on #2663).
+                val writable = try {
+                    writableOrUnreadable { db.isRigDeleted(convId) }
+                } catch (e: ConversationUnreadableException) {
+                    pendingCardError = ConversationUnreadableException.TEXT
+                    return
+                }
+                if (!writable) {
                     pendingCardError = dk.ternedal.modelrig.desktop.net.ConversationGoneException.TEXT
                     rigDeleted = true
                     return

@@ -1234,4 +1234,103 @@ class KalivPresenceTest {
             }
         }
     }
+
+    // ---- N1 on #2663: a mark that cannot be read is not a deletion ----
+
+    private val marked = "SELECT rig_deleted_at FROM conversation"
+
+    /** Tools and documents: nothing is sent, the text says why, and the conversation is not locked. */
+    @Test
+    fun aMarkThatCannotBeReadRefusesTheTurnWithoutLockingTheConversation() {
+        for (documents in listOf(false, true)) {
+            FakeRig(asRig = true, toolsTurn = if (documents) null else """{"status":"answered","answer":"Tændt."}""").use { rig ->
+                DesktopChatDb(":memory:", TestProtector).use { db ->
+                    rig.configure(db); rig.open()
+                    // Readable while the message is stored, and not after it.
+                    val stored = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val broken = java.util.concurrent.atomic.AtomicBoolean(true)
+                    failStatements(db) { sql ->
+                        if (sql.contains("INSERT INTO message", ignoreCase = true)) stored.set(true)
+                        broken.get() && stored.get() && marked in sql
+                    }
+                    withWorkspace(rig, db) {
+                        if (documents) {
+                            decide("Dokumenter")
+                            awaitText("the sources") { t -> t.any { it == "Alle kilder" } }
+                            decide("Alle kilder"); settle()
+                        }
+                        send("Tænd lampen"); awaitTurnOver()
+                        val at = "documents=$documents: ${texts()}"
+                        assertTrue(texts().any { "kan ikke læses på denne pc" in it }, at)
+                        assertFalse(texts().any { "slettet" in it }, at)
+                        assertEquals(0, rig.toolsRequests.get() + rig.ragBodies.size + rig.requests.get(), "nothing was sent")
+                        assertTrue(offersRetry(), at)
+                        broken.set(false)
+                        decide("Prøv igen"); awaitTurnOver()
+                        assertEquals(1, rig.toolsRequests.get() + rig.ragBodies.size, "the same message, once it can be read")
+                        assertFalse(offersRetry(), "${texts()}")
+                    }
+                }
+            }
+        }
+    }
+
+    /** A card: the decision is not sent, the card stays, and the conversation is not locked. */
+    @Test
+    fun aCardStaysWhenTheMarkCannotBeRead() =
+        FakeRig(asRig = true, toolsTurn = """{"status":"confirmation_required","confirmation_id":"c1","tool":"notes.delete","summary":"Slet noten","risk":"write"}""",
+            confirms = listOf(200 to """{"status":"done","answer":"Slettet."}""")).use { rig ->
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                rig.configure(db); rig.open()
+                val broken = java.util.concurrent.atomic.AtomicBoolean(false)
+                failStatements(db) { sql -> broken.get() && marked in sql }
+                withWorkspace(rig, db) {
+                    send("Slet noten")
+                    awaitText("the card") { t -> t.any { it == "Godkend" } }; settle()
+                    broken.set(true)
+                    decide("Godkend")
+                    awaitText("the refusal") { t -> t.any { "kan ikke læses på denne pc" in it } }
+                    assertTrue(texts().any { "kan ikke læses på denne pc" in it }, "${texts()}")
+                    assertFalse(texts().any { "slettet på rig" in it }, "${texts()}")
+                    assertTrue(texts().any { it == "Godkend" }, "the card stays: ${texts()}")
+                    assertEquals(0, rig.confirmRequests.get(), "no decision was sent")
+                    // N2 on #2685: once it can be read, the same card is decided, once, and closes.
+                    broken.set(false)
+                    decide("Godkend")
+                    awaitText("the outcome") { t -> t.any { it == "Slettet." } }; settle()
+                    assertEquals(1, rig.confirmRequests.get())
+                    assertFalse(texts().any { it == "Godkend" }, "the card is closed: ${texts()}")
+                }
+            }
+        }
+
+    /** P2.1 on #2685: an unrecorded tool turn whose last read fails was not sent, and is retried once it can be. */
+    @Test
+    fun aLateReadFailureKeepsTheRetryOfAnUnsentToolTurn() =
+        FakeRig(asRig = true, toolsTurn = """{"status":"answered","answer":"Tændt."}""").use { rig ->
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                rig.configure(db); rig.open()
+                rig.keeps.set(false) // the rig keeps no conversations: the turn is unrecorded
+                val phase = java.util.concurrent.atomic.AtomicReference("stored")
+                failStatements(db) { sql ->
+                    if ("SET repeatable=0" in sql) phase.set("marked")
+                    phase.get() == "marked" && marked in sql
+                }
+                withWorkspace(rig, db) {
+                    send("Tænd lampen"); awaitTurnOver()
+                    assertEquals("marked", phase.get(), "the read failed after the mark")
+                    assertEquals(0, rig.toolsRequests.get(), "nothing was sent")
+                    assertTrue(texts().any { "Prøv igen om lidt" in it } && offersRetry(), "${texts()}")
+                    val conv = db.latestConversationId()!!
+                    assertEquals(listOf(true), db.loadMessages(conv).map { it.repeatable }, "after a reopen too")
+                    // A retry still needs a rig that records (P2.1 on #2668).
+                    phase.set("readable")
+                    decide("Prøv igen"); awaitTurnOver()
+                    assertEquals(0, rig.toolsRequests.get())
+                    rig.keeps.set(true)
+                    decide("Prøv igen"); awaitTurnOver()
+                    assertEquals(1, rig.toolsRequests.get(), "${texts()}")
+                }
+            }
+        }
 }

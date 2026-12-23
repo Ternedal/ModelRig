@@ -260,6 +260,16 @@ class DesktopChatDb(
         provisional: Boolean = false,
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
+    /**
+     * P2.1 on #2685: takes [markNotRepeatable] back for a message whose first send never left this
+     * pc. Only for that: a turn that may have reached the rig keeps its mark.
+     */
+    fun undoNotRepeatable(convId: Long, clientId: String): Boolean = synchronized(persistLock) {
+        conn.prepareStatement("UPDATE message SET repeatable=1 WHERE conv_id=? AND client_id=? AND role='user'").use { ps ->
+            ps.setLong(1, convId); ps.setString(2, clientId); ps.executeUpdate() == 1
+        }
+    }
+
     /** Whether [convId] is here and not read-only: what a refused save is told apart by. */
     fun takesMessages(convId: Long): Boolean = synchronized(persistLock) {
         conn.prepareStatement("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL").use { ps ->
