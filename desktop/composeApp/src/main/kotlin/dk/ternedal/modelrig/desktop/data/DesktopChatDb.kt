@@ -260,6 +260,13 @@ class DesktopChatDb(
         provisional: Boolean = false,
     ): Boolean = synchronized(persistLock) { addMessageLocked(convId, role, content, mediaJobs, clientId, provisional) }
 
+    /** Whether [convId] is here and not read-only: what a refused save is told apart by. */
+    fun takesMessages(convId: Long): Boolean = synchronized(persistLock) {
+        conn.prepareStatement("SELECT 1 FROM conversation WHERE id=? AND rig_deleted_at IS NULL").use { ps ->
+            ps.setLong(1, convId); ps.executeQuery().use { it.next() }
+        }
+    }
+
     /**
      * U1-S3c-4 (P2.1): a user message about to be sent as an unrecorded tool turn is marked as
      * never to be sent again. False when no such row is there, or the conversation is read-only

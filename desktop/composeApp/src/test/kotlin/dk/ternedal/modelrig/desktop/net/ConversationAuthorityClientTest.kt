@@ -220,6 +220,31 @@ class ConversationAuthorityClientTest {
     }
 
     // O5: user first, the reply under the rig's own derived id; not for another rig's conversation.
+    /**
+     * P2.1 on #2679: this pc's database drops the reply, the conversation is writable and the rig
+     * is up: the rig still gets the cloud's answer (O5). A read-only conversation is not written.
+     */
+    @Test
+    fun aReplyThisPcCouldNotStoreIsStillRecordedOnTheRig() = Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
+        val path = java.nio.file.Files.createTempFile("modelrig-o5-", ".db").toString()
+        dk.ternedal.modelrig.desktop.data.DesktopChatDb(path).use { db ->
+            val cid = db.newConversation("cloud", "c", "Hej")
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use {
+                it.executeUpdate("CREATE TRIGGER dropped BEFORE INSERT ON message BEGIN SELECT RAISE(IGNORE); END")
+            } }
+            fun turn(): Pair<String?, Boolean> {
+                val failure = dk.ternedal.modelrig.desktop.saveReply(
+                    save = { dk.ternedal.modelrig.desktop.requireSaved(db.addMessage(cid, "assistant", "Sky")) { db.takesMessages(cid) } }, afterwards = {},
+                )
+                return failure?.message to ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c",
+                    stillWritable = { !db.isRigDeleted(cid) })
+            }
+            assertEquals("beskeden kunne ikke skrives i databasen" to true, turn())
+            assertTrue(db.bindRig(cid, "rig-a") && db.markRigDeleted(cid, "rig-a"))
+            assertEquals("samtalen er slettet eller skrivebeskyttet på denne pc" to false, turn())
+        }
+    }
+
     @Test
     fun aCloudTurnIsWrittenToTheRig() = Rig { m, _ -> if (m == "GET") 200 to """{"conversations":[]}""" else 201 to "" }.use { rig ->
         assertTrue(ConversationRecording.recordCloudTurn(ConversationClient(rig.base, "t"), true, conv, userId, "Hej", "Sky", "Hej", "c"))

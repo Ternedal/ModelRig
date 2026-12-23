@@ -264,16 +264,16 @@ def presence_violations(sources: dict[str, str]) -> list[str]:
     if "if(!stillWritable())throw ConversationGoneException(fromRig=false)answering{client.chatStream(" not in authority:
         found.append("DesktopRagTurn's answering wrapper is not exactly around the request, after the marks")
     ending = ("}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e endTurnAfterFailure(",
-              ")}finally{busy=false}")
-    turns = 0
+              # The chat and tool turns also end their answer's updates (N11 on #2668); the card has none.
+              (")}finally{streamed.end()busy=false}", ")}finally{toolTurn.end()busy=false}", ")}finally{busy=false}"))
+    ended = []
     at = app.find(ending[0])
     while at >= 0:
         close = app.find(")", at + len(ending[0]))
-        if close >= 0 and app.startswith(ending[1], close):
-            turns += 1
+        ended += [e for e in ending[1] if close >= 0 and app.startswith(e, close)]
         at = app.find(ending[0], at + 1)
-    if turns != 3:
-        found.append(f"{turns} of 3 turns end in catch (failure) and finally (busy)")
+    if sorted(ended) != sorted(ending[1]):
+        found.append(f"{len(ended)} of 3 turns end in catch (failure) and finally (own updates, busy)")
     # P2-A3b: the card follows the rig's answer before any save of the same branch.
     first = app.find("pendingCard=turn")
     if first < 0 or app.find("QUEUED_BEFORE_CARD_TEXT", app.rfind("val queued=turn.mediaJobRefs()", 0, first)) < first:
@@ -390,6 +390,7 @@ cases = {
                                     ToolsClient(""", """                                run {
                                     ToolsClient("""), "App.kt", ").toolsConfirm(id, approve,", ").toolsConfirm (id, approve,"),
     "a turn without its failure catch": mutate(sources, "App.kt", "endTurnAfterFailure(assistantIdx, e)", "Unit"),
+    "a chat turn not ended in finally": mutate(sources, "App.kt", "streamed.end() \n", "\n"),
     "a turn without busy in finally": without_busy_after(sources, "endTurnAfterFailure(assistantIdx, e)"),
     # ChatGPT 6440338800: the card before the save (P2-A3b), one lock (P2-A4)
     "the first card set after its media is saved": first_card_after_save(sources),

@@ -171,6 +171,7 @@ class KalivPresenceTest {
         val requests = java.util.concurrent.atomic.AtomicInteger()
         /** What each chat request sent, in order. */
         val chatBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val ragBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         val toolsBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         /** The conversation and message ids each answering request (chat or tools) named, in order. */
         val turnIds = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String?>>()
@@ -242,6 +243,27 @@ class KalivPresenceTest {
                     check(finish.await(20, TimeUnit.SECONDS))
                     out.write("""{"model":"m","message":{"role":"assistant","content":"der."},"done":true}""".toByteArray() + 10)
                     out.flush()
+                }
+            }
+            // Documents: one source, and an answer that names it before the words.
+            if (asRig) createContext("/api/v1/rag/sources") { ex -> respond(ex, 200, """{"sources":[{"source":"noter.pdf"}]}""") }
+            if (asRig) createContext("/api/v1/rag/chat") { ex ->
+                ragBodies += String(ex.requestBody.readAllBytes())
+                noteIds(ex)
+                if (failNext.take()) { respond(ex, 500, "{}"); return@createContext }
+                val cut = cutNext.take()
+                ex.responseHeaders.add("Content-Type", "application/x-ndjson")
+                if (ex.requestHeaders.getFirst("X-Kaliv-Conversation-ID") != null) ex.responseHeaders.add("X-Kaliv-Conversation-User-Seq", "1")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { out ->
+                    fun line(json: String) { out.write((json + "\n").toByteArray()); out.flush() }
+                    line("""{"sources":[{"source":"noter.pdf"}]}""")
+                    line("""{"phase":"generating"}""")
+                    line("""{"message":{"content":"Ifølge "},"done":false}""")
+                    if (!cut) {
+                        line("""{"message":{"content":"noterne."},"done":false}""")
+                        line("""{"message":{"content":""},"done":true}""")
+                    }
                 }
             }
             if (asRig) createContext("/api/v1/conversations") { ex ->
@@ -1139,6 +1161,76 @@ class KalivPresenceTest {
                 assertTrue(texts().any { "slettet" in it }, "${texts()}")
                 assertEquals(false, db.isRigDeleted(db.latestConversationId()!!))
                 assertTrue(offersRetry(), "not marked, so not read-only: ${texts()}")
+            }
+        }
+    }
+
+    // ---- N13 on #2668: a reply this pc did not store says so ----
+
+    /** The conversation is marked deleted while the answer streams: the whole answer is shown, and that it is not kept. */
+    @Test
+    fun aReplyRefusedByAReadOnlyConversationIsShownAsNotSaved() = FakeRig(asRig = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.preflightGate.countDown(); rig.firstWords.countDown()
+            withWorkspace(rig, db) {
+                send("Hej Kaliv")
+                awaitText("the first words") { t -> t.any { it.startsWith("Hej ") && it != "Hej Kaliv" } }
+                val conv = db.latestConversationId()!!
+                assertTrue(db.markRigDeleted(conv, (db.bindingOf(conv) as ConversationRecording.Binding.Bound).rigKey))
+                rig.finish.countDown(); awaitTurnOver()
+                assertTrue(texts().any { it == "Hej der. [ikke gemt på denne pc: samtalen er slettet eller skrivebeskyttet på denne pc]" }, "${texts()}")
+                assertEquals(listOf("user"), db.loadMessages(conv).map { it.role })
+            }
+        }
+    }
+
+    /** The database takes no reply (no error, no row): said beside why the answer was cut off. */
+    @Test
+    fun aReplyTheDatabaseDroppedIsShownAsNotSaved() = FakeRig().use { rig ->
+        val path = java.nio.file.Files.createTempFile("modelrig-dropped-", ".db").toString()
+        DesktopChatDb(path).use { db ->
+            rig.configure(db); rig.open()
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use {
+                it.executeUpdate("CREATE TRIGGER dropped BEFORE INSERT ON message WHEN NEW.role='assistant' BEGIN SELECT RAISE(IGNORE); END")
+            } }
+            withWorkspace(rig, db) {
+                rig.cutNext.set(1)
+                send("Hej Kaliv"); awaitTurnOver()
+                assertTrue(texts().any { "[afbrudt: " in it && "] [ikke gemt på denne pc: beskeden kunne ikke skrives i databasen]" in it }, "${texts()}")
+                assertEquals(listOf("user"), db.loadMessages(db.latestConversationId()!!).map { it.role })
+            }
+        }
+    }
+
+    /**
+     * N9 on #2668: the document route through the window. A failed question is retried as the same
+     * message; the whole answer and its source are shown and saved; a cut one keeps what arrived.
+     */
+    @Test
+    fun aDocumentTurnIsRetriedWholeAndKeptWhenCutOff() = FakeRig(asRig = true).use { rig ->
+        DesktopChatDb(":memory:", TestProtector).use { db ->
+            rig.configure(db); rig.open()
+            withWorkspace(rig, db) {
+                decide("Dokumenter")
+                awaitText("the sources") { t -> t.any { it == "Alle kilder" } }
+                decide("Alle kilder"); settle()
+                rig.failNext.set(1)
+                send("Hvad står der?"); awaitTurnOver()
+                assertTrue(offersRetry(), "${texts()}")
+                decide("Prøv igen"); awaitTurnOver()
+                assertTrue(texts().any { it == "Ifølge noterne." }, "${texts()}")
+                assertTrue(texts().any { "noter.pdf" in it }, "the source: ${texts()}")
+                val conv = db.latestConversationId()!!
+                assertEquals(listOf("Hvad står der?", "Ifølge noterne."), db.loadMessages(conv).map { it.content })
+                assertEquals(db.conversationRef(conv) to db.loadMessages(conv).first().clientId, rig.turnIds[0])
+                assertEquals(rig.turnIds[0], rig.turnIds[1], "the same message in the same conversation")
+                assertEquals(rig.ragBodies[0], rig.ragBodies[1], "the retry asks what the first send did")
+                rig.cutNext.set(1)
+                send("Og mere?"); awaitTurnOver()
+                assertTrue(texts().any { "Ifølge" in it && "[afbrudt: " in it }, "${texts()}")
+                assertEquals("Ifølge ", db.loadMessages(conv).last().content)
+                assertEquals(3, rig.ragBodies.size)
+                assertEquals(0, rig.requests.get(), "nothing went to the chat route")
             }
         }
     }

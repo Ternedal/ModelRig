@@ -248,7 +248,7 @@ class RecordedToolDesktopTest {
         val path = java.nio.file.Files.createTempFile("modelrig-chain-", ".db").toString()
         dk.ternedal.modelrig.desktop.data.DesktopChatDb(path).use { db ->
             val conv = db.newConversation("tools", "m", "t")
-            dk.ternedal.modelrig.desktop.requireSaved(db.addReplyAndNote(conv, plan.replyText, "", plan.replyId, false, plan.note))
+            dk.ternedal.modelrig.desktop.requireSaved(db.addReplyAndNote(conv, plan.replyText, "", plan.replyId, false, plan.note)) { true }
         }
         java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c ->
             val rows = c.prepareStatement("SELECT content, client_id FROM message WHERE role='assistant' ORDER BY id").use { ps ->
@@ -271,8 +271,8 @@ class RecordedToolDesktopTest {
     /** P2.2: a save that wrote nothing fails the turn's save; it is not a silent success. */
     @Test
     fun aRefusedSaveIsAFailure() {
-        dk.ternedal.modelrig.desktop.requireSaved(true)
-        assertFailsWith<dk.ternedal.modelrig.desktop.LocalSaveRefused> { dk.ternedal.modelrig.desktop.requireSaved(false) }
+        dk.ternedal.modelrig.desktop.requireSaved(true) { error("not asked") }
+        assertFailsWith<dk.ternedal.modelrig.desktop.LocalSaveRefused> { dk.ternedal.modelrig.desktop.requireSaved(false) { true } }
         val path = java.nio.file.Files.createTempFile("modelrig-refused-", ".db").toString()
         dk.ternedal.modelrig.desktop.data.DesktopChatDb(path).use { db ->
             val conv = db.newConversation("tools", "m", "t")
@@ -280,9 +280,18 @@ class RecordedToolDesktopTest {
             assertTrue(db.markRigDeleted(conv, "rig-a"))
             // Read-only: the write answers false, and requireSaved turns that into a failure.
             assertFailsWith<dk.ternedal.modelrig.desktop.LocalSaveRefused> {
-                dk.ternedal.modelrig.desktop.requireSaved(db.addReplyAndNote(conv, "Svar", "", null, false, "Linje"))
-            }
+                dk.ternedal.modelrig.desktop.requireSaved(db.addReplyAndNote(conv, "Svar", "", null, false, "Linje")) { db.takesMessages(conv) }
+            }.also { assertTrue("skrivebeskyttet" in it.message.orEmpty(), it.message) }
             assertEquals(0, db.loadMessages(conv).size)
+            // P2.2 on #2679: a write the database dropped is not the conversation's doing.
+            val open = db.newConversation("tools", "m", "t2")
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use {
+                it.executeUpdate("CREATE TRIGGER dropped BEFORE INSERT ON message BEGIN SELECT RAISE(IGNORE); END")
+            } }
+            assertFailsWith<dk.ternedal.modelrig.desktop.LocalSaveRefused> {
+                dk.ternedal.modelrig.desktop.requireSaved(db.addReplyAndNote(open, "Svar", "", null, false, null)) { db.takesMessages(open) }
+            }.also { assertEquals("beskeden kunne ikke skrives i databasen", it.message) }
+            assertEquals(listOf(false, true, false), listOf(conv, open, 999L).map { db.takesMessages(it) })
         }
     }
 
@@ -432,6 +441,8 @@ class RecordedToolDesktopTest {
         assertEquals(2, writes.size)
         writes.forEach { assertEquals("cid, plan.replyText, DesktopMediaContract.encodeRefs(jobs), plan.replyId, false, plan.note", it.trim()) }
         assertEquals(2, R.calls(app, "requireSaved(db.addReplyAndNote(").size)
+        // P2.2 on #2679: both, as the chat turn, ask the conversation why.
+        assertEquals(2, app.split("plan.note)) { db.takesMessages(cid) }").size - 1)
         // P2.1: a confirmed deletion is marked from the tool turn and from the card, each on its own rig.
         val marks = R.calls(app, "DesktopConfirmedDeletion.mark(")
         assertEquals(3, marks.size, "the tool turn, the chat turn, the card")
