@@ -1,7 +1,7 @@
 # Stage B updater-evidens — release 2.0.23
 
-Denne runbook bruges først efter, at `v2.0.23` er tagget på RC-SHA'en (`main`
-efter merge af bump-PR'en `release/bump-2.0.23`) og publiceret som et komplet signeret release-sæt (D3,
+Denne runbook bruges først efter, at `v2.0.23` er tagget på RC-SHA'en (`main`,
+som den står ved RC-valget) og publiceret som et komplet signeret release-sæt (D3,
 #2275), og efter at Stage A er kørt på samme SHA jf.
 `STAGED_PHYSICAL_PROMOTION.md`. Ingen kommando her merger, tagger, releaser
 eller aktiverer produktion.
