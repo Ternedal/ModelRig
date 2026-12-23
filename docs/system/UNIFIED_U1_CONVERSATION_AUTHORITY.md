@@ -635,6 +635,12 @@ It then reads the mark once more and sends the document turn with the record. `R
 - Mutants: 4 of 4 caught: no IO context, no `NonCancellable`, a catch for
   `ConversationGoneException` and one for `RuntimeException`.
 
+### Follow-up after #2643 (N5 of review 6432702273)
+
+- The check of the voice turn's catches reads any valid layout: `catch (e : X)`, line breaks, and
+  a type with a package. Its own test feeds it each layout. The review's mutant (`catch (e :
+  ConversationGoneException)` before the pinned catch) is caught.
+
 ## 21. Slice 3f: Android records tool turns
 
 **What changes.** The phone's tool turns (`/api/v1/tools/chat/stream`, on the rig's model or a cloud model through the rig) now carry the two U1-S2 headers, so the rig records them (section 14). Their cards are confirmed with the same headers (`/api/v1/tools/confirm`).
@@ -696,6 +702,15 @@ It then reads the mark once more and sends the document turn with the record. `R
   - the second binding check dropped;
   - the wrong source;
   - the screen's confirmation without the record.
+
+### Follow-up: a card's 410 marks the conversation (parity with #2663 P2.1)
+
+- When the rig itself answers 410 to a tool card's decision, the conversation that proposed the
+  card is now marked read-only on Android too. It is marked only when the authority confirms
+  the deletion on the card's own rig (`ConfirmedDeletion.markAfterFailure`, as for voice). A
+  worker's 410, which means an expired card, is a different error and marks nothing.
+- The call is pinned exactly: the error, the card's conversation (`ownerConv`) and the card's
+  rig. Mutants: 4 of 4 caught.
 
 ## 22. Slice 3c-3: Android offers a retry for an unanswered message after a reopen
 
@@ -791,6 +806,23 @@ It then reads the mark once more and sends the document turn with the record. `R
 - Mutants: 9 of 9 caught. They include one per route (tools, document, chat each given a fresh
   id), a fresh-id fallback in the retry, the arrow without the id check, and `retryId`,
   `offers` and `canRetry` without the id check.
+
+**P2.1, P2.1a and P2.1b of the reviews of #2668, on Android.** The phone's retry (#2650) had the
+same gap: a saved id protects against running an action twice only if the rig recorded the turn.
+`RecordedRigTurn.tools` now refuses a retry without a record, marks an unrecorded first turn as
+never to be sent again (`message.repeatable`, `ChatDb.markNotRepeatable`) before the request, and
+sends nothing to a rig that did not answer its one probe. Stop and the binding are read last.
+Messages saved before the column are kept and shown, never offered after a reopen; this holds for
+chat and document messages too (N1).
+
+Rev. 1 (ChatGPT review on `971697f2` of #2671, NO ACCEPT: P2.1, P2.2; N1-N4):
+- **P2.1:** a tool retry asks the database first (`ChatDb.mayRepeat`). A marked or missing row is
+  refused before anything reaches the rig, whatever id the screen still holds.
+- **P2.2:** the screen's id is taken away in the turn's own course, right after the request, and
+  only while the screen still shows that turn (`ReopenRetry.withdraw`), not in a task of its own.
+- **N2:** `mayRepeat` and `markNotRepeatable` answer false by default. **N4:** the refused note's
+  contract is tested as false, not an exception.
+- Mutants: 5 of 5 caught.
 
 ## 23. Slice 3f-2: the Windows desktop records tool turns
 

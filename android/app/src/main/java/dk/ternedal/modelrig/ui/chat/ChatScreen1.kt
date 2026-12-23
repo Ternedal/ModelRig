@@ -211,6 +211,9 @@ fun ChatChipRow(
 /** Tom-tilstandens midte: ankh 78dp (.85), titel, undertekst, tre forslagskort. */
 @Composable
 fun ChatEmptyState(
+    // Where answers come from, by the user's own choices: logic.AnswerSource. No default,
+    // so a caller cannot promise "Alt kører på din rig" by leaving it out.
+    source: String,
     suggestions: List<String>,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -240,7 +243,7 @@ fun ChatEmptyState(
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "Alt k\u00f8rer p\u00e5 din rig",
+            source,
             style = KalivType.Secondary.copy(fontSize = 15.sp),
             color = KalivTheme.colors.faint,
         )

@@ -51,6 +51,7 @@ class ChatScreen1ScreenshotTest {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ChatEmptyState(
+                    source = dk.ternedal.modelrig.logic.AnswerSource.LOCAL,
                     suggestions = listOf(
                         "Opsumm\u00e9r et dokument",
                         "Forklar en fejl i min kode",
