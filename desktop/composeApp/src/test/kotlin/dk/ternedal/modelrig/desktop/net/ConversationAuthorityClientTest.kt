@@ -503,7 +503,14 @@ class ConversationAuthorityClientTest {
 
     // An unbound conversation on a direct Ollama works as before: no conversation probe.
     @Test
-    fun anUnboundConversationOnADirectOllamaIsUnchanged() = Rig { _, _ -> 200 to reply }.use { ollama ->
+    fun anUnboundConversationOnADirectOllamaIsUnchanged() = Rig { _, p ->
+        // #2545: a direct Ollama is first asked whether the model runs on it.
+        when (p) {
+            "/api/tags" -> 200 to """{"models":[{"name":"qwen:latest","size":5,"details":{"format":"gguf"}}]}"""
+            "/api/show" -> 200 to """{"details":{"format":"gguf"},"modelfile":"FROM x"}"""
+            else -> 200 to reply
+        }
+    }.use { ollama ->
         Rig { _, _ -> 200 to reply }.use { cloud ->
             var bound = false
             val src = dk.ternedal.modelrig.desktop.DesktopChatTurn.run(
@@ -513,7 +520,8 @@ class ConversationAuthorityClientTest {
             ) { _, _ -> }
             assertEquals(ChatResult.Source.LOCAL, src)
             assertTrue(ollama.seen.none { it.path.startsWith("/api/v1/conversations") })
-            assertNull(ollama.seen.single().headers["x-kaliv-conversation-id"])
+            assertEquals(1, ollama.seen.count { it.path == "/api/chat" })
+            assertTrue(ollama.seen.none { "x-kaliv-conversation-id" in it.headers })
             assertTrue(!bound)
         }
     }

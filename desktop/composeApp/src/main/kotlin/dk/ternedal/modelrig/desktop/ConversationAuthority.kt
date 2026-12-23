@@ -306,6 +306,12 @@ internal object DesktopChatTurn {
     fun rigKeyFor(localPath: String, deviceToken: String?): String? =
         if (localPath == RIG_CHAT_PATH) ConversationSync.rigKey(deviceToken?.ifBlank { null }) else null
 
+    /**
+     * #2545: the rig proves the model itself before it sends a conversation to Ollama, also
+     * behind a path prefix. Every other local source must be proven from here.
+     */
+    fun mustProveLocalModel(localPath: String): Boolean = !localPath.trimEnd('/').endsWith(RIG_CHAT_PATH)
+
     fun run(
         config: KalivChatTurnConfig,
         conversationRef: String?,
@@ -347,6 +353,7 @@ internal object DesktopChatTurn {
         }
         val local = dk.ternedal.modelrig.desktop.net.OllamaClient(
             baseUrl = config.localUrl, chatPath = config.localPath, bearer = token,
+            proveLocalModel = mustProveLocalModel(config.localPath),
         )
         val cloud = if (config.cloudKey.isNotBlank()) {
             dk.ternedal.modelrig.desktop.net.OllamaClient(baseUrl = cloudBaseUrl, chatPath = "/api/chat", bearer = config.cloudKey, think = false)

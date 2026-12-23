@@ -24,6 +24,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
+private const val LOCAL_MODEL = "kaliv-test:1b"
+
 /** #2646 Opfølgning A: the ankh's states come from the turn itself, and only from it. */
 class KalivPresenceTest {
 
@@ -279,12 +281,23 @@ class KalivPresenceTest {
                     else -> respond(ex, 404, "")
                 }
             }
+            // #2545: a direct Ollama is asked whether the model runs on it before each message.
+            if (!asRig) {
+                createContext("/api/tags") { ex ->
+                    respond(ex, 200, """{"models":[{"name":"$LOCAL_MODEL","size":5,"details":{"format":"gguf"}}]}""")
+                }
+                createContext("/api/show") { ex ->
+                    ex.requestBody.readAllBytes()
+                    respond(ex, 200, """{"details":{"format":"gguf"},"modelfile":"FROM x"}""")
+                }
+            }
             createContext("/") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }
             start()
         }
         val url get() = "http://127.0.0.1:${server.address.port}"
         fun configure(db: DesktopChatDb) {
             db.putSetting("localUrl", url)
+            db.putSetting("localModel", LOCAL_MODEL)
             if (asRig || toolsTurn != null) { db.putSetting("localPath", "/api/v1/chat"); db.putSetting("deviceToken", "kaliv-test-token") }
             if (toolsTurn != null) db.putSetting("toolsMode", "true")
         }
