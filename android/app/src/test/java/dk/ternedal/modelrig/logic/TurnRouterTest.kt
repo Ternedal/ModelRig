@@ -102,4 +102,16 @@ class TurnRouterTest {
             }
         }
     }
+
+    @Test
+    fun `before the request is sent the turn says so, and only then`() {
+        assertTrue(!TurnStatus.requestIsOut(TurnStatus.PREPARING))
+        for (st in listOf(TurnStatus.THINKING, TurnStatus.RAG, TurnStatus.TOOLS)) assertTrue(st, TurnStatus.requestIsOut(st))
+        for (mode in listOf("rig", "cloud")) for (tools in listOf(true, false)) for (rag in listOf(true, false)) {
+            val p = TurnRouter.plan(TurnInput(mode, tools, rag, hasCloudKey = true, allowRagCloud = true))
+            assertEquals("$mode/$tools/$rag", TurnStatus.forPlan(p), TurnStatus.onSent(TurnStatus.PREPARING, p))
+            // A phase the rig has named already, or a second call of the turn, keeps its status.
+            assertEquals("en navngiven fase", TurnStatus.onSent("en navngiven fase", p))
+        }
+    }
 }
