@@ -1029,4 +1029,5 @@ desktop's recorded tool turns (section 23), so a retried tool message is recorde
 - **N10:** `StreamedTurn` keeps its documented contract: `whileOpen` and `end` on the UI thread.
 - **N12:** a deletion that fails after part of an answer cannot occur: the rig's 410 is read from
   the status line, before the first word. No test pretends otherwise.
+- **N9:** the document route is tested through the window: a retry, the source, a cut-off answer.
 - Mutants: 4 of 4 caught.
