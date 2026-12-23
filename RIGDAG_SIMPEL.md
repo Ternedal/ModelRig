@@ -3,7 +3,7 @@
 > **Release-forberedelse, ikke fysisk godkendelse:** `v2.0.23` er endnu ikke tagget eller publiceret, og `physical-proof/2.0.23` findes først efter publicering. Kør ikke promotion eller tagging ud fra denne vejledning; kræv ny exact-head- og rig-evidens for v2.0.23.
 
 > **v2.0.23 følger D3-rækkefølgen fra 2.0.19** (Anders, 8/11-2026, #2275 6726564262) og Anders' gate for medier: han tester fysisk, når billede og video er med i en release (9/11-2026, #2275 6751908309).
-> - **Det kræves før tag og publicering:** grøn exact-head CI på RC-SHA'en og Anders' særskilte release-go. RC-SHA'en er `main` efter merge af bump-PR'en (`release/bump-2.0.23`), ikke denne gren via fast-forward. Lige efter mergen står `main` stille, til Anders har kørt `verify-repository-authority.ps1` (#2390, fund 5). Proceduren står i #2275.
+> - **Det kræves før tag og publicering:** grøn exact-head CI på RC-SHA'en og Anders' særskilte release-go. RC-SHA'en er `main`, som den står, når RC'en vælges: efter bump-PR'en (`release/bump-2.0.23`, #2659) og de sidste landinger, ikke denne gren via fast-forward. Fra det valg står `main` helt stille, **også for dokumenter**, til Anders har kørt `verify-repository-authority.ps1` på RC-SHA'en (gate 10; #2390, fund 5). Proceduren står i #2275 og på riglisten i #2390.
 > - **Hvad denne vejledning så er:** Stage A/B nedenfor er **ikke** en forudsætning for tagget `v2.0.23`. Den er den fysiske validering, der kører **efter** publicering, og medietesten (#2390) kører på samme SHA.
 > - **Det gælder stadig:** ingen launcher aktiverer produktion (`production_activation=false`), og der skabes intet release uden Anders' go.
 
