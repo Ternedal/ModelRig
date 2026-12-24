@@ -21,6 +21,10 @@ type Device struct {
 	// paired before this field existed. Granting is an explicit operator
 	// action; nothing mints grants automatically.
 	Grants []string `json:"grants,omitempty"`
+	// memoryGeneration tells one giving of the personal memory grant from the next: a
+	// device read before the grant was taken away or given does not match the one after.
+	// In memory only, since what it guards, a request under way, ends with the process.
+	memoryGeneration uint64
 }
 
 // HasGrant reports whether the device carries the named grant.
@@ -61,6 +65,8 @@ type Store struct {
 	// earlierWrites are those of a previous process, not yet taken up. Guarded by mu.
 	memoryUses    map[string]*memoryUse
 	earlierWrites map[string]string
+	// memoryGenerations is the last generation handed out, across all devices.
+	memoryGenerations uint64
 }
 
 // Open loads the store from path, creating an empty file if absent.
