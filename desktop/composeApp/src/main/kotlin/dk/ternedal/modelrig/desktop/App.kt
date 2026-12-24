@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1310,15 +1311,26 @@ private fun ConversationsPanel(
     var listState by remember { mutableStateOf(loadConversationList(::recordConversationLoadFailure) { db.listConversations() }) }
     // U1-S4: conversations another device wrote on the rig appear here. Only while the rig
     // keeps conversations (O6) and the local source is the rig; a failure leaves the list.
+    var removedNotice by remember { mutableStateOf<String?>(null) }
+    val mayChange by rememberUpdatedState(presentation.contextMutationEnabled)
     LaunchedEffect(Unit) {
-        val client = syncClient ?: return@LaunchedEffect
-        val key = syncRigKey ?: return@LaunchedEffect
-        val pulled = withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal(), key) }.getOrNull() }
+        val client = syncClient
+        val key = syncRigKey
+        val pulled = if (client == null || key == null) null else withContext(Dispatchers.IO) { runCatching { ConversationSync.pull(client, db.syncLocal(), key) }.getOrNull() }
         if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 || pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
             listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
         }
         // U1-S3c-2: one the rig reported deleted may be the one on screen.
         if (pulled != null && pulled.markedDeleted > 0) onMarked()
+        // What the rig said is deleted goes here too (Anders 24/12), also when it said so earlier or is
+        // off now. Not while a turn runs: the view could not be cleared; the next opening does it.
+        if (mayChange) runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->
+            if (gone.isNotEmpty()) {
+                gone.forEach(onDeleted)
+                listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
+                removedNotice = DeleteConversationText.removed(gone.size)
+            }
+        }.onFailure { DesktopDiagnostics.record(ConversationStoreOperation.DELETE.diagnosticName, it) }
     }
     val convos = listState.conversations
     var panelError by remember {
@@ -1352,6 +1364,7 @@ private fun ConversationsPanel(
                 }
             }
             panelError?.let { Spacer(Modifier.height(4.dp)); Text(it, color = KalivTheme.colors.Danger, fontSize = 11.sp) }
+            removedNotice?.let { Spacer(Modifier.height(4.dp)); Text(it, color = KalivTheme.colors.TextMuted, fontSize = 11.sp) }
             presentation.lockMessage?.let {
                 Spacer(Modifier.height(4.dp))
                 Text(it, color = KalivTheme.colors.TextMuted, fontSize = 11.sp)
@@ -1407,7 +1420,7 @@ private fun ConversationsPanel(
                                 Text(c.title.ifBlank { "(uden titel)" }, color = KalivTheme.colors.TextHigh, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     "${presentConversationSource(c.source)} · ${fmt.format(Date(c.updatedAt))}" +
-                                        (if (c.rigDeletedAt != null) " · slettet på rig'en (kun læsning)" else ""),
+                                        (if (c.rigDeletedAt != null) " · slettet på rig'en (forsvinder herfra)" else ""),
                                     color = KalivTheme.colors.TextMuted, fontSize = 11.sp,
                                 )
                             }

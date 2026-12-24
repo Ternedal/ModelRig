@@ -3769,9 +3769,9 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     // the rig keeps conversations (O6); a failure leaves the list as it is.
     LaunchedEffect(Unit) {
         val rigToken = store.token
-        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return@LaunchedEffect
-        val rigBase = store.baseUrl ?: return@LaunchedEffect
-        val pulled = withContext(Dispatchers.IO) {
+        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken)
+        val rigBase = store.baseUrl
+        val pulled = if (rigKey == null || rigBase == null) null else withContext(Dispatchers.IO) {
             runCatching {
                 dk.ternedal.modelrig.logic.ConversationSync.pull(
                     dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
@@ -3784,6 +3784,14 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 ||
                 pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
             convos = db.listConversations()
+        }
+        // What the rig said is deleted goes here too, also when it said so earlier or is off now.
+        runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->
+            if (gone.isNotEmpty()) {
+                if (activeConvId in gone) onActiveDeleted()
+                convos = db.listConversations()
+                ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.removed(gone.size)
+            }
         }
     }
     var query by remember { mutableStateOf("") }

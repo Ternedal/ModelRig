@@ -757,6 +757,28 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
     }
 
+    /**
+     * Removes every conversation the rig has said is deleted (Anders 24/12: "Slet" also removes the
+     * copy on the other devices), and remembers them like the user's own deletes. Only the rig's
+     * own word made the mark, so nothing is asked again. Returns their ids here.
+     */
+    fun removeDeletedOnRig(): List<Long> = synchronized(persistLock) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val ids = db.rawQuery("SELECT id FROM conversation WHERE rig_deleted_at IS NOT NULL", null)
+                .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+            if (ids.isNotEmpty()) {
+                db.execSQL("INSERT OR IGNORE INTO removed_conversation(ref) SELECT ref FROM conversation WHERE rig_deleted_at IS NOT NULL AND ref <> ''")
+                db.execSQL("DELETE FROM conversation WHERE rig_deleted_at IS NOT NULL")
+            }
+            db.setTransactionSuccessful()
+            ids
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun isRemovedHere(db: SQLiteDatabase, ref: String): Boolean =
         db.rawQuery("SELECT 1 FROM removed_conversation WHERE ref=?", arrayOf(ref)).use { it.moveToFirst() }
 

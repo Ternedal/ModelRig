@@ -1,11 +1,16 @@
 package dk.ternedal.modelrig.logic
 
 /**
- * U1-S3c: the app's own sentences for a conversation the rig reported deleted, which this
- * phone keeps read-only until the user deletes it (#2541, 17/12).
+ * U1-S3c: the app's own sentences for a conversation the rig reported deleted. It is read-only from
+ * then on, and removed here the next time the list is opened (Anders 24/12, #2541: "Slet" also
+ * removes the copy on the other devices).
  */
 object RigDeletedText {
-    const val ROW = "Slettet på rig'en · kan kun læses"
-    const val BANNER = "Samtalen er slettet på rig'en. Du kan læse den her, men ikke skrive i den. Slet den fra listen, når du ikke skal bruge den mere."
+    const val ROW = "Slettet på rig'en · forsvinder herfra"
+    const val BANNER = "Samtalen er slettet på rig'en. Du kan ikke skrive i den, og den forsvinder herfra, næste gang du åbner samtalerne."
     const val PLACEHOLDER = "Slettet på rig'en — kun læsning"
+
+    fun removed(count: Int): String =
+        if (count == 1) "✓ 1 samtale var slettet på rig'en og er nu også fjernet her."
+        else "✓ $count samtaler var slettet på rig'en og er nu også fjernet her."
 }

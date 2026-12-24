@@ -72,6 +72,23 @@ class DesktopRigDeletionDbTest {
             DesktopTurnAdmission.admit(id, { db.isRigDeleted(it) }, { error("x") }) { c -> db.addMessage(c, "user", "hej") })
     }
 
+    /** Anders 24/12: what the rig said is deleted goes here too; everything else stays. */
+    @Test
+    fun whatTheRigDeletedIsRemovedHereToo() = withDatabase { db ->
+        val id = bound(db)
+        val other = db.newConversation("rig", "qwen", "Bliver")
+        val local = db.syncLocal()
+        assertEquals(emptyList(), db.removeDeletedOnRig(), "nothing is marked")
+        assertTrue(local.markRigDeleted(ref, rigA))
+        assertEquals(listOf(id), db.removeDeletedOnRig())
+        assertEquals(listOf(other), db.listConversations().map { it.id })
+        assertTrue(db.loadMessages(id).isEmpty(), "no message is left")
+        assertTrue(local.removedHere(ref), "and it stays gone")
+        assertFalse(local.applyFromRig(RemoteConversation(ref, "Ferie", "rig", "qwen", 1), rigA,
+            listOf(RemoteMessage(1, "user", "Hej", "phone", "cccccccc-0000-4000-8000-000000000001")), 1).accepted)
+        assertEquals(emptyList(), db.removeDeletedOnRig(), "once")
+    }
+
     /**
      * Rev. 2 (review): the mark takes the same lock as every write. While a sync holds it in
      * its open transaction, neither mark can slip in; each lands once the sync is done.
