@@ -12,12 +12,19 @@ import kotlinx.coroutines.delay
 /**
  * The conversation list and the search in it, for the history screen (U5-V6c). Used on the UI thread.
  *
- * A search result belongs to one generation: the words, and the history as it was. New words and a
- * new list each begin a new generation, and what the messages gave for the old one is gone at that
- * moment, not when the next search is done. The list can only be replaced through [show], so no
- * change to it can leave an old result behind. Titles are matched all the time.
+ * The list has a revision: [refresh] uses what it read only if the list was not changed meanwhile
+ * ([remove], [rename]), and reads again otherwise, so an old reading never takes the place of a newer
+ * list. While a refresh is under way, or could not read, the list is not [current]: it is shown,
+ * and its titles match, but nothing is said to be missing from it.
+ *
+ * A search result belongs to one generation: the words, and the history as it was. New words and any
+ * change to the history begin a new one, and the old result is gone at that moment.
  */
-class ConversationHistory(initial: List<ChatDb.ConvMeta>, private val settleMs: Long = 200) {
+class ConversationHistory(
+    initial: List<ChatDb.ConvMeta>?,
+    private val settleMs: Long = 200,
+    private val retryMs: Long = 2_000,
+) {
     private sealed interface Messages {
         /** Not read yet for this generation. */
         data object Reading : Messages
@@ -25,10 +32,15 @@ class ConversationHistory(initial: List<ChatDb.ConvMeta>, private val settleMs: 
         data object Failed : Messages
     }
 
-    var convos by mutableStateOf(initial)
+    var convos by mutableStateOf(initial.orEmpty())
         private set
     var typed by mutableStateOf("")
         private set
+
+    /** False from the moment the history is known to have changed until the list is read again. */
+    var current by mutableStateOf(initial != null)
+        private set
+    private var listFailed by mutableStateOf(initial == null)
 
     /** Counts the lists shown: messages can change while the list itself is equal. */
     var revision by mutableIntStateOf(0)
@@ -39,14 +51,41 @@ class ConversationHistory(initial: List<ChatDb.ConvMeta>, private val settleMs: 
 
     private val words get() = ConversationSearch.words(typed)
 
-    fun show(list: List<ChatDb.ConvMeta>) {
+    /** The history has changed: reads the list until it has one that nothing has overtaken. */
+    suspend fun refresh(read: suspend () -> List<ChatDb.ConvMeta>) {
+        current = false
+        begin()
+        while (true) {
+            val mine = revision
+            val list = try {
+                read()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (mine != revision) continue
+            if (list != null) {
+                replace(list)
+                current = true
+                listFailed = false
+                return
+            }
+            listFailed = true
+            delay(retryMs)
+        }
+    }
+
+    /** Deleted here: gone from the list at once. */
+    fun remove(id: Long) = replace(convos.filterNot { it.id == id })
+
+    fun rename(id: Long, title: String) = replace(convos.map { if (it.id == id) it.copy(title = title) else it })
+
+    private fun replace(list: List<ChatDb.ConvMeta>) {
         convos = list
         revision++
         begin()
     }
-
-    /** The messages may have changed, the list not. */
-    fun messagesChanged() = begin()
 
     fun type(text: String) {
         val before = words
@@ -83,19 +122,28 @@ class ConversationHistory(initial: List<ChatDb.ConvMeta>, private val settleMs: 
         return if (w.isEmpty()) convos else convos.filter { ConversationSearch.inTitle(it.title, w) || match(it.id) != null }
     }
 
-    /** Above the list when the messages could not be read. */
-    val notice: String? get() = if (words.isNotEmpty() && messages == Messages.Failed) FAILED else null
+    /** Above the list when what is shown may be incomplete. */
+    val notice: String? get() = when {
+        listFailed -> LIST_FAILED
+        words.isNotEmpty() && messages == Messages.Failed -> FAILED
+        else -> null
+    }
 
-    /** In place of the list when [visible] is empty. */
+    /** In place of the list when [visible] is empty. Says that something is missing only when all is read. */
     val emptyText: String get() = when {
-        convos.isEmpty() -> "Ingen samtaler endnu"
-        messages is Messages.Read -> "Ingen match på \"$typed\""
-        messages == Messages.Failed -> "Ingen titel matcher \"$typed\""
+        listFailed -> LIST_UNKNOWN
+        words.isEmpty() -> if (current) "Ingen samtaler endnu" else READING
+        messages == Messages.Failed && current -> "Ingen titel matcher \"$typed\""
+        messages is Messages.Read && current -> if (convos.isEmpty()) "Ingen samtaler endnu" else "Ingen match på \"$typed\""
         else -> SEARCHING
     }
 
     companion object {
         const val SEARCHING = "Søger …"
+        const val READING = "Henter samtaler …"
         const val FAILED = "Beskederne kunne ikke gennemsøges. Kun titler vises."
+        const val LIST_FAILED = "Samtalelisten kunne ikke opdateres. Prøver igen …"
+        const val LIST_UNKNOWN = "Samtalerne kan ikke vises lige nu."
+        const val RENAME_FAILED = "Samtalen kunne ikke omdøbes. Prøv igen."
     }
 }

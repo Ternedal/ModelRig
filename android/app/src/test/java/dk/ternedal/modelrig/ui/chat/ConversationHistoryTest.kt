@@ -8,11 +8,13 @@ import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
 import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,7 +39,8 @@ class ConversationHistoryTest {
     private fun ConversationHistory.searchNow() = runBlocking { search { read(it) } }
     private fun ConversationHistory.titles() = visible().map { it.title }
     private fun fromRig(vararg m: RemoteMessage) = db.syncLocal().applyFromRig(conv, "rig-a", m.toList(), m.last().seq)
-    private fun history() = ConversationHistory(db.listConversations(), settleMs = 0)
+    private fun history() = ConversationHistory(db.listConversations(), settleMs = 0, retryMs = 0)
+    private fun ConversationHistory.refreshNow() = runBlocking { refresh { db.listConversations() } }
 
     @Test
     fun aSyncTakesTheOldHitAwayAtOnce() {
@@ -46,10 +49,16 @@ class ConversationHistoryTest {
         h.type("færgen"); h.searchNow()
         assertEquals("Tag færgen", h.match(h.convos.single().id))
         fromRig(RemoteMessage(2, "assistant", "Tag toget", "windows", m1))
-        h.show(h.convos) // an equal list: the metadata need not differ
-        assertNull("the replaced words are not shown", h.match(h.convos.single().id))
-        assertEquals(emptyList<String>(), h.titles())
-        assertEquals("not known yet", ConversationHistory.SEARCHING, h.emptyText)
+        val same = h.convos // an equal list: the metadata need not differ
+        runBlocking {
+            h.refresh {
+                assertNull("the replaced words are not shown", h.match(same.single().id))
+                assertEquals(emptyList<String>(), h.titles())
+                assertEquals("not known yet", ConversationHistory.SEARCHING, h.emptyText)
+                same
+            }
+        }
+        assertEquals("nor now", ConversationHistory.SEARCHING to null, h.emptyText to h.match(same.single().id))
         h.searchNow()
         assertEquals("Ingen match på \"færgen\"", h.emptyText)
     }
@@ -61,7 +70,7 @@ class ConversationHistoryTest {
         h.type("færgen"); h.searchNow()
         assertEquals("Ingen match på \"færgen\"", h.emptyText)
         fromRig(RemoteMessage(2, "assistant", "eller færgen", "windows", m2))
-        h.messagesChanged()
+        h.refreshNow()
         assertEquals(ConversationHistory.SEARCHING, h.emptyText)
         h.searchNow()
         assertEquals(listOf("Ferie"), h.titles())
@@ -97,11 +106,89 @@ class ConversationHistoryTest {
         h.type("æble")
         val reading = launch(start = CoroutineStart.UNDISPATCHED) { h.search { w -> read(w).also { late.await() } } }
         db.deleteConversation(a)
-        h.show(h.convos.filterNot { it.id == a })
+        h.remove(a)
         late.complete(Unit); reading.join()
         assertEquals(emptyList<String>(), h.titles())
         h.search { read(it) }
         assertEquals(listOf("To"), h.titles())
+    }
+
+    /** Rev. 3 of #2705: a list read before a delete and a rename, that arrives after them. */
+    @Test
+    fun aListReadBeforeALocalChangeIsNeverShown() = runBlocking {
+        val a = db.newConversation("rig", "m", "Et")
+        val b = db.newConversation("rig", "m", "To")
+        val h = history()
+        val reads = Channel<CompletableDeferred<List<ChatDb.ConvMeta>>>(Channel.UNLIMITED)
+        val asked = mutableListOf<CompletableDeferred<List<ChatDb.ConvMeta>>>()
+        val refreshing = launch(start = CoroutineStart.UNDISPATCHED) {
+            h.refresh { CompletableDeferred<List<ChatDb.ConvMeta>>().also { asked.add(it); reads.send(it) }.await() }
+        }
+        val old = db.listConversations()
+        db.deleteConversation(a); h.remove(a)
+        db.renameConversation(b, "Nyt navn"); h.rename(b, "Nyt navn")
+        assertEquals(listOf("Nyt navn"), h.titles())
+        reads.receive().complete(old)
+        reads.receive() // read again instead of shown
+        assertEquals("the late list is dropped", listOf("Nyt navn"), h.titles())
+        assertEquals(false, h.current)
+        asked.last().complete(db.listConversations())
+        refreshing.join()
+        assertEquals(listOf("Nyt navn") to true, h.titles() to h.current)
+        assertEquals(2, asked.size)
+    }
+
+    /** A list that cannot be read is said to be so, and is read again without a new change. */
+    @Test
+    fun aListThatCannotBeReadIsNotCalledEmptyOrComplete() = runBlocking {
+        db.addMessage(db.newConversation("rig", "m", "Et"), "user", "æble")
+        val h = history()
+        h.type("banan"); h.search { read(it) }
+        assertEquals("Ingen match på \"banan\"", h.emptyText)
+        var n = 0
+        h.refresh {
+            if (n++ == 0) error("disk")
+            if (n == 2) {
+                assertEquals(ConversationHistory.LIST_FAILED to ConversationHistory.LIST_UNKNOWN, h.notice to h.emptyText)
+                h.search { read(it) }
+                assertEquals("also when the messages were read", ConversationHistory.LIST_UNKNOWN, h.emptyText)
+                h.type("et")
+                assertEquals("known titles still match", listOf("Et"), h.titles())
+                h.type("banan")
+            }
+            db.listConversations()
+        }
+        assertEquals(2, n)
+        assertNull(h.notice)
+        h.search { read(it) }
+        assertEquals("Ingen match på \"banan\"", h.emptyText)
+        val unread = ConversationHistory(null, settleMs = 0, retryMs = 0)
+        assertEquals(ConversationHistory.LIST_UNKNOWN to false, unread.emptyText to unread.current)
+        unread.refresh { emptyList() }
+        assertEquals("Ingen samtaler endnu", unread.emptyText)
+    }
+
+    /** Every write to the history is told, by any instance: what each one changes, a new count follows. */
+    @Test
+    fun everyWriteToTheHistoryIsTold() {
+        fun told(what: String, write: () -> Unit) {
+            val before = ChatDb.historyChanges.value
+            write()
+            assertTrue(what, ChatDb.historyChanges.value > before)
+        }
+        var id = 0L
+        told("new") { id = db.newConversation("rig", "m", "Et") }
+        told("message") { db.addMessage(id, "user", "Hej") }
+        told("line") { db.saveLine(id, "Svar", emptyList()) }
+        told("reply") { db.addReplyAndNote(id, "Svar", emptyList(), null, false, "Note") }
+        told("voice") { db.addCompletedVoiceTurn(id, "Hej", "Svar") }
+        told("rename") { db.renameConversation(id, "To") }
+        told("page") { fromRig(RemoteMessage(1, "assistant", "Tag færgen", "windows", m1)) }
+        told("marked by the sync") { db.syncLocal().markRigDeleted(ref, "rig-a") }
+        told("marked by a turn") { db.markRigDeleted(id, "rig-a") }
+        told("another instance") { ChatDb(context).use { it.renameConversation(id, "Tre") } }
+        told("empty") { db.deleteConversationIfEmpty(db.newConversation("rig", "m", "Tom")) }
+        told("delete") { db.deleteConversation(id) }
     }
 
     @Test

@@ -51,19 +51,6 @@ object ConversationSync {
         ): Applied
     }
 
-    /** [local], telling [stored] after each change it has stored, also when the pull then fails. */
-    fun telling(local: Local, stored: () -> Unit): Local = object : Local by local {
-        override fun markRigDeleted(ref: String, rigKey: String): Boolean =
-            local.markRigDeleted(ref, rigKey).also { if (it) stored() }
-
-        override fun applyFromRig(
-            conv: ConversationClient.RemoteConversation,
-            rigKey: String,
-            messages: List<ConversationClient.RemoteMessage>,
-            lastSeq: Long,
-        ): Applied = local.applyFromRig(conv, rigKey, messages, lastSeq).also { if (it.accepted) stored() }
-    }
-
     data class Result(
         val conversationsCreated: Int,
         val messagesAdded: Int,

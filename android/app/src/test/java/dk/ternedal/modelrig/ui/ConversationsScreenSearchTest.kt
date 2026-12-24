@@ -12,24 +12,32 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.logic.DeleteConversationText
 import dk.ternedal.modelrig.logic.RigDeletedText
 import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
 import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
@@ -46,6 +54,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -53,6 +62,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** U5-V6c: the real history screen finds a conversation by what was said in it. */
 @RunWith(RobolectricTestRunner::class)
@@ -83,6 +94,15 @@ class ConversationsScreenSearchTest {
     fun tearDown() {
         db.close()
         context.deleteDatabase("modelrig.db")
+    }
+
+    /** The system's file picker, choosing [uri] at once. */
+    private fun picking(uri: Uri) = object : ActivityResultRegistryOwner {
+        override val activityResultRegistry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri))
+            }
+        }
     }
 
     private fun search(text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text)
@@ -209,13 +229,7 @@ class ConversationsScreenSearchTest {
                 {"title":"Hentet","source":"rig","model":"m","messages":[{"role":"user","content":"om toget"}]}, 7]}""",
             )
         }
-        val owner = object : ActivityResultRegistryOwner {
-            override val activityResultRegistry = object : ActivityResultRegistry() {
-                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
-                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
-                }
-            }
-        }
+        val owner = picking(Uri.fromFile(file))
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                 ModelRigTheme(dark = true) { ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}) }
@@ -230,6 +244,95 @@ class ConversationsScreenSearchTest {
         compose.onNodeWithText("Hentet").assertIsDisplayed()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("import fejlede", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Hentet").assertIsDisplayed()
+    }
+
+    /** Rev. 3 of #2705: the import goes on after its screen is closed; the next screen shows what it stores. */
+    @Test
+    fun anImportThatOutlivesItsScreenIsSeenByTheNext() {
+        val gate = CountDownLatch(1)
+        val reading = CountDownLatch(1)
+        val uri = Uri.parse("content://test/sent.json")
+        val json = """{"format":"kaliv-conversations","conversations":[
+            {"title":"Hentet","source":"rig","model":"m","messages":[{"role":"user","content":"om toget"}]}]}"""
+        shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+            reading.countDown()
+            gate.await(30, TimeUnit.SECONDS)
+            json.byteInputStream()
+        }
+        var screen by mutableIntStateOf(1)
+        val owner = picking(uri)
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                ModelRigTheme(dark = true) {
+                    if (screen > 0) key(screen) { ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}) }
+                }
+            }
+        }
+        waitFor("Husk billet")
+        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.onNodeWithText("Importér", substring = true).performClick()
+        compose.waitUntil(10_000) { reading.count == 0L }
+        screen = 0
+        compose.waitForIdle()
+        screen = 2
+        waitFor("Husk billet")
+        search("toget")
+        waitFor("Ingen match på \"toget\"")
+        compose.onAllNodesWithText("Hentet").assertCountEquals(0)
+        gate.countDown()
+        waitFor("om toget")
+        compose.onNodeWithText("Hentet").assertIsDisplayed()
+    }
+
+    /** Rev. 3 of #2705: a list read before a delete arrives after it, and the reading after a rename fails first. */
+    @Test
+    fun aLateOrFailedListNeverStandsAsTheAnswer() {
+        val held = AtomicReference<CountDownLatch?>(null)
+        val waiting = Semaphore(0)
+        val fail = AtomicBoolean(false)
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}, readList = {
+                    val list = db.listConversations()
+                    val hold = held.getAndSet(null)
+                    if (hold != null) { waiting.release(); hold.await(30, TimeUnit.SECONDS) } // then the old list
+                    else if (fail.get()) error("disk")
+                    list
+                })
+            }
+        }
+        waitFor("Husk billet")
+        val gate = CountDownLatch(1)
+        held.set(gate)
+        db.addMessage(ferie, "user", "endnu en") // a change: the list is read, and held
+        compose.waitUntil(10_000) { waiting.tryAcquire() }
+        compose.onNodeWithText("Kode").performTouchInput { longClick() }
+        compose.onNodeWithText("Slet").performClick()
+        compose.onNodeWithText(DeleteConversationText.TITLE).assertIsDisplayed()
+        compose.onNodeWithText("Slet").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Kode").assertCountEquals(0)
+        fail.set(true) // the late list is dropped, and the next reading fails
+        gate.countDown()
+        waitFor(ConversationHistory.LIST_FAILED)
+        compose.onAllNodesWithText("Kode").assertCountEquals(0)
+        compose.onNodeWithText("Ferie").assertIsDisplayed()
+
+        compose.onNodeWithText("Ferie").performTouchInput { longClick() }
+        compose.onNodeWithText("Omdøb", substring = true).performClick()
+        compose.onNode(hasSetTextAction() and hasText("Ferie")).performTextReplacement("Sommer")
+        compose.onNodeWithText("Gem").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Sommer").assertIsDisplayed()
+        compose.onNodeWithText(ConversationHistory.LIST_FAILED).assertIsDisplayed()
+        search("findes ikke")
+        waitFor(ConversationHistory.LIST_UNKNOWN)
+        fail.set(false) // read again without a new change
+        waitFor("Ingen match på \"findes ikke\"")
+        compose.onAllNodesWithText(ConversationHistory.LIST_FAILED).assertCountEquals(0)
+        search("")
+        waitFor("endnu en")
+        compose.onNodeWithText("Sommer").assertIsDisplayed()
     }
 
     /** A narrow row: the mark of a conversation deleted on the rig stays, and the match is not cut. */

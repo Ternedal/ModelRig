@@ -3777,26 +3777,26 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     onBack: () -> Unit,
     searchMessages: (words: String, stop: () -> Boolean) -> Map<Long, String> = { words, stop -> db.searchHistory(words, stop) },
     pull: (dk.ternedal.modelrig.logic.ConversationSync.Local) -> Unit = { local -> pullFromRig(store, local) },
+    readList: () -> List<ChatDb.ConvMeta> = { db.listConversations() },
 ) {
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
-    val history = remember { dk.ternedal.modelrig.ui.chat.ConversationHistory(db.listConversations()) }
+    // Counted before the first reading, so a write that lands beside it is read again.
+    val since = remember { ChatDb.historyChanges.value }
+    val history = remember { dk.ternedal.modelrig.ui.chat.ConversationHistory(runCatching { readList() }.getOrNull()) }
     var ioStatus by remember { mutableStateOf<String?>(null) }
-    // Sent after every stored change, from any thread: the list is read again at once, so neither it
-    // nor a search result stands on an older history while a pull or an import goes on, or after
-    // one that failed halfway.
-    val changed = remember { Channel<Unit>(Channel.CONFLATED) }
+    // Every stored change, whoever made it: a pull, an import, a turn, a delete or a rename; also one
+    // that an earlier, closed screen began, and one before a failure halfway.
     LaunchedEffect(Unit) {
-        for (one in changed) {
-            val list = withContext(Dispatchers.IO) { runCatching { db.listConversations() } }.getOrNull()
-            if (list != null) history.show(list) else history.messagesChanged()
+        ChatDb.historyChanges.collect { n ->
+            if (n != since || !history.current) history.refresh { withContext(Dispatchers.IO) { readList() } }
         }
     }
     // U1-S3b: conversations written on the rig by another device appear here. Only while
     // the rig keeps conversations (O6); a failure keeps the pages that were stored.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            runCatching { pull(dk.ternedal.modelrig.logic.ConversationSync.telling(db.syncLocal()) { changed.trySend(Unit) }) }
+            runCatching { pull(db.syncLocal()) }
         }
     }
 
@@ -3874,12 +3874,8 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                         val dup = existing.filter { it.title == title && it.source == source }
                             .any { db.loadMessages(it.id) == msgs }
                         if (dup) { skipped++; continue }
-                        try {
-                            val cid = db.newConversation(source, model, title)
-                            msgs.forEach { (role, content) -> db.addMessage(cid, role, content) }
-                        } finally {
-                            changed.trySend(Unit)
-                        }
+                        val cid = db.newConversation(source, model, title)
+                        msgs.forEach { (role, content) -> db.addMessage(cid, role, content) }
                         imported++
                     }
                     imported to skipped
@@ -3957,8 +3953,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 runCatching { db.deleteConversation(id) }
                     .onSuccess {
                         if (id == activeConvId) onActiveDeleted()
-                        history.show(history.convos.filterNot { it.id == id })
-                        changed.trySend(Unit) // a list read before the delete may still be on its way
+                        history.remove(id)
                     }
                     .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
             },
@@ -4025,10 +4020,9 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                     TextButton(
                         enabled = renameText.isNotBlank(),
                         onClick = {
-                            db.renameConversation(rid, renameText.trim())
-                            history.show(db.listConversations())
-                            changed.trySend(Unit)
-                            renamingId = null
+                            runCatching { db.renameConversation(rid, renameText.trim()) }
+                                .onSuccess { history.rename(rid, renameText.trim().take(80)); renamingId = null }
+                                .onFailure { ioStatus = dk.ternedal.modelrig.ui.chat.ConversationHistory.RENAME_FAILED }
                         },
                     ) { Text("Gem", color = if (renameText.isNotBlank()) KalivTheme.colors.signal else KalivTheme.colors.textMuted) }
                     TextButton(onClick = { renamingId = null }) { Text("\u2715", color = KalivTheme.colors.textMuted) }
@@ -4093,7 +4087,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                                     .onSuccess { body ->
                                         if (body != null) deleting = id to body
                                         else {
-                                            history.show(history.convos.filterNot { it.id == id })
+                                            history.remove(id)
                                             ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.ALREADY_GONE
                                         }
                                     }
