@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""ADR-SYS-007 (draft): the dev worktree follows the newest green main, and nothing else.
+
+scripts/dev_follow_main.py runs unattended on the rig. A mistake there moves
+a checkout nobody is watching, so every guard is driven here against a fake
+GitHub and throwaway repositories:
+
+1. "Green" needs both answers: the qualification run on the push to main
+   succeeded, and every check-run on the commit finished without a failure.
+2. Only an opted-in worktree is moved, only forward, only when it is a clean
+   detached checkout of the repository, and never while PAUSE exists.
+3. When GitHub gives no usable answer, nothing is moved.
+4. The command afterwards runs only after a real move, and its failure is
+   reported, not hidden.
+5. A receipt never claims to be evidence.
+6. The watch after a start judges health with the soak gate's own probe, minus
+   the supervisor heartbeat, and a red probe or another commit is exit 4.
+
+Run: python3 tests/workflow_dev_follow_main.py
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+import dev_follow_main as follow  # noqa: E402
+from support.source_code import code_of  # noqa: E402
+
+passed = failed = 0
+
+
+def check(ok: bool, label: str) -> None:
+    global passed, failed
+    if ok:
+        passed += 1
+    else:
+        failed += 1
+        print(f"FAIL: {label}")
+
+
+def git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, check=True)
+    return proc.stdout.strip()
+
+
+REPO = "Ternedal/ModelRig"
+TOKEN = "t0ken-that-must-never-be-printed"
+
+
+def green_checks() -> list[dict]:
+    return [
+        {"name": "stage-b-verdict", "status": "completed", "conclusion": "success"},
+        {"name": "exact-head-core", "status": "completed", "conclusion": "success"},
+        {"name": "freeze-guard", "status": "completed", "conclusion": "skipped"},
+    ]
+
+
+def qualified(sha: str, run_id: int, **changes) -> dict:
+    run = {"id": run_id, "head_sha": sha, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}
+    run.update(changes)
+    return run
+
+
+class FakeGitHub(BaseHTTPRequestHandler):
+    """The two endpoints the tool asks, answered from class state."""
+
+    runs: list[dict] = []
+    checks: dict[str, list[dict]] = {}
+    mode = "ok"
+    seen: list[dict] = []
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def _send(self, status: int, raw: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        split = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(split.query))
+        FakeGitHub.seen.append({"path": split.path, "query": query, "authorization": self.headers.get("Authorization"), "agent": self.headers.get("User-Agent")})
+        if FakeGitHub.mode == "http500":
+            return self._send(500, b"{}")
+        if FakeGitHub.mode == "notjson":
+            return self._send(200, b"<html>")
+        if split.path == f"/repos/{REPO}/actions/workflows/exact-head-qualification.yml/runs":
+            doc = [] if FakeGitHub.mode == "shape" else {"workflow_runs": (["x"] if FakeGitHub.mode == "runshape" else []) + FakeGitHub.runs}
+            return self._send(200, json.dumps(doc).encode())
+        prefix, suffix = f"/repos/{REPO}/commits/", "/check-runs"
+        if split.path.startswith(prefix) and split.path.endswith(suffix):
+            runs = FakeGitHub.checks.get(split.path[len(prefix): -len(suffix)], [])
+            if FakeGitHub.mode == "checkshape":
+                return self._send(200, json.dumps({"total_count": "3", "check_runs": runs}).encode())
+            page, size = int(query.get("page", "1")), 2 if FakeGitHub.mode == "paged" else 100
+            total = len(runs) + (1 if FakeGitHub.mode == "short" else 0)
+            return self._send(200, json.dumps({"total_count": total, "check_runs": runs[(page - 1) * size: page * size]}).encode())
+        return self._send(404, b"{}")
+
+
+class FakeAppliance(BaseHTTPRequestHandler):
+    """Backend and worker health on one loopback origin."""
+
+    full_ok = True
+    tools_ok = True
+    commit: str | None = None
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        if self.path == "/healthz":
+            doc = {"status": "ok", "version": "dev"}
+        elif self.path == "/health/full":
+            doc = {"ok": FakeAppliance.full_ok, "checks": {"tools": {"ok": FakeAppliance.tools_ok}}, "faults": [], "build": {"commit_sha": FakeAppliance.commit}}
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        raw = json.dumps(doc).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+appliance = ThreadingHTTPServer(("127.0.0.1", 0), FakeAppliance)
+threading.Thread(target=appliance.serve_forever, daemon=True).start()
+APPLIANCE = f"http://127.0.0.1:{appliance.server_address[1]}"
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+API = f"http://127.0.0.1:{server.server_address[1]}"
+
+# --- 1a. the check-run verdict, rule by rule ------------------------------------------
+green, why, counts = follow.judge_check_runs(green_checks())
+check(green and why == "" and counts == {"success": 2, "skipped": 1}, "finished, none failed, the required check succeeded -> green, with counts")
+for conclusion in ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale", None, ""):
+    runs = green_checks() + [{"name": "CodeQL", "status": "completed", "conclusion": conclusion}]
+    green, why, _ = follow.judge_check_runs(runs)
+    check(not green and "CodeQL" in why, f"one check-run that ended {conclusion!r} -> not green")
+for status in ("in_progress", "queued", "waiting", None):
+    runs = green_checks() + [{"name": "ci", "status": status, "conclusion": None}]
+    green, why, _ = follow.judge_check_runs(runs)
+    check(not green and "has not finished" in why, f"a check-run that is {status!r} -> not green")
+check(follow.judge_check_runs(green_checks()[1:])[1] == "check-run 'stage-b-verdict' is missing", "without the Stage B verdict -> not green")
+check(not follow.judge_check_runs([])[0], "no check-runs at all -> not green")
+for conclusion in ("skipped", "neutral"):
+    runs = [{"name": "stage-b-verdict", "status": "completed", "conclusion": conclusion}] + green_checks()[1:]
+    check(not follow.judge_check_runs(runs)[0], f"a Stage B verdict that was {conclusion} -> not green")
+check(not follow.judge_check_runs(green_checks() + ["x"])[0] and not follow.judge_check_runs([{"status": "completed", "conclusion": "success"}])[0], "a malformed check-run -> not green")
+check(follow.ACCEPTED_CONCLUSIONS == frozenset({"success", "skipped", "neutral"}) and follow.REQUIRED_CHECK == "stage-b-verdict", "the accepted conclusions and the required check are pinned")
+check((follow.MAX_CANDIDATES, follow.MAX_CHECK_PAGES, follow.HTTP_TIMEOUT_SECONDS, follow.RESTART_TIMEOUT_SECONDS) == (10, 5, 20, 900), "the limits are pinned: ten candidates, five pages, 20 s per request, 15 min for the command afterwards")
+
+with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
+    base = Path(tmp)
+    origin = base / "origin.git"
+    seed = base / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    shas: list[str] = []
+    for n in range(1, 5):
+        (seed / "file.txt").write_text(f"commit {n}\n", encoding="utf-8")
+        git(seed, "add", "-A")
+        git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", f"c{n}")
+        shas.append(git(seed, "rev-parse", "HEAD"))
+    c1, c2, c3, c4 = shas
+    git(seed, "checkout", "-q", "-b", "side", c2)
+    (seed / "side.txt").write_text("not on main\n", encoding="utf-8")
+    git(seed, "add", "-A")
+    git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "side")
+    off_main = git(seed, "rev-parse", "HEAD")
+    git(base, "clone", "-q", "--bare", str(seed), str(origin))
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    status = base / "status"
+    cli = [sys.executable, "-B", str(ROOT / "scripts" / "dev_follow_main.py"), "--api-base", API, "--expected-remote", str(origin)]
+
+    clones = iter(range(1, 1000))
+
+    def clone(name: str, at: str, *, opt_in: bool = True) -> Path:
+        tree = base / f"{name}-{next(clones)}"
+        git(base, "clone", "-q", str(origin), str(tree))
+        git(tree, "checkout", "-q", "--detach", at)
+        if opt_in:
+            proc = subprocess.run([*cli, "init", "--worktree", str(tree), "--status-dir", str(status)], capture_output=True, text=True)
+            assert proc.returncode == 0, proc.stdout
+        return tree
+
+    def run(tree: Path, *extra: str, env: dict | None = None, status_dir: Path | None = None) -> tuple[int, dict, str]:
+        clean = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        clean.update(env or {})
+        # The timeout is for a watch that does not stop: the child is killed and the test fails.
+        proc = subprocess.run([*cli, "run", "--worktree", str(tree), "--status-dir", str(status_dir or status), *extra], capture_output=True, text=True, env=clean, timeout=120)
+        doc = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+        return proc.returncode, doc, proc.stdout + proc.stderr
+
+    def head(tree: Path) -> str:
+        return git(tree, "rev-parse", "HEAD")
+
+    def world(runs: list[dict], checks: dict[str, list[dict]] | None = None, mode: str = "ok") -> None:
+        FakeGitHub.runs, FakeGitHub.mode = runs, mode
+        FakeGitHub.checks = checks if checks is not None else {run["head_sha"]: green_checks() for run in runs if isinstance(run.get("head_sha"), str)}
+        FakeGitHub.seen.clear()
+
+    # --- 1b. which commit is the newest green one ---------------------------------------
+    dev = clone("dev", c1)
+    world([qualified(c3, 30), qualified(c2, 20), qualified(c1, 10)])
+    code, receipt, text = run(dev)
+    check(code == 0 and receipt.get("outcome") == "moved" and head(dev) == c3, "the worktree moves to the newest green commit on main")
+    check((receipt.get("from_sha"), receipt.get("to_sha"), receipt.get("qualification_run_id")) == (c1, c3, 30), "the receipt names where it came from, where it went and the run that qualified it")
+    check(receipt.get("check_runs") == {"success": 2, "skipped": 1}, "the receipt counts the check-runs it accepted")
+    check(receipt.get("schema") == follow.SCHEMA and receipt.get("channel") == "dev" and receipt.get("evidence") is False, "a receipt says dev channel and never evidence")
+    asked = FakeGitHub.seen[0]
+    check(asked["query"] == {"branch": "main", "event": "push", "status": "completed", "per_page": "30"} and asked["agent"] == "kaliv-dev-follow", "GitHub is asked for completed pushes to main")
+    check(all(entry["authorization"] is None for entry in FakeGitHub.seen), "without a token no credential is sent")
+    check([entry["path"].rsplit("/", 1)[-1] for entry in FakeGitHub.seen] == ["runs", "check-runs"], "one pass costs two requests when the newest qualified push is green")
+    check(json.loads((status / "last-run.json").read_text(encoding="utf-8")) == receipt, "the receipt is written to the status directory")
+    code, receipt, _ = run(dev)
+    check(code == 0 and receipt.get("outcome") == "current" and head(dev) == c3, "a second pass finds the worktree current and changes nothing")
+    lines = (status / "history.jsonl").read_text(encoding="utf-8").splitlines()
+    check([json.loads(line)["outcome"] for line in lines] == ["moved", "current"], "every pass is appended to the history")
+    check(git(dev, "status", "--porcelain") == "" and subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=str(dev), capture_output=True).returncode != 0, "after a move the worktree is clean and still a detached commit")
+
+    FakeGitHub.seen.clear()
+    code, receipt, text = run(dev, env={"GITHUB_TOKEN": TOKEN})
+    check(code == 0 and FakeGitHub.seen and all(entry["authorization"] == "Bearer " + TOKEN for entry in FakeGitHub.seen) and TOKEN not in text, "a token in the environment is sent and never printed")
+    check(TOKEN not in (status / "history.jsonl").read_text(encoding="utf-8"), "...and never written to the status directory")
+    FakeGitHub.seen.clear()
+    code, _, text = run(dev, env={"GH_TOKEN": TOKEN})
+    check(code == 0 and FakeGitHub.seen and all(entry["authorization"] == "Bearer " + TOKEN for entry in FakeGitHub.seen) and TOKEN not in text, "GH_TOKEN is honoured the same way")
+
+    # The newest qualified push is not fully green: fall back to the newest one that is.
+    for label, bad in (
+        ("a failed check-run beside a green qualification", green_checks() + [{"name": "CodeQL", "status": "completed", "conclusion": "failure"}]),
+        ("a check-run still running", green_checks() + [{"name": "ci", "status": "in_progress", "conclusion": None}]),
+        ("no Stage B verdict", green_checks()[1:]),
+    ):
+        tree = clone("fallback", c1)
+        world([qualified(c4, 40), qualified(c3, 30)], {c4: bad, c3: green_checks()})
+        code, receipt, _ = run(tree)
+        check(code == 0 and head(tree) == c3 and receipt.get("to_sha") == c3, f"{label}: that commit is passed over for the newest fully green one")
+    world([qualified(c4, 40), qualified(c3, 30), qualified(c2, 20)], {c4: green_checks() + [{"name": "CodeQL", "status": "completed", "conclusion": "failure"}], c3: green_checks()[1:], c2: green_checks()[1:]})
+    code, receipt, _ = run(clone("why", c1))
+    check(code == 1 and str(receipt.get("reason")).endswith("newest was refused because check-run 'CodeQL' ended 'failure'") and "3 newest" in str(receipt.get("reason")), "when nothing is green the reason says why the newest was refused, and how many were looked at")
+
+    # At most ten candidates are looked at; an older green commit behind ten refused ones is not reached.
+    fakes = [f"{n:040x}" for n in range(1, 12)]
+    for refused_first, expect_code, expect_head in ((9, 0, c3), (10, 1, c1)):
+        tree = clone("cap", c1)
+        runs = [qualified(sha, 100 - i) for i, sha in enumerate(fakes[:refused_first])] + [qualified(c3, 30)]
+        world(runs, {**{sha: green_checks()[1:] for sha in fakes}, c3: green_checks()})
+        code, receipt, _ = run(tree)
+        check(code == expect_code and head(tree) == expect_head, f"{refused_first} refused candidates before a green one: exit {expect_code}")
+
+    tree = clone("none-green", c1)
+    world([qualified(c4, 40), qualified(c3, 30)], {c4: green_checks()[1:], c3: green_checks()[1:]})
+    code, receipt, _ = run(tree)
+    check(code == 1 and receipt.get("outcome") == "error" and head(tree) == c1 and "no fully green commit" in str(receipt.get("reason")), "no fully green commit: nothing moves, exit 1")
+
+    for label, runs in (
+        ("the qualification failed", [qualified(c4, 40, conclusion="failure"), qualified(c2, 20)]),
+        ("the qualification was cancelled", [qualified(c4, 40, conclusion="cancelled"), qualified(c2, 20)]),
+        ("the run is on another branch", [qualified(c4, 40, head_branch="train/x"), qualified(c2, 20)]),
+        ("the run is a pull request", [qualified(c4, 40, event="pull_request"), qualified(c2, 20)]),
+        ("the run has not finished", [qualified(c4, 40, status="in_progress", conclusion=None), qualified(c2, 20)]),
+        ("the run names an abbreviated commit", [qualified(c4[:12], 40), qualified(c2, 20)]),
+    ):
+        tree = clone("skip", c1)
+        world(runs, {c4: green_checks(), c4[:12]: green_checks(), c2: green_checks()})
+        code, receipt, _ = run(tree)
+        check(code == 0 and head(tree) == c2, f"{label}: it is not a candidate")
+
+    # Check-runs come in pages; a list GitHub says is longer than what it returned is refused.
+    tree = clone("paged", c1)
+    world([qualified(c3, 30)], mode="paged")
+    code, receipt, _ = run(tree)
+    check(code == 0 and head(tree) == c3 and receipt.get("check_runs") == {"success": 2, "skipped": 1}, "check-runs are read across pages")
+    world([qualified(c3, 30)], {c3: green_checks()[:2] + [{"name": "late", "status": "completed", "conclusion": "failure"}]}, mode="paged")
+    tree = clone("paged-red", c1)
+    code, _, _ = run(tree)
+    check(code == 1 and head(tree) == c1, "a failure on the second page is seen")
+    many = [{"name": "stage-b-verdict", "status": "completed", "conclusion": "success"}] + [{"name": f"job-{n}", "status": "completed", "conclusion": "success"} for n in range(10)]
+    for count, expect_code in ((10, 0), (11, 1)):
+        tree = clone("pages", c1)
+        world([qualified(c3, 30)], {c3: many[:count]}, mode="paged")
+        code, receipt, _ = run(tree)
+        check(code == expect_code and head(tree) == (c3 if expect_code == 0 else c1), f"{count} check-runs at two per page: {'five pages are read' if expect_code == 0 else 'a sixth page is not, and the list counts as incomplete'}")
+    tree = clone("short", c1)
+    world([qualified(c3, 30)], mode="short")
+    code, receipt, _ = run(tree)
+    check(code == 1 and head(tree) == c1 and "incomplete" in str(receipt.get("reason")), "an incomplete check-run list moves nothing")
+
+    # --- 3. no usable answer from GitHub -------------------------------------------------
+    for mode, needle in (("http500", "GitHub answered 500"), ("notjson", "not JSON"), ("shape", "workflow-run answer has an unexpected shape"), ("runshape", "workflow-run answer has an unexpected shape"), ("checkshape", "check-run answer has an unexpected shape")):
+        tree = clone(f"api-{mode}", c1)
+        world([qualified(c3, 30)], mode=mode)
+        code, receipt, _ = run(tree)
+        check(code == 1 and receipt.get("outcome") == "error" and needle in str(receipt.get("reason")) and head(tree) == c1, f"GitHub {mode}: nothing moves, exit 1")
+    tree = clone("api-down", c1)
+    proc = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "dev_follow_main.py"), "--api-base", "http://127.0.0.1:9", "--expected-remote", str(origin), "run", "--worktree", str(tree), "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 1 and "could not be reached" in proc.stdout and head(tree) == c1, "GitHub unreachable: nothing moves, exit 1")
+    world([], {})
+    code, _, _ = run(clone("api-empty", c1))
+    check(code == 1, "no qualified push at all: exit 1")
+
+    # --- 2. the guards ---------------------------------------------------------------------
+    world([qualified(c3, 30)])
+    campaign = clone("campaign", c1, opt_in=False)
+    code, receipt, _ = run(campaign)
+    check(code == 1 and receipt.get("guard") == "marker" and head(campaign) == c1, "a clean detached checkout that was never opted in is not touched")
+    check(not FakeGitHub.seen, "...and GitHub is not even asked")
+
+    dirty = clone("dirty", c1)
+    (dirty / "file.txt").write_text("local edit\n", encoding="utf-8")
+    code, receipt, _ = run(dirty)
+    check(code == 1 and receipt.get("guard") == "dirty" and head(dirty) == c1 and (dirty / "file.txt").read_text(encoding="utf-8") == "local edit\n", "a worktree with a local change is not touched")
+    untracked = clone("untracked", c1)
+    (untracked / "notes.md").write_text("mine\n", encoding="utf-8")
+    code, receipt, _ = run(untracked)
+    check(code == 1 and receipt.get("guard") == "dirty" and head(untracked) == c1, "a worktree with an untracked file is not touched")
+
+    branch = clone("branch", c1)
+    git(branch, "checkout", "-q", "-b", "work")
+    code, receipt, _ = run(branch)
+    check(code == 1 and receipt.get("guard") == "branch" and head(branch) == c1 and git(branch, "symbolic-ref", "--short", "HEAD") == "work", "a worktree on a branch is not touched")
+
+    ahead = clone("ahead", c4)
+    code, receipt, _ = run(ahead)
+    check(code == 1 and receipt.get("guard") == "direction" and head(ahead) == c4, "a worktree ahead of the green commit is not moved back")
+    diverged = clone("diverged", off_main)
+    code, receipt, _ = run(diverged)
+    check(code == 1 and receipt.get("guard") == "direction" and head(diverged) == off_main, "a worktree on a commit beside main is not moved")
+
+    world([qualified(off_main, 99)])
+    beside = clone("beside", c1)
+    code, receipt, _ = run(beside)
+    check(code == 1 and receipt.get("guard") == "not-on-main" and head(beside) == c1, "a green commit that is not on main is refused")
+    world([qualified("f" * 40, 98)])
+    code, receipt, _ = run(beside)
+    check(code == 1 and receipt.get("outcome") == "error" and head(beside) == c1, "a green commit the remote does not have moves nothing")
+
+    world([qualified(c3, 30)])
+    elsewhere = clone("elsewhere", c1)
+    git(elsewhere, "remote", "set-url", "origin", str(seed))
+    code, receipt, _ = run(elsewhere)
+    check(code == 1 and receipt.get("guard") == "remote" and head(elsewhere) == c1, "a worktree whose origin is another repository is not touched")
+    nested = clone("nested", c1)
+    (nested / "sub").mkdir()
+    code, receipt, _ = run(nested / "sub")
+    check(code == 1 and receipt.get("guard") == "worktree" and head(nested) == c1, "a directory inside a worktree is not a worktree")
+    check(follow._same_remote("git@github.com:Ternedal/ModelRig.git", "https://github.com/Ternedal/ModelRig") and follow._same_remote("https://github.com/ternedal/modelrig/", "https://github.com/Ternedal/ModelRig.git") and not follow._same_remote("https://github.com/Other/ModelRig", "https://github.com/Ternedal/ModelRig") and not follow._same_remote("https://example.invalid/Ternedal/ModelRig", "https://github.com/Ternedal/ModelRig"), "the remote is compared as a repository, not as a string")
+    same = follow._same_remote
+    check(same("https://x-access-token:s3cret@github.com/Ternedal/ModelRig.git", "https://github.com/Ternedal/ModelRig") and same("https://an001@GitHub.com/Ternedal/ModelRig", "https://github.com/Ternedal/ModelRig"), "credentials in the rig's remote URL do not make it another repository")
+    check(not same("https://github.com.evil.invalid/Ternedal/ModelRig", "https://github.com/Ternedal/ModelRig") and not same("https://github.com@evil.invalid/Ternedal/ModelRig", "https://github.com/Ternedal/ModelRig") and not same("https://github.com/Ternedal/ModelRig-fork", "https://github.com/Ternedal/ModelRig") and not same("https://github.com/Ternedal", "https://github.com/Ternedal/ModelRig"), "a look-alike host, a host hidden behind a user name, a fork and a bare owner are all another repository")
+    check(same(str(origin) + "/", str(origin)) and not same(str(origin), str(seed)) and not same("", "https://github.com/Ternedal/ModelRig"), "local paths compare as paths, and an empty remote matches nothing")
+    cred = clone("cred", c1, opt_in=False)
+    git(cred, "remote", "set-url", "origin", "https://user:" + TOKEN + "@github.com/Other/Repo.git")
+    proc = subprocess.run([*cli[:3], "--expected-remote", "https://github.com/Ternedal/ModelRig", "init", "--worktree", str(cred), "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 1 and TOKEN not in proc.stdout + proc.stderr, "a refused remote is not echoed, so a credential in it is not printed")
+
+    gone = base / "no-such-worktree"
+    code, receipt, _ = run(gone)
+    check(code == 1 and receipt.get("outcome") == "error" and "is not a directory" in str(receipt.get("reason")), "a worktree that does not exist is reported, not crashed on")
+
+    # The checks behind the checks: each one is driven alone, with git answering wrongly in one place.
+    real_git = follow._git
+
+    def in_process(tree: Path, overrides) -> tuple[int, dict]:
+        calls: dict[tuple, int] = {}
+
+        def fake(worktree, *args):
+            calls[args] = calls.get(args, 0) + 1
+            for matches, answer in overrides:
+                if matches(args, calls[args]):
+                    return answer
+            return real_git(worktree, *args)
+
+        follow._git = fake
+        try:
+            return follow.run(tree, base / f"unit-status-{next(clones)}", api_base=API, repository=REPO, expected_remote=str(origin))
+        finally:
+            follow._git = real_git
+
+    world([qualified(c3, 30)])
+    for label, overrides, needle in (
+        ("git itself fails", [(lambda a, n: a == ("status", "--porcelain"), (128, "warning: first line\nfatal: boom"))], "git status failed: fatal: boom"),
+        ("HEAD is not a commit id", [(lambda a, n: a == ("rev-parse", "HEAD"), (0, "garbage"))], "git gave no commit for HEAD"),
+        ("the fetch returned another commit", [(lambda a, n: a == ("rev-parse", "FETCH_HEAD"), (0, c4))], "the fetch did not return the commit that was asked for"),
+        ("git cannot compare the commits", [(lambda a, n: a[:1] == ("merge-base",), (128, "fatal: bad object"))], "git could not compare the two commits"),
+        ("checkout reports success without moving", [(lambda a, n: a[:1] == ("checkout",), (0, ""))], "HEAD is not the green commit after checkout"),
+        ("the tree is dirty after checkout", [(lambda a, n: a == ("status", "--porcelain") and n == 2, (0, " M file.txt"))], "the worktree is not clean after checkout"),
+    ):
+        tree = clone("unit", c1)
+        code, receipt = in_process(tree, overrides)
+        check(code == 1 and receipt.get("outcome") == "error" and needle in str(receipt.get("reason")), f"{label}: reported as an error, by name")
+    tree = clone("unit-target", c1)
+    try:
+        follow.move_to(tree, c1, c3[:12], dry_run=True)
+        refused = False
+    except follow.FollowError as exc:
+        refused = "not a full commit SHA" in str(exc)
+    check(refused and head(tree) == c1, "an abbreviated target is refused before git is asked")
+
+    # PAUSE: an expected state, exit 0, nothing asked and nothing moved.
+    paused_status = base / "paused-status"
+    paused = clone("paused", c1)
+    paused_status.mkdir()
+    (paused_status / "PAUSE").write_text("rigdag 26/12\nsecond line\n", encoding="utf-8")
+    world([qualified(c3, 30)])
+    code, receipt, _ = run(paused, status_dir=paused_status)
+    check(code == 0 and receipt.get("outcome") == "paused" and receipt.get("reason") == "rigdag 26/12" and head(paused) == c1 and not FakeGitHub.seen, "PAUSE stops the pass before anything is asked or moved, and its first line is the reason")
+    (paused_status / "PAUSE").write_text("x" * 250 + "\n", encoding="utf-8")
+    code, receipt, _ = run(paused, status_dir=paused_status)
+    check(code == 0 and receipt.get("reason") == "x" * 200, "a long first line is cut at 200 characters")
+    (paused_status / "PAUSE").write_text("", encoding="utf-8")
+    code, receipt, _ = run(paused, status_dir=paused_status)
+    check(code == 0 and receipt.get("outcome") == "paused" and head(paused) == c1, "an empty PAUSE file pauses too")
+    (paused_status / "PAUSE").unlink()
+    code, receipt, _ = run(paused, status_dir=paused_status)
+    check(code == 0 and receipt.get("outcome") == "moved" and head(paused) == c3, "removing PAUSE lets the next pass move")
+
+    dry = clone("dry", c1)
+    dry_status = base / "dry-status"
+    code, receipt, _ = run(dry, "--dry-run", status_dir=dry_status)
+    check(code == 0 and receipt.get("outcome") == "would-move" and receipt.get("to_sha") == c3 and head(dry) == c1 and not dry_status.exists(), "--dry-run says what it would do, moves nothing and writes nothing")
+
+    # --- 4. the command afterwards ------------------------------------------------------------
+    flag = base / "restarted.txt"
+    restart_ok = json.dumps([sys.executable, "-c", f"import pathlib, subprocess; pathlib.Path(r'{flag}').write_text(subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout)"])
+    after = clone("after", c1)
+    code, receipt, _ = run(after, "--restart-json", restart_ok)
+    check(code == 0 and receipt.get("restart") == {"ran": True, "exit_code": 0} and flag.read_text(encoding="utf-8").strip() == c3, "the command runs after the move, in the worktree, on the new commit")
+    flag.unlink()
+    code, receipt, _ = run(after, "--restart-json", restart_ok)
+    check(code == 0 and receipt.get("outcome") == "current" and receipt.get("restart") is None and not flag.exists(), "no move, no command")
+    code, receipt, _ = run(clone("after-dry", c1), "--dry-run", "--restart-json", restart_ok)
+    check(code == 0 and not flag.exists(), "--dry-run does not run the command")
+    code, receipt, _ = run(campaign, "--restart-json", restart_ok)
+    check(code == 1 and not flag.exists(), "a refused pass does not run the command")
+    failing = clone("after-fail", c1)
+    code, receipt, _ = run(failing, "--restart-json", json.dumps([sys.executable, "-c", "raise SystemExit(7)"]))
+    check(code == 3 and receipt.get("outcome") == "moved-restart-failed" and receipt.get("restart") == {"ran": True, "exit_code": 7} and head(failing) == c3, "a failing command is exit 3, and the receipt says the worktree did move")
+    missing = clone("after-missing", c1)
+    code, receipt, _ = run(missing, "--restart-json", json.dumps([str(base / "no-such-program")]))
+    check(code == 3 and receipt.get("restart", {}).get("ran") is False and head(missing) == c3, "a command that cannot start is exit 3 too")
+    proc = subprocess.run([*cli, "run", "--worktree", str(after), "--status-dir", str(status), "--restart-json", "not json"], capture_output=True, text=True)
+    check(proc.returncode == 2 and "--restart-json is not JSON" in proc.stdout, "text that is not JSON is named as such")
+    for bad in ("not json", "{}", "[]", '["ok", 5]', '[""]'):
+        proc = subprocess.run([*cli, "run", "--worktree", str(after), "--status-dir", str(status), "--restart-json", bad], capture_output=True, text=True)
+        check(proc.returncode == 2 and '"ok": false' in proc.stdout, f"--restart-json {bad!r} is unusable input")
+
+    # The rig task does not write JSON on a Windows command line: the dev-appliance start is a flag.
+    expected = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(after / "scripts" / "start-dev-appliance.ps1"), "-ApplianceDir", str(base / "appliance")]
+    check(follow.dev_appliance_command(after, str(base / "appliance"), False) == expected, "the dev-appliance command is the one START_DEV_APPLIANCE.cmd runs, from the worktree")
+    check(follow.dev_appliance_command(after, str(base / "appliance"), True) == expected + ["-SkipVisionRig"], "--skip-visionrig adds -SkipVisionRig and nothing else")
+    for extra, needle in (
+        (["--start-dev-appliance"], "needs --appliance-dir"),
+        (["--start-dev-appliance", "--appliance-dir", "relative"], "needs --appliance-dir"),
+        (["--appliance-dir", str(base / "appliance")], "belong to --start-dev-appliance"),
+        (["--skip-visionrig"], "belong to --start-dev-appliance"),
+        (["--start-dev-appliance", "--appliance-dir", str(base / "appliance"), "--restart-json", restart_ok], "cannot be combined"),
+    ):
+        proc = subprocess.run([*cli, "run", "--worktree", str(after), "--status-dir", str(status), *extra], capture_output=True, text=True)
+        check(proc.returncode == 2 and needle in proc.stdout, f"{' '.join(extra[:2])}: unusable input")
+    code, receipt, _ = run(after, "--start-dev-appliance", "--appliance-dir", str(base / "appliance"), "--skip-visionrig")
+    check(code == 0 and receipt.get("outcome") == "current" and receipt.get("restart") is None, "the complete flag set is accepted, and starts nothing when nothing moved")
+    launcher = code_of(ROOT / "START_DEV_APPLIANCE.cmd") if (ROOT / "START_DEV_APPLIANCE.cmd").is_file() else ""
+    check('powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\\start-dev-appliance.ps1" %*' in launcher, "...and that is still how the launcher starts it")
+
+    # A linked worktree (git worktree add) has its own git directory: opting it in
+    # does not opt in the checkout it was added from. On the rig that checkout is the campaign one.
+    main_tree = clone("campaign-main", c1, opt_in=False)
+    linked = base / "linked-dev"
+    git(main_tree, "worktree", "add", "-q", "--detach", str(linked), c1)
+    proc = subprocess.run([*cli, "init", "--worktree", str(linked), "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 0 and follow.marker_path(linked).is_file() and not follow.marker_path(main_tree).exists(), "opting a linked worktree in leaves the checkout it came from out")
+    world([qualified(c3, 30)])
+    code, receipt, _ = run(main_tree)
+    check(code == 1 and receipt.get("guard") == "marker" and head(main_tree) == c1, "the checkout a linked dev worktree was added from is still not touched")
+    code, receipt, _ = run(linked)
+    check(code == 0 and receipt.get("outcome") == "moved" and head(linked) == c3 and head(main_tree) == c1, "the linked dev worktree moves, and the checkout it came from stays where it was")
+    check(git(main_tree, "status", "--porcelain") == "" and git(linked, "status", "--porcelain") == "", "both stay clean")
+
+    # --- 6. the watch after a start ---------------------------------------------------------
+    collector = follow.load_collector()
+    parameters = inspect.signature(collector.probe).parameters
+    check(all(name in parameters and parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in ("backend_url", "worker_url", "heartbeat", "heartbeat_settle_seconds")), "the soak collector's probe still takes the arguments the watch passes")
+    check(set(collector.HEALTH_FIELDS) - set(follow.DEV_HEALTH_FIELDS) == {"supervisor_looping"} and set(follow.DEV_HEALTH_FIELDS) < set(collector.HEALTH_FIELDS), "healthy on the dev channel is the soak gate's fields minus the supervisor heartbeat")
+    check(follow.MAX_WATCH_SECONDS == 86400, "a watch is at most a day")
+
+    for reported, expect in ((c3, True), (c3[:12], True), (c3[:7], True), (c1, False), (c1[:12], False), (c3[:6], None), (c3.upper(), None), ("unknown", None), ("", None), (None, None), (5, None)):
+        check(follow.same_commit(reported, c3) is expect, f"a worker reporting {str(reported)[:14]!r} -> {expect}")
+
+    def scripted(records: list[dict]):
+        calls: list[dict] = []
+
+        def probe(**kwargs):
+            calls.append(kwargs)
+            if len(calls) > 50:
+                raise AssertionError("the watch does not stop")
+            return records[min(len(calls), len(records)) - 1]
+
+        return probe, calls
+
+    def green_probe(commit=c3, **red) -> dict:
+        record = {"observed_at": "2026-12-24T00:00:00+00:00", "backend_healthy": True, "worker_healthy": True, "supervisor_looping": False, "state_error_absent": True, "detail": {"worker_commit_sha": commit}}
+        record.update(red)
+        return record
+
+    def timed_watch(records, seconds, interval):
+        now = [0.0]
+        naps: list[float] = []
+
+        def nap(duration: float) -> None:
+            naps.append(duration)
+            now[0] += max(duration, 1.0)
+
+        probe, calls = scripted(records)
+        journal = base / f"watch-unit-{next(clones)}" / "watch.jsonl"
+        report = follow.watch(probe, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=seconds, interval=interval, expected_sha=c3, journal=journal, sleep=nap, clock=lambda: now[0])
+        return report, calls, naps, journal
+
+    report, calls, naps, journal = timed_watch([green_probe()], 600, 300)
+    check(report["probes"] == 3 and naps == [300, 300] and report["verdict"] == "healthy" and report["healthy_probes"] == 3, "ten minutes at five-minute intervals is three probes: at the start, in the middle and at the end")
+    check(report["worker_commit"] == "matches" and report["first_red"] is None and report["supervisor_looping"] == "not judged on the dev channel", "a healthy watch names the commit as matching and does not judge the supervisor")
+    check(len(journal.read_text(encoding="utf-8").splitlines()) == 3 and all(json.loads(line)["backend_healthy"] for line in journal.read_text(encoding="utf-8").splitlines()), "every probe is journalled")
+    check(all(call["heartbeat_settle_seconds"] == 0.0 and not Path(call["heartbeat"]).exists() and call["backend_url"] == "http://127.0.0.1:1" and call["worker_url"] == "http://127.0.0.1:2" for call in calls), "the probe is given no heartbeat to wait for, and the two URLs it was told")
+    report, _, naps, _ = timed_watch([green_probe()], 700, 300)
+    check(report["probes"] == 4 and naps == [300, 300, 100], "the last probe lands at the end of the watch, not after it")
+    report, _, naps, _ = timed_watch([green_probe()], 1, 1)
+    check(report["probes"] == 2 and naps == [1], "the shortest watch is two probes")
+    for field in follow.DEV_HEALTH_FIELDS:
+        report, _, _, _ = timed_watch([green_probe(), green_probe(**{field: False}), green_probe()], 600, 300)
+        check(report["verdict"] == "unhealthy" and report["healthy_probes"] == 2 and report["first_red"] == {"observed_at": "2026-12-24T00:00:00+00:00", "red": [field]}, f"one probe with {field} false makes the watch unhealthy and is named")
+    report, _, _, _ = timed_watch([green_probe(backend_healthy=False, observed_at="first"), green_probe(worker_healthy=False, observed_at="second"), green_probe()], 600, 300)
+    check(report["first_red"] == {"observed_at": "first", "red": ["backend_healthy"]} and report["healthy_probes"] == 1, "of two red probes it is the first that is named")
+    report, _, _, _ = timed_watch([green_probe(**{field: None for field in follow.DEV_HEALTH_FIELDS})], 300, 300)
+    check(report["verdict"] == "unhealthy" and report["healthy_probes"] == 0 and report["first_red"]["red"] == list(follow.DEV_HEALTH_FIELDS), "what the probe could not determine is red")
+    report, _, _, _ = timed_watch([green_probe(), green_probe(commit=c1), green_probe()], 600, 300)
+    check(report["verdict"] == "unhealthy" and report["worker_commit"] == "differs" and report["first_red"]["red"] == ["worker_commit"], "a worker that reports another commit makes the watch unhealthy, and a later match does not clear it")
+    report, _, _, _ = timed_watch([green_probe(commit=None)], 300, 300)
+    check(report["verdict"] == "healthy" and report["worker_commit"] == "not reported", "a worker that reports no commit is judged on health alone, and the report says so")
+    report, _, _, _ = timed_watch([green_probe(commit=c3[:12])], 300, 300)
+    check(report["verdict"] == "healthy" and report["worker_commit"] == "matches", "an abbreviated commit from the worker matches")
+    report, _, _, _ = timed_watch([{"observed_at": None, "detail": "x"}], 300, 300)
+    check(report["verdict"] == "unhealthy" and report["healthy_probes"] == 0, "a malformed probe record is red")
+
+    # End to end: the real probe against a loopback appliance, after a real move.
+    def appliance_is(full_ok: bool = True, tools_ok: bool = True, commit: str | None = c3) -> None:
+        FakeAppliance.full_ok, FakeAppliance.tools_ok, FakeAppliance.commit = full_ok, tools_ok, commit
+
+    world([qualified(c3, 30)])
+    watch_flags = ["--restart-json", json.dumps([sys.executable, "-c", "pass"]), "--watch-seconds", "2", "--watch-interval-seconds", "1", "--backend-url", APPLIANCE, "--worker-url", APPLIANCE]
+    appliance_is()
+    tree = clone("watch", c1)
+    code, receipt, _ = run(tree, *watch_flags)
+    seen_watch = receipt.get("watch") or {}
+    check(code == 0 and receipt.get("outcome") == "moved" and seen_watch.get("verdict") == "healthy" and seen_watch.get("probes", 0) >= 2 and seen_watch.get("worker_commit") == "matches", "after a move and a start, a healthy appliance on the right commit is exit 0")
+    check(Path(str(seen_watch.get("journal"))) == status / f"watch-{c3[:12]}.jsonl" and Path(str(seen_watch.get("journal"))).is_file() and git(tree, "status", "--porcelain") == "", "the watch journal is in the status directory, named for the commit, and the worktree stays clean")
+    for label, state, commit_word in (("an appliance whose worker reports unhealthy", {"full_ok": False}, "matches"), ("a tool-gate state error", {"tools_ok": False}, "matches"), ("a worker on another commit", {"commit": c1}, "differs")):
+        appliance_is(**state)
+        tree = clone("watch-red", c1)
+        code, receipt, _ = run(tree, *watch_flags)
+        check(code == 4 and receipt.get("outcome") == "moved-unhealthy" and (receipt.get("watch") or {}).get("verdict") == "unhealthy" and (receipt.get("watch") or {}).get("worker_commit") == commit_word and head(tree) == c3, f"{label}: exit 4, and the receipt says the worktree did move")
+    appliance_is()
+    tree = clone("watch-down", c1)
+    code, receipt, _ = run(tree, *watch_flags[:6], "--backend-url", "http://127.0.0.1:9", "--worker-url", "http://127.0.0.1:9")
+    check(code == 4 and (receipt.get("watch") or {}).get("healthy_probes") == 0, "nothing listening on the ports: exit 4")
+    code, receipt, _ = run(tree, *watch_flags)
+    check(code == 0 and receipt.get("outcome") == "current" and receipt.get("watch") is None, "no move, no watch")
+    tree = clone("watch-nostart", c1)
+    code, receipt, _ = run(tree, "--restart-json", json.dumps([sys.executable, "-c", "raise SystemExit(7)"]), *watch_flags[2:])
+    check(code == 3 and receipt.get("watch") is None, "a start that failed is exit 3 and is not watched")
+    code, receipt, _ = run(clone("watch-dry", c1), "--dry-run", *watch_flags)
+    check(code == 0 and receipt.get("watch") is None, "--dry-run does not watch")
+    started = follow.time.monotonic()
+    record = collector.probe(backend_url=APPLIANCE, worker_url=APPLIANCE, heartbeat=base / "no-heartbeat", heartbeat_settle_seconds=0.0)
+    check(follow.time.monotonic() - started < 5 and record["supervisor_looping"] is False and all(record[field] is True for field in follow.DEV_HEALTH_FIELDS) and record["detail"]["worker_commit_sha"] == c3, "the real probe answers at once without a heartbeat and carries the worker's commit")
+    for extra, needle in (
+        (["--watch-seconds", "5"], "needs a start command"),
+        (["--restart-json", restart_ok, "--watch-seconds", "0"], "must be 1 to 86400"),
+        (["--restart-json", restart_ok, "--watch-seconds", "86401"], "must be 1 to 86400"),
+        (["--restart-json", restart_ok, "--watch-seconds", "5", "--watch-interval-seconds", "6"], "must be 1 to 86400"),
+        (["--restart-json", restart_ok, "--watch-seconds", "5", "--watch-interval-seconds", "0"], "must be 1 to 86400"),
+        (["--restart-json", restart_ok, "--watch-seconds", "5", "--watch-interval-seconds", "1", "--backend-url", "http://example.invalid:8080"], "--backend-url must be a loopback URL"),
+        (["--restart-json", restart_ok, "--watch-seconds", "5", "--watch-interval-seconds", "1", "--worker-url", "https://127.0.0.1:8099"], "--worker-url must be a plain http URL"),
+        (["--restart-json", restart_ok, "--watch-seconds", "5"], "must be 1 to 86400"),
+    ):
+        proc = subprocess.run([*cli, "run", "--worktree", str(after), "--status-dir", str(status), *extra], capture_output=True, text=True)
+        check(proc.returncode == 2 and needle in proc.stdout, f"{' '.join(extra[-2:])}: unusable input")
+    proc = subprocess.run([*cli, "run", "--worktree", str(after), "--status-dir", str(status), "--restart-json", restart_ok, "--watch-seconds", "86400", "--watch-interval-seconds", "86400"], capture_output=True, text=True)
+    check(proc.returncode == 0 and '"outcome": "current"' in proc.stdout, "a day-long watch at one probe a day is accepted")
+    proc = subprocess.run([*cli, "run", "--worktree", str(after), "--status-dir", str(status), "--restart-json", restart_ok, "--watch-seconds", "1", "--watch-interval-seconds", "1"], capture_output=True, text=True)
+    check(proc.returncode == 0 and '"outcome": "current"' in proc.stdout, "a one-second watch is the shortest that is accepted")
+
+    # Without the collector beside it, or with one that cannot be loaded, the tool says so instead of watching blind.
+    for label, collector_text in (("missing", None), ("broken", "def probe(:\n")):
+        lonely = base / f"lonely-{label}"
+        lonely.mkdir()
+        (lonely / "dev_follow_main.py").write_text((ROOT / "scripts" / "dev_follow_main.py").read_text(encoding="utf-8"), encoding="utf-8")
+        if collector_text is not None:
+            (lonely / "kaliv_recovery_soak_collector.py").write_text(collector_text, encoding="utf-8")
+        proc = subprocess.run([sys.executable, "-B", str(lonely / "dev_follow_main.py"), *cli[3:], "run", "--worktree", str(after), "--status-dir", str(status), "--restart-json", restart_ok, "--watch-seconds", "5", "--watch-interval-seconds", "1"], capture_output=True, text=True)
+        check(proc.returncode == 2 and "the soak collector cannot be loaded" in proc.stdout, f"a {label} soak collector is unusable input, by name")
+
+    # --- arguments and init ----------------------------------------------------------------------
+    proc = subprocess.run([*cli, "run", "--worktree", "relative", "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 2 and "absolute" in proc.stdout, "a relative worktree is unusable input")
+    proc = subprocess.run([*cli, "run", "--worktree", str(dev), "--status-dir", str(dev / "status")], capture_output=True, text=True)
+    check(proc.returncode == 2 and "outside the worktree" in proc.stdout and not (dev / "status").exists(), "a status directory inside the worktree is unusable input")
+    proc = subprocess.run([*cli, "run", "--worktree", str(dev), "--status-dir", str(dev)], capture_output=True, text=True)
+    check(proc.returncode == 2, "the worktree itself as status directory is unusable input")
+    proc = subprocess.run([*cli[:3], "--repository", "not a repo", "resolve"], capture_output=True, text=True)
+    check(proc.returncode == 2, "a malformed repository name is unusable input")
+    check(subprocess.run([*cli, "run"], capture_output=True, text=True).returncode == 2, "missing arguments are exit 2")
+    check(subprocess.run([*cli, "--help"], capture_output=True, text=True).returncode == 0, "--help is exit 0")
+    proc = subprocess.run([*cli, "init", "--worktree", str(dev), "--status-dir", str(status), "--dry-run"], capture_output=True, text=True)
+    check(proc.returncode == 2, "init takes none of run's flags")
+    proc = subprocess.run([*cli, "init", "--worktree", str(base / "no-such-worktree"), "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 1 and "is not a directory" in proc.stdout, "init on a directory that does not exist is exit 1, by name")
+    proc = subprocess.run([*cli, "init", "--worktree", str(nested / "sub"), "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 1 and "is not the top of a worktree" in proc.stdout, "init inside a worktree is exit 1, by name")
+
+    for label, prepare in (
+        ("on a branch", lambda tree: git(tree, "checkout", "-q", "-b", "work")),
+        ("dirty", lambda tree: (tree / "file.txt").write_text("edit\n", encoding="utf-8")),
+        ("from another repository", lambda tree: git(tree, "remote", "set-url", "origin", str(seed))),
+    ):
+        tree = clone("init", c1, opt_in=False)
+        prepare(tree)
+        proc = subprocess.run([*cli, "init", "--worktree", str(tree), "--status-dir", str(status)], capture_output=True, text=True)
+        check(proc.returncode == 1 and not follow.marker_path(tree).exists(), f"init refuses a worktree that is {label}")
+    fresh = clone("init-fresh", c1, opt_in=False)
+    proc = subprocess.run([*cli, "init", "--worktree", str(fresh), "--status-dir", str(base / "fresh-status")], capture_output=True, text=True)
+    marker = follow.marker_path(fresh)
+    check(proc.returncode == 0 and marker.is_file() and (base / "fresh-status").is_dir(), "init opts a clean detached checkout in and creates the status directory")
+    check(fresh.resolve() not in marker.resolve().parents or ".git" in marker.parts, "the marker lives in the git directory")
+    check(git(fresh, "status", "--porcelain") == "", "...so opting in does not make the worktree dirty")
+
+    world([qualified(c3, 30)])
+    proc = subprocess.run([*cli, "resolve"], capture_output=True, text=True)
+    check(proc.returncode == 0 and json.loads(proc.stdout).get("sha") == c3, "resolve prints the newest green commit and touches no worktree")
+    world([qualified(c3, 30)], mode="http500")
+    proc = subprocess.run([*cli, "resolve"], capture_output=True, text=True)
+    check(proc.returncode == 1 and '"ok": false' in proc.stdout, "resolve exits 1 when GitHub gives no usable answer")
+
+server.shutdown()
+appliance.shutdown()
+
+# --- the names the tool asks GitHub for are the repository's own -------------------------
+workflow = code_of(ROOT / ".github" / "workflows" / follow.QUALIFICATION_WORKFLOW)
+check(f"\n  {follow.REQUIRED_CHECK}:\n" in workflow, "the required check is a job of the qualification workflow")
+check("  push:\n    branches: [main]\n" in workflow or "  push:\n    branches:\n      - main\n" in workflow, "the qualification workflow runs on pushes to main")
+check(follow.BRANCH == "main" and follow.REPOSITORY == "Ternedal/ModelRig" and follow.MARKER == "kaliv-dev-follow" and follow.PAUSE_FILE == "PAUSE", "branch, repository, marker and pause file are pinned")
+start = code_of(ROOT / "scripts" / "start-dev-appliance.ps1")
+check("[switch]$SkipVisionRig" in start and '[string]$ApplianceDir = ""' in start, "the dev-appliance start script still takes the arguments the rig task passes")
+
+print(f"{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
