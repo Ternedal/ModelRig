@@ -88,14 +88,17 @@ class ConversationClient(baseUrl: String, private val token: String?) {
     /**
      * Appends one message (O5: a turn the cloud answered). Idempotent by
      * [clientMessageId]: sending the same message again is a replay, not a copy.
+     * True only when the rig stored it now (201). False for a replay (200): the same words were
+     * there already, and who wrote them is not known here.
      */
-    fun append(id: String, clientMessageId: String, role: String, content: String) {
+    fun append(id: String, clientMessageId: String, role: String, content: String): Boolean {
         require(isUuid(id) && isUuid(clientMessageId)) { "ids must be lowercase UUIDs" }
         require(role == "user" || role == "assistant") { "role must be user or assistant" }
         val body = JSONObject().put("client_message_id", clientMessageId).put("role", role).put("content", content)
-        http.newCall(request("$base$PATH/$id/messages").post(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
+        return http.newCall(request("$base$PATH/$id/messages").post(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
             when (resp.code) {
-                200, 201 -> Unit
+                201 -> true
+                200 -> false
                 410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
                     else throw ModelRigException("conversation append failed (410)")
                 else -> throw ModelRigException("conversation append failed (${resp.code})")
