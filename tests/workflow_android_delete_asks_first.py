@@ -111,7 +111,7 @@ bad = problems(code)
 app, db = code["AppUi.kt"], code["ChatDb.kt"]
 MENU = "if (body != null) deleting = id to body"
 KEEP = "onKeep = { deleting = null }"
-DECL = "    fun deleteConversation(convId: Long): dk.ternedal.modelrig.logic.ConversationSync.Removed? = synchronized(persistLock) {"
+DECL = "    fun deleteConversation(convId: Long): dk.ternedal.modelrig.logic.ConversationSync.Removed? = storing {"
 
 
 def menu(x: str) -> dict[str, str]:
