@@ -63,7 +63,26 @@ _FORGOTTEN = (
     "UNION SELECT m.supersedes_id FROM agent_memories m JOIN forgotten f ON m.id=f.id "
     "WHERE m.supersedes_id IS NOT NULL) "
 )
+_CONTENT_LEFT = (
+    "id IN (SELECT id FROM forgotten) AND (lifecycle_status<>'deleted' OR subject<>'' "
+    "OR predicate<>'' OR value<>'' OR source_ref IS NOT NULL)"
+)
 _FINGERPRINTS = "agent_memory_protected_verbatim_lookup"
+
+
+def _has_fingerprints(conn: sqlite3.Connection) -> bool:
+    found = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_FINGERPRINTS,))
+    return found.fetchone() is not None
+
+
+def forgotten_content_left(conn: sqlite3.Connection) -> bool:
+    """Whether anything is left of what has been forgotten; reads only."""
+    if conn.execute(_FORGOTTEN + "SELECT 1 FROM agent_memories WHERE " + _CONTENT_LEFT + " LIMIT 1").fetchone():
+        return True
+    return _has_fingerprints(conn) and conn.execute(
+        f"SELECT 1 FROM {_FINGERPRINTS} WHERE memory_id IN "
+        "(SELECT id FROM agent_memories WHERE lifecycle_status='deleted') LIMIT 1"
+    ).fetchone() is not None
 
 
 def erase_forgotten(conn: sqlite3.Connection, now: float, *, protected: bool) -> None:
@@ -87,14 +106,12 @@ def erase_forgotten(conn: sqlite3.Connection, now: float, *, protected: bool) ->
             _FORGOTTEN + "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
             "review_status='rejected',deleted_at=COALESCE(deleted_at,?),"
             "updated_at=CASE lifecycle_status WHEN 'deleted' THEN updated_at ELSE ? END,"
-            "lifecycle_status='deleted'" + columns + " WHERE id IN (SELECT id FROM forgotten) "
-            "AND (lifecycle_status<>'deleted' OR subject<>'' OR predicate<>'' OR value<>'' "
-            "OR source_ref IS NOT NULL)" + only,
+            "lifecycle_status='deleted'" + columns + " WHERE " + _CONTENT_LEFT + only,
             (now, now, *values),
         )
     # A fingerprint of a forgotten text is a trace of it, and an index holding more than the
     # active memories refuses every later write.
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_FINGERPRINTS,)).fetchone():
+    if _has_fingerprints(conn):
         conn.execute(
             f"DELETE FROM {_FINGERPRINTS} WHERE memory_id IN "
             "(SELECT id FROM agent_memories WHERE lifecycle_status='deleted')"
@@ -214,7 +231,11 @@ class MemoryStore:
         )
         self._conn.commit()
         self._wal = WriteAheadLog(self._conn, self._lock)
-        self._finish_earlier_forgetting()
+        try:
+            self._finish_earlier_forgetting()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         with self._lock:
@@ -355,11 +376,14 @@ class MemoryStore:
         return self._wal.pending
 
     def _finish_earlier_forgetting(self) -> None:
-        try:
+        """A store with something left of what was forgotten is not opened (P2.1a on 770f9ebf).
+
+        So this either finishes the erasure or fails the open. Only that rare store needs
+        the write lock here; any other opens as before, also while someone is writing.
+        """
+        if forgotten_content_left(self._conn):
             with self._transaction():
                 erase_forgotten(self._conn, time.time(), protected=False)
-        except sqlite3.OperationalError:
-            pass  # the store is busy; the next open or forget does it
         self._wal.empty()
 
     def list(
@@ -598,13 +622,21 @@ class MemoryStore:
 
         def __enter__(self):
             self.store._lock.acquire()
-            self.store._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.store._conn.execute("BEGIN IMMEDIATE")
+            except BaseException:
+                self.store._lock.release()
+                raise
             return self
 
         def __exit__(self, exc_type, _exc, _tb):
             try:
                 if exc_type is None:
-                    self.store._conn.commit()
+                    try:
+                        self.store._conn.commit()
+                    except BaseException:
+                        self.store._conn.rollback()  # never leave it open for the next caller
+                        raise
                 else:
                     self.store._conn.rollback()
             finally:

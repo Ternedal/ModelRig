@@ -18,6 +18,7 @@ from .memory import (
     MemoryStoreError,
     WriteAheadLog,
     erase_forgotten,
+    forgotten_content_left,
 )
 from .memory_protected_reader import ProtectedMemoryReader
 from .memory_protection import (
@@ -321,11 +322,10 @@ class ProtectedMemoryWriter:
         return self._wal is not None and self._wal.pending
 
     def _finish_earlier_forgetting(self) -> None:
-        try:
+        """Finishes the erasure or fails the open; see [MemoryStore._finish_earlier_forgetting]."""
+        if forgotten_content_left(self._conn):
             with self._transaction():
                 erase_forgotten(self._conn, time.time(), protected=True)
-        except sqlite3.OperationalError:
-            pass  # the store is busy; the next open or forget does it
         self._wal.empty()
 
     def _insert_locked(
@@ -633,7 +633,11 @@ class ProtectedMemoryWriter:
             def __exit__(self_inner, exc_type, exc, _tb):
                 try:
                     if exc_type is None:
-                        writer._execute("COMMIT")
+                        try:
+                            writer._execute("COMMIT")
+                        except BaseException:
+                            writer._execute("ROLLBACK")  # never leave it open for the next caller
+                            raise
                     else:
                         writer._execute("ROLLBACK")
                 finally:

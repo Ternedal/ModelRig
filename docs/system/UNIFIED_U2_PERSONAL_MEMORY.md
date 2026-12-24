@@ -93,7 +93,10 @@ with a new app on the same file for each restart. It asserts the context the mod
 - **The encrypted store's exact-match index** loses the forgotten fingerprints in the same transaction.
   Before, they stayed, and the stale index then refused every later memory until it was repaired.
 - **What an earlier version left.** It kept the labels of what was forgotten and the text of the versions a
-  forgotten one had replaced. Opening a store, and every forget, erases all of that in the whole store.
+  forgotten one had replaced. Opening a store for writing erases all of that first. If it cannot, for
+  instance because someone else is writing, the store is not opened, and whatever needed it does not start.
+  Every forget also covers the whole store. The encrypted store's reader cannot erase, so until it is done
+  it refuses to get, list and show history; chat context only ever holds active memories.
 - **Mixed sensitivity.** The authority is the one over the memory named. A public or operational version it
   replaced is erased with it. A public or operational memory named by itself is still refused by the
   encrypted store's writer (stop 6).
@@ -134,8 +137,10 @@ Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, 
 
 Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
 erased (nothing is forgotten), a neighbour with its own history, an old version alone, a store from an earlier
-version (also one that was busy when opened), a migrated chain of mixed sensitivity, a reader that closes
+version (also one that is busy when opened, and one only read), a transaction that cannot begin or commit
+(other threads go on), a migrated chain of mixed sensitivity, a reader that closes
 while the store stays open, and a log left by a process that ended. The exact-match index has its own test,
-with a rollback of both. Mutants: 17 of 17 caught.
+with a rollback of both. Mutants: 24 of 24 caught.
 
-Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2.3).
+Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2.3) and 6496942619 on
+`770f9ebf` (NO ACCEPT: P2.1a, P2.2a).

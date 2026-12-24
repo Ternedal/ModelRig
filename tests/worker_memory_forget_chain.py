@@ -6,13 +6,14 @@ import hmac
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
 from app.agent3.memory import MemoryNotFound, MemoryStore  # noqa: E402
-from app.agent3.memory_protected_reader import MemoryReadAccess, ProtectedMemoryReader  # noqa: E402
+from app.agent3.memory_protected_reader import MemoryReadAccess, ProtectedMemoryReader, ProtectedMemoryReadError  # noqa: E402
 from app.agent3.memory_protected_writer import MemoryWriteAccess, ProtectedMemoryWriteError, ProtectedMemoryWriter  # noqa: E402
 from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectionCodec  # noqa: E402
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
@@ -72,21 +73,9 @@ class Legacy:
         return self.s.delete(record.id)
 
     @classmethod
-    def reopen(cls, path, before_erase=None):
-        """An existing file. [before_erase] runs when the store is open and about to erase."""
-        made, kind = cls.__new__(cls), MemoryStore if cls is Legacy else ProtectedMemoryWriter
-        finish = kind._finish_earlier_forgetting
-
-        def hooked(store):
-            if before_erase:
-                store._conn.execute("PRAGMA busy_timeout=20")
-                before_erase()
-            finish(store)
-        kind._finish_earlier_forgetting = hooked
-        try:
-            made.s = MemoryStore(str(path)) if cls is Legacy else ProtectedMemoryWriter(path, MemoryProtectionCodec(Provider()))
-        finally:
-            kind._finish_earlier_forgetting = finish
+    def reopen(cls, path):
+        made = cls.__new__(cls)
+        made.s = MemoryStore(str(path)) if cls is Legacy else ProtectedMemoryWriter(path, MemoryProtectionCodec(Provider()))
         return made
 
     def close(self):
@@ -250,35 +239,119 @@ def earlier_version(path):
 for kind in (Legacy, Protected):
     protected = kind is Protected
     print("a store from an earlier version,", kind.name)
-    for forget_first in (False, True):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "m.db"
-            ids = earlier_version(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "m.db"
+        ids = earlier_version(path)
+        if protected:
+            MemoryProtectionMigrator(path, MemoryProtectionCodec(Provider())).migrate()
+        before = rows(path, protected)
+        check(before[ids["PPP"][0]][-2] == "PPP-subject" and before[ids["QQQ"][0]][0] == "superseded", "control: what it left")
+
+        # P2.1a on 770f9ebf: someone else is writing, so the erasure cannot be done. Then the store is
+        # not opened at all, and once they are done, opening it does it.
+        if protected:
+            with ProtectedMemoryReader(path, MemoryProtectionCodec(Provider())) as reader:
+                for what, ask in {
+                    "get": lambda: reader.get(ids["PPP"][0], access=MemoryReadAccess.LOCAL_MANAGEMENT, include_deleted=True),
+                    "list": lambda: reader.list(access=MemoryReadAccess.LOCAL_MANAGEMENT, lifecycle_status=None),
+                    "history": lambda: reader.history("QQQ-subject", "p", access=MemoryReadAccess.LOCAL_MANAGEMENT),
+                }.items():
+                    try:
+                        ask()
+                        check(False, f"a reader alone does not show it ({what})")
+                    except ProtectedMemoryReadError as exc:
+                        check("not erased yet" in str(exc), f"a reader alone does not show it ({what})", exc)
+        blocker = sqlite3.connect(path, isolation_level=None)
+        blocker.execute("BEGIN IMMEDIATE")
+        real, sqlite3.connect = sqlite3.connect, lambda *a, **k: real(*a, **{**k, "timeout": 0.05})
+        try:
             if protected:
-                MemoryProtectionMigrator(path, MemoryProtectionCodec(Provider())).migrate()
-            before = rows(path, protected)
-            check(before[ids["PPP"][0]][-2] == "PPP-subject" and before[ids["QQQ"][0]][0] == "superseded", "control: what it left")
-            if forget_first:  # the store was busy when it was opened, so the forget itself must do it
-                blocker = sqlite3.connect(path, isolation_level=None)
-                store = kind.reopen(path, before_erase=lambda: blocker.execute("BEGIN IMMEDIATE"))
-                check(rows(path, protected) == before, "control: opened while busy, nothing was erased yet")
-                blocker.execute("ROLLBACK")
-                blocker.close()
-                store.s.delete(ids["PPP"][1]) if not protected else store.s.delete(
-                    ids["PPP"][1], access=LOCAL, expected_updated_at=before_update(path, ids["PPP"][1]))
-                gone = [*ids["PPP"], *ids["QQQ"]]
+                opened = ProtectedMemoryWriter(path, MemoryProtectionCodec(Provider()), busy_timeout_ms=50)
             else:
-                store = kind.reopen(path)
-                gone = [ids["PPP"][0], *ids["QQQ"]]
-            after = rows(path, protected)
-            check(all(empty(after[i]) for i in gone), "nothing is left of what was forgotten", after)
-            check(all(after[i] == before[i] for i in before if i not in gone), "the rest is untouched")
-            check(b"QQQ-" not in files(path), "nor in the files")
-            store.close()
-            with sqlite3.connect(path) as conn:
-                when = conn.execute("SELECT updated_at,deleted_at FROM agent_memories WHERE id=?", (ids["PPP"][0],)).fetchone()
-            conn.close()
-            check(when == (5, 5), "when it was forgotten is not rewritten", when)
+                opened = MemoryStore(str(path))
+            check(False, "a store that cannot finish the erasure is not opened", opened)
+        except sqlite3.OperationalError as exc:
+            check("locked" in str(exc), "a store that cannot finish the erasure is not opened")
+        finally:
+            sqlite3.connect = real
+        check(rows(path, protected) == before, "and nothing was changed")
+        blocker.execute("ROLLBACK")
+        blocker.close()
+
+        store = kind.reopen(path)
+        gone = [ids["PPP"][0], *ids["QQQ"]]
+        after = rows(path, protected)
+        check(all(empty(after[i]) for i in gone), "nothing is left of what was forgotten", after)
+        check(all(after[i] == before[i] for i in before if i not in gone), "the rest is untouched")
+        check(b"QQQ-" not in files(path), "nor in the files")
+        if protected:
+            with ProtectedMemoryReader(path, MemoryProtectionCodec(Provider())) as reader:
+                seen = reader.list(access=MemoryReadAccess.LOCAL_MANAGEMENT, lifecycle_status=None)
+                check(len(seen) == 6 and sum(r.subject == "" for r in seen) == 3, "now a reader shows the empty tombstones")
+        conn = sqlite3.connect(path)
+        when = conn.execute("SELECT updated_at,deleted_at FROM agent_memories WHERE id=?", (ids["PPP"][0],)).fetchone()
+        check(when == (5, 5), "when it was forgotten is not rewritten", when)
+
+        # Nothing left to finish: someone writing does not keep the store from being opened.
+        conn.execute("BEGIN IMMEDIATE")
+        kind.reopen(path).close()
+        check(True, "a finished store opens while someone is writing")
+        conn.execute("ROLLBACK")
+        conn.close()
+        store.close()
+
+
+class Failing:
+    """A connection whose [statement] fails once, as SQLite's own would."""
+
+    def __init__(self, conn, statement):
+        self.conn, self.statement = conn, statement
+
+    def _maybe(self, sql):
+        if self.statement == sql:
+            self.statement = None
+            raise sqlite3.OperationalError("disk I/O error")
+
+    def execute(self, sql, *args):
+        self._maybe(sql)
+        return self.conn.execute(sql, *args)
+
+    def commit(self):
+        self._maybe("COMMIT")
+        self.conn.commit()
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+
+def elsewhere(work):
+    """Runs [work] on another thread; False if it is still waiting after 10 seconds."""
+    done = []
+    thread = threading.Thread(target=lambda: done.append(work()), daemon=True)
+    thread.start()
+    thread.join(10)
+    return bool(done)
+
+
+# P2.2a on 770f9ebf: a transaction that cannot begin or commit must not keep the store's lock.
+for kind in (Legacy, Protected):
+    print("a transaction that fails,", kind.name)
+    for statement in ("BEGIN IMMEDIATE", "COMMIT"):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = kind(Path(tmp) / "m.db")
+            keep = store.create("SSS-keep")
+            real = store.s._conn
+            store.s._conn = Failing(real, statement)
+            try:
+                store.create("TTT-failed")
+                check(False, f"{statement}: the error is passed on")
+            except sqlite3.OperationalError:
+                check(True, f"{statement}: the error is passed on")
+            check(not real.in_transaction, f"{statement}: no transaction is left open")
+            check(elsewhere(lambda: store.create("UUU-next")), f"{statement}: another thread can write afterwards")
+            check(elsewhere(lambda: store.delete(keep) or True), f"{statement}: and forget")
+            check(elsewhere(lambda: store.close() or True), f"{statement}: and close")
+            check(len(rows(Path(tmp) / "m.db", kind is Protected)) == 2, f"{statement}: the failed one was not stored")
 
 # P2.3 on f1cabceb: the plain store lets a correction change the sensitivity, and a migrated chain keeps
 # its public versions as plain rows.
