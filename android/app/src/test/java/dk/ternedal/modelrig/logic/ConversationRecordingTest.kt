@@ -158,7 +158,7 @@ class ConversationRecordingTest {
                     },
                     cloud = { register ->
                         cloudEntered++
-                        CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register) {}
+                        CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
                     },
                 )
                 fail("HTTP $status must not be answered")
@@ -183,7 +183,7 @@ class ConversationRecordingTest {
             },
             cloud = { register ->
                 onCloud()
-                CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register) {}
+                CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
             },
         )
 
