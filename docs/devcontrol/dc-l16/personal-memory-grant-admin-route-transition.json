@@ -1,0 +1,77 @@
+{
+  "schema": "kaliv-personal-memory-grant-admin-route-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "personal-memory-grant-admin-route-only",
+  "purpose": "Unified U2-M1 (#2655): two operator routes that add or remove the fixed per-device 'personal_memory' grant, and one call in the sealed server.go that registers them. NOT Bearer-authenticated (a paired device must never grant itself): exact opt-in, loopback only, a separate operator key, audited, like the conversations grant (#2623).",
+  "authorization": {
+    "issue": 2541,
+    "comment_id": 8027589411,
+    "authorized_by": "Ternedal",
+    "decision": "personal_memory grant administered like conversations and agent4:read"
+  },
+  "registered_from": {
+    "path": "backend/internal/httpapi/personal_memory_admin.go",
+    "function": "registerPersonalMemoryRoutes",
+    "handler_path": "backend/internal/httpapi/personal_memory_admin.go"
+  },
+  "routes": [
+    "PUT /api/v1/admin/devices/{id}/grants/personal-memory",
+    "DELETE /api/v1/admin/devices/{id}/grants/personal-memory"
+  ],
+  "implementation_choice": {
+    "feature_flag": "KALIV_PERSONAL_MEMORY_GRANT_ADMIN",
+    "exact_opt_in_value": "1",
+    "default_off": true,
+    "bearer_authenticated": false,
+    "loopback_only": true,
+    "admin_key_env": "MODELRIG_ADMIN_KEY",
+    "admin_key_header": "X-Admin-Key",
+    "constant_time_key_compare": true,
+    "audited": true,
+    "fixed_grant": "personal_memory",
+    "independent_of_memory_flags": true,
+    "worker_reached": false,
+    "production_activation": false
+  },
+  "authority_state": {
+    "production_activation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false
+  },
+  "tracked_source_transition": {
+    "path": "backend/internal/httpapi/server.go",
+    "from_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e",
+    "to_git_blob_sha": "6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6"
+  },
+  "pinned_sources": {
+    "normalization": "tests/support/source_code.py code_of (comments stripped), the function from its signature to its closing brace at column 0, whitespace runs collapsed to one space, sha256 of the UTF-8 text",
+    "functions": [
+      {
+        "path": "backend/internal/httpapi/personal_memory_admin.go",
+        "signature": "func (s *server) registerPersonalMemoryRoutes()",
+        "sha256": "79a76715ccb9775cdfc01be1b6350b5d955cb6bf6b4be8310c105817d3b19f21"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_admin.go",
+        "signature": "func (s *server) handlePersonalMemoryGrantAdmin(",
+        "sha256": "5fb36dfb89e031cc8077e4dc14750ed66a39aa0fb9baf211e152b6717627983a"
+      },
+      {
+        "path": "backend/internal/httpapi/handlers.go",
+        "signature": "func isLoopbackRemote(",
+        "sha256": "c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0"
+      },
+      {
+        "path": "backend/internal/httpapi/handlers.go",
+        "signature": "func clientIP(",
+        "sha256": "266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567"
+      },
+      {
+        "path": "backend/internal/httpapi/agent4_grants_admin.go",
+        "signature": "func constantTimeSecretEqual(",
+        "sha256": "54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81"
+      }
+    ],
+    "flag_constant": "personalMemoryGrantAdmin = \"KALIV_PERSONAL_MEMORY_GRANT_ADMIN\""
+  }
+}

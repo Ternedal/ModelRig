@@ -40,8 +40,20 @@ grant per device, default deny. Person-bound records stay the long-term goal.
   reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
   handles the request separately and may change it.) If access ends while the context is fetched, that is
   also so when the fetch fails.
-- **Not here:** a route to give the grant. It needs its own DC-L16 transition, as the conversations
-  grant did. Until then no device can use memory **through chat**, also with the flags on.
+- **Administration (M1b-2).** `PUT` / `DELETE /api/v1/admin/devices/{id}/grants/personal-memory`, decided by
+  Anders on 24/12 (#2541 comment 8027589411) to work like the conversations grant: mounted only on exactly
+  `KALIV_PERSONAL_MEMORY_GRANT_ADMIN=1`, loopback callers only, `X-Admin-Key` against `MODELRIG_ADMIN_KEY`,
+  never Bearer, every attempt audited. Independent of the memory flags. Recorded in
+  [its DC-L16 transition](../devcontrol/dc-l16/personal-memory-grant-admin-route-transition.json).
+
+On the rig itself (PowerShell; the backend needs the switch and the key when it starts):
+
+```powershell
+$h = @{ 'X-Admin-Key' = $env:MODELRIG_ADMIN_KEY }
+Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:8080/api/v1/admin/devices/<device-id>/grants/personal-memory" -Headers $h
+```
+
+Revoking is the same with `-Method Delete`. When it has answered, nothing more from the device is stored.
 
 ### Activation stops
 
@@ -82,8 +94,8 @@ with a new app on the same file for each restart. It asserts the context the mod
 
 ## 4. Open
 
-- M1b-2: the grant's administration, with its DC-L16 record.
-- M1c-2: inspect, correct and forget without Agent 3.
+- M1c-2: inspect, correct and forget from devices that hold the grant (decided by Anders, same comment;
+  accepted: a lost phone with the grant can see the memories until it is unpaired).
 - M1d: Windows and Android on the same rig, then the physical run.
 - **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
   forget still hold the text; what should happen to them is O4.
@@ -102,3 +114,6 @@ Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, 
 Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
 erased (nothing is forgotten), a neighbour with its own history, an old version alone, an open reader.
 Mutants: 6 of 6 caught.
+
+Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
+real routes; six refusals from both states with their audit reason) and the DC-L16 contract. Mutants: 9 of 9.

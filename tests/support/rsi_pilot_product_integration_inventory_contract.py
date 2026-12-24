@@ -40,6 +40,7 @@ MEDIA_JOB_ROUTE_TRANSITION_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "media-job-route-source-transition.json"
 )
 NEXUS_ROUTE_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-route-transition.json"
+MEMORY_GRANT_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "personal-memory-grant-admin-route-transition.json"
 NEXUS_DIALOG_TRANSITION_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-control-center-transition.json"
 )
@@ -498,6 +499,90 @@ def run_contract() -> None:
             handler_refs += text.count("handleControlCenterNexusCatalog")
         assert route_refs == 1, f"Nexus route path referenced {route_refs} times (want the one guarded registration)"
         assert handler_refs == 2, f"handleControlCenterNexusCatalog referenced {handler_refs} times (want 1 definition + 1 registration)"
+    # U2-M1 (#2655): administration of the personal_memory grant (Anders 24/12, #2541
+    # comment 8027589411). One call in server.go, two NON-Bearer operator routes. The whole
+    # record is fixed HERE, hashes included: changing a guard together with the record is
+    # still a failure; a new boundary needs a new, reviewed transition.
+    httpapi_dir = ROOT / "backend" / "internal" / "httpapi"
+    memory_admin_go = httpapi_dir / "personal_memory_admin.go"
+    if memory_admin_go.is_file() or "registerPersonalMemoryRoutes" in server_src:
+        assert MEMORY_GRANT_TRANSITION_PATH.is_file(), "personal memory grant administration without its DC-L16 record"
+    if MEMORY_GRANT_TRANSITION_PATH.is_file():
+        memory = _load(MEMORY_GRANT_TRANSITION_PATH)
+        assert memory.pop("purpose")
+        assert memory == {'schema': 'kaliv-personal-memory-grant-admin-route-transition/v1',
+         'repository': 'Ternedal/ModelRig',
+         'scope': 'personal-memory-grant-admin-route-only',
+         'authorization': {'issue': 2541,
+                           'comment_id': 8027589411,
+                           'authorized_by': 'Ternedal',
+                           'decision': 'personal_memory grant administered like conversations and agent4:read'},
+         'registered_from': {'path': 'backend/internal/httpapi/personal_memory_admin.go',
+                             'function': 'registerPersonalMemoryRoutes',
+                             'handler_path': 'backend/internal/httpapi/personal_memory_admin.go'},
+         'routes': ['PUT /api/v1/admin/devices/{id}/grants/personal-memory',
+                    'DELETE /api/v1/admin/devices/{id}/grants/personal-memory'],
+         'implementation_choice': {'feature_flag': 'KALIV_PERSONAL_MEMORY_GRANT_ADMIN',
+                                   'exact_opt_in_value': '1',
+                                   'default_off': True,
+                                   'bearer_authenticated': False,
+                                   'loopback_only': True,
+                                   'admin_key_env': 'MODELRIG_ADMIN_KEY',
+                                   'admin_key_header': 'X-Admin-Key',
+                                   'constant_time_key_compare': True,
+                                   'audited': True,
+                                   'fixed_grant': 'personal_memory',
+                                   'independent_of_memory_flags': True,
+                                   'worker_reached': False,
+                                   'production_activation': False},
+         'authority_state': {'production_activation_authorized': False,
+                             'merge_authorized': False,
+                             'release_authorized': False},
+         'tracked_source_transition': {'path': 'backend/internal/httpapi/server.go',
+                                       'from_git_blob_sha': 'b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e',
+                                       'to_git_blob_sha': '6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6'},
+         'pinned_sources': {'normalization': 'tests/support/source_code.py code_of (comments stripped), the function '
+                                             'from its signature to its closing brace at column 0, whitespace runs '
+                                             'collapsed to one space, sha256 of the UTF-8 text',
+                            'functions': [{'path': 'backend/internal/httpapi/personal_memory_admin.go',
+                                           'signature': 'func (s *server) registerPersonalMemoryRoutes()',
+                                           'sha256': '79a76715ccb9775cdfc01be1b6350b5d955cb6bf6b4be8310c105817d3b19f21'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_admin.go',
+                                           'signature': 'func (s *server) handlePersonalMemoryGrantAdmin(',
+                                           'sha256': '5fb36dfb89e031cc8077e4dc14750ed66a39aa0fb9baf211e152b6717627983a'},
+                                          {'path': 'backend/internal/httpapi/handlers.go',
+                                           'signature': 'func isLoopbackRemote(',
+                                           'sha256': 'c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0'},
+                                          {'path': 'backend/internal/httpapi/handlers.go',
+                                           'signature': 'func clientIP(',
+                                           'sha256': '266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567'},
+                                          {'path': 'backend/internal/httpapi/agent4_grants_admin.go',
+                                           'signature': 'func constantTimeSecretEqual(',
+                                           'sha256': '54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81'}],
+                            'flag_constant': 'personalMemoryGrantAdmin = "KALIV_PERSONAL_MEMORY_GRANT_ADMIN"'}}
+        transitions.setdefault("backend/internal/httpapi/server.go", []).append(memory["tracked_source_transition"])
+        for f in memory["pinned_sources"]["functions"]:
+            source = code_of(ROOT / f["path"])
+            assert source.count(f["signature"]) == 1, f["signature"]
+            start = source.index(f["signature"])
+            body = source[start: source.index("\n}\n", start) + 2]
+            digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
+            assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        admin_src = " ".join(code_of(memory_admin_go).split())
+        assert admin_src.count(memory["pinned_sources"]["flag_constant"]) == 1
+        # The names and the path exist nowhere else in the non-test sources: no second,
+        # delegated or renamed registration.
+        found = {"handlePersonalMemoryGrantAdmin": 0, "registerPersonalMemoryRoutes": 0, "grants/personal-memory": 0,
+                 "personalMemoryGrantAdmin": 0, "SetPersonalMemoryGrant": 0}
+        for go_file in sorted((ROOT / "backend").rglob("*.go")):
+            if go_file.name.endswith("_test.go"):
+                continue
+            text = code_of(go_file)
+            for name in found:
+                found[name] += text.count(name)
+        # definition + 2 registrations; definition + the call; 2 paths; constant + its use; store method + its use
+        assert found == {"handlePersonalMemoryGrantAdmin": 3, "registerPersonalMemoryRoutes": 2, "grants/personal-memory": 2,
+                         "personalMemoryGrantAdmin": 2, "SetPersonalMemoryGrant": 2}, found
     if NEXUS_DIALOG_TRANSITION_PATH.is_file():
         dialog = _load(NEXUS_DIALOG_TRANSITION_PATH)
         assert dialog["schema"] == "kaliv-nexus-catalog-control-center-source-transition/v1"
