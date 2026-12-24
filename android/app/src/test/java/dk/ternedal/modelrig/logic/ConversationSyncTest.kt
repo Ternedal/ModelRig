@@ -48,7 +48,8 @@ class ConversationSyncTest {
         var failNext = 0
         val deleted = mutableSetOf<String>()
         val removed = mutableSetOf<String>()
-        @Synchronized override fun removedHere(ref: String) = ref in removed
+        @Volatile var unreadable: Exception? = null
+        @Synchronized override fun removedHere(ref: String): Boolean { unreadable?.let { throw it }; return ref in removed }
         @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
             ref in removed -> null
             ref !in convs -> 0L
@@ -174,6 +175,14 @@ class ConversationSyncTest {
         }
         assertEquals(listOf(convA), deletes)
         assertEquals(setOf(convB), rig.keys)
+        // P2.1 on 80906718: the database fails too, on the way out. The first failure is the one given.
+        val second = IllegalStateException("database is locked")
+        local.unreadable = second
+        try {
+            pull(local); org.junit.Assert.fail("the failure is still the caller's")
+        } catch (first: dk.ternedal.modelrig.net.ModelRigException) {
+            assertEquals(listOf<Throwable>(second), first.suppressed.toList())
+        }
     }
 
     /** "I never had it" settles it only from the rig that is known to have it. */

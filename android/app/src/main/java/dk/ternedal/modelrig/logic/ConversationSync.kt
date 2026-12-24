@@ -92,8 +92,13 @@ object ConversationSync {
             take(client, local, rigKey, normalize, maxPages, maxListPages, listed)
         } catch (e: Exception) {
             // One conversation that cannot be read must not keep the removed ones on the rig: the
-            // list alone is walked, as far as it goes, and the failure is still the caller's.
-            deleteRemoved(client, local, listed + idsOnly(client, maxListPages))
+            // list alone is walked, as far as it goes. The failure is still the caller's, the first
+            // one: another on the way out goes along with it, never instead of it.
+            try {
+                deleteRemoved(client, local, listed + idsOnly(client, maxListPages))
+            } catch (second: Exception) {
+                if (second !== e) e.addSuppressed(second)
+            }
             throw e
         }
         // After the walk, so it reads one list.

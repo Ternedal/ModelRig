@@ -136,6 +136,9 @@ class DesktopChatDb(
                 found
             }
             if (!hasRigDeleted) st.execute("ALTER TABLE conversation ADD COLUMN rig_deleted_at INTEGER")
+            // What the user removed here (Anders 24/12: "slet" also means on the rig). Only the
+            // rig's id, kept for good: a sync that meets it on a rig deletes it there.
+            st.execute("CREATE TABLE IF NOT EXISTS removed_conversation(ref TEXT PRIMARY KEY)")
             // One row per client id per conversation, one conversation per rig id. Best effort
             // on an existing file that already holds duplicates: the transactional re-check in
             // applyFromRig holds either way.
@@ -467,8 +470,11 @@ class DesktopChatDb(
 
     /** U1-S4: this database as the desktop's side of [dk.ternedal.modelrig.desktop.ConversationSync]. */
     fun syncLocal(): dk.ternedal.modelrig.desktop.ConversationSync.Local = object : dk.ternedal.modelrig.desktop.ConversationSync.Local {
+        override fun removedHere(ref: String): Boolean = synchronized(persistLock) { isRemovedHere(ref) }
+
         override fun rigSeq(ref: String, rigKey: String): Long? {
             return synchronized(persistLock) {
+                if (isRemovedHere(ref)) return null
                 val (id, key, deleted) = conversationByRef(ref) ?: return 0L
                 // U1-S3c-2: one deleted on the rig takes nothing more from it.
                 if (deleted || (key != null && key != rigKey)) return null
@@ -506,9 +512,10 @@ class DesktopChatDb(
             val auto = conn.autoCommit
             conn.autoCommit = false
             try {
-                // Re-read inside the transaction: what the desktop saved meanwhile counts.
+                // Re-read inside the transaction: what the desktop saved meanwhile counts, and so does
+                // a conversation removed while its page was on the way.
                 val existing = conversationByRef(conv.id)
-                if (existing != null && (existing.rigDeleted || (existing.rigKey != null && existing.rigKey != rigKey))) {
+                if (isRemovedHere(conv.id) || existing != null && (existing.rigDeleted || (existing.rigKey != null && existing.rigKey != rigKey))) {
                     conn.rollback()
                     return dk.ternedal.modelrig.desktop.ConversationSync.Applied(false, false, 0, 0)
                 }
@@ -657,13 +664,44 @@ class DesktopChatDb(
         }
     }
 
-    fun deleteConversation(convId: Long) {
-        return synchronized(persistLock) {
+    /**
+     * Removes the conversation here and, in the same transaction, remembers it as removed, so no
+     * sync brings it back and the next one deletes it on the rig (the same rule as Android).
+     * Returns it with its rig when one is known to have it, for an attempt at once.
+     */
+    fun deleteConversation(convId: Long): dk.ternedal.modelrig.desktop.ConversationSync.Removed? = synchronized(persistLock) {
+        val auto = conn.autoCommit
+        conn.autoCommit = false
+        try {
+            val (ref, onRig) = conn.prepareStatement("SELECT ref, rig_key, rig_deleted_at FROM conversation WHERE id=?").use { ps ->
+                ps.setLong(1, convId)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) null to null
+                    else rs.getString(1)?.ifEmpty { null } to rs.getString(2).takeIf { rs.getObject(3) == null }
+                }
+            }
+            // Removed first: should even the rollback fail, what is left may be a conversation that comes
+            // back, but never one that is still here and gets deleted on the rig.
             conn.prepareStatement("DELETE FROM conversation WHERE id=?").use { ps ->
                 ps.setLong(1, convId); ps.executeUpdate()
             }
+            if (ref != null) conn.prepareStatement("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)").use { ps ->
+                ps.setString(1, ref); ps.executeUpdate()
+            }
+            conn.commit()
+            if (ref != null && onRig != null) dk.ternedal.modelrig.desktop.ConversationSync.Removed(ref, onRig) else null
+        } catch (e: Exception) {
+            conn.rollback()
+            throw e
+        } finally {
+            conn.autoCommit = auto
         }
     }
+
+    private fun isRemovedHere(ref: String): Boolean =
+        conn.prepareStatement("SELECT 1 FROM removed_conversation WHERE ref=?").use { ps ->
+            ps.setString(1, ref); ps.executeQuery().use { it.next() }
+        }
 
     // Rename a conversation's title. Mirrors Android's ChatDb.renameConversation
     // (UPDATE conversation SET title=? WHERE id=?). Title is trimmed by the

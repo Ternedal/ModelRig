@@ -1159,6 +1159,7 @@ it: another device that already has the conversation keeps its own copy, marked 
   That includes a conversation bound to another rig than the one the phone is on: that this one never had it
   says nothing about the other.
 - **A sync that fails** on one conversation still deletes the removed ones it can find on the rig's list.
+  The caller gets the sync's own failure; one more on the way out goes along with it.
 - **The limits.** The rig marks it deleted at once and removes its file then or at its next start. If the
   app's data is cleared before the rig has answered, the pending deletion is forgotten with it.
 - **What counts as deleted.** Only the authority's own answers: 200 with `deleted: true`, or its 404 for an
@@ -1167,11 +1168,16 @@ it: another device that already has the conversation keeps its own copy, marked 
 - **The dialog** says the same for a bound and an unbound conversation, since a sync may bind it while the
   dialog is open: deleted from the phone; if the rig has it, deleted there when it can be reached; a copy on
   another device stays; and it cannot be undone.
-- **Not here:** the desktop's "Slet" (next), and whether other devices should drop their copy too (open
+- **Not here:** whether other devices should drop their copy too (open
   owner question). Only the id is kept on the phone, no title or text.
 - **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
   `ConversationsScreenDeleteTest` (the real screen, database and client against a fake rig).
   Mutants: 15 of 16 caught; the last (the check for a redirect) is equivalent, since the client never
   follows one.
+- **The Windows desktop** follows the same rule (`DesktopChatDb.deleteConversation`, `ConversationSync.pull`,
+  `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already
+  deleted on the rig, it says that. Evidence: `DesktopConversationSyncDbTest`, `ConversationRigDeletionTest`;
+  the panel's wiring is held by a source check, not driven. Mutants: 15 of 15 caught.
 
-Changed after ChatGPT review 6498626783 on `40e8739c` (NO ACCEPT: P2.1, P2.2, both about the words).
+Changed after ChatGPT review 6498626783 on `40e8739c` (NO ACCEPT: P2.1, P2.2, both about the words). And 6499141664 on
+`80906718` (NO ACCEPT: P2.1, the first failure could be replaced; mended on both).

@@ -1326,6 +1326,7 @@ private fun ConversationsPanel(
     }
     var query by remember { mutableStateOf("") }
     var deletingId by remember { mutableStateOf<Long?>(null) }
+    val rigScope = rememberCoroutineScope()
     var renamingId by remember { mutableStateOf<Long?>(null) }
     var renameText by remember { mutableStateOf("") }
     var copiedId by remember { mutableStateOf<Long?>(null) }
@@ -1428,20 +1429,27 @@ private fun ConversationsPanel(
                             if (deletingId == c.id) {
                                 AlertDialog(
                                     onDismissRequest = { deletingId = null },
-                                    title = { Text("Slet samtalen her?") },
-                                    text = { Text("Den lokale kopi af “${c.title}” slettes fra denne computer.") },
+                                    title = { Text(DeleteConversationText.TITLE) },
+                                    text = { Text(DeleteConversationText.body(c.title, c.rigDeletedAt != null)) },
                                     dismissButton = { TextButton(onClick = { deletingId = null }) { Text("Annullér") } },
                                     confirmButton = {
                                         TextButton(enabled = presentation.contextMutationEnabled, onClick = {
                                             deletingId = null
                                             if (presentation.contextMutationEnabled) {
                                                 runCatching {
-                                                    db.deleteConversation(c.id)
+                                                    val onRig = db.deleteConversation(c.id)
                                                     // Every successful delete invalidates pending conversation
                                                     // loads; the parent clears the view as well when this was active.
                                                     onDeleted(c.id)
                                                     listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
                                                     panelError = if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null
+                                                    // At once if the rig answers; otherwise the next sync does it.
+                                                    if (onRig != null) rigScope.launch {
+                                                        val gone = withContext(Dispatchers.IO) { ConversationSync.deletedNow(syncClient, onRig, syncRigKey) }
+                                                        if (!gone) {
+                                                            panelError = DeleteConversationText.RIG_LATER
+                                                        }
+                                                    }
                                                 }.onFailure {
                                                     DesktopDiagnostics.record(ConversationStoreOperation.DELETE.diagnosticName, it)
                                                     panelError = presentConversationStoreError(ConversationStoreOperation.DELETE)
