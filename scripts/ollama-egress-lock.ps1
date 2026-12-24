@@ -212,6 +212,34 @@ function Get-InstallDirProblem {
     $null
 }
 
+# The processes in $roots and their descendants, as @{ pid = $true }, from ONE snapshot.
+# Windows keeps ParentProcessId after the parent has ended, and gives the number out again: a
+# daemon that got the number of a dead parent would inherit that parent's whole tree (seen in
+# CI 24/12: lsass.exe and svchost.exe). A child cannot be older than its parent, so an older
+# process is not one. Doubt still counts it in: a creation time that is missing on either
+# side, and an older process that runs from the installation ($root, with a trailing
+# backslash), since a clock set back can make a real runner look older.
+# Same rule as daemon_family in worker/app/ollama_egress_lock.py.
+function Get-DaemonFamily($procs, [int[]]$roots, [string]$root) {
+    $made = @{}
+    foreach ($p in $procs) { if ($p.CreationDate) { $made[[int]$p.ProcessId] = ([datetime]$p.CreationDate).ToUniversalTime() } }
+    $family = @{}
+    foreach ($id in $roots) { $family[$id] = $true }
+    do {
+        $added = $false
+        foreach ($p in $procs) {
+            $id = [int]$p.ProcessId; $parent = [int]$p.ParentProcessId
+            if ($family.ContainsKey($id) -or -not $family.ContainsKey($parent)) { continue }
+            if ($made.ContainsKey($id) -and $made.ContainsKey($parent) -and $made[$id] -lt $made[$parent]) {
+                $path = if ($p.ExecutablePath) { Get-LongPath $p.ExecutablePath } else { $null }
+                if (-not ($path -and $root -and $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase))) { continue }
+            }
+            $family[$id] = $true; $added = $true
+        }
+    } while ($added)
+    $family
+}
+
 # The executables that must be locked: what is installed, plus what actually runs.
 function Get-Inventory {
     $paths = @{}
@@ -239,20 +267,13 @@ function Get-Inventory {
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
     $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port })
-    $family = @{}
+    $roots = @()
     foreach ($c in $listen) {
         $id = [int]$c.OwningProcess
         if (-not $byId.ContainsKey($id)) { $script:inventoryUnknown += "listener pid $id (not in the process snapshot)" }
-        elseif ($id -gt 4) { $wanted[$id] = $true; $family[$id] = $true }
+        elseif ($id -gt 4) { $wanted[$id] = $true; $roots += $id }
     }
-    do {
-        $added = $false
-        foreach ($p in $procs) {
-            if (-not $family.ContainsKey([int]$p.ProcessId) -and $family.ContainsKey([int]$p.ParentProcessId)) {
-                $family[[int]$p.ProcessId] = $true; $added = $true
-            }
-        }
-    } while ($added)
+    $family = Get-DaemonFamily $procs $roots (((Get-LongPath $OllamaDir) + '').TrimEnd('\') + '\')
     $consoleHost = (Join-Path ([Environment]::SystemDirectory) 'conhost.exe').ToLowerInvariant()
     foreach ($id in @($family.Keys)) {
         $p = $byId[$id]

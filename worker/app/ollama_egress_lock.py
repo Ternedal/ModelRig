@@ -269,6 +269,34 @@ def _key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path)).lower()
 
 
+def daemon_family(table, daemon: int, born: int | None, inside: Callable[[int], bool]) -> set[int]:
+    """The daemon and its descendants, from ONE process snapshot: (pid, ppid, name, created).
+
+    Windows keeps a process's parent number after the parent has ended, and gives the number
+    out again: a daemon that got the number of a dead parent would inherit that parent's whole
+    tree (seen in CI 24/12: lsass.exe and svchost.exe). A child cannot be older than its
+    parent, so an older process is not one. Doubt still counts it in: a creation time that is
+    missing on either side, and an older process that runs from the installation
+    (``inside(pid)``), since a clock set back can make a real runner look older.
+    Same rule as Get-DaemonFamily in scripts/ollama-egress-lock.ps1."""
+    rows = [(row[0], row[1], row[3] if len(row) > 3 else None) for row in table]
+    times = {p: made for p, _parent, made in rows}
+    times[daemon] = born
+    family = {daemon}
+    grew = True
+    while grew:
+        grew = False
+        for p, parent, made in rows:
+            if p in family or parent not in family:
+                continue
+            since = times.get(parent)
+            if made and since and made < since and not inside(p):
+                continue
+            family.add(p)
+            grew = True
+    return family
+
+
 def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
            listeners: Probe | None = None, created: Probe | None = None,
            fingerprint: Probe | None = None, processes: Probe | None = None,
@@ -281,7 +309,7 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
       the port is the attested PID, on 127.0.0.1 or ::1 only (no wildcard);
       ``created(pid)``: the attested creation time;
       ``fingerprint(dir)``: the installation is unchanged;
-      ``processes() -> [(pid, ppid, name)]`` and ``image(pid) -> path``: every
+      ``processes() -> [(pid, ppid, name, created)]`` and ``image(pid) -> path``: every
       ollama* process and every descendant of the daemon runs an image that is IN
       the attestation's ``covered`` list -- the executables the verified rules
       cover -- whatever its extension (not mere containment in the directory).
@@ -352,15 +380,14 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
         table = list(processes())
         # The daemon's descendants (runners) and every ollama* process. Not the tray
         # app's children: it may open a browser, which never talks to Ollama Cloud.
-        family = {pid}
-        grew = True
-        while grew:
-            grew = False
-            for p, parent, _name in table:
-                if parent in family and p not in family:
-                    family.add(p)
-                    grew = True
-        named = {p for p, _parent, name in table if str(name).lower().startswith("ollama")}
+        root = _key(directory).rstrip("/\\") + os.sep
+
+        def inside(p: int) -> bool:
+            path = image(p)
+            return bool(path) and _key(path).startswith(root)
+
+        family = daemon_family(table, pid, born, inside)
+        named = {row[0] for row in table if str(row[2]).lower().startswith("ollama")}
         for p in sorted(family | named):
             path = image(p)
             if not path:

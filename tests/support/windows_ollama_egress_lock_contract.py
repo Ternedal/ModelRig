@@ -353,6 +353,39 @@ def stop(p: subprocess.Popen) -> None:
     p.wait()
 
 
+def daemon_with_reused_number(dport: int, orphans: int = 40, seconds: int = 90) -> tuple[subprocess.Popen | None, int, list[int]]:
+    """(the daemon, an older process whose dead parent had the daemon's number, all such processes).
+
+    Windows chooses the numbers, so this makes many processes whose parents have ended and then
+    starts daemons until one is given a dead parent's number. (None, 0, ...) if none was."""
+    sleeper = "import time; time.sleep(1800)"
+    launch = ("import subprocess, sys; "
+              f"print(subprocess.Popen([sys.executable, '-c', {sleeper!r}], stdin=subprocess.DEVNULL, "
+              "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)")
+    child_of: dict[int, int] = {}
+    for _ in range(orphans):
+        parent = subprocess.Popen([sys.executable, "-c", launch], stdout=subprocess.PIPE, text=True)
+        child_of[parent.pid] = int(parent.communicate(timeout=60)[0])
+        del parent  # the last handle: Windows may give the number out again
+    code = DAEMON.replace("HOST", repr("127.0.0.1")).replace("PORT", str(dport))
+    until = time.time() + seconds
+    while time.time() < until:
+        d = subprocess.Popen([str(daemon_exe), "-c", code], env=PY_ENV, cwd=str(base),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if d.pid in child_of:
+            background.append(d)
+            for _ in range(80):
+                try:
+                    socket.create_connection(("127.0.0.1", dport), timeout=0.5).close()
+                    break
+                except OSError:
+                    time.sleep(0.25)
+            return d, child_of[d.pid], list(child_of.values())
+        stop(d)
+        del d
+    return None, 0, list(child_of.values())
+
+
 def process_snapshot() -> tuple[dict[int, int], set[int], dict[int, int]] | None:
     """({pid: parent pid} of every process, {pids whose image is the frozen exe},
     {pid: creation time in ticks}), asked of Windows itself -- not of the worker's own probe.
@@ -593,6 +626,40 @@ try:
     check(code == 0 and out.get("runtime_problems") == [], f"the expected daemon on loopback -> ok ({out})")
     check(reach(CURL, f"http://127.0.0.1:{dport}/"), "and it serves on loopback while locked")
     stop(d)
+
+    # Windows gives a dead parent's number out again. A daemon that gets it must not inherit the
+    # processes that parent left behind (job 159722480231: lsass.exe and svchost.exe).
+    sys.path.insert(0, str(ROOT / "worker"))
+    from app import ollama_egress_lock as egress, ollama_egress_probe_windows as live
+    table = live.processes()
+    mine = [row for row in table if row[0] == os.getpid()]
+    check(len(mine) == 1 and mine[0][1] == os.getppid() and mine[0][3] == live.process_created(os.getpid())
+          and mine[0][2].lower() == Path(sys.executable).name.lower(),
+          f"the snapshot gives this process its number, parent, name and creation time ({mine})")
+    ok, seen = ps("@(Get-CimInstance Win32_Process | ForEach-Object { '{0}:{1}' -f $_.ProcessId, $_.ParentProcessId }) -join ','")
+    windows = {tuple(map(int, pair.split(":"))) for pair in seen.split(",")} if ok else set()
+    after = {(row[0], row[1]) for row in live.processes()}
+    both = {(row[0], row[1]) for row in table} & after  # those that lived through Windows' own answer
+    check(len(both) > 20 and both <= windows, f"and every lasting process as Windows itself lists it ({len(both)}, missing {sorted(both - windows)[:5]})")
+    check(sum(row[3] is None for row in table) <= 2, "with a creation time for all but the idle process and System")
+    d, orphan, orphans = daemon_with_reused_number(dport)
+    if d is None:
+        print(f"  INFO: Windows did not give a daemon the number of a dead parent ({len(orphans)} candidates); "
+              "the rule itself is tested in workflow_ollama_egress_family.py")
+    else:
+        _, parent_now = ps(f"(Get-CimInstance Win32_Process -Filter 'ProcessId={orphan}').ParentProcessId")
+        check(parent_now == str(d.pid), f"Windows names the new daemon {d.pid} as the parent of the older process {orphan}")
+        code, out = lock("Check", work, port=dport, offline=False)
+        check(code == 0 and out.get("uncovered") == [] and orphan not in out.get("pids", []),
+              f"a daemon with a reused number does not inherit older processes -> ok ({out.get('uncovered')}, {out.get('unknown_processes')})")
+        root = str(work).lower().rstrip("\\") + "\\"
+        family = egress.daemon_family(live.processes(), d.pid, live.process_created(d.pid),
+                                      lambda p: (live.image_path(p) or "").lower().startswith(root))
+        check(d.pid in family and orphan not in family, f"and Kaliv's own probe agrees ({sorted(family)})")
+        stop(d)
+    for pid in orphans:
+        subprocess.run(["taskkill.exe", "/PID", str(pid), "/F"], capture_output=True)
+
     d = start_daemon("0.0.0.0", dport)
     code, out = lock("Check", work, port=dport, offline=False)
     check(code == 1 and any("non-loopback" in p for p in out.get("runtime_problems", [])),

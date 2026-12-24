@@ -130,6 +130,53 @@ check(judge(doc(), processes=lambda: LIVE["processes"]() + [(6, 5, "chrome.exe")
 print("  (measured on the rig 10/12: conhost.exe under the daemon, msedgewebview2.exe under the tray app)")
 CONHOST = "/windows/system32/conhost.exe"
 rig = {**IMAGES, 30: CONHOST, 31: "/edge/msedgewebview2.exe", 32: "/edge/msedgewebview2.exe"}
+# Windows gives a dead parent's number out again (CI 24/12): older processes are not the daemon's.
+SYSTEM = {700: "/windows/services.exe", 701: "/windows/svchost.exe", 702: INSTALL + "/runner.bin", 703: "/elsewhere/new.exe"}
+image_of = lambda p: SYSTEM.get(p) or IMAGES.get(p)
+inherited = lambda made: lambda: [(PID, 5, "ollama.exe", BORN), (700, PID, "services.exe", made), (701, 700, "svchost.exe", BORN + 9)]
+check(judge(doc(), processes=inherited(BORN - 1), image=image_of) is None,
+      "older processes under the daemon's reused number -> admitted")
+check(judge(doc(), processes=inherited(BORN + 1), image=image_of) is not None,
+      "the same processes, newer than the daemon -> refused")
+check(judge(doc(), processes=inherited(None), image=image_of) is not None,
+      "an unknown creation time -> refused, as before")
+check(judge(doc(), processes=lambda: inherited(BORN - 1)() + [(703, PID, "new.exe", BORN + 5)], image=image_of) is not None,
+      "a real foreign child beside them -> still refused")
+check(judge(doc(), processes=lambda: inherited(BORN - 1)() + [(702, PID, "runner.bin", BORN - 5)], image=image_of) is not None,
+      "an uncovered runner from the installation that looks older (clock set back) -> still refused")
+check(judge(doc(), processes=lambda: inherited(BORN - 1)() + [(704, 1, "ollama-x.exe", 1)], image=lambda p: image_of(p) or "/elsewhere/ollama-x.exe") is not None,
+      "an old ollama* process outside the installation -> still refused")
+
+# The Windows snapshot, parsed here from bytes laid out as NtQuerySystemInformation returns them.
+from app import ollama_egress_probe_windows as probe  # noqa: E402
+import ctypes  # noqa: E402
+
+
+def snapshot(rows, base=0x10000):
+    head, blob = ctypes.sizeof(probe._PROCESS_INFO), b""
+    for n, (pid, ppid, name, made) in enumerate(rows):
+        raw = name.encode("utf-16-le")
+        size = (head + 64 + len(raw) + 15) & ~15  # threads and fields this parser does not read lie between
+        e = probe._PROCESS_INFO(NextEntryOffset=0 if n == len(rows) - 1 else size, CreateTime=made or 0)
+        e.UniqueProcessId, e.InheritedFromUniqueProcessId = pid, ppid
+        e.ImageName.Length = len(raw)
+        e.ImageName.Buffer = base + len(blob) + head + 64 if raw else None
+        blob += (bytes(e) + b"\xff" * 64 + raw).ljust(size, b"\0")
+    return blob, base
+
+
+rows = [(0, 0, "", None), (4, 0, "System", 7), (PID, 5, "ollama.exe", BORN), (77, PID, "æøå 日本.exe", BORN + 1)]
+check(probe.parse_processes(*snapshot(rows)) == rows, "the process snapshot is read: numbers, names and times")
+blob, base = snapshot(rows)
+for label, bad in {"cut short": (blob[:-40], base), "names outside it": (blob, base + 0x9000)}.items():
+    try:
+        probe.parse_processes(*bad)
+        check(False, f"a snapshot {label} raises")
+    except OSError:
+        check(True, f"a snapshot {label} raises, so the admission refuses")
+fields = probe._PROCESS_INFO
+check([getattr(fields, f).offset for f in ("CreateTime", "ImageName", "UniqueProcessId", "InheritedFromUniqueProcessId")]
+      == [32, 56, 80, 88], "the 64-bit layout of SYSTEM_PROCESS_INFORMATION")
 rig_table = lambda: LIVE["processes"]() + [(30, PID, "conhost.exe"), (31, 5, "msedgewebview2.exe"), (32, 31, "msedgewebview2.exe")]
 check(judge(doc(), processes=rig_table, image=rig.get, console_host_path=CONHOST) is None,
       "the rig's real tree (daemon + its console host, tray + WebView2) is admitted")
