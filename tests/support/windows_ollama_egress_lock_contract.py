@@ -115,6 +115,63 @@ def ps(command: str) -> tuple[bool, str]:
     return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
 
+def _profile_line(command: str) -> tuple[str, str] | None:
+    """(local, effective) state of the Public profile after `command`, or None if unreadable."""
+    try:
+        ok, out = ps(command)
+    except (OSError, subprocess.SubprocessError) as exc:
+        ok, out = False, repr(exc)
+    parts = (out.splitlines() or [""])[-1].split(" ")
+    if ok and len(parts) == 2 and parts[0].startswith("local=") and parts[1].startswith("effective="):
+        return parts[0][len("local="):], parts[1][len("effective="):]
+    print(f"  INFO: the Public firewall profile could not be read ({out[-200:]})")
+    return None
+
+
+READ_PROFILE = ("$l = (Get-NetFirewallProfile -Profile Public).Enabled; "
+                "$e = (Get-NetFirewallProfile -Profile Public -PolicyStore ActiveStore).Enabled; ")
+SAY_PROFILE = '"local=$l effective=$e"'
+
+
+def public_profile(on: bool) -> bool:
+    """Switch the Public firewall profile and read it back. True only when it is verified.
+
+    Both stores are read: the local one that is changed, and ActiveStore, the effective one the
+    product's own check reads; a group policy can make them differ (#2703 review 6496564930).
+    On means the local value the machine had before the first change. `profile_touched` is set
+    before the attempt and cleared only by a verified switch back on (review 6496111454, P2.3)."""
+    global profile_touched, profile_original
+    if profile_original is None:
+        first = _profile_line(READ_PROFILE + SAY_PROFILE)
+        # Nothing is changed that could not be put back, or not be verified as put back: a
+        # command that succeeds can still answer with an empty value (review 6496870121, P2.3a).
+        if first is None or first[0] not in ("True", "False", "NotConfigured") or first[1] != "True":
+            print(f"  INFO: the Public firewall profile is left alone: no usable value to restore ({first})")
+            return False
+        profile_original = first[0]
+    local, effective = (profile_original, "True") if on else ("False", "False")
+    profile_touched = True
+    seen = _profile_line(
+        f"Set-NetFirewallProfile -Profile Public -Enabled {local}; "
+        f"foreach ($i in 1..20) {{ {READ_PROFILE}"
+        f"if (\"$l\" -eq '{local}' -and \"$e\" -eq '{effective}') {{ break }}; Start-Sleep -Milliseconds 500 }}; {SAY_PROFILE}")
+    if seen != (local, effective):
+        print(f"  INFO: the Public firewall profile is not verified: wanted {(local, effective)}, read {seen}")
+        return False
+    if on:
+        profile_touched = False
+    return True
+
+
+def task_registered(name: str) -> bool:
+    """Whether the task exists. Raises when that cannot be read: unknown is not 'gone'."""
+    ok, out = ps(f"\"count=$(@(Get-ScheduledTask | Where-Object {{ $_.TaskName -eq '{name}' }}).Count)\"")
+    last = (out.splitlines() or [""])[-1]
+    if not ok or last not in ("count=0", "count=1"):
+        raise RuntimeError(f"whether the task '{name}' exists could not be read ({out[-200:]})")
+    return last == "count=1"
+
+
 def rule_names() -> list[str]:
     _, out = ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Name }}")
     return [n for n in out.splitlines() if n.strip()]
@@ -126,12 +183,32 @@ def reach(exe: Path, url: str, *flags: str) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() not in ("", "000")
 
 
-def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 6) -> tuple[bool, bool]:
+def sites_reached(probe, urls: tuple[str, ...], attempts: int = 6) -> tuple[str, ...]:
+    """The sites `probe(url)` reaches now, before the lock. One site that does not answer the
+    runner is not a missing network, so all are tried twice, and again only while none answers.
+
+    A later "blocked" counts only for these sites: that an executable cannot reach a site it
+    never reached says nothing about the lock (#2703 review 6496111454, P2.1)."""
+    got: list[str] = []
+    for attempt in range(attempts):
+        got += [url for url in urls if url not in got and probe(url)]
+        if len(got) == len(urls) or (got and attempt >= 1):
+            break
+        time.sleep(3)
+    return tuple(url for url in urls if url in got)
+
+
+def blocked_with_control(exe: Path, urls: tuple[str, ...], *flags: str, attempts: int = 6) -> tuple[bool, bool]:
     """(blocked in EVERY attempt, control reached before and after in at least one attempt).
 
-    The internet can flake; a flaky control is retried, but the fake is never allowed through."""
+    The internet can flake; a flaky control is retried on the next site, but the fake is never
+    allowed through. Both sides are asked for the same site in the same round. `urls` are the
+    sites `exe` reached before the lock (sites_reached); with none, nothing can be proven."""
+    if not urls:
+        return False, False
     blocked_all, control_ok = True, False
-    for _ in range(attempts):
+    for attempt in range(attempts):
+        url = urls[attempt % len(urls)]
         control_a = reach(CURL, url, *flags)
         still_blocked = not reach(exe, url, *flags)  # P2.12: probed in EVERY round, no short-circuit
         blocked_all = blocked_all and still_blocked
@@ -213,6 +290,8 @@ def py_blocked_with_control(exe: Path, urls: tuple[str, ...], attempts: int = 6)
     next: on #2676 www.microsoft.com let curl through and timed out for Python three times in a
     row, so the control failed with the lock intact. Both sides of a round ask the SAME site, so
     a block is only ever proven against a site that answers the control in that round."""
+    if not urls:  # reached nothing before the lock: nothing can be proven
+        return False, False
     blocked_all = True
     for attempt in range(attempts):
         url = urls[attempt % len(urls)]
@@ -305,10 +384,12 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 loop_url = f"http://127.0.0.1:{port}/"
 lan_url = f"http://{outside_address()}:{port}/"
 NET_URL = "https://www.microsoft.com/"
-# For the Python probe, which one site can turn away while it answers curl (#2676).
+# One site can turn a probe away while it answers another (#2676; 159401599933: the app did
+# not reach it before the lock was applied, the runner did).
 NET_URLS = (NET_URL, "https://github.com/", "https://www.cloudflare.com/")
 background: list[subprocess.Popen] = []
 profile_touched = False
+profile_original: str | None = None
 override_rule = f"KalivCI-override-{uuid.uuid4().hex[:8]}"
 watch_state: dict = {}
 
@@ -526,10 +607,12 @@ try:
               "the full contract proves the egress block with its controls")
         check(reach(fake, loop_url), "the fake app reaches loopback")
     else:
+        sites_before = {fake: sites_reached(lambda url: reach(fake, url), NET_URLS),
+                        runner: sites_reached(lambda url: reach(runner, url), NET_URLS),
+                        daemon_exe: sites_reached(lambda url: py_reach(daemon_exe, url), NET_URLS)}
         pre = {"app -> loopback": reach(fake, loop_url),
-               "app -> internet": retry(lambda: reach(fake, NET_URL)),
-               "runner -> internet": retry(lambda: reach(runner, NET_URL)),
-               "daemon executable -> internet": retry(lambda: any(py_reach(daemon_exe, url) for url in NET_URLS))}
+               "app -> internet": sites_before[fake], "runner -> internet": sites_before[runner],
+               "daemon executable -> internet": sites_before[daemon_exe]}
         check(all(pre.values()),
               f"the fake daemon, app and runner reach loopback and the internet (not vacuous) ({pre})")
         mapped_ip = public_ipv4(urllib.parse.urlsplit(NET_URL).hostname or "")
@@ -552,9 +635,9 @@ try:
     check(reach(fake, loop_url), "locked: loopback still works (Kaliv -> Ollama)")
     if not ONLY_FROZEN:
         for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
-            blocked, control = blocked_with_control(exe, NET_URL)
+            blocked, control = blocked_with_control(exe, sites_before[exe])
             check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
-        blocked, control = py_blocked_with_control(daemon_exe, NET_URLS)
+        blocked, control = py_blocked_with_control(daemon_exe, sites_before[daemon_exe])
         check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
         # The same executable, the same kind of socket, two targets. The public one must be
         # refused in every round while the unblocked interpreter connects to the same address
@@ -577,7 +660,7 @@ try:
         connected, line = mapped_connect(daemon_exe, "127.0.0.1", port)
         check(connected, f"locked: the same socket from the daemon executable still reaches loopback ({line})")
         if reach(CURL, NET_URL, "-6"):
-            blocked, control = blocked_with_control(fake, NET_URL, "-6")
+            blocked, control = blocked_with_control(fake, (NET_URL,), "-6")
             check(blocked and control, "locked: IPv6 internet blocked, IPv6 control gets through")
         else:
             print("  SKIP (not counted): the runner has no IPv6 route; IPv6 is a rig-gate item")
@@ -637,16 +720,13 @@ try:
         check(code == 0 and code2 == 0 and len(rule_names()) == 3, f"{label}: Apply restores a verified lock")
 
     print("\n-- the policy around the rules")
-    applied, err = ps("Set-NetFirewallProfile -Profile Public -Enabled False")
-    profile_touched = True
-    if applied:
+    if public_profile(False):
         code, out = lock("Check", work)
         check(code == 1 and any("Public" in p for p in out.get("profile_problems", [])),
               f"a firewall profile switched off -> not locked ({out.get('profile_problems')})")
     else:
-        print(f"  SKIP (not counted): cannot switch a profile off ({err[:160]})")
-    ps("Set-NetFirewallProfile -Profile Public -Enabled True")
-    profile_touched = False
+        print("  SKIP (not counted): cannot switch a profile off")
+    check(public_profile(True), "the firewall profile is verified on again")
     applied, err = False, ""
     for variant in ("-Authentication Required -Encryption Required",
                     "-Authentication Required -Encryption Dynamic",
@@ -791,7 +871,7 @@ try:
                 state=task_state,
                 read_checked_at=lambda: last_run().get("checked_at"),
                 enable=lambda: ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")[0]
-                and task_state() not in ("Disabled", ""),
+                and task_state() in ("Ready", "Running", "Queued"),
                 change=change,
                 sleep=time.sleep,
             )
@@ -807,6 +887,82 @@ try:
             return {}
         ps(f"Start-ScheduledTask -TaskName '{task}'")
         return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
+
+    def must(ok: bool, why: str) -> None:
+        if not ok:
+            raise RuntimeError(why)
+
+    once = f"{task} once"
+
+    def once_status() -> tuple[str, int]:
+        ok, out = ps(f"\"$((Get-ScheduledTask -TaskName '{once}').State) $((Get-ScheduledTaskInfo -TaskName '{once}').LastTaskResult)\"")
+        state, _, code = (out.splitlines() or [""])[-1].partition(" ")
+        must(ok and code.isdigit(), f"the status of the single pass could not be read ({out[-200:]})")
+        return state, int(code)
+
+    def attestation_stamp() -> int | None:
+        try:
+            return attestation.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def attestation_snapshot() -> tuple[bytes, int] | None:
+        try:
+            return attestation.read_bytes(), attestation.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def start_once() -> bool:
+        return ps(f"Start-ScheduledTask -TaskName '{once}'")[0]
+
+    def isolated_pass(change, run):
+        """What `run` says about ONE identified pass after `change`; None (and a failed check)
+        if the change failed or that pass gave no result. No other pass is ever used instead.
+
+        The scheduled task stays disabled from before the change until the pass has ended. The
+        pass is a second task without a trigger: the same action, as SYSTEM, started once. So
+        nothing else can write the attestation, and an older pass cannot attest late
+        (test-windows-tool-isolation 159052206538; #2703 review 6496111454, P2.2)."""
+        got: list = []
+
+        def register() -> bool:
+            ok, out = ps(
+                f"$w = Get-ScheduledTask -TaskName '{task}'; "
+                "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; "
+                "$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) "
+                "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; "
+                f"Register-ScheduledTask -TaskName '{once}' -Action $w.Actions -Principal $p -Settings $s -Force | Out-Null")
+            must(ok, f"the single pass could not be registered ({out[-300:]})")
+            return True
+
+        def change_and_run() -> None:
+            change()
+            got.append(lease_quiesce.run_isolated_pass(
+                register=register,
+                run=run,
+                registered=lambda: task_registered(once),
+                # Disabled is Task Scheduler's own word for: no instance queued or running.
+                stop=lambda: ps(f"try {{ Stop-ScheduledTask -TaskName '{once}' }} catch {{ }}; Disable-ScheduledTask -TaskName '{once}' | Out-Null"),
+                ended=lambda: once_status()[0] == "Disabled",
+                remove=lambda: ps(f"Unregister-ScheduledTask -TaskName '{once}' -Confirm:$false"),
+                sleep=time.sleep))
+
+        return got[0] if quiesced(change_and_run) is not None and got else None
+
+    def one_pass_after(change) -> dict:
+        """What that one pass attested; {} if there is no result."""
+        return isolated_pass(change, lambda: lease_quiesce.run_one_pass(
+            stamp=attestation_stamp, start=start_once, status=once_status, read=last_run, sleep=time.sleep)) or {}
+
+    def one_pass_refused(change) -> tuple[bool, str]:
+        """Whether that one pass refused its own chain: exit 1, and it neither renews nor removes
+        the attestation (review 6422318164, P1.1: no privileged write through a failed chain).
+
+        Reading "the next finished run" of the scheduled task was not enough: a pass that had
+        checked its chain before the change ended with 0 after it, and was taken for the
+        refusal (jobs 159577966780 and 159602448009)."""
+        return isolated_pass(change, lambda: lease_quiesce.refuse_one_pass(
+            snapshot=attestation_snapshot, start=start_once, status=once_status, sleep=time.sleep)) or (False, "no result")
 
     def until_state_after(change, state: str, seconds: int = 150) -> dict:
         """Make `change` quiesced, then run passes until one that started after it attests
@@ -940,39 +1096,46 @@ try:
           f"an ollama.exe running from outside the installation is refused at once, before any pass ({reason})")
     stop(p)
     check(admitted()[0], "and admitted again once it is gone")
-    shutil.copy2(CURL, work / "lib" / "ollama" / "new_runner.exe")
-    ok, reason = admitted()
+    at_once: list[tuple[bool, str]] = []
+
+    def add_runner() -> None:  # asked while the task is paused: no pass can cover it first
+        shutil.copy2(CURL, work / "lib" / "ollama" / "new_runner.exe")
+        at_once.append(admitted())
+
+    r = one_pass_after(add_runner)
+    ok, reason = at_once[0] if at_once else (True, "the runner was not added")
     check(not ok and "installation changed" in reason, f"a new runner executable is refused at once, before any pass ({reason})")
-    r = run_task(r.get("checked_at"))
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and admitted()[0],
           f"the next pass covers it (re-Apply) and attests the new installation ({r.get('action')})")
-    ps(f"Set-NetFirewallRule -Name '{rule_names()[0]}' -Enabled False")
-    r = run_task(r.get("checked_at"))
+    r = one_pass_after(lambda: must(ps(f"Set-NetFirewallRule -Name '{rule_names()[0]}' -Enabled False")[0],
+                                      "the rule could not be disabled"))
     code, _ = lock("Check", work)
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and code == 0 and admitted()[0],
           f"a disabled rule is repaired by re-Apply ({r.get('action')}, {r.get('state')})")
-    ps("Set-NetFirewallProfile -Profile Public -Enabled False")
-    profile_touched = True
-    r = run_task(r.get("checked_at"))
+    r = one_pass_after(lambda: must(public_profile(False), "the Public profile is not off"))
     ok, reason = admitted()
     check(r.get("state") == "not-locked" and r.get("locked") is False and not ok,
           f"an unrepairable policy (profile off) -> not locked, Kaliv refuses ({reason})")
     check(d.poll() is None, "and the watchdog killed nothing (refusal is Kaliv's admission, not termination)")
-    ps("Set-NetFirewallProfile -Profile Public -Enabled True")
-    profile_touched = False
-    r = run_task(r.get("checked_at"))
+    r = one_pass_after(lambda: must(public_profile(True), "the Public profile is not on again"))
     check(r.get("state") == "locked" and admitted()[0], "profile back on -> locked and admitted again")
     reach(CURL, f"http://127.0.0.1:{wport}/bindwild")
     ok, reason = admitted()
     check(not ok and "not on loopback only" in reason,
           f"the SAME attested PID adding an IPv6 wildcard listener is refused at once (no PID change) ({reason})")
-    stop(d)
-    d = start_daemon("0.0.0.0", wport)
-    ok, reason = admitted()
-    check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
-    r = run_task(r.get("checked_at"))
-    check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
     daemon = [d]
+    at_once.clear()
+
+    def restart_on_wildcard() -> None:
+        stop(daemon[0])
+        daemon[0] = start_daemon("0.0.0.0", wport)
+        must(daemon[0].poll() is None and reach(CURL, f"http://127.0.0.1:{wport}/"), "the daemon does not answer on 0.0.0.0")
+        at_once.append(admitted())
+
+    r = one_pass_after(restart_on_wildcard)
+    ok, reason = at_once[0] if at_once else (True, "the daemon was not restarted")
+    check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
+    check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
 
     def back_on_loopback() -> None:
         stop(daemon[0])
@@ -982,8 +1145,7 @@ try:
     d = daemon[0]
     check(r.get("state") == "locked" and admitted()[0], "back on loopback -> locked and admitted")
     for bad in ("http://10.0.0.5:11434", f"http://localhost:{wport}"):
-        env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
-        r = run_task(r.get("checked_at"))
+        r = one_pass_after(lambda bad=bad: env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n"))
         check(r.get("state") == "endpoint-not-covered" and not admitted()[0],
               f"Kaliv configured for {bad} -> endpoint-not-covered, refused")
     r = until_state_after(lambda: env_file.write_text(
@@ -991,29 +1153,6 @@ try:
     check(r.get("state") == "locked", "restored")
 
     print("\n-- #2584: the dedicated parent and the task are verified on every pass, not only at install")
-
-    def task_run() -> tuple[str, str, str]:
-        _, out = ps(f"$t = Get-ScheduledTask -TaskName '{task}'; $i = $t | Get-ScheduledTaskInfo; "
-                    f"\"$($i.LastRunTime.ToUniversalTime().ToString('o'))|$($i.LastTaskResult)|$($t.State)\"")
-        parts = (out.strip().splitlines() or ["||"])[-1].split("|")
-        return (parts + ["", "", ""])[:3]
-
-    def refused(seconds: int = 150) -> tuple[bool, str]:
-        """One pass run now refuses its own chain: exit 1, and it neither renews nor removes the
-        attestation (review 6422318164, P1.1: no privileged write through a failed chain)."""
-        before = attestation.read_bytes() if attestation.exists() else None
-        last_run, _, _ = task_run()
-        ps(f"Start-ScheduledTask -TaskName '{task}'")
-        deadline = time.time() + seconds
-        while time.time() < deadline:
-            run, result, state = task_run()
-            # 267009 (0x41301) is "currently running" and can still be the last result for a
-            # moment after the state left Running (seen on 5b7baf15); wait for the real exit code.
-            if run != last_run and state != "Running" and result not in ("267009", "267011", ""):
-                after = attestation.read_bytes() if attestation.exists() else None
-                return result == "1" and after == before, f"exit {result}, attestation untouched: {after == before}"
-            time.sleep(2)
-        return False, "no finished pass"
 
     def kaliv_refuses_once_stale(seconds: int = 210) -> tuple[bool, str]:
         deadline = time.time() + seconds
@@ -1025,15 +1164,16 @@ try:
             time.sleep(5)
         return False, reason
 
-    def task_sddl() -> str:
-        _, out = ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
-                    f"$s.GetFolder('\\').GetTask('{task}').GetSecurityDescriptor(5)")
-        return out.strip()
+    def read_task_sddl() -> tuple[bool, str]:
+        return ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                  f"$s.GetFolder('\\').GetTask('{task}').GetSecurityDescriptor(5)")
 
-    def set_task_sddl(sddl: str) -> bool:
-        ok_set, _ = ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
-                       f"$s.GetFolder('\\').GetTask('{task}').SetSecurityDescriptor('{sddl}', 0)")
-        return ok_set
+    def task_sddl() -> str:
+        return read_task_sddl()[1].strip()  # for messages; a decision goes through read_task_sddl
+
+    def set_task_sddl(sddl: str) -> tuple[bool, str]:
+        return ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                  f"$s.GetFolder('\\').GetTask('{task}').SetSecurityDescriptor('{sddl}', 0)")
 
     sddl = task_sddl()
     sids = set(re.findall(r"\(A;[^;]*;[^;]*;[^;]*;[^;]*;([^)]+)\)", sddl))
@@ -1042,8 +1182,8 @@ try:
           f"InstallWatch sets the task's owner and DACL: SYSTEM and Administrators only ({sddl})")
 
     # 1. The dedicated parent made changeable by Users after the install.
-    subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
-    gone, how = refused()
+    gone, how = one_pass_refused(lambda: subprocess.run(
+        ["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True))
     check(gone, f"a parent changeable by Users after the install: the next pass refuses and writes nothing ({how})")
     stale, reason = kaliv_refuses_once_stale()
     check(stale and attestation.exists(), f"and Kaliv refuses the unrenewed attestation once it is stale, the file left where it was ({reason})")
@@ -1054,39 +1194,73 @@ try:
     check(r.get("state") == "locked" and admitted()[0], "parent protected again -> locked and admitted")
 
     # 2. Foreign content in the dedicated parent.
-    (watch_parent / "planted.txt").write_text("x")
-    gone, how = refused()
+    gone, how = one_pass_refused(lambda: (watch_parent / "planted.txt").write_text("x"))
     check(gone, f"foreign content in the dedicated parent: refused on the next pass, not only at install ({how})")
     r = until_state_after(lambda: (watch_parent / "planted.txt").unlink(), "locked")
     check(r.get("state") == "locked" and admitted()[0], "foreign content gone -> locked and admitted")
 
     # 3. The task made changeable by Users.
-    set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
-    gone, how = refused()
+    gone, how = one_pass_refused(lambda: must(
+        set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")[0], "the task's DACL could not be changed"))
     check(gone, f"a task Users may change: refused on the next pass ({task_sddl()}; {how})")
-    r = until_state_after(lambda: set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"), "locked")
+    good_sddl, users_own_it = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", "O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+
+    def protect_the_task() -> None:
+        must(set_task_sddl(good_sddl)[0], "the task's owner and DACL could not be put back")
+        lease_quiesce.protected(read_task_sddl())
+
+    r = until_state_after(protect_the_task, "locked")
     check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
 
     # 3b. An untrusted owner with an otherwise accepted DACL (P1.2): the owner can rewrite it.
-    if set_task_sddl("O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)") and task_sddl().startswith("O:BU"):
-        gone, how = refused()
-        check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
-    else:
-        print(f"  INFO: Windows kept the task's owner at Administrators when asked for Users ({task_sddl()}); "
-              f"an untrusted owner cannot be produced on this runner, so that branch of the owner check is not exercised here")
-    set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-    r = until_state("locked")
+    # Not every Windows keeps such an owner. That is found out first, in a pause of its own and
+    # put back in it, so that the case itself makes its change as the other four do: with the
+    # scheduled task paused, right before the one pass (review 6501464523, P2.1).
+    # Only a known "no" from Windows skips the case; an attempt that went wrong is a failed check.
+    owner_tried: list[tuple[bool, str]] = []
+
+    def change_the_owner() -> tuple[bool, str]:
+        """One line: ok, or the HRESULT of the innermost exception, not its text."""
+        return ps("try { $s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                  f"$t = $s.GetFolder('\\').GetTask('{task}') }} catch {{ throw 'the task could not be opened' }}; "
+                  f"try {{ $t.SetSecurityDescriptor('{users_own_it}', 0); 'owner-change=ok' }} "
+                  "catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; "
+                  "'owner-change=0x{0:X8}' -f $e.HResult }")
+
+    def try_the_owner() -> None:
+        owner_tried.append(lease_quiesce.try_users_as_owner(
+            change=change_the_owner, read=read_task_sddl, restore=lambda: set_task_sddl(good_sddl)))
+
+    def users_own_the_task() -> None:
+        must(set_task_sddl(users_own_it)[0] and lease_quiesce.read_sddl(read_task_sddl())[0] in lease_quiesce.USERS,
+             "the task's owner could not be changed")
+
+    if quiesced(try_the_owner) is not None:  # otherwise already a failed check
+        supported, answer = owner_tried[0]
+        if supported:
+            gone, how = one_pass_refused(users_own_the_task)
+            check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
+        else:
+            print(f"  INFO: this Windows does not let Users own the task ({answer}); an untrusted owner cannot be "
+                  f"produced on this runner, so that branch of the owner check is not exercised here")
+    r = until_state_after(protect_the_task, "locked")
     check(r.get("state") == "locked" and admitted()[0], "task owner restored -> locked and admitted")
 
     # 4. The task's arguments changed to ANOTHER valid set: Watch then runs with the changed
     # parameters and would agree with itself; the reference is what InstallWatch recorded.
-    changed, detail = ps(
+    change_group = (
         f"$t = Get-ScheduledTask -TaskName '{task}'; $a = $t.Actions[0]; "
         f"$new = $a.Arguments.Replace('-Group \"{GROUP}\"', '-Group \"{GROUP} changed\"'); "
         f"if ($new -eq $a.Arguments) {{ throw 'no -Group to change' }}; "
         f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute $a.Execute -Argument $new) | Out-Null")
-    check(changed, f"the test changes the task's -Group argument ({detail[-200:]})")
-    gone, how = refused()
+    changed: list[tuple[bool, str]] = []
+
+    def other_arguments() -> None:
+        changed.append(ps(change_group))
+        must(changed[0][0], "the task's -Group argument could not be changed")
+
+    gone, how = one_pass_refused(other_arguments)
+    check(bool(changed) and changed[0][0], f"the test changes the task's -Group argument ({changed[0][1][-200:] if changed else 'not tried'})")
     check(gone, f"a task whose arguments changed after the install: refused on the next pass ({how})")
     _, under_changed = ps(f"@(Get-NetFirewallRule -ErrorAction SilentlyContinue | "
                           f"Where-Object {{ $_.Group -eq '{GROUP} changed' }}).Count")
@@ -1111,13 +1285,16 @@ try:
         "import sys, time, urllib.request\n"
         f"d = {str(work)!r}\n"
         "open(d + '/pull-started', 'w').write(sys.argv[1])\n"
-        "ok = False\n"
-        "for _ in range(3):\n"
+        "ok, errors = False, []\n"
+        # One site that does not answer the runner is not a closed window (159297544094: three
+        # tries at one site, all inside the window). The errors are kept: WinError 10013 would
+        # be the block rules, not the network.
+        f"for url in {NET_URLS!r} * 2:\n"
         "    try:\n"
-        f"        urllib.request.urlopen({NET_URL!r}, timeout=8); ok = True; break\n"
-        "    except Exception:\n"
-        "        time.sleep(2)\n"
-        "open(d + '/pull-result', 'w').write('REACHED' if ok else 'FAILED')\n"
+        "        urllib.request.urlopen(url, timeout=8); ok = True; break\n"
+        "    except Exception as exc:\n"
+        "        errors.append(f'{url} {exc!r}'); time.sleep(2)\n"
+        "open(d + '/pull-result', 'w', encoding='utf-8').write('REACHED' if ok else 'FAILED ' + '; '.join(errors))\n"
         "for _ in range(240):\n"
         "    try:\n"
         "        open(d + '/pull-release'); break\n"
@@ -1165,7 +1342,7 @@ try:
     owner_after = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
     check(code2 == 2 and "another Pull" in str(out2.get("error")) and owner_after == lease_owner and rule_names() == [],
           f"P1.1: a second, concurrent Pull is refused and leaves the first window's lease alone ({out2.get('error')})")
-    result = (work / "pull-result").read_text() if (work / "pull-result").exists() else "missing"
+    result = (work / "pull-result").read_text(encoding="utf-8") if (work / "pull-result").exists() else "missing"
     check(result == "REACHED", f"inside the window: the daemon executable reaches the internet ({result})")
     r = run_task(in_window.get("checked_at"))
     check(r.get("state") == "maintenance" and r.get("action") == "none" and rule_names() == [] and not admitted()[0],
@@ -1194,7 +1371,7 @@ try:
     # The runner's internet flakes now and then (#2597: control unreachable three times in a
     # row). As in blocked_with_control: the daemon executable is probed in EVERY round and must
     # be refused in every one; only the control is allowed to need another round.
-    blocked, control = py_blocked_with_control(daemon_exe, NET_URLS)
+    blocked, control = py_blocked_with_control(daemon_exe, sites_before[daemon_exe])
     check(len(rule_names()) > 0 and blocked and control,
           f"after the window the daemon executable is blocked again, control gets through ({blocked}, {control})")
     # The task also fires every minute on its own, so the first new attestation can be a pass
@@ -1463,17 +1640,31 @@ except _FrozenOnlyDone:
     print("\n  INFO: stopped after the frozen-worker checks (KALIV_EGRESS_CONTRACT_ONLY_FROZEN=1); "
           "the full contract runs in the Windows tool-isolation job")
 finally:
+    # First, so that no other cleanup step can keep it from being tried.
+    if profile_touched:
+        restored = False
+        for _ in range(3):
+            restored = public_profile(True)
+            if restored:
+                break
+            time.sleep(2)
+        check(restored, "cleanup: the Public firewall profile is verified on again")
     stop_frozen_worker()
     for p in background:
         if p.poll() is None:
             p.kill()
-    if profile_touched:
-        ps("Set-NetFirewallProfile -Profile Public -Enabled True")
     ps(f"Remove-NetFirewallRule -Name '{override_rule}' -ErrorAction SilentlyContinue")
     if watch_state.get("marker"):
         ps("Remove-Item -LiteralPath 'HKLM:\\SOFTWARE\\Kaliv\\OllamaEgressLock' -Recurse -Force -ErrorAction SilentlyContinue")
     if watch_state:
-        ps(f"Unregister-ScheduledTask -TaskName '{watch_state['task']}' -Confirm:$false -ErrorAction SilentlyContinue")
+        for name in (watch_state["task"], f"{watch_state['task']} once"):
+            try:
+                if task_registered(name):
+                    ps(f"try {{ Stop-ScheduledTask -TaskName '{name}' }} catch {{ }}; Unregister-ScheduledTask -TaskName '{name}' -Confirm:$false")
+                gone, why = not task_registered(name), "still registered"
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                gone, why = False, repr(exc)
+            check(gone, f"cleanup: the test task '{name}' is gone" + ("" if gone else f" ({why})"))
         shutil.rmtree(watch_state["dir"], ignore_errors=True)
     ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule")
     server.shutdown()
