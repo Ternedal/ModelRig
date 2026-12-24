@@ -247,7 +247,60 @@ for label in ("back on loopback -> locked and admitted", "\"restored\")", "paren
           and "run_task(r.get(" not in window.split("until_state_after(")[-1],
           f"main 6e4eaa7c 141/5: {label.strip(chr(34)+')')} waits for a pass after the restoring change")
 
-for name in ("task_state", "quiesced", "run_task_past", "until_state_after"):
+
+print("\n-- one identified pass (#2703 review 6496111454, P2.2)")
+RUNNING, NEVER = ("Running", 0x41301), ("Ready", 0x41303)
+
+
+def one(statuses, *, start_ok=True, writes=True, result=None, attempts=20):
+    """One simulated run. `statuses` are what the scheduler says, in order; the last repeats."""
+    seq, starts, stamps = list(statuses), [], [1]
+
+    def start():
+        starts.append(1)
+        return start_ok
+
+    def status():
+        now = seq.pop(0) if len(seq) > 1 else seq[0]
+        if writes and now not in (RUNNING, NEVER):
+            stamps[0] = 2
+        return now
+
+    try:
+        got = q.run_one_pass(stamp=lambda: stamps[0], start=start, status=status, read=lambda: result,
+                             sleep=lambda _s: None, attempts=attempts)
+        return got, None, len(starts)
+    except RuntimeError as exc:
+        return None, str(exc), len(starts)
+
+
+good = {"checked_at": "T", "state": "locked"}
+bad = {"checked_at": "T", "state": "not-locked"}
+got, err, starts = one([NEVER, RUNNING, RUNNING, ("Ready", 0)], result=good)
+check(got == good and starts == 1, "not seen as ended before it has run; its attestation is returned")
+got, err, starts = one([RUNNING, ("Ready", 1)], result=bad)
+check(got == bad and starts == 1, "a wrong first answer is returned as it is, and no second pass is started")
+for label, kwargs, want in [
+    ("the start fails", dict(statuses=[("Ready", 0)], start_ok=False, result=good), "could not be started"),
+    ("the run never ends", dict(statuses=[RUNNING], result=good), "did not end"),
+    ("it never begins", dict(statuses=[NEVER], result=good), "did not end"),
+    ("the run is killed", dict(statuses=[("Ready", 0x41306)], result=good), "not a verdict"),
+    ("nothing is written", dict(statuses=[("Ready", 1)], writes=False, result=good), "wrote no attestation"),
+    ("the result is unreadable", dict(statuses=[("Ready", 1)], result={}), "could not be read"),
+    ("the exit code says refused, the file says locked", dict(statuses=[("Ready", 1)], result=good), "does not fit"),
+    ("the exit code says locked, the file does not", dict(statuses=[("Ready", 0)], result=bad), "does not fit"),
+]:
+    got, err, starts = one(**kwargs)
+    check(got is None and want in (err or "") and starts == 1, f"{label}: fails, not replaced by another pass ({err})")
+op = contract.find("def one_pass_after(")
+op_body = contract[op:contract.find("\n    def ", contract.find("return got if", op))] if op >= 0 else ""
+check("return got if quiesced(change_and_run) is not None else {}" in op_body and "run_task" not in op_body
+      and op_body.find("change()") < op_body.find("Register-ScheduledTask") < op_body.find("run_one_pass("),
+      "one_pass_after: the change and the single pass both happen while the scheduled task is paused")
+check("Trigger" not in op_body and contract.count("= one_pass_after(") == 5,
+      "the single pass has no trigger, and the five changed cases use it")
+
+for name in ("task_state", "quiesced", "run_task_past", "until_state_after", "one_pass_after"):
     defined = contract.find(f"def {name}(")
     uses = [i for i in range(len(contract)) if contract.startswith(f"{name}(", i) and not contract.startswith("def ", i - 4)]
     check(defined >= 0 and uses and min(uses) > defined,

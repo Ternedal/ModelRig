@@ -331,6 +331,7 @@ def observe(worker_shape: str) -> tuple[list[dict], dict, str]:
     stop.set()
     for thread in threads:
         thread.join(10)
+    ok = ok and not any(thread.is_alive() for thread in threads)
     session.close()
     check(ok, f"[{worker_shape}] every probe saw admitted, then refused, then admitted again")
     return session.records, probe.summarize(session.records, 0.05, 0.1), out.read_text(encoding="utf-8")
@@ -397,6 +398,7 @@ time.sleep(0.4)  # several more samples of the broken state
 stop.set()
 for thread in threads:
     thread.join(10)
+ok = ok and not any(thread.is_alive() for thread in threads)
 session.close()
 FakeRig.state = "admitted"
 check(ok, "the fake rig went admitted, refused, then 200-without-work")

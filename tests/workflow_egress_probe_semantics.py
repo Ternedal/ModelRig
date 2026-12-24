@@ -127,7 +127,7 @@ def main() -> int:
                      and n.operand.func.id == "py_reach"]
     check(not negated_reach, "no blocked check is 'not py_reach(...)' (unknown would count as blocked)")
     blocked_on_daemon = [ast.unparse(c) for c in calls if c.func.id == "py_blocked_with_control"]
-    check(blocked_on_daemon == ["py_blocked_with_control(daemon_exe, NET_URLS)"] * 2,
+    check(blocked_on_daemon == ["py_blocked_with_control(daemon_exe, sites_before[daemon_exe])"] * 2,
           f"both daemon-blocked checks go through py_blocked_with_control ({blocked_on_daemon})")
     check([ast.unparse(c) for c in calls if c.func.id == "py_blocked"] == ["py_blocked(exe, url)"],
           "py_blocked is called there and nowhere else")
@@ -145,7 +145,7 @@ def main() -> int:
     check(len(probe_calls) == 1, "_probe takes its verdict from probe_result (exit code and output)")
 
     print("== blocked_with_control (curl): every round, one site for both sides ==")
-    curl_helper = lift({"blocked_with_control", "reach_any"})
+    curl_helper = lift({"blocked_with_control", "sites_reached"})
     curl_sites = ("a", "b", "c")
 
     def curl_run(app: dict, control: dict, attempts: int = 6) -> tuple:
@@ -155,7 +155,7 @@ def main() -> int:
             asked.append((exe, url))
             return (control if exe == "curl" else app)[url]
 
-        curl_helper.update(Path=Path, CURL="curl", NET_URLS=curl_sites, reach=fake_reach,
+        curl_helper.update(Path=Path, CURL="curl", reach=fake_reach,
                            time=type("T", (), {"sleep": staticmethod(lambda _s: None)}))
         return curl_helper["blocked_with_control"]("app", curl_sites, attempts=attempts), asked
 
@@ -169,9 +169,59 @@ def main() -> int:
     check(out == (True, False) and len(asked) == 18, f"no site answers the control: six rounds, not proven ({out})")
     out, _ = curl_run({**shut, "a": True}, {**open_, "a": False})
     check(out == (False, True), f"the app got through in an earlier round: not blocked ({out})")
-    check(curl_helper["reach_any"]("app") is True, "reach_any: one site that answers is enough")
-    curl_run(shut, open_)
-    check(curl_helper["reach_any"]("app") is False, "reach_any: no site answers -> not reached")
+
+    print("== before and after the lock, together (#2703 review 6496111454, P2.1) ==")
+
+    def before_after(app_before: dict, app_after: dict, control_after: dict) -> tuple:
+        """The contract's own order: which sites the app reaches, then the lock, then the check."""
+        before = curl_helper["sites_reached"](lambda url: app_before[url], curl_sites)
+        world = {"curl": control_after, "app": app_after}
+        asked = []
+        curl_helper["reach"] = lambda exe, url, *_f: (asked.append((exe, url)), world[exe][url])[1]
+        return before, curl_helper["blocked_with_control"]("app", before), {url for _exe, url in asked}
+
+    only = lambda *names: {s: s in names for s in curl_sites}  # noqa: E731
+    before, out, _ = before_after(open_, shut, open_)
+    check(before == curl_sites and out == (True, True), f"reached before, blocked after, control through: proven ({out})")
+    before, out, sites_asked = before_after(only("b"), shut, only("a", "c"))
+    check(before == ("b",) and out == (True, False) and sites_asked == {"b"},
+          f"the app reached only b, the control only a and c: not proven ({out})")
+    before, out, _ = before_after(only("b"), shut, only("b"))
+    check(out == (True, True), f"the same site before and after: proven ({out})")
+    before, out, _ = before_after(shut, shut, open_)
+    check(before == () and out == (False, False), f"the app reached nothing before the lock: nothing is proven ({out})")
+    before, out, _ = before_after(only("a", "b"), only("b"), only("b"))
+    check(out[0] is False, f"the app gets through in one round: not blocked ({out})")
+    late = {s: [False, True] for s in curl_sites}
+    check(curl_helper["sites_reached"](lambda url: late[url].pop(0), curl_sites) == curl_sites, "a site that answers the second time counts")
+    source = code_of(CONTRACT)
+    check("blocked_with_control(exe, sites_before[exe])" in source and "_with_control(exe, NET_URLS)" not in source,
+          "the contract checks each executable only on the sites it reached before the lock")
+    stores = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "sites_before" and isinstance(n.ctx, ast.Store)]
+    check(len(stores) == 1, "what was reached before the lock is recorded once and never overwritten")
+
+    print("== the Public firewall profile: restored only when read back (P2.3) ==")
+    profile = lift({"public_profile"})
+
+    def switch(on: bool, answer) -> tuple:
+        def fake_ps(_command):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        profile.update(ps=fake_ps, subprocess=subprocess, profile_touched=on)
+        return profile["public_profile"](on), profile["profile_touched"]
+
+    check(switch(True, (True, "Public=True")) == (True, False), "on, and read back as on: verified, nothing left to clean up")
+    check(switch(True, (True, "Public=False")) == (False, True), "the switch reports success but reads back off: cleanup stays due")
+    check(switch(True, (False, "access denied")) == (False, True), "the switch fails: cleanup stays due")
+    check(switch(True, subprocess.TimeoutExpired("pwsh", 120)) == (False, True), "the switch hangs: cleanup stays due, no exception")
+    check(switch(False, (True, "Public=False")) == (True, True), "off: cleanup is due")
+    check(switch(False, (False, "boom")) == (False, True), "switching off fails half-way: cleanup is due")
+    check(source.count("Set-NetFirewallProfile") == 1 and source.count("profile_touched = False") == 2,
+          "every profile change goes through public_profile, and only it clears the flag")
+    cleanup = source[source.index("\nfinally:"):]
+    check(cleanup.index("if profile_touched:") < cleanup.index("stop_frozen_worker()") and "check(restored" in cleanup,
+          "cleanup restores the profile before any other step, and says so when it is not verified")
 
     print("== py_blocked_with_control: every round, one site for both sides (#2676) ==")
     helper = lift({"py_blocked_with_control"})
@@ -200,6 +250,7 @@ def main() -> int:
     check(out == (True, False) and len(asked) == 12, f"no site answers the control: six rounds, not proven ({out}, {len(asked)})")
     out, _ = run({**blocked, "a": "reached"}, {**up, "a": "failed"})
     check(out == (False, True), f"the daemon got through in an earlier round: not blocked ({out})")
+    check(helper["py_blocked_with_control"]("daemon.exe", ()) == (False, False), "no site reached before the lock: nothing is proven")
     out, _ = run({**blocked, "a": "unknown"}, up)
     check(out == (False, True), f"an unknown answer is not a block ({out})")
 

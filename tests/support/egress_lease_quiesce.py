@@ -107,3 +107,48 @@ def wait_past(
             return now
         sleep(1)
     return None
+
+
+# Task Scheduler's LastTaskResult while a run has not ended: running, never run, queued.
+NOT_ENDED = (0x41301, 0x41303, 0x41325)
+
+
+def run_one_pass(
+    *,
+    stamp: Callable[[], object],
+    start: Callable[[], bool],
+    status: Callable[[], tuple[str, int]],
+    read: Callable[[], dict],
+    sleep: Callable[[float], object],
+    attempts: int = 300,
+) -> dict:
+    """Start one pass, wait until THAT run has ended, and return what it attested.
+
+    The caller guarantees that no other pass can run meanwhile (the scheduled task is
+    disabled, and the task behind `start` is new and has no trigger). `status` is that
+    task's (State, LastTaskResult); `stamp` changes when the attestation is written.
+
+    Raises RuntimeError when the start failed, the run did not end or was killed, nothing was
+    written, the result is unreadable, or it does not fit the exit code (0 only for 'locked').
+    It never starts a second pass, and it does not judge the state: a wrong answer is returned
+    as it is, for the caller's check to fail on."""
+    before = stamp()
+    if not start():
+        raise RuntimeError("the single pass could not be started")
+    for _ in range(attempts):
+        state, code = status()
+        if state == "Ready" and code not in NOT_ENDED:
+            break
+        sleep(0.5)
+    else:
+        raise RuntimeError("the single pass did not end")
+    if code not in (0, 1):
+        raise RuntimeError(f"the single pass ended with {code}, not a verdict")
+    if stamp() in (None, before):
+        raise RuntimeError("the single pass wrote no attestation")
+    got = read()
+    if not isinstance(got, dict) or not got.get("checked_at"):
+        raise RuntimeError("the single pass's attestation could not be read")
+    if (code == 0) != (got.get("state") == "locked"):
+        raise RuntimeError(f"exit code {code} does not fit the attested state {got.get('state')!r}")
+    return got
