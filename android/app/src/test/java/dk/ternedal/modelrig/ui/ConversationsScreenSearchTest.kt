@@ -163,16 +163,14 @@ class ConversationsScreenSearchTest {
         }
         compose.onAllNodesWithText(RigDeletedText.ROW).assertCountEquals(2)
         compose.onAllNodesWithText("sidste besked").assertCountEquals(0)
+        // The unmerged tree: the row is one clickable node, whose first text is the title.
+        val match = compose.onNodeWithText(long, useUnmergedTree = true).assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText(long).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        match.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val laid = layouts.single()
-        val last = laid.lineCount - 1
-        val seen = "lines ${laid.lineCount}, size ${laid.size}, bottom ${laid.getLineBottom(last)}, end ${laid.getLineEnd(last, visibleEnd = true)} of ${long.length}"
-        assertTrue("wrapped: $seen", laid.lineCount > 2)
-        assertFalse("no line is cut: $seen", (0..last).any { laid.isLineEllipsized(it) })
-        assertEquals("to the last character: $seen", long.length, laid.getLineEnd(last, visibleEnd = true))
-        // The height the row really gave the text, not the flag of the copy that semantics lays out.
-        val given = compose.onNodeWithText(long).fetchSemanticsNode().size.height
-        if (given + 1 < laid.getLineBottom(last)) throw IllegalStateException("the row cuts the text at $given: $seen")
+        assertEquals(long, laid.layoutInput.text.text)
+        assertFalse(laid.hasVisualOverflow)
+        assertTrue("wrapped, not cut", laid.lineCount > 2 && (0 until laid.lineCount).none { laid.isLineEllipsized(it) })
+        assertTrue("the row gives it all its lines", match.fetchSemanticsNode().size.height + 1 >= laid.getLineBottom(laid.lineCount - 1))
     }
 }
