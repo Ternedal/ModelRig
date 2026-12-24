@@ -93,13 +93,15 @@ class MemoryManager:
             seen = self._store.get(change.memory_id)
             if seen.sensitivity == "secret":
                 return self._outcome(GONE)
-            # The version alone does not say so: a coarse clock can give both the same time.
-            if seen.lifecycle_status != "active":
-                return self._outcome(CHANGED)
             if not self._store.changeable(seen):
                 return self._outcome(REFUSED)
             if change.value is None:
-                self._store.forget(change.memory_id, expected_updated_at=change.version)
+                # The store decides, in the transaction that erases: what was read above may
+                # have been replaced since, and the version alone does not say so when a coarse
+                # clock gives both the same time.
+                self._store.forget(
+                    change.memory_id, expected_updated_at=change.version, only_active=True
+                )
                 return self._outcome(DONE)
             if self._expired(seen):
                 return self._outcome(REFUSED)
@@ -111,10 +113,16 @@ class MemoryManager:
                 expires_at=seen.expires_at,
             )
             return self._outcome(DONE, self._shown(corrected))
-        except MemoryNotFound:
-            return self._outcome(GONE)
+        except MemoryNotFound:  # nothing was changed; [correct] says this of a replaced one too
+            return self._outcome(CHANGED if self._still_stored(change.memory_id) else GONE)
         except MemoryConflict:
             return self._outcome(CHANGED)
+
+    def _still_stored(self, memory_id: str) -> bool:
+        try:
+            return self._store.get(memory_id).sensitivity != "secret"
+        except MemoryNotFound:
+            return False
 
     @staticmethod
     def _outcome(outcome: str, memory: dict[str, object] | None = None) -> dict[str, object]:

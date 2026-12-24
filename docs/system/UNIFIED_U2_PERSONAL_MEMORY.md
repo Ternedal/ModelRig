@@ -140,18 +140,20 @@ write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write mem
 
 | Route | What it does |
 |---|---|
-| `GET /api/v1/memories?cursor=` | Every memory in force, newest first, 50 at a time; `next_cursor` is empty on the last page |
-| `POST /api/v1/memories/{id}/correct` | `{"version", "value"}`; answers with the memory as it is now |
-| `DELETE /api/v1/memories/{id}?version=` | Forgets it, and every version it replaced |
+| `POST /api/v1/memories/list` | `{"cursor"}`, empty for the first page. Every memory in force, newest first, 50 at a time; `next_cursor` is empty on the last page |
+| `POST /api/v1/memories/correct` | `{"id", "version", "value"}`; answers with the memory as it is now |
+| `POST /api/v1/memories/forget` | `{"id", "version"}`; forgets it, and every version it replaced |
 
 - **`version` is the memory as the device saw it.** If it has changed since, nothing happens and the answer is
   409 `memory_changed`. Naming a version that has been replaced does nothing either, so nobody forgets the old
-  text and believes that the current one is gone.
+  text and believes that the current one is gone. The store decides that in the transaction that changes it.
 - **The grant** is checked before the worker is asked and again right before a memory is returned. A change
   is prepared and committed in two steps, with the same tickets as a chat turn, so ending the device's access
-  waits for it, and nothing is changed for the device after that has succeeded.
+  waits for it, and nothing is changed for the device after that has succeeded. An answer that has been
+  handed over when the access ends cannot be called back.
 - **No answer is not "no".** If the worker's answer to a change is lost, the device is told
-  `memory_change_unknown`, and should look again. 404 `memory_gone` means that there is no such memory.
+  `memory_change_unknown`, and should look again. If its access ends while a change is carried out, it is told
+  `memory_changed_access_ended`: the change was made. 404 `memory_gone` means that there is no such memory.
 - **What is shown:** also memories that have expired, because they are still stored; they can be forgotten but
   not corrected. Not shown: secret memories, where a memory came from, and the versions a correction has
   replaced. **Those are still stored** until the memory is forgotten, so a correction does not erase the old text.
@@ -160,7 +162,8 @@ write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write mem
 - **A correction** is at most 4,000 characters, as long as a memory from chat can be, keeps the memory's expiry,
   and now also updates the encrypted store's exact-match index, in the same transaction. Before, a correction
   left the index stale, and every later turn was refused until it was repaired.
-- **The log** names the device, the action and the result, never the memory or its id.
+- **The log** names the device, the action and the result, never the memory or its id. That is why the id is in
+  the body: the backend's ordinary request log writes the address of every request.
 
 ## 4. Open
 
@@ -200,5 +203,7 @@ after a restart with a write that is not known to have ended. Mutants: 12 of 12.
 
 From a device: `personal_memory_api_test.go` (the switch, the grant, access ended at each step in four ways, a
 change under way or without an answer, every outcome) and `tests/worker_memory4_manage.py` through the mounted worker routes,
-on the plain store, the encrypted one and the encrypted one with its index. Mutants: 33 of 33. The backend and
+on the plain store, the encrypted one and the encrypted one with its index. Mutants: 41 of 41. The backend and
 the worker's memory routes were also run together once, as two processes, on Linux. Not physical.
+
+Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1-N4).

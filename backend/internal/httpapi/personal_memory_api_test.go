@@ -21,8 +21,8 @@ import (
 
 // The worker's answers as tests/worker_memory4_manage.py pins them, field for field.
 const (
-	manageMemory = `{"id":"m1","version":"1766600000.1234567","subject":"user","predicate":"statement","value":"Solsikke","kind":"note","review_status":"confirmed","source_type":"user_explicit","created_at":1766600000.1234567,"updated_at":1766600000.1234567,"expires_at":null,"can_correct":true,"can_forget":true}`
-	managePage   = `{"schema":"kaliv-memory-page/v1","memories":[` + manageMemory + `],"next_cursor":"1766600000.1234567:m1"}`
+	manageMemory = `{"id":"memory-7f3a","version":"1766600000.1234567","subject":"user","predicate":"statement","value":"Solsikke","kind":"note","review_status":"confirmed","source_type":"user_explicit","created_at":1766600000.1234567,"updated_at":1766600000.1234567,"expires_at":null,"can_correct":true,"can_forget":true}`
+	managePage   = `{"schema":"kaliv-memory-page/v1","memories":[` + manageMemory + `],"next_cursor":"1766600000.1234567:memory-7f3a"}`
 	manageTicket = `{"schema":"kaliv-memory-change-ticket/v1","ticket":"ticket-1"}`
 	manageDone   = `{"schema":"kaliv-memory-change/v1","outcome":"done","memory":` + manageMemory + `}`
 	manageForgot = `{"schema":"kaliv-memory-change/v1","outcome":"done","memory":null}`
@@ -90,9 +90,9 @@ func (rig *manageRig) call(ctx context.Context, method, path, token, body string
 }
 
 var manageRequests = map[string][3]string{
-	"see":     {"GET", "/api/v1/memories", ""},
-	"correct": {"POST", "/api/v1/memories/m1/correct", `{"version":"5.0","value":"Kornblomst"}`},
-	"forget":  {"DELETE", "/api/v1/memories/m1?version=5.0", ""},
+	"see":     {"POST", "/api/v1/memories/list", `{"cursor":""}`},
+	"correct": {"POST", "/api/v1/memories/correct", `{"id":"memory-7f3a","version":"5.0","value":"Kornblomst"}`},
+	"forget":  {"POST", "/api/v1/memories/forget", `{"id":"memory-7f3a","version":"5.0"}`},
 }
 
 func TestPersonalMemoryAPIIsMountedOnlyOnTheExactOptIn(t *testing.T) {
@@ -109,30 +109,34 @@ func TestPersonalMemoryAPIIsMountedOnlyOnTheExactOptIn(t *testing.T) {
 func TestPersonalMemoryAPISeesCorrectsAndForgets(t *testing.T) {
 	rig := newManageRig(t, "1", store.PersonalMemoryGrant)
 	ctx := context.Background()
-	code, body := rig.call(ctx, "GET", "/api/v1/memories?cursor=9.5:m0", memory4TestToken, "")
-	if want := `{"memories":[` + manageMemory + `],"next_cursor":"1766600000.1234567:m1"}`; code != 200 || strings.TrimSpace(body) != want {
+	code, body := rig.call(ctx, "POST", "/api/v1/memories/list", memory4TestToken, `{"cursor":"9.5:memory-0"}`)
+	if want := `{"memories":[` + manageMemory + `],"next_cursor":"1766600000.1234567:memory-7f3a"}`; code != 200 || strings.TrimSpace(body) != want {
 		t.Fatalf("see: %d %s", code, body)
 	}
 	rig.answers[memory4CommitChangePath] = manageSays(200, manageDone)
-	code, body = rig.call(ctx, "POST", "/api/v1/memories/m1/correct", memory4TestToken, `{"version":"5.0","value":" Kornblomst\n"}`)
+	code, body = rig.call(ctx, "POST", "/api/v1/memories/correct", memory4TestToken, `{"id":"memory-7f3a","version":"5.0","value":" Kornblomst\n"}`)
 	if code != 200 || strings.TrimSpace(body) != `{"memory":`+manageMemory+`}` {
 		t.Fatalf("correct: %d %s", code, body)
 	}
 	rig.answers[memory4CommitChangePath] = manageSays(200, manageForgot)
-	if code, body = rig.call(ctx, "DELETE", "/api/v1/memories/m1?version=5.0", memory4TestToken, ""); code != 200 || strings.TrimSpace(body) != `{"memory":null}` {
+	if code, body = rig.call(ctx, "POST", "/api/v1/memories/forget", memory4TestToken, `{"id":"memory-7f3a","version":"5.0"}`); code != 200 || strings.TrimSpace(body) != `{"memory":null}` {
 		t.Fatalf("forget: %d %s", code, body)
 	}
 	want := []string{
-		`list-memories {"cursor":"9.5:m0","limit":50}`,
-		`prepare-memory-change {"memory_id":"m1","value":"Kornblomst","version":"5.0"}`, `commit-memory-change {"ticket":"ticket-1"}`,
-		`prepare-memory-change {"memory_id":"m1","value":null,"version":"5.0"}`, `commit-memory-change {"ticket":"ticket-1"}`,
+		`list-memories {"cursor":"9.5:memory-0","limit":50}`,
+		`prepare-memory-change {"memory_id":"memory-7f3a","value":"Kornblomst","version":"5.0"}`, `commit-memory-change {"ticket":"ticket-1"}`,
+		`prepare-memory-change {"memory_id":"memory-7f3a","value":null,"version":"5.0"}`, `commit-memory-change {"ticket":"ticket-1"}`,
 	}
 	if got := rig.asked(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("the worker was asked:\n%s", strings.Join(got, "\n"))
 	}
-	for _, line := range strings.Split(rig.logs.String(), "\n") {
-		if strings.Contains(line, "Kornblomst") || strings.Contains(line, "Solsikke") || strings.Contains(line, "audit=") && strings.Contains(line, "m1") {
-			t.Fatalf("the log says too much: %s", line)
+	// The whole log, the ordinary line for each request included.
+	if n := strings.Count(rig.logs.String(), "path=/api/v1/memories/"); n != 3 {
+		t.Fatalf("%d requests in the log: %s", n, rig.logs)
+	}
+	for _, private := range []string{"Kornblomst", "Solsikke", "memory-7f3a", "memory-0", "5.0", "1766600000"} {
+		if strings.Contains(rig.logs.String(), private) {
+			t.Fatalf("the log says %q: %s", private, rig.logs)
 		}
 	}
 	for _, action := range []string{"correct", "forget"} {
@@ -227,7 +231,8 @@ func TestPersonalMemoryAPIRevocationWaitsForAChange(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the revocation never came through")
 	}
-	if code != http.StatusForbidden || strings.Contains(body, "Solsikke") {
+	// Changed, and said so: a bare "no access" would read as if nothing had happened.
+	if code != http.StatusForbidden || !strings.Contains(body, "memory_changed_access_ended") || strings.Contains(body, "Solsikke") {
 		t.Fatalf("%d %s", code, body)
 	}
 }
@@ -287,6 +292,7 @@ func TestPersonalMemoryAPIOutcomes(t *testing.T) {
 		{"refused", "forget", says("refused", "null"), 422, "memory_not_changeable"},
 		{"an outcome nobody knows", "forget", says("perhaps", "null"), 503, "memory_change_unknown"},
 		{"corrected without the memory", "correct", says("done", "null"), 503, "memory_change_unknown"},
+		{"corrected to half a memory", "correct", says("done", `{"id":"memory-7f3a"}`), 503, "memory_change_unknown"},
 		{"forgotten with a memory", "forget", says("done", manageMemory), 503, "memory_change_unknown"},
 		{"another schema", "forget", strings.Replace(manageForgot, "v1", "v2", 1), 503, "memory_change_unknown"},
 		{"an extra field", "forget", strings.Replace(manageForgot, "{", `{"x":1,`, 1), 503, "memory_change_unknown"},
@@ -306,12 +312,14 @@ func TestPersonalMemoryAPIOutcomes(t *testing.T) {
 		}
 	}
 	for name, page := range map[string]string{
+		"no expiry field": strings.Replace(managePage, `"expires_at":null,`, "", 1), "no value": strings.Replace(managePage, `"Solsikke"`, "null", 1),
+		"an empty id": strings.Replace(managePage, `"id":"memory-7f3a"`, `"id":""`, 1), "a renamed field": strings.Replace(managePage, `"can_forget"`, `"forgettable"`, 1),
 		"another schema": strings.Replace(managePage, "v1", "v2", 1), "no list": `{"schema":"kaliv-memory-page/v1","memories":null,"next_cursor":""}`,
 		"an extra field": strings.Replace(managePage, `"kind"`, `"source_ref":"chat:1","kind"`, 1), "nothing": "",
 	} {
 		rig := newManageRig(t, "1", store.PersonalMemoryGrant)
 		rig.answers[memory4ListPath] = manageSays(200, page)
-		if code, body := rig.call(context.Background(), "GET", "/api/v1/memories", memory4TestToken, ""); code != 503 || strings.Contains(body, "Solsikke") {
+		if code, body := rig.call(context.Background(), "POST", "/api/v1/memories/list", memory4TestToken, `{"cursor":""}`); code != 503 || strings.Contains(body, "Solsikke") {
 			t.Errorf("a page with %s: %d %s", name, code, body)
 		}
 	}
@@ -327,13 +335,16 @@ func TestPersonalMemoryAPIRefusesWhatIsNotARequest(t *testing.T) {
 	rig := newManageRig(t, "1", store.PersonalMemoryGrant)
 	long := strings.Repeat("æ", personalMemoryCorrectionMax)
 	for _, q := range [][3]string{
-		{"POST", "/api/v1/memories/m1/correct", ``}, {"POST", "/api/v1/memories/m1/correct", `{"version":"5.0","value":" "}`},
-		{"POST", "/api/v1/memories/m1/correct", `{"value":"x"}`}, {"POST", "/api/v1/memories/m1/correct", `{"version":"5.0","value":"x","device":"d"}`},
-		{"POST", "/api/v1/memories/m1/correct", `{"version":"5.0","value":"` + long + `x"}`},
-		{"POST", "/api/v1/memories/m1/correct", `{"version":"5.0","value":"` + strings.Repeat(" ", personalMemoryBodyMax) + `x"}`},
-		{"POST", "/api/v1/memories/%20/correct", `{"version":"5.0","value":"x"}`},
-		{"DELETE", "/api/v1/memories/m1", ""}, {"DELETE", "/api/v1/memories/m1?version=" + strings.Repeat("1", 41), ""},
-		{"GET", "/api/v1/memories?cursor=" + strings.Repeat("1", 201), ""},
+		{"POST", "/api/v1/memories/correct", ``}, {"POST", "/api/v1/memories/correct", `{"id":"a","version":"5.0","value":" "}`},
+		{"POST", "/api/v1/memories/correct", `{"id":"a","value":"x"}`}, {"POST", "/api/v1/memories/correct", `{"version":"5.0","value":"x"}`},
+		{"POST", "/api/v1/memories/correct", `{"id":"a","version":"5.0","value":"x","device":"d"}`},
+		{"POST", "/api/v1/memories/correct", `{"id":"a","version":"5.0","value":"` + long + `x"}`},
+		{"POST", "/api/v1/memories/correct", `{"id":"a","version":"5.0","value":"` + strings.Repeat(" ", personalMemoryBodyMax) + `x"}`},
+		{"POST", "/api/v1/memories/correct", `{"id":" ","version":"5.0","value":"x"}`},
+		{"POST", "/api/v1/memories/forget", ``}, {"POST", "/api/v1/memories/forget", `{"id":"a"}`}, {"POST", "/api/v1/memories/forget", `{"version":"5.0"}`},
+		{"POST", "/api/v1/memories/forget", `{"id":"a","version":"5.0","value":"x"}`},
+		{"POST", "/api/v1/memories/forget", `{"id":"a","version":"` + strings.Repeat("1", 41) + `"}`},
+		{"POST", "/api/v1/memories/list", ``}, {"POST", "/api/v1/memories/list", `{"cursor":"` + strings.Repeat("1", 201) + `"}`},
 	} {
 		if code, body := rig.call(context.Background(), q[0], q[1], memory4TestToken, q[2]); code != http.StatusBadRequest {
 			t.Errorf("%.80v: %d %s", q, code, body)
@@ -343,7 +354,7 @@ func TestPersonalMemoryAPIRefusesWhatIsNotARequest(t *testing.T) {
 		t.Fatalf("the worker was asked: %.200v", got)
 	}
 	rig.answers[memory4CommitChangePath] = manageSays(200, manageDone)
-	if code, body := rig.call(context.Background(), "POST", "/api/v1/memories/m1/correct", memory4TestToken, `{"version":"5.0","value":"`+long+`"}`); code != 200 {
+	if code, body := rig.call(context.Background(), "POST", "/api/v1/memories/correct", memory4TestToken, `{"id":"a","version":"5.0","value":"`+long+`"}`); code != 200 {
 		t.Errorf("the longest correction: %d %s", code, body)
 	}
 }

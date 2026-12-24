@@ -49,6 +49,35 @@ type personalMemory struct {
 	CanForget    bool     `json:"can_forget"`
 }
 
+// UnmarshalJSON takes exactly these fields, all of them: a memory with something missing is
+// not shown as if it were whole.
+func (m *personalMemory) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	names := []string{"id", "version", "subject", "predicate", "value", "kind", "review_status", "source_type",
+		"created_at", "updated_at", "expires_at", "can_correct", "can_forget"}
+	if len(fields) != len(names) {
+		return errors.New("memory fields mismatch")
+	}
+	for _, name := range names {
+		if field, ok := fields[name]; !ok || (name != "expires_at" && string(field) == "null") {
+			return errors.New("memory field is missing")
+		}
+	}
+	type plain personalMemory
+	if err := json.Unmarshal(raw, (*plain)(m)); err != nil {
+		return err
+	}
+	for _, text := range []string{m.ID, m.Version, m.Subject, m.Predicate, m.Value, m.Kind, m.ReviewStatus, m.SourceType} {
+		if text == "" {
+			return errors.New("memory field is empty")
+		}
+	}
+	return nil
+}
+
 // registerPersonalMemoryDeviceRoutes mounts what a paired device holding the personal_memory
 // grant can do with what is remembered: see, correct and forget it (U2-M1c-2, #2655; owner
 // decision #2541 comment 8027589411). Default off; the worker has the same switch. Recorded
@@ -57,9 +86,10 @@ func (s *server) registerPersonalMemoryDeviceRoutes() {
 	if os.Getenv(personalMemoryAPIFlag) != "1" {
 		return
 	}
-	s.mux.Handle("GET /api/v1/memories", s.authMW(http.HandlerFunc(s.handlePersonalMemoryList)))
-	s.mux.Handle("POST /api/v1/memories/{id}/correct", s.authMW(http.HandlerFunc(s.handlePersonalMemoryCorrect)))
-	s.mux.Handle("DELETE /api/v1/memories/{id}", s.authMW(http.HandlerFunc(s.handlePersonalMemoryForget)))
+	// No id in an address: the request log writes every path (server.go, logging).
+	s.mux.Handle("POST /api/v1/memories/list", s.authMW(http.HandlerFunc(s.handlePersonalMemoryList)))
+	s.mux.Handle("POST /api/v1/memories/correct", s.authMW(http.HandlerFunc(s.handlePersonalMemoryCorrect)))
+	s.mux.Handle("POST /api/v1/memories/forget", s.authMW(http.HandlerFunc(s.handlePersonalMemoryForget)))
 }
 
 // personalMemoryRefused answers when the device has no grant, or no worker on this machine
@@ -89,13 +119,15 @@ func (s *server) handlePersonalMemoryList(w http.ResponseWriter, r *http.Request
 	if s.personalMemoryRefused(w, r) {
 		return
 	}
-	cursor := r.URL.Query().Get("cursor")
-	if len(cursor) > 200 {
+	var req struct {
+		Cursor string `json:"cursor"`
+	}
+	if readPersonalMemoryRequest(w, r, &req) != nil || len(req.Cursor) > 200 {
 		writePersonalMemoryErr(w, http.StatusBadRequest, "invalid_request", "invalid cursor")
 		return
 	}
 	body, err := s.postMemory4WorkerUpTo(r.Context(), r, memory4ListPath,
-		map[string]any{"limit": personalMemoryPage, "cursor": cursor}, memory4CommitTimeout, personalMemoryPageBytes)
+		map[string]any{"limit": personalMemoryPage, "cursor": req.Cursor}, memory4CommitTimeout, personalMemoryPageBytes)
 	var page struct {
 		Schema     string           `json:"schema"`
 		Memories   []personalMemory `json:"memories"`
@@ -109,6 +141,7 @@ func (s *server) handlePersonalMemoryList(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// The boundary for reading: after the last thing that waits, right before the answer.
+	// What has been handed over by then cannot be called back.
 	if !s.memory4Allowed(r) {
 		writePersonalMemoryGrantRequired(w)
 		return
@@ -121,33 +154,46 @@ func (s *server) handlePersonalMemoryCorrect(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
+		ID      string `json:"id"`
 		Version string `json:"version"`
 		Value   string `json:"value"`
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, personalMemoryBodyMax))
-	if err == nil {
-		err = decodeMemory4Answer(raw, &req)
-	}
+	err := readPersonalMemoryRequest(w, r, &req)
 	value := strings.TrimSpace(req.Value)
 	if err != nil || value == "" || utf8.RuneCountInString(value) > personalMemoryCorrectionMax {
-		writePersonalMemoryErr(w, http.StatusBadRequest, "invalid_request", "a correction needs the version seen and a text of at most 4000 characters")
+		writePersonalMemoryErr(w, http.StatusBadRequest, "invalid_request", "a correction needs the memory, the version seen and a text of at most 4000 characters")
 		return
 	}
-	s.changePersonalMemory(w, r, "correct", req.Version, &value)
+	s.changePersonalMemory(w, r, "correct", req.ID, req.Version, &value)
 }
 
 func (s *server) handlePersonalMemoryForget(w http.ResponseWriter, r *http.Request) {
 	if s.personalMemoryRefused(w, r) {
 		return
 	}
-	s.changePersonalMemory(w, r, "forget", r.URL.Query().Get("version"), nil)
+	var req struct {
+		ID      string `json:"id"`
+		Version string `json:"version"`
+	}
+	if readPersonalMemoryRequest(w, r, &req) != nil {
+		writePersonalMemoryErr(w, http.StatusBadRequest, "invalid_request", "a change needs the memory and the version seen")
+		return
+	}
+	s.changePersonalMemory(w, r, "forget", req.ID, req.Version, nil)
+}
+
+func readPersonalMemoryRequest(w http.ResponseWriter, r *http.Request, into any) error {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, personalMemoryBodyMax))
+	if err != nil {
+		return err
+	}
+	return decodeMemory4Answer(raw, into)
 }
 
 // changePersonalMemory carries out one correction, or one forgetting when value is nil. In two
 // steps under the grant, like a turn (requestMemory4CompletedTurnWrite): when the device's
 // access has been ended, nothing it asked for earlier can change a memory any more.
-func (s *server) changePersonalMemory(w http.ResponseWriter, r *http.Request, action, version string, value *string) {
-	id := r.PathValue("id")
+func (s *server) changePersonalMemory(w http.ResponseWriter, r *http.Request, action, id, version string, value *string) {
 	if id == "" || id != strings.TrimSpace(id) || utf8.RuneCountInString(id) > 100 || version == "" || len(version) > 40 {
 		writePersonalMemoryErr(w, http.StatusBadRequest, "invalid_request", "a change needs the memory and the version seen")
 		return
@@ -187,8 +233,8 @@ func (s *server) changePersonalMemory(w http.ResponseWriter, r *http.Request, ac
 		switch change.Outcome {
 		case "done":
 			s.auditPersonalMemoryChange(r, action, "success")
-			if !s.memory4Allowed(r) { // done, but the memory is no longer the device's to see
-				writePersonalMemoryGrantRequired(w)
+			if !s.memory4Allowed(r) { // done, but what it is now is no longer the device's to see
+				writePersonalMemoryErr(w, http.StatusForbidden, "memory_changed_access_ended", "the memory was changed, but this device's access has ended")
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"memory": change.Memory})

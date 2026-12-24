@@ -15,9 +15,9 @@
     "called_by": "registerPersonalMemoryRoutes"
   },
   "routes": [
-    "GET /api/v1/memories",
-    "POST /api/v1/memories/{id}/correct",
-    "DELETE /api/v1/memories/{id}"
+    "POST /api/v1/memories/list",
+    "POST /api/v1/memories/correct",
+    "POST /api/v1/memories/forget"
   ],
   "implementation_choice": {
     "feature_flag": "KALIV_PERSONAL_MEMORY_API",
@@ -31,7 +31,8 @@
     "loopback_worker_only": true,
     "audited": "changes only, without the memory or its id",
     "cloud_reached": false,
-    "production_activation": false
+    "production_activation": false,
+    "no_memory_id_in_an_address": true
   },
   "authority_state": {
     "production_activation_authorized": false,
@@ -44,7 +45,17 @@
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
         "signature": "func (s *server) registerPersonalMemoryDeviceRoutes()",
-        "sha256": "1ce0f4e1ac95bdfad2b1cd779a02d6055794e9cc11e86cc24ad0c08214d2db43"
+        "sha256": "51f2a5fa68487abc13c3287e9bdd0f6d556c5b0b8db0a966a7a5620b17c05504"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (m *personalMemory) UnmarshalJSON(",
+        "sha256": "e0bdc9776df659aef2236cb4ae2a0d90029588b4cedfcf9fd0ed2e405c2a1f1c"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func readPersonalMemoryRequest(",
+        "sha256": "168dd106d2f295f0290ab3242de347139f99fc240af2d19576f43b045cade39c"
       },
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
@@ -54,22 +65,22 @@
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
         "signature": "func (s *server) handlePersonalMemoryList(",
-        "sha256": "a3e86c6f0236176308e834a1c3a026a6acac80446a2a412ff598689ff4269dc3"
+        "sha256": "957b96bc7cbb759c93e00f12e5d2ad50fd154fa29b5bf871670cc3a0721e318c"
       },
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
         "signature": "func (s *server) handlePersonalMemoryCorrect(",
-        "sha256": "228ae9226142768244c90b6b846fd62b67672deb90696c9bcb0bbb2f496d758a"
+        "sha256": "50f94c6df93a9a30629faa19d61248c0aa9e360151156819dd4ec4f1554a58ba"
       },
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
         "signature": "func (s *server) handlePersonalMemoryForget(",
-        "sha256": "3556f35a9501f6dbdc4e7087c5c0caf977521b049e26905d113f8bfb3231940d"
+        "sha256": "4f0da06fa71a53087befeb82302075672bc1dcbab07ba8cf65909c4215029d70"
       },
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
         "signature": "func (s *server) changePersonalMemory(",
-        "sha256": "0a32b6bc4f2dffc440436e7ea9b7e9212a60880104c8778293aa10077737d062"
+        "sha256": "b31170462e19a49cf2713c0c7d498c43b8ebafc519d61af47644739be2eee31d"
       },
       {
         "path": "backend/internal/httpapi/memory4_chat_write.go",

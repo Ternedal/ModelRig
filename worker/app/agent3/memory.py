@@ -430,7 +430,9 @@ class MemoryStore:
                 raise MemoryConflict("memory changed while correction was being created")
             return replacement
 
-    def delete(self, memory_id: str, *, expected_updated_at: float | None = None) -> MemoryRecord:
+    def delete(
+        self, memory_id: str, *, expected_updated_at: float | None = None, only_active: bool = False
+    ) -> MemoryRecord:
         """Erase what was remembered and where from; keep a content-free lifecycle tombstone.
 
         Subject and predicate go too: a model may have put the memory itself in them.
@@ -438,20 +440,23 @@ class MemoryStore:
         version it replaced is erased in the same transaction. The files follow as soon as
         no other connection is reading; see [WriteAheadLog].
 
-        With [expected_updated_at], only if the memory is still as the caller saw it: one that
-        has been corrected since is not forgotten by forgetting the version it replaced.
+        With [expected_updated_at], only if the memory is still as the caller saw it. With
+        [only_active], only the memory in force: forgetting a version that has been replaced
+        would leave the current one. Both are decided inside the transaction.
         """
         memory_id = self._clean_id(memory_id)
         now = time.time()
         with self._transaction():
-            if expected_updated_at is not None:
+            if expected_updated_at is not None or only_active:
                 row = self._conn.execute(
-                    "SELECT updated_at FROM agent_memories WHERE id=? AND lifecycle_status!='deleted'",
+                    "SELECT updated_at,lifecycle_status FROM agent_memories WHERE id=? AND lifecycle_status!='deleted'",
                     (memory_id,),
                 ).fetchone()
                 if row is None:
                     raise MemoryNotFound("memory not found")
-                if row["updated_at"] != expected_updated_at:
+                if only_active and row["lifecycle_status"] != "active":
+                    raise MemoryConflict("memory was replaced before delete")
+                if expected_updated_at is not None and row["updated_at"] != expected_updated_at:
                     raise MemoryConflict("memory changed before delete")
             changed = self._conn.execute(
                 "UPDATE agent_memories SET lifecycle_status='deleted',updated_at=?,deleted_at=? "

@@ -5,6 +5,7 @@ index. The extractor is scripted; every fact is synthetic.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -28,6 +29,7 @@ from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectio
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
 from app.memory import MemoryCandidateExtractor  # noqa: E402
 from app.memory.context_mount import close_memory4_context, mount_memory4_context  # noqa: E402
+from app.memory.manage import MemoryChange, MemoryManager, plain_substrate, protected_substrate  # noqa: E402
 from app.memory.write_mount import close_memory4_write, mount_memory4_write  # noqa: E402
 
 passed = failed = 0
@@ -248,6 +250,65 @@ with tempfile.TemporaryDirectory() as tmp:
                 check(not public["can_correct"] and not public["can_forget"]
                       and [rig.change(public, v)["outcome"] for v in (ROSE, None)] == ["refused"] * 2,
                       "a public one is shown, and says that it cannot be changed here", public)
+
+        print(kind + ": corrected by someone else while it is being changed")
+        for value in (None, ROSE):
+            mine = add(path, kind, value="før")
+            store = MemoryStore(str(path)) if kind == "legacy" else ProtectedMemoryWriter(path, codec())
+            whole = plain_substrate(store) if kind == "legacy" else protected_substrate(store)
+
+            def get_then_corrected(memory_id, first):
+                """What was read is out of date before it is used, and the clock does not show it."""
+                seen = whole.get(memory_id)
+                if first[0]:
+                    first[0] = False
+                    whole.correct(memory_id, expected_updated_at=mine.updated_at, value="efter")
+                    conn = sqlite3.connect(path)
+                    conn.execute("UPDATE agent_memories SET updated_at=? WHERE id=?", (mine.updated_at, memory_id))
+                    conn.commit()
+                    conn.close()
+                return seen
+
+            raced = MemoryManager(dataclasses.replace(whole, get=lambda i, first=[True]: get_then_corrected(i, first)))
+            result = raced.apply(MemoryChange(mine.id, mine.updated_at, value))
+            conn = sqlite3.connect(path)
+            states = dict(conn.execute("SELECT id,lifecycle_status FROM agent_memories WHERE id=? OR supersedes_id=?", (mine.id, mine.id)))
+            conn.close()
+            check(result == {"outcome": "changed", "memory": None} and states.pop(mine.id) == "superseded"
+                  and list(states.values()) == ["active"], "said to be changed, and neither version is touched", (value, result))
+            store.close()
+
+        if kind == "indexed":
+            print("indexed: a correction that fails in the index")
+            with Rig() as rig:
+                rig.say("Husk, at min testcykel er blå", "chat:bike")
+                bike = next(m for m in rig.seen() if "testcykel" in m["value"])
+                before = rig.seen()
+
+                def index():
+                    conn = sqlite3.connect(path)
+                    try:
+                        return sorted(conn.execute("SELECT memory_id,value_hmac FROM agent_memory_protected_verbatim_lookup"))
+                    finally:
+                        conn.close()
+
+                def trigger(sql):
+                    conn = sqlite3.connect(path)
+                    conn.execute(sql)
+                    conn.commit()
+                    conn.close()
+
+                fingerprints = index()
+                trigger("CREATE TRIGGER no_index BEFORE INSERT ON agent_memory_protected_verbatim_lookup "
+                        "BEGIN SELECT RAISE(ABORT,'no'); END")
+                t = rig.post("prepare-memory-change", memory_id=bike["id"], version=bike["version"], value="grøn").json()["ticket"]
+                check(rig.post("commit-memory-change", ticket=t).status_code == 503 and rig.seen() == before
+                      and index() == fingerprints and any(i == bike["id"] for i, _ in fingerprints),
+                      "neither the memory nor the index is changed")
+                trigger("DROP TRIGGER no_index")
+                again = rig.say("Husk, at min testcykel er blå", "chat:bike2")
+                check(again.status_code == 200 and again.json()["deduped_count"] == 1, "and later turns are remembered", again.text)
+                check(rig.change(bike, "grøn")["outcome"] == "done", "the same correction goes through afterwards")
 
         print(kind + ": pages")
         same = time.time()
