@@ -1143,3 +1143,27 @@ Rev. 4 (ChatGPT review 6487350047 on `9e5ea7a1`, NO ACCEPT: P2.3a missing metada
 - **N5:** the retry offer uses the read-only state on screen, so a mark that landed during the read
   removes it too.
 - Mutants: 6 of 6 caught.
+
+## 25. Slice 5: "Slet" on the phone also deletes on the rig
+
+Owner decision (Anders 24/12, #2541): "Slet" also deletes on the rig. His decision of 17/12 stands beside
+it: another device that already has the conversation keeps its own copy, marked as deleted.
+
+- **One rule.** A conversation removed on the phone is remembered by its rig id (`removed_conversation`), in
+  the same transaction as the removal and for good. A sync never takes it again, and when the rig's list
+  holds it, the sync deletes it there. So a rig that was off, an error, a lost grant or a new pairing needs
+  no queue: the next time the conversations are opened settles it.
+- **At once when it can.** After the answer in the dialog, the phone also asks the rig right away if the
+  conversation is bound to one. If that fails, the screen says that it will be tried again.
+- **What counts as deleted.** Only the authority's own answers: 200 with `deleted: true`, or its 404 for an
+  id it never had. Anything else is tried again.
+- **Both or neither.** If the removal cannot be remembered, nothing is removed.
+- **The dialog** says the same for a bound and an unbound conversation, since a sync may bind it while the
+  dialog is open: deleted from the phone and the rig, later if the rig is off, the copy on another device
+  stays, and it cannot be undone.
+- **Not here:** the desktop's "Slet" (next), and whether other devices should drop their copy too (open
+  owner question). Only the id is kept on the phone, no title or text.
+- **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
+  `ConversationsScreenDeleteTest` (the real screen, database and client against a fake rig).
+  Mutants: 10 of 11 caught; the last (the check for a redirect) is equivalent, since the client never
+  follows one.

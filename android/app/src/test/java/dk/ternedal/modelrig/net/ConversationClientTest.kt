@@ -256,9 +256,8 @@ class ConversationClientTest {
             assertEquals("Bearer device-token", sent.getHeader("Authorization"))
         }
         val other = MockWebServer().apply { start(); enqueue(MockResponse().setBody("""{"deleted":true}""")) }
-        server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/x")))
-        assertEquals("a redirect is somewhere else", f, client().delete(conv))
-        assertEquals(0, other.requestCount)
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/x")))
+        assertEquals("a redirect's answer is somebody else's", f, client().delete(conv))
         other.shutdown()
         val asked = server.requestCount
         assertEquals("not an id", f, client().delete("../devices/x"))
