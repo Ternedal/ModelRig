@@ -111,6 +111,20 @@ class ConversationRecordingTest {
         assertEquals("Svar fra skyen", reply.getString("content"))
     }
 
+    /** U5-V5c: only a reply the rig stores now is known to be this answer; a replay may be the rig's own. */
+    @Test
+    fun onlyAReplyStoredAsNewIsKnownToBeTheClouds() {
+        for ((status, isNew) in listOf(201 to true, 200 to false, 409 to false, 507 to false)) {
+            enqueue(200, """{"conversations":[]}""")
+            enqueue(201)
+            enqueue(200) // the user's line may be a replay: it says nothing about the reply
+            enqueue(status)
+            var stored = 0
+            val done = ConversationRecording.recordCloudTurn(client(), conv, userId, "Hej", "Svar", "Hej", "cloud", "gpt", onReplyStored = { stored++ })
+            assertEquals("$status", (status <= 201) to (if (isNew) 1 else 0), done to stored)
+        }
+    }
+
     @Test
     fun aCloudTurnThatCannotBeWrittenIsReportedNotThrown() {
         enqueue(404)
@@ -158,7 +172,7 @@ class ConversationRecordingTest {
                     },
                     cloud = { register ->
                         cloudEntered++
-                        CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register) {}
+                        CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
                     },
                 )
                 fail("HTTP $status must not be answered")
@@ -183,7 +197,7 @@ class ConversationRecordingTest {
             },
             cloud = { register ->
                 onCloud()
-                CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register) {}
+                CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "Hej"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
             },
         )
 
