@@ -107,8 +107,8 @@ class RefusedFollowUpPersistenceTest {
                 override fun show(text: String, media: List<MediaJobRef>) { shown.add(text) }
                 override fun setCard(card: ToolTurn?) {}
                 override fun setCardError(text: String) {}
-                override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) {
-                    chatDb.addMessage(conv, "assistant", text, media)
+                override suspend fun persist(conv: Long, lines: List<ToolConfirmationPolicy.Line>) {
+                    lines.forEach { chatDb.saveLine(conv, it.text, it.media, it.replyId) }
                 }
             },
         )
@@ -140,8 +140,8 @@ class RefusedFollowUpPersistenceTest {
                 override fun show(text: String, media: List<MediaJobRef>) { shown.add(text) }
                 override fun setCard(card: ToolTurn?) {}
                 override fun setCardError(text: String) {}
-                override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) {
-                    chatDb.addMessage(conv, "assistant", text, media)
+                override suspend fun persist(conv: Long, lines: List<ToolConfirmationPolicy.Line>) {
+                    lines.forEach { chatDb.saveLine(conv, it.text, it.media, it.replyId) }
                 }
             },
         )

@@ -243,7 +243,7 @@ class ToolsPathRefusalTest {
                 override fun show(text: String, media: List<MediaJobRef>) { shown.add(text) }
                 override fun setCard(card: ToolTurn?) {}
                 override fun setCardError(text: String) {}
-                override suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>) { persisted.add(conv to text) }
+                override suspend fun persist(conv: Long, lines: List<dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Line>) { lines.forEach { persisted.add(conv to it.text) } }
             },
         )
         val lines = listOf("Timeren er sendt til enheden.", RigRefusalText.EGRESS_LOCK_FOLLOW_UP)
