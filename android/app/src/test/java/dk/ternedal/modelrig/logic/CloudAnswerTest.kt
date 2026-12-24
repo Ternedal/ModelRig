@@ -67,6 +67,13 @@ class CloudAnswerTest {
                 ""","origin":"cloud","answer_fallback":"egress_lock_unverified","refusal":{"reason":"egress_lock_unverified","detail":"x"}""",
             "the timer's fixed text" to ""","origin":"cloud","answer_source":"client_action"""",
         )) assertNull(why, CloudAnswer.ofTool(turn(extra), "m"))
+        assertEquals(CloudAnswer("m", false), CloudAnswer.ofVoice(true, "m", "Svar"))
+        for ((why, by) in listOf(
+            "the rig answered" to CloudAnswer.ofVoice(false, "m", "Svar"),
+            "no model named" to CloudAnswer.ofVoice(true, " ", "Svar"),
+            "no model at all" to CloudAnswer.ofVoice(true, null, "Svar"),
+            "nothing said" to CloudAnswer.ofVoice(true, "m", " "),
+        )) assertNull(why, by)
         assertNull("no words", CloudAnswer.ofTool(turn(""","origin":"cloud"""", answer = " "), "m"))
     }
 

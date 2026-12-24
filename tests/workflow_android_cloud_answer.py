@@ -96,6 +96,20 @@ def problems(files: dict[str, str]) -> list[str]:
     stored = "turnCloud?.let { db.cloudReplyIsOnRig(%s, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), reply, it) }"
     if [app.count(stored % cid) for cid in ("cid", "cidNow")] != [1, 1]:
         out.append("send and retry must keep the mark of an answer the rig stored as new")
+    # Voice: the rig's closing line says who answered, and the turn is saved in two ways.
+    flat = re.sub(r"\s+", " ", app)
+    for part in (
+        "onDone = { reply, m, cloud -> if (playbackStop.get()) return@voiceConverseStream usedModel = m "
+        "val finalText = stripEmojis(reply.trim().ifEmpty { replyBuilder.toString() }) "
+        "cloudReply = dk.ternedal.modelrig.logic.CloudAnswer.ofVoice(cloud, m, finalText)?.let { finalText to it }",
+        "cloudReply?.let { (words, by) -> db.cloudReplyIsOnRig(turnConv, "
+        "dk.ternedal.modelrig.net.ConversationClient.replyMessageId(voiceUserId), words, by) }",
+        "db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, cloud = cloudReply?.second)",
+    ):
+        if flat.count(part) != 1:
+            out.append(f"a spoken cloud answer must be marked where it is saved: {part[:60]}")
+    if len(re.findall(r"\bcloudReply\b", flat)) != 4:
+        out.append("cloudReply is set once and read in the two saves only")
     if app.count('cloud = c.source == "cloud" || c.cloudAnswered,') != 1:
         out.append("the conversation list must show that the cloud has answered")
     if app.count("val viaCloud = useCloud") != 2 or 'val viaCloud = mode == "cloud"' in app:
@@ -130,6 +144,9 @@ MUTATIONS = {
     "a reopened answer without its mark": ("r.cloud?.let { by ->", "null?.let { by ->"),
     "an onCloud that never finds its bubble": ("(if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud", "(if (!shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud"),
     "a retry whose mark is lost at the next sync": ("db.cloudReplyIsOnRig(cidNow, ", "db.hasClientMessage(cidNow, "),
+    "a spoken answer marked by the switch": ("ofVoice(cloud, m, finalText)", "ofVoice(voiceUsesCloud, m, finalText)"),
+    "a recorded spoken answer without a mark": ("replyMessageId(voiceUserId), words, by)", "replyMessageId(voiceUserId), \"\", by)"),
+    "an unrecorded spoken answer without a mark": ("finalReply, cloud = cloudReply?.second)", "finalReply)"),
     "a list that shows only where it began": (' || c.cloudAnswered,', ","),
     "an onCloud that does nothing": ("cur.copy(cloud = by)", "cur"),
 }

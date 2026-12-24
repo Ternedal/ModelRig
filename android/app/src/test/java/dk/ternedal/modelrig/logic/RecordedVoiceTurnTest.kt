@@ -379,7 +379,7 @@ class RecordedVoiceTurnTest {
         // Rev. 4: a recorded turn is saved by the rig's receipt; an unrecorded one by its own
         // save, without the turn's ids. No path stores the turn's ids from the phone's stream.
         assertTrue(ui.contains("savedTurn = r != dk.ternedal.modelrig.logic.VoiceReceipt.MISSING"))
-        assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply) !="))
+        assertTrue(ui.contains("savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, cloud = cloudReply?.second) !="))
         assertFalse(ui.contains("userMessageId = voiceUserId)"))
         assertEquals("two assignments besides the declaration", 2, Regex("""(?<!var )savedTurn = """).findAll(ui).count())
         val receipt = ui.indexOf("dk.ternedal.modelrig.logic.readVoiceReceipt(")

@@ -114,6 +114,25 @@ class CloudMarkPersistenceTest {
         }
     }
 
+    /** U5-V8a: a spoken answer from the cloud, recorded by the rig or not, is marked when it is opened again. */
+    @Test
+    fun aSpokenCloudAnswerIsMarked() {
+        val by = CloudAnswer.ofVoice(viaCloud = true, model = "gpt-oss:120b-cloud", answer = "Klokken otte")!!
+        // Not recorded by the rig: saved from the phone's stream, on the answer alone.
+        val local = db.newConversation("rig", "m", "a")
+        db.addCompletedVoiceTurn(local, "Hvornår?", "Klokken otte", cloud = by)
+        db.addCompletedVoiceTurn(local, "Og på riggen?", "Klokken ni")
+        assertEquals(listOf(null, by, null, null), marks(local))
+        assertEquals(true, db.conversationMeta(local)!!.cloudAnswered)
+        // Recorded: the row is the rig's own, taken in by the sync before the mark is set.
+        fromRig(1, "Klokken otte")
+        assertEquals(listOf(null), marks(synced()))
+        db.cloudReplyIsOnRig(synced(), reply, "Klokken otte", by)
+        assertEquals(listOf(by.copy(onRig = true)), marks(synced()))
+        db.cloudReplyIsOnRig(local, reply, "Klokken ni", by)
+        assertEquals("only this turn's own answer", listOf(null, by, null, null), marks(local))
+    }
+
     /** New app, then the 2.0.23 app's sync (which does not know the column), then the new app again. */
     @Test
     fun anOlderAppsNewWordsDoNotInheritTheMark() {
