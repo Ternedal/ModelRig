@@ -108,7 +108,7 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         imageB64: String? = null,
         onThinking: ((String) -> Unit)? = null,
-        onDelta: (String) -> Unit,
+        onDelta: dk.ternedal.modelrig.logic.CloudWords,
     ) {
         val arr = JSONArray()
         val turn = cloudTurnMessages(messages)
@@ -191,7 +191,7 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
                         if (delta.isNotEmpty()) {
                             sawServerProgress = true
                             sawContent = true
-                            onDelta(delta)
+                            onDelta.add(model, delta)
                         } else {
                             val th = msg?.optString("thinking").orEmpty()
                             if (th.isNotEmpty()) {
