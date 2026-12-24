@@ -25,6 +25,7 @@ import dk.ternedal.modelrig.ui.chat.ConversationHistory
 import dk.ternedal.modelrig.ui.chat.ConversationsList
 import dk.ternedal.modelrig.ui.theme.ModelRigTheme
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -33,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -40,6 +42,7 @@ import java.util.concurrent.TimeUnit
 /** U5-V6c: the real history screen finds a conversation by what was said in it. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+@GraphicsMode(GraphicsMode.Mode.NATIVE) // real text measuring
 class ConversationsScreenSearchTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
@@ -163,7 +166,11 @@ class ConversationsScreenSearchTest {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(long).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val laid = layouts.single()
-        assertFalse(laid.hasVisualOverflow)
-        assertTrue("wrapped, not cut", laid.lineCount > 2 && (0 until laid.lineCount).none { laid.isLineEllipsized(it) })
+        val last = laid.lineCount - 1
+        val seen = "lines ${laid.lineCount}, size ${laid.size}, bottom ${laid.getLineBottom(last)}, end ${laid.getLineEnd(last, visibleEnd = true)} of ${long.length}"
+        assertTrue("wrapped: $seen", laid.lineCount > 2)
+        assertFalse("no line is cut: $seen", (0..last).any { laid.isLineEllipsized(it) })
+        assertEquals("to the last character: $seen", long.length, laid.getLineEnd(last, visibleEnd = true))
+        assertFalse("the row is as high as the text: $seen", laid.didOverflowHeight)
     }
 }
