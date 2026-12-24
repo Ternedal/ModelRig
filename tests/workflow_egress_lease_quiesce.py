@@ -11,6 +11,7 @@ Run: python3 tests/workflow_egress_lease_quiesce.py
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -476,6 +477,47 @@ check("Trigger" not in op_body and contract.count("= one_pass_after(") == 6,
       "the single pass has no trigger, and the six changed cases use it")
 check("return attestation.read_bytes(), attestation.stat().st_mtime_ns" in defined_as("attestation_snapshot"),
       "untouched means the same bytes AND the same write time: a renewal can write the same words")
+
+
+def changes_outside_a_pause(source: str) -> list[str]:
+    """The task's owner, DACL and arguments may be changed only by a function that is handed to
+    a helper which pauses the scheduled task first, and that is called nowhere else (review
+    6501464523, P2.1: the owner was changed before the pause)."""
+    tree = ast.parse(source)
+    pausing = {"quiesced", "until_state_after", "one_pass_after", "one_pass_refused"}
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    handed_over = {id(arg) for c in calls if c.func.id in pausing for arg in c.args}
+    names = {arg.id for c in calls if c.func.id in pausing for arg in c.args if isinstance(arg, ast.Name)}
+    called = {c.func.id for c in calls}
+    found = []
+    for call in calls:
+        by_argument = call.func.id == "ps" and any(isinstance(a, ast.Name) and a.id == "change_group" for a in call.args)
+        if call.func.id != "set_task_sddl" and not by_argument:
+            continue
+        node = parent[call]
+        while node in parent and not isinstance(node, (ast.Lambda, ast.FunctionDef)):
+            node = parent[node]
+        paused = (isinstance(node, ast.Lambda) and id(node) in handed_over) or (
+            isinstance(node, ast.FunctionDef) and node.name in names and node.name not in called)
+        if not paused:
+            found.append(f"line {call.lineno}: {ast.unparse(call)[:80]}")
+    return found
+
+
+source_text = contract_path.read_text(encoding="utf-8")
+outside = changes_outside_a_pause(source_text)
+check(outside == [], f"the task's owner, DACL and arguments are changed only while it is paused ({outside})")
+for label, old, new in (
+    ("the owner is changed before the pause", "        gone, how = one_pass_refused(users_own_the_task)\n",
+     "        set_task_sddl(users_own_it)\n        gone, how = one_pass_refused(lambda: None)\n"),
+    ("the change is made by a direct call", "        gone, how = one_pass_refused(users_own_the_task)\n",
+     "        users_own_the_task()\n        gone, how = one_pass_refused(users_own_the_task)\n"),
+    ("the owner is tried outside a pause", "    tried = quiesced(try_the_owner) is not None", "    try_the_owner(); tried = True"),
+    ("the arguments are changed outside a pause", "    gone, how = one_pass_refused(other_arguments)\n",
+     "    ps(change_group)\n    gone, how = one_pass_refused(lambda: None)\n"),
+):
+    check(source_text.count(old) == 1 and changes_outside_a_pause(source_text.replace(old, new)) != [], f"caught: {label}")
 chain_cases = contract[contract.find('print("\\n-- #2584'):contract.find('print("\\n-- #2555')]
 check(contract.count("gone, how = one_pass_refused(") == 5 == chain_cases.count("gone, how = ")
       and "refused()" not in contract and "Start-ScheduledTask" not in chain_cases,

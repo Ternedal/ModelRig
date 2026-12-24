@@ -1206,14 +1206,30 @@ try:
     check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
 
     # 3b. An untrusted owner with an otherwise accepted DACL (P1.2): the owner can rewrite it.
-    if set_task_sddl("O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)") and task_sddl().startswith("O:BU"):
-        gone, how = one_pass_refused(lambda: None)  # changed above, to see whether Windows keeps it
+    # Not every Windows keeps such an owner. That is found out first, in a pause of its own and
+    # put back in it, so that the case itself makes its change as the other four do: with the
+    # scheduled task paused, right before the one pass (review 6501464523, P2.1).
+    good_sddl, users_own_it = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", "O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+    owner_kept: list[str] = []
+
+    def try_the_owner() -> None:
+        try:
+            set_task_sddl(users_own_it)
+            owner_kept.append(task_sddl())
+        finally:
+            must(set_task_sddl(good_sddl) and not task_sddl().startswith("O:BU"), "the task's owner could not be put back")
+
+    def users_own_the_task() -> None:
+        must(set_task_sddl(users_own_it) and task_sddl().startswith("O:BU"), "the task's owner could not be changed")
+
+    tried = quiesced(try_the_owner) is not None  # a failure here is already a failed check
+    if tried and owner_kept[0].startswith("O:BU"):
+        gone, how = one_pass_refused(users_own_the_task)
         check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
-    else:
-        print(f"  INFO: Windows kept the task's owner at Administrators when asked for Users ({task_sddl()}); "
+    elif tried:
+        print(f"  INFO: Windows kept the task's owner at Administrators when asked for Users ({owner_kept[0]}); "
               f"an untrusted owner cannot be produced on this runner, so that branch of the owner check is not exercised here")
-    set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-    r = until_state("locked")
+    r = until_state_after(lambda: must(set_task_sddl(good_sddl), "the task's owner could not be put back"), "locked")
     check(r.get("state") == "locked" and admitted()[0], "task owner restored -> locked and admitted")
 
     # 4. The task's arguments changed to ANOTHER valid set: Watch then runs with the changed
