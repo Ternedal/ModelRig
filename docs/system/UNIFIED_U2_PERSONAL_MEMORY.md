@@ -49,7 +49,9 @@ with a new app on the same file for each restart. It asserts the context the mod
 **Forget is not finished (M1c).** The test pins three gaps, and turns red when one is closed:
 
 1. Forgetting the current version keeps the text of the version it replaced, in a `superseded` row.
-2. The erased text is still in the database file (SQLite without secure delete).
+2. The erased text can still be in the database file. Overwriting it is a build option of SQLite, and the
+   store does not ask for it: Ubuntu's build in CI overwrites, another build left the text there. The
+   rig's own Python has not been checked.
 3. The same completed turn, sent again, remembers it again.
 
 ## 4. Open

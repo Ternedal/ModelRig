@@ -134,7 +134,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check(rows == [("superseded", FACT), ("deleted", "")],
           "GAP: forgetting the current version keeps the text of the one it replaced", rows)
     raw = b"".join(p.read_bytes() for p in Path(tmp).glob("memory.db*"))
-    check(b"Kornblomst" in raw, "GAP: the erased value is still in the database file (no secure delete)")
+    # Whether SQLite overwrites erased text is a build option (on in Ubuntu's, off in others), and
+    # the store does not ask for it. So the outcome is the build's, not the store's.
+    conn = sqlite3.connect(":memory:")
+    overwrites = conn.execute("PRAGMA secure_delete").fetchone()[0] != 0
+    conn.close()
+    check((b"Kornblomst" in raw) == (not overwrites),
+          f"GAP: the erased value is left in the file unless SQLite's build overwrites it (here: {overwrites})")
     with Rig() as rig:
         rig.say(FACT, "chat:1")
         check("Solsikke" in rig.ask(QUESTION)["context"], "GAP: the same completed turn, sent again, remembers it again")
