@@ -26,21 +26,22 @@ func (s *Store) SetPersonalMemoryGrant(deviceID string, enabled bool) (Device, b
 	return device, found, changed, err
 }
 
-// PersonalMemoryGranted reports whether this device, with this token, holds the
-// personal memory grant now.
-func (s *Store) PersonalMemoryGranted(deviceID, tokenHash string) bool {
+// PersonalMemoryGranted reports whether the device, as it was when its request was
+// authenticated, holds the personal memory grant now: the same device, the same token and
+// the same giving of the grant. One given since does not cover work from before it.
+func (s *Store) PersonalMemoryGranted(device Device) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.personalMemoryGrantedLocked(deviceID, tokenHash)
+	return s.personalMemoryGrantedLocked(device)
 }
 
-func (s *Store) personalMemoryGrantedLocked(deviceID, tokenHash string) bool {
-	if deviceID == "" || tokenHash == "" {
+func (s *Store) personalMemoryGrantedLocked(device Device) bool {
+	if device.ID == "" || device.TokenHash == "" {
 		return false
 	}
 	for _, d := range s.d.Devices {
-		if d.ID == deviceID && d.TokenHash == tokenHash {
-			return d.HasGrant(PersonalMemoryGrant)
+		if d.ID == device.ID && d.TokenHash == device.TokenHash {
+			return d.memoryGeneration == device.memoryGeneration && d.HasGrant(PersonalMemoryGrant)
 		}
 	}
 	return false
@@ -58,15 +59,16 @@ type memoryUse struct {
 	ended chan struct{} // closed when count is back at 0
 }
 
-// WhilePersonalMemoryGranted runs fn only if the device holds the grant. The memory
+// WhilePersonalMemoryGranted runs fn only if PersonalMemoryGranted(device). The memory
 // write it begins, named by the worker's ticket, lasts until fn's argument has been
 // called, which may be after fn returned: call it only when it is certain that nothing
 // more can be stored. Until then, revoking the grant, unpairing the device and rotating
 // its token do not succeed, also after a restart: the write is on disk before fn runs.
 // Other devices, and everything else in the store, are not held up.
-func (s *Store) WhilePersonalMemoryGranted(deviceID, tokenHash, ticket string, fn func(ended func())) bool {
+func (s *Store) WhilePersonalMemoryGranted(device Device, ticket string, fn func(ended func())) bool {
+	deviceID := device.ID
 	s.mu.Lock()
-	if _, taken := s.d.MemoryWrites[ticket]; taken || ticket == "" || !s.personalMemoryGrantedLocked(deviceID, tokenHash) {
+	if _, taken := s.d.MemoryWrites[ticket]; taken || ticket == "" || !s.personalMemoryGrantedLocked(device) {
 		s.mu.Unlock()
 		return false
 	}

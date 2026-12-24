@@ -26,6 +26,8 @@ grant per device, default deny. Person-bound records stay the long-term goal.
 - **Scope: the Memory 4 chat path** (`POST /api/v1/chat`), and only that. See the activation stops below.
 - **Who.** The device comes from the bearer token, never from the request, and the grant is read from the
   device store at the moment of use. An unpaired device or a rotated token counts as no grant.
+  So does a grant given again: a turn belongs to the grant it was authenticated under, and a new one covers
+  only turns that begin after it.
 - **Boundary for reading.** The turn carries its original body through every check that waits for
   something (the worker, the egress lock, the proof that the model is local). Memory is attached after the
   last of them, right before the request is handed to the model's HTTP client, and only if the grant still
@@ -41,8 +43,8 @@ grant per device, default deny. Person-bound records stay the long-term goal.
     unpairing have taken effect, but the answer is an error that says so, not success; a rotation has not
     happened. Asking again waits again. Only the device in question waits.
   - The backend writes the commit's ticket in its device store before it begins, so a restart of the backend
-    does not forget it. A restarted worker has no tickets: its answer rests on one worker process at a time,
-    where the end of the old one ends its database transaction.
+    does not forget it. A power cut is another matter: the file is not flushed to disk (activation stop 5).
+  - A restarted worker has no tickets, so its answer is only good if the old one has ended (stop 5).
 - **Without the grant** the device gets the ordinary chat with the request it sent; Memory 4 neither
   reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
   handles the request separately and may change it.) If access ends while the context is fetched, that is
@@ -61,6 +63,9 @@ Personal memory must not be switched on for real data until each of these is clo
    own grant. A device that may read conversations but not memory can read it there. To be decided.
 3. **Retention and backup** (O4).
 4. A physical run on Windows and Android.
+5. **One writer at a time, and a durable device store.** Shown on the rig: when a worker or a backend is
+   restarted, the old process has ended and cannot store anything more before the new one answers. The
+   device store, which holds the revocations and the tickets, survives a power cut.
 
 ## 3. The journey today
 
@@ -98,17 +103,17 @@ with a new app on the same file for each restart. It asserts the context the mod
 ## 5. Evidence
 
 Go, through the real route table: a granted device, ungranted devices (no grant, other grants, near-miss
-names), and a grant revoked, a device unpaired and a token rotated at each of five steps: while the context
+names), and a grant revoked, a grant revoked and given again, a device unpaired and a token rotated at each of five steps: while the context
 is fetched, while it fails, while the model is proved local, while the model answers, and while the turn is
 read for memories. A revocation waits for a commit under way, also when the client has gone, and after a
 commit without an answer it waits for the worker's word (four ways to lose the answer, seven that are not
 its word). The journey test holds the real database's write lock while a commit is asked for: the caller
 gives up, nothing says the commit is over, and it is in fact stored once the lock is gone. The Go tests see
 that a commit is asked for; that it is durable is shown by the journey test, with a scripted extractor and
-no real model. Mutants: 14 of 14 caught before, 17 of 17 for the boundary for writing. Not physical; nothing is activated.
+no real model. Mutants: 14 of 14 caught before, 17 of 17 for the boundary for writing, 5 of 5 for the grant's generation and the worker's waiting. Not physical; nothing is activated.
 
 Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, P2.2) and
-6494955288 on `9d65fa21` (NO ACCEPT: P2.1b; N5).
+6494955288 on `9d65fa21` (NO ACCEPT: P2.1b; N5) and 6495639660 on `50f4115c` (NO ACCEPT: P2.1c).
 
 Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
 erased (nothing is forgotten), a neighbour with its own history, an old version alone, an open reader.
