@@ -309,6 +309,48 @@ got, err, starts = one([("Ready", 1)], writes=False, result=bad, stamp=lambda: (
 check(got is None and starts == 1 and "wrote no attestation" in (err or ""),
       f"a stat that fails once is read again, and the old file is not a new one ({err})")
 
+print("\n-- a refusal is read from that one pass (jobs 159577966780 and 159602448009)")
+OLD, RENEWED = (b"locked", 1), (b"locked", 2)
+
+
+def refusal(statuses, *, after=OLD, before=OLD, start_ok=True):
+    """`after` is what the attestation is once the run has ended."""
+    seq, starts, now = list(statuses), [], [before]
+
+    def start():
+        starts.append(1)
+        return start_ok
+
+    def status():
+        got = seq.pop(0) if len(seq) > 1 else seq[0]
+        if got not in (RUNNING, NEVER):
+            now[0] = after
+        return got
+
+    try:
+        return *q.refuse_one_pass(snapshot=lambda: now[0], start=start, status=status, sleep=lambda _s: None, attempts=20), len(starts)
+    except RuntimeError as exc:
+        return None, str(exc), len(starts)
+
+
+check(refusal([NEVER, RUNNING, ("Ready", 1)])[0] is True, "exit 1 and nothing touched: refused")
+for label, kwargs, want in [
+    ("it attested and ended with 0 (what the two jobs showed)", dict(statuses=[("Ready", 0)], after=RENEWED), "exit 0, attestation untouched: False"),
+    ("exit 0, though nothing was written", dict(statuses=[("Ready", 0)]), "exit 0"),
+    ("exit 1, but the attestation was renewed with the same words", dict(statuses=[("Ready", 1)], after=RENEWED), "untouched: False"),
+    ("exit 1, but the attestation was removed", dict(statuses=[("Ready", 1)], after=None), "untouched: False"),
+]:
+    gone, how, starts = refusal(**kwargs)
+    check(gone is False and want in how and starts == 1, f"{label}: not a refusal, and no second pass is started ({how})")
+for label, kwargs, want, begun in [
+    ("no attestation to compare with", dict(statuses=[("Ready", 1)], before=None), "not started", 0),
+    ("the start fails", dict(statuses=[("Ready", 1)], start_ok=False), "could not be started", 1),
+    ("the run never ends", dict(statuses=[RUNNING]), "did not end", 1),
+    ("the run is killed", dict(statuses=[("Ready", 0x41306)]), "not a verdict", 1),
+]:
+    gone, how, starts = refusal(**kwargs)
+    check(gone is None and want in how and starts == begun, f"{label}: no result, not a refusal ({how})")
+
 print("\n-- the one-off task is known to be gone before the real one is enabled (P2.2a)")
 
 
@@ -411,20 +453,35 @@ task = OneOff(fail=["register"], register_leaves=False)
 got, err, rig = task.isolated()
 check(got is None and task.log == ["register", "enable original"], f"the registration left nothing: nothing to remove ({err})")
 
-op = contract.find("def one_pass_after(")
-op_body = contract[op:contract.find("\n    def ", contract.find("return got if", op))] if op >= 0 else ""
-check("return got if quiesced(change_and_run) is not None else {}" in op_body and "run_task" not in op_body
+def defined_as(name: str, last: str = "") -> str:
+    """The source of one helper, from its def to the next one after `last`."""
+    at = contract.find(f"    def {name}(")
+    return contract[at:contract.find("\n    def ", contract.find(last, at) + 1)] if at >= 0 else ""
+
+
+op_body = defined_as("isolated_pass", "return got[0] if")
+check("return got[0] if quiesced(change_and_run) is not None and got else None" in op_body and "run_task" not in op_body
       and 0 < op_body.find("            change()") < op_body.find("lease_quiesce.run_isolated_pass("),
-      "one_pass_after: the change and the single pass both happen while the scheduled task is paused")
+      "isolated_pass: the change and the single pass both happen while the scheduled task is paused")
+for name, reads in (("one_pass_after", "lease_quiesce.run_one_pass("), ("one_pass_refused", "lease_quiesce.refuse_one_pass(")):
+    helper = defined_as(name)
+    check(f"return isolated_pass(change, lambda: {reads}" in helper and "start=start_once" in helper and "run_task" not in helper,
+          f"{name} reads its answer from the isolated pass")
 check(all(part in op_body for part in ("registered=lambda: task_registered(once)", "ended=lambda: once_status()[0] == ",
                                        "Stop-ScheduledTask", "Disable-ScheduledTask", "Unregister-ScheduledTask")),
       "the contract hands over the real stop, end, removal and absence checks")
 check('task_state() in ("Ready", "Running", "Queued")' in Path(contract_path).read_text(encoding="utf-8"),
       "an unknown state after Enable is not an enabled task")
-check("Trigger" not in op_body and contract.count("= one_pass_after(") == 5,
-      "the single pass has no trigger, and the five changed cases use it")
+check("Trigger" not in op_body and contract.count("= one_pass_after(") == 6,
+      "the single pass has no trigger, and the six changed cases use it")
+check("return attestation.read_bytes(), attestation.stat().st_mtime_ns" in defined_as("attestation_snapshot"),
+      "untouched means the same bytes AND the same write time: a renewal can write the same words")
+chain_cases = contract[contract.find('print("\\n-- #2584'):contract.find('print("\\n-- #2555')]
+check(contract.count("gone, how = one_pass_refused(") == 5 == chain_cases.count("gone, how = ")
+      and "refused()" not in contract and "Start-ScheduledTask" not in chain_cases,
+      "all five failed chains are read from one identified pass, and none from the scheduled task")
 
-for name in ("task_state", "quiesced", "run_task_past", "until_state_after", "one_pass_after"):
+for name in ("task_state", "quiesced", "run_task_past", "until_state_after", "isolated_pass", "one_pass_after", "one_pass_refused"):
     defined = contract.find(f"def {name}(")
     uses = [i for i in range(len(contract)) if contract.startswith(f"{name}(", i) and not contract.startswith("def ", i - 4)]
     check(defined >= 0 and uses and min(uses) > defined,

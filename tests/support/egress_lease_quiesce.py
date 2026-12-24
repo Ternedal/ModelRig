@@ -11,7 +11,9 @@ baseline, and the answer is the first attestation that differs from that baselin
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, TypeVar
+
+T = TypeVar("T")
 
 
 class QuiesceError(RuntimeError):
@@ -113,6 +115,44 @@ def wait_past(
 NOT_ENDED = (0x41301, 0x41303, 0x41325)
 
 
+def _exit_code(
+    *, start: Callable[[], bool], status: Callable[[], tuple[str, int]], sleep: Callable[[float], object], attempts: int,
+) -> int:
+    """Start the one pass and wait until THAT run has ended. 0 or 1; anything else raises."""
+    if not start():
+        raise RuntimeError("the single pass could not be started")
+    for _ in range(attempts):
+        state, code = status()
+        if state == "Ready" and code not in NOT_ENDED:
+            break
+        sleep(0.5)
+    else:
+        raise RuntimeError("the single pass did not end")
+    if code not in (0, 1):
+        raise RuntimeError(f"the single pass ended with {code}, not a verdict")
+    return code
+
+
+def refuse_one_pass(
+    *,
+    snapshot: Callable[[], object],
+    start: Callable[[], bool],
+    status: Callable[[], tuple[str, int]],
+    sleep: Callable[[float], object],
+    attempts: int = 300,
+) -> tuple[bool, str]:
+    """Start one pass and say whether it refused its own chain: exit 1, and the attestation
+    neither renewed, changed nor removed. `snapshot` is the file's content and time, or None
+    when it cannot be read; without one before the start nothing is started, because "untouched"
+    could not be told. The caller guarantees that no other pass can run, as for run_one_pass."""
+    before = snapshot()
+    if before is None:
+        raise RuntimeError("no attestation to compare with could be read; the single pass was not started")
+    code = _exit_code(start=start, status=status, sleep=sleep, attempts=attempts)
+    untouched = snapshot() == before
+    return code == 1 and untouched, f"exit {code}, attestation untouched: {untouched}"
+
+
 def run_one_pass(
     *,
     stamp: Callable[[], object],
@@ -144,17 +184,7 @@ def run_one_pass(
     before = read_stamp()
     if before is None:
         raise RuntimeError("no attestation to compare with could be read; the single pass was not started")
-    if not start():
-        raise RuntimeError("the single pass could not be started")
-    for _ in range(attempts):
-        state, code = status()
-        if state == "Ready" and code not in NOT_ENDED:
-            break
-        sleep(0.5)
-    else:
-        raise RuntimeError("the single pass did not end")
-    if code not in (0, 1):
-        raise RuntimeError(f"the single pass ended with {code}, not a verdict")
+    code = _exit_code(start=start, status=status, sleep=sleep, attempts=attempts)
     if read_stamp() in (None, before):
         raise RuntimeError("the single pass wrote no attestation")
     got = read()
@@ -168,14 +198,14 @@ def run_one_pass(
 def run_isolated_pass(
     *,
     register: Callable[[], bool],
-    run: Callable[[], dict],
+    run: Callable[[], T],
     registered: Callable[[], bool],
     stop: Callable[[], object],
     ended: Callable[[], bool],
     remove: Callable[[], object],
     sleep: Callable[[float], object],
     attempts: int = 120,
-) -> dict:
+) -> T:
     """Register a one-off task, `run` it, and return the result only when the task is known to
     have ended and to be gone. The caller enables the real task afterwards, so a copy that may
     still write would bring back the race.

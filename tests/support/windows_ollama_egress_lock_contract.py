@@ -906,15 +906,24 @@ try:
         except OSError:
             return None
 
-    def one_pass_after(change) -> dict:
-        """What ONE identified pass attested after `change`; {} (and a failed check) if the
-        change failed or that pass gave no result. No other pass is ever used in its place.
+    def attestation_snapshot() -> tuple[bytes, int] | None:
+        try:
+            return attestation.read_bytes(), attestation.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def start_once() -> bool:
+        return ps(f"Start-ScheduledTask -TaskName '{once}'")[0]
+
+    def isolated_pass(change, run):
+        """What `run` says about ONE identified pass after `change`; None (and a failed check)
+        if the change failed or that pass gave no result. No other pass is ever used instead.
 
         The scheduled task stays disabled from before the change until the pass has ended. The
         pass is a second task without a trigger: the same action, as SYSTEM, started once. So
         nothing else can write the attestation, and an older pass cannot attest late
         (test-windows-tool-isolation 159052206538; #2703 review 6496111454, P2.2)."""
-        got: dict = {}
+        got: list = []
 
         def register() -> bool:
             ok, out = ps(
@@ -928,12 +937,9 @@ try:
 
         def change_and_run() -> None:
             change()
-            got.update(lease_quiesce.run_isolated_pass(
+            got.append(lease_quiesce.run_isolated_pass(
                 register=register,
-                run=lambda: lease_quiesce.run_one_pass(
-                    stamp=attestation_stamp,
-                    start=lambda: ps(f"Start-ScheduledTask -TaskName '{once}'")[0],
-                    status=once_status, read=last_run, sleep=time.sleep),
+                run=run,
                 registered=lambda: task_registered(once),
                 # Disabled is Task Scheduler's own word for: no instance queued or running.
                 stop=lambda: ps(f"try {{ Stop-ScheduledTask -TaskName '{once}' }} catch {{ }}; Disable-ScheduledTask -TaskName '{once}' | Out-Null"),
@@ -941,7 +947,22 @@ try:
                 remove=lambda: ps(f"Unregister-ScheduledTask -TaskName '{once}' -Confirm:$false"),
                 sleep=time.sleep))
 
-        return got if quiesced(change_and_run) is not None else {}
+        return got[0] if quiesced(change_and_run) is not None and got else None
+
+    def one_pass_after(change) -> dict:
+        """What that one pass attested; {} if there is no result."""
+        return isolated_pass(change, lambda: lease_quiesce.run_one_pass(
+            stamp=attestation_stamp, start=start_once, status=once_status, read=last_run, sleep=time.sleep)) or {}
+
+    def one_pass_refused(change) -> tuple[bool, str]:
+        """Whether that one pass refused its own chain: exit 1, and it neither renews nor removes
+        the attestation (review 6422318164, P1.1: no privileged write through a failed chain).
+
+        Reading "the next finished run" of the scheduled task was not enough: a pass that had
+        checked its chain before the change ended with 0 after it, and was taken for the
+        refusal (jobs 159577966780 and 159602448009)."""
+        return isolated_pass(change, lambda: lease_quiesce.refuse_one_pass(
+            snapshot=attestation_snapshot, start=start_once, status=once_status, sleep=time.sleep)) or (False, "no result")
 
     def until_state_after(change, state: str, seconds: int = 150) -> dict:
         """Make `change` quiesced, then run passes until one that started after it attests
@@ -1124,8 +1145,7 @@ try:
     d = daemon[0]
     check(r.get("state") == "locked" and admitted()[0], "back on loopback -> locked and admitted")
     for bad in ("http://10.0.0.5:11434", f"http://localhost:{wport}"):
-        env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n")
-        r = run_task(r.get("checked_at"))
+        r = one_pass_after(lambda bad=bad: env_file.write_text(f"MODELRIG_OLLAMA_URL={bad}\nKALIV_OLLAMA_EGRESS_LOCK=required\n"))
         check(r.get("state") == "endpoint-not-covered" and not admitted()[0],
               f"Kaliv configured for {bad} -> endpoint-not-covered, refused")
     r = until_state_after(lambda: env_file.write_text(
@@ -1133,29 +1153,6 @@ try:
     check(r.get("state") == "locked", "restored")
 
     print("\n-- #2584: the dedicated parent and the task are verified on every pass, not only at install")
-
-    def task_run() -> tuple[str, str, str]:
-        _, out = ps(f"$t = Get-ScheduledTask -TaskName '{task}'; $i = $t | Get-ScheduledTaskInfo; "
-                    f"\"$($i.LastRunTime.ToUniversalTime().ToString('o'))|$($i.LastTaskResult)|$($t.State)\"")
-        parts = (out.strip().splitlines() or ["||"])[-1].split("|")
-        return (parts + ["", "", ""])[:3]
-
-    def refused(seconds: int = 150) -> tuple[bool, str]:
-        """One pass run now refuses its own chain: exit 1, and it neither renews nor removes the
-        attestation (review 6422318164, P1.1: no privileged write through a failed chain)."""
-        before = attestation.read_bytes() if attestation.exists() else None
-        last_run, _, _ = task_run()
-        ps(f"Start-ScheduledTask -TaskName '{task}'")
-        deadline = time.time() + seconds
-        while time.time() < deadline:
-            run, result, state = task_run()
-            # 267009 (0x41301) is "currently running" and can still be the last result for a
-            # moment after the state left Running (seen on 5b7baf15); wait for the real exit code.
-            if run != last_run and state != "Running" and result not in ("267009", "267011", ""):
-                after = attestation.read_bytes() if attestation.exists() else None
-                return result == "1" and after == before, f"exit {result}, attestation untouched: {after == before}"
-            time.sleep(2)
-        return False, "no finished pass"
 
     def kaliv_refuses_once_stale(seconds: int = 210) -> tuple[bool, str]:
         deadline = time.time() + seconds
@@ -1184,8 +1181,8 @@ try:
           f"InstallWatch sets the task's owner and DACL: SYSTEM and Administrators only ({sddl})")
 
     # 1. The dedicated parent made changeable by Users after the install.
-    subprocess.run(["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True)
-    gone, how = refused()
+    gone, how = one_pass_refused(lambda: subprocess.run(
+        ["icacls", str(watch_parent), "/grant", "*S-1-5-32-545:(M)"], capture_output=True, check=True))
     check(gone, f"a parent changeable by Users after the install: the next pass refuses and writes nothing ({how})")
     stale, reason = kaliv_refuses_once_stale()
     check(stale and attestation.exists(), f"and Kaliv refuses the unrenewed attestation once it is stale, the file left where it was ({reason})")
@@ -1196,22 +1193,21 @@ try:
     check(r.get("state") == "locked" and admitted()[0], "parent protected again -> locked and admitted")
 
     # 2. Foreign content in the dedicated parent.
-    (watch_parent / "planted.txt").write_text("x")
-    gone, how = refused()
+    gone, how = one_pass_refused(lambda: (watch_parent / "planted.txt").write_text("x"))
     check(gone, f"foreign content in the dedicated parent: refused on the next pass, not only at install ({how})")
     r = until_state_after(lambda: (watch_parent / "planted.txt").unlink(), "locked")
     check(r.get("state") == "locked" and admitted()[0], "foreign content gone -> locked and admitted")
 
     # 3. The task made changeable by Users.
-    set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
-    gone, how = refused()
+    gone, how = one_pass_refused(lambda: must(
+        set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)"), "the task's DACL could not be changed"))
     check(gone, f"a task Users may change: refused on the next pass ({task_sddl()}; {how})")
     r = until_state_after(lambda: set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"), "locked")
     check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
 
     # 3b. An untrusted owner with an otherwise accepted DACL (P1.2): the owner can rewrite it.
     if set_task_sddl("O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)") and task_sddl().startswith("O:BU"):
-        gone, how = refused()
+        gone, how = one_pass_refused(lambda: None)  # changed above, to see whether Windows keeps it
         check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
     else:
         print(f"  INFO: Windows kept the task's owner at Administrators when asked for Users ({task_sddl()}); "
@@ -1222,13 +1218,19 @@ try:
 
     # 4. The task's arguments changed to ANOTHER valid set: Watch then runs with the changed
     # parameters and would agree with itself; the reference is what InstallWatch recorded.
-    changed, detail = ps(
+    change_group = (
         f"$t = Get-ScheduledTask -TaskName '{task}'; $a = $t.Actions[0]; "
         f"$new = $a.Arguments.Replace('-Group \"{GROUP}\"', '-Group \"{GROUP} changed\"'); "
         f"if ($new -eq $a.Arguments) {{ throw 'no -Group to change' }}; "
         f"Set-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute $a.Execute -Argument $new) | Out-Null")
-    check(changed, f"the test changes the task's -Group argument ({detail[-200:]})")
-    gone, how = refused()
+    changed: list[tuple[bool, str]] = []
+
+    def other_arguments() -> None:
+        changed.append(ps(change_group))
+        must(changed[0][0], "the task's -Group argument could not be changed")
+
+    gone, how = one_pass_refused(other_arguments)
+    check(bool(changed) and changed[0][0], f"the test changes the task's -Group argument ({changed[0][1][-200:] if changed else 'not tried'})")
     check(gone, f"a task whose arguments changed after the install: refused on the next pass ({how})")
     _, under_changed = ps(f"@(Get-NetFirewallRule -ErrorAction SilentlyContinue | "
                           f"Where-Object {{ $_.Group -eq '{GROUP} changed' }}).Count")
