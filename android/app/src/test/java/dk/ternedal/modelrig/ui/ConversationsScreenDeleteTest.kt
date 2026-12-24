@@ -116,6 +116,44 @@ class ConversationsScreenDeleteTest {
     @Test
     fun anEmptyConversationIsDeletedOnlyByTheAnswer() = keepThenDelete("Tom", empty, active = false)
 
+    /** The rig deletes it, but its answer is lost: the phone says what it knows, and it stays gone. */
+    @Test
+    fun aLostAnswerIsNotSaidToBeARefusal() {
+        val ref = "aaaaaaaa-0000-4000-8000-000000000001"
+        val held = java.util.Collections.synchronizedSet(mutableSetOf(ref))
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (request.method == "DELETE") {
+                    held.remove(request.path.orEmpty().substringAfterLast('/'))
+                    return okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                }
+                val items = held.joinToString(",") { """{"id":"$it","title":"Ferie","source":"rig","model":"m","last_seq":1}""" }
+                return okhttp3.mockwebserver.MockResponse().setBody("""{"conversations":[$items],"has_more":false,"next_cursor":""}""")
+            }
+        }
+        rig.start()
+        try {
+            TokenStore(context).baseUrl = rig.url("/").toString()
+            db.writableDatabase.execSQL("UPDATE conversation SET ref=?, rig_key='rig' WHERE id=?", arrayOf<Any>(ref, full))
+            show(null)
+            chooseDelete("Ferie")
+            compose.onNodeWithText("Slet").performClick()
+            compose.waitUntil(20000) { compose.onAllNodesWithText(DeleteConversationText.RIG_LATER).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("control: the rig did delete it", emptySet<String>(), held.toSet())
+            for (claim in listOf("ikke slettet", "kunne ikke")) {
+                org.junit.Assert.assertFalse(claim, claim in DeleteConversationText.RIG_LATER)
+            }
+            org.junit.Assert.assertTrue("ikke bekræftet" in DeleteConversationText.RIG_LATER)
+            val client = dk.ternedal.modelrig.net.ConversationClient(rig.url("/").toString(), "t")
+            val next = dk.ternedal.modelrig.logic.ConversationSync.pull(client, db.syncLocal(), "rig")
+            assertEquals("the next sync has nothing left to do", dk.ternedal.modelrig.logic.ConversationSync.Result(0, 0), next)
+            assertEquals(setOf(empty, other), kept())
+        } finally {
+            rig.shutdown()
+        }
+    }
+
     /** Bound to another rig than the one the phone is on: this rig not having it settles nothing. */
     @Test
     fun anotherRigsConversationIsSaidToBeLeft() = withRig { rig, asked ->

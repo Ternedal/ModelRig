@@ -1154,7 +1154,8 @@ it: another device that already has the conversation keeps its own copy, marked 
   holds it, the sync deletes it there. So a rig that was off, an error, a lost grant or a new pairing needs
   no queue: the next time the conversations are opened settles it.
 - **At once when it can.** After the answer in the dialog, the phone also asks the rig right away if the
-  conversation is bound to one. If the rig is not done with it, the screen says that it will be tried again.
+  conversation is bound to one. Without its confirmation the screen says just that, and that the phone looks
+  again at the next sync: the rig may have deleted it and the answer been lost.
   That includes a conversation bound to another rig than the one the phone is on: that this one never had it
   says nothing about the other.
 - **A sync that fails** on one conversation still deletes the removed ones it can find on the rig's list.
@@ -1164,8 +1165,8 @@ it: another device that already has the conversation keeps its own copy, marked 
   id it never had. Anything else is tried again.
 - **Both or neither.** If the removal cannot be remembered, nothing is removed.
 - **The dialog** says the same for a bound and an unbound conversation, since a sync may bind it while the
-  dialog is open: deleted from the phone and the rig, later if the rig is off, the copy on another device
-  stays, and it cannot be undone.
+  dialog is open: deleted from the phone; if the rig has it, deleted there when it can be reached; a copy on
+  another device stays; and it cannot be undone.
 - **Not here:** whether other devices should drop their copy too (open
   owner question). Only the id is kept on the phone, no title or text.
 - **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
@@ -1176,3 +1177,5 @@ it: another device that already has the conversation keeps its own copy, marked 
   `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already
   deleted on the rig, it says that. Evidence: `DesktopConversationSyncDbTest`, `ConversationRigDeletionTest`;
   the panel's wiring is held by a source check, not driven. Mutants: 15 of 15 caught.
+
+Changed after ChatGPT review 6498626783 on `40e8739c` (NO ACCEPT: P2.1, P2.2, both about the words).

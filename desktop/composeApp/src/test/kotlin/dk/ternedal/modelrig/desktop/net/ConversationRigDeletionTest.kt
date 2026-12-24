@@ -295,10 +295,11 @@ class ConversationRigDeletionTest {
         assertEquals(steps.map { answer.indexOf(it) }.sorted(), steps.map { answer.indexOf(it) })
         assertTrue(steps.all { it in answer })
         val said = dk.ternedal.modelrig.desktop.DeleteConversationText
-        for (words in listOf("fra computeren og fra riggen", "sker det dér senere", "bliver kopien dér", "kan ikke fortrydes")) {
+        for (words in listOf("fra computeren.", "Har riggen den også", "når riggen kan nås", "anden enhed bliver liggende", "kan ikke fortrydes")) {
             assertTrue(words in said.body("Ferie", false), words)
         }
         assertTrue("allerede slettet på riggen" in said.body("Ferie", true) && "fra riggen" !in said.body("Ferie", true))
+        assertTrue("ikke bekræftet" in said.RIG_LATER && "ikke slettet" !in said.RIG_LATER, "a lost answer is not a refusal")
     }
 
     @Test
