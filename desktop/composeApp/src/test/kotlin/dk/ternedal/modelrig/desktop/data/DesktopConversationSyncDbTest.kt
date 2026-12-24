@@ -130,6 +130,16 @@ class DesktopConversationSyncDbTest {
         assertTrue(db.syncLocal().removedHere(ref))
     }
 
+    /** The other half: one that cannot be removed is not remembered, or the rig would lose it. */
+    @Test
+    fun aConversationThatCannotBeRemovedIsNotDeletedOnTheRig() = withDatabase { db ->
+        val id = bound(db)
+        withSql(db) { c -> c.createStatement().use { it.execute("CREATE TRIGGER stuck BEFORE DELETE ON conversation BEGIN SELECT RAISE(ABORT, 'stuck'); END") } }
+        assertTrue(runCatching { db.deleteConversation(id) }.isFailure)
+        assertEquals(id, idOf(db))
+        assertFalse(db.syncLocal().removedHere(ref))
+    }
+
     @Test
     fun aRemovalThatCannotBeRememberedRemovesNothing() = withDatabase { db ->
         val id = bound(db)

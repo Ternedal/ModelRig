@@ -680,11 +680,13 @@ class DesktopChatDb(
                     else rs.getString(1)?.ifEmpty { null } to rs.getString(2).takeIf { rs.getObject(3) == null }
                 }
             }
-            if (ref != null) conn.prepareStatement("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)").use { ps ->
-                ps.setString(1, ref); ps.executeUpdate()
-            }
+            // Removed first: should even the rollback fail, what is left may be a conversation that comes
+            // back, but never one that is still here and gets deleted on the rig.
             conn.prepareStatement("DELETE FROM conversation WHERE id=?").use { ps ->
                 ps.setLong(1, convId); ps.executeUpdate()
+            }
+            if (ref != null) conn.prepareStatement("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)").use { ps ->
+                ps.setString(1, ref); ps.executeUpdate()
             }
             conn.commit()
             if (ref != null && onRig != null) dk.ternedal.modelrig.desktop.ConversationSync.Removed(ref, onRig) else null

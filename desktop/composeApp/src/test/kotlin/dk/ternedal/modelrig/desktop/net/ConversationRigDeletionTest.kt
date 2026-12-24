@@ -246,6 +246,33 @@ class ConversationRigDeletionTest {
         }
     }
 
+    /** The rig deletes it, but its answer is lost: not confirmed, and the next sync has nothing left to do. */
+    @Test
+    fun aLostAnswerIsNotAConfirmation() {
+        val held = Collections.synchronizedSet(linkedSetOf(a))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            if (ex.requestMethod == "DELETE") {
+                held.remove(ex.requestURI.toString().substringAfterLast('/'))
+                ex.close() // no answer
+            } else {
+                val out = held.joinToString(",", """{"conversations":[""", """],"has_more":false,"next_cursor":""}""") {
+                    """{"id":"$it","title":"T","source":"rig","model":"q","last_seq":1}""" }.toByteArray()
+                ex.sendResponseHeaders(200, out.size.toLong())
+                ex.responseBody.use { it.write(out) }
+            }
+        }
+        server.start()
+        try {
+            val client = ConversationClient("http://127.0.0.1:${server.address.port}", "t")
+            assertFalse(ConversationSync.deletedNow(client, ConversationSync.Removed(a, keyA), keyA))
+            assertTrue(held.isEmpty(), "control: the rig did delete it")
+            assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(client, FakeLocal(mutableMapOf()).apply { removed.add(a) }, keyA))
+        } finally {
+            server.stop(0)
+        }
+    }
+
     /** "I never had it" settles it only from the rig that is known to have it. */
     @Test
     fun onlyTheConversationsOwnRigCanSayItIsNotThere() {
