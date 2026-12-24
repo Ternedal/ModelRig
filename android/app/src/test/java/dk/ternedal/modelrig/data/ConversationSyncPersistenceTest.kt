@@ -303,48 +303,66 @@ class ConversationSyncPersistenceTest {
         assertNull(idOf(ref))
     }
 
-    /** U5-V6b: why the delete dialog says so: the phone's delete leaves the rig's copy, and a pull brings it back. */
+    /** Anders 24/12: a conversation removed here never comes back, not even from a page already on the way. */
     @Test
-    fun aConversationDeletedOnlyHereComesBackFromTheRig() {
+    fun aConversationRemovedHereStaysRemoved() {
         val local = chatDb.syncLocal()
         val page = listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList()))
         local.applyFromRig(conv, rigA, page, 1)
         val id = idOf(ref)!!
-        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Bound(rigA), chatDb.bindingOf(id))
-        chatDb.deleteConversation(id)
+        assertFalse(local.removedHere(ref))
+        assertEquals("a rig has it", ref, chatDb.deleteConversation(id))
         assertNull(idOf(ref))
-        assertEquals("read from the start again", 0L, local.rigSeq(ref, rigA))
-        assertTrue(local.applyFromRig(conv, rigA, page, 1).created)
-        assertEquals(listOf(Triple(u, "Hej", 0)), rows(idOf(ref)!!))
+        assertEquals("no message is left either", 0, chatDb.loadMessages(id).size)
+        chatDb.close()
+        chatDb = ChatDb(context)
+        val again = chatDb.syncLocal()
+        assertTrue("remembered after a restart", again.removedHere(ref))
+        for (rig in listOf(rigA, "rig-b")) {
+            assertNull(again.rigSeq(ref, rig))
+            assertFalse("a page that was on the way", again.applyFromRig(conv, rig, page, 1).accepted)
+        }
+        assertNull(idOf(ref))
+        assertNull("removing it twice is harmless", chatDb.deleteConversation(id))
     }
 
-    /** U5-V6b: the binding changes while the delete dialog is open; what it said, and the delete, still hold. */
+    /** What is said, and whether the rig is asked at once, follows what is known about the rig. */
     @Test
-    fun theDeleteDialogsWordsHoldWhenTheBindingChangesUnderIt() {
+    fun removingFollowsTheBinding() {
+        fun said(id: Long) = dk.ternedal.modelrig.logic.DeleteConversationText.body("Ferie", chatDb.bindingOf(id))
         val local = chatDb.syncLocal()
         val page = listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList()))
-        fun said(id: Long) = dk.ternedal.modelrig.logic.DeleteConversationText.body("Ferie", chatDb.bindingOf(id))
+        // Unbound when the dialog opened, bound while it was open: the sentence shown still holds.
         val id = chatDb.newConversation("rig", "qwen", "Ferie")
         chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, id))
-        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Unbound, chatDb.bindingOf(id))
         val shown = said(id)!!
-        assertTrue("komme tilbage" in shown)
         assertTrue(local.applyFromRig(conv, rigA, page, 1).accepted)
-        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Bound(rigA), chatDb.bindingOf(id))
         assertEquals("bound meanwhile", shown, said(id))
-        chatDb.deleteConversation(id)
+        assertEquals(ref, chatDb.deleteConversation(id))
         assertNull("gone: nothing to ask", said(id))
-        assertTrue("and it does come back", local.applyFromRig(conv, rigA, page, 1).created)
-        // The rig's own word is never taken back, so its sentence cannot turn false.
-        val again = idOf(ref)!!
-        assertTrue(local.markRigDeleted(ref, rigA))
-        val final = said(again)!!
-        assertTrue("kan ikke fortrydes" in final)
-        assertFalse(local.applyFromRig(conv, rigA, page, 2).accepted)
-        assertEquals(final, said(again))
-        chatDb.deleteConversation(again)
-        chatDb.deleteConversation(again) // already gone: harmless
-        assertNull(idOf(ref))
+        // Never on a rig as far as is known: not asked at once, but remembered if one has it.
+        val other = "7a1e0000-0000-4000-8000-000000000001"
+        val unbound = chatDb.newConversation("rig", "qwen", "Løs")
+        chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(other, unbound))
+        assertNull(chatDb.deleteConversation(unbound))
+        assertTrue(local.removedHere(other))
+        // Already deleted on the rig: nothing to ask it.
+        val third = "7a1e0000-0000-4000-8000-000000000002"
+        assertTrue(local.applyFromRig(conv.copy(id = third), rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", "7a1e0000-0000-4000-8000-00000000000a", emptyList())), 1).created)
+        assertTrue(local.markRigDeleted(third, rigA))
+        assertNull(chatDb.deleteConversation(idOf(third)!!))
+    }
+
+    /** Both or neither: a conversation that could not be remembered as removed is still here. */
+    @Test
+    fun aRemovalThatCannotBeRememberedRemovesNothing() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        chatDb.writableDatabase.execSQL("CREATE TRIGGER full BEFORE INSERT ON removed_conversation BEGIN SELECT RAISE(ABORT, 'full'); END")
+        assertTrue(runCatching { chatDb.deleteConversation(id) }.isFailure)
+        assertEquals(1, chatDb.loadMessages(id).size)
+        assertFalse(local.removedHere(ref))
     }
 
     @Test

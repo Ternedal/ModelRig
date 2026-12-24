@@ -103,7 +103,7 @@ bad = problems(code)
 app, db = code["AppUi.kt"], code["ChatDb.kt"]
 MENU = "if (body != null) deleting = id to body"
 KEEP = "onKeep = { deleting = null }"
-DECL = "    fun deleteConversation(convId: Long) {"
+DECL = "    fun deleteConversation(convId: Long): String? = synchronized(persistLock) {"
 
 
 def menu(x: str) -> dict[str, str]:

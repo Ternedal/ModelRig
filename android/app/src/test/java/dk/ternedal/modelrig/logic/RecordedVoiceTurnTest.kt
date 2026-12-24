@@ -194,6 +194,7 @@ class RecordedVoiceTurnTest {
 
     /** A phone-side database for the receipt: what the rig's journal brought, by client id. */
     private class Held : ConversationSync.Local {
+        override fun removedHere(ref: String) = false
         val rows = linkedMapOf<String, String>()
         override fun rigSeq(ref: String, rigKey: String): Long? = 0L
         override fun boundRefs(rigKey: String): List<String> = emptyList()

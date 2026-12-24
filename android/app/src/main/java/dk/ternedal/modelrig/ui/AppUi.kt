@@ -3937,9 +3937,18 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
             onDelete = {
                 deleting = null
                 runCatching { db.deleteConversation(id) }
-                    .onSuccess {
+                    .onSuccess { ref ->
                         if (id == activeConvId) onActiveDeleted()
                         convos = convos.filterNot { it.id == id }
+                        // At once if the rig answers; otherwise the next sync does it.
+                        if (ref != null) ioScope.launch {
+                            val rig = withContext(Dispatchers.IO) {
+                                store.baseUrl?.let { dk.ternedal.modelrig.net.ConversationClient(it, store.token).delete(ref) }
+                            }
+                            if (rig == null || rig == dk.ternedal.modelrig.net.ConversationClient.Deletion.FAILED) {
+                                ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.RIG_LATER
+                            }
+                        }
                     }
                     .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
             },

@@ -26,6 +26,10 @@ import dk.ternedal.modelrig.net.ConversationGoneException
  * list alone does not. A bound conversation missing from a list walked to its end is asked
  * for (one message read); 404, an error or anything else leaves it as it is. Renames are
  * not followed yet.
+ *
+ * Anders, 24/12: "Slet" also deletes on the rig. What the user removed here ([Local.removedHere])
+ * is never taken again; found on the rig's list, it is deleted there, on whichever rig it is. So
+ * a rig that was off, an error or a new pairing needs no queue: the next pull settles it.
  */
 object ConversationSync {
 
@@ -35,6 +39,9 @@ object ConversationSync {
     interface Local {
         /** The last rig seq taken for this rig id (0 if none), or null if it is another rig's. */
         fun rigSeq(ref: String, rigKey: String): Long?
+
+        /** The user removed this conversation here; never undone. */
+        fun removedHere(ref: String): Boolean
 
         /** U1-S3c: the rig ids of this rig's conversations not yet marked deleted. */
         fun boundRefs(rigKey: String): List<String>
@@ -56,6 +63,8 @@ object ConversationSync {
         val messagesAdded: Int,
         val messagesReplaced: Int = 0,
         val markedDeleted: Int = 0,
+        /** Conversations removed here that this pull deleted on the rig. */
+        val deletedOnRig: Int = 0,
     )
 
     private val single = Any()
@@ -120,7 +129,9 @@ object ConversationSync {
                 if (client.confirmGone(ref) && local.markRigDeleted(ref, rigKey)) marked++
             }
         }
-        Result(created, added, replaced, marked)
+        // After the walk, so it reads one list. The unreadable ones too: the rig can delete those.
+        val deleted = listed.count { local.removedHere(it) && client.delete(it) == ConversationClient.Deletion.DELETED }
+        Result(created, added, replaced, marked, deleted)
     }
 
     /**

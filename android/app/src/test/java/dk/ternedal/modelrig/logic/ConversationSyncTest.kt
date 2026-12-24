@@ -33,6 +33,8 @@ class ConversationSyncTest {
     private val rig = linkedMapOf<String, MutableList<JSONObject>>()
     private var available = true
     private val gone = mutableSetOf<String>()
+    private val deletes = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile private var deleteFails = false
 
     private data class Row(val content: String, val provisional: Boolean, val media: Int)
 
@@ -42,7 +44,10 @@ class ConversationSyncTest {
         val rows = mutableMapOf<String, LinkedHashMap<String, Row>>() // ref -> client id -> row
         var failNext = 0
         val deleted = mutableSetOf<String>()
+        val removed = mutableSetOf<String>()
+        @Synchronized override fun removedHere(ref: String) = ref in removed
         @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
+            ref in removed -> null
             ref !in convs -> 0L
             convs[ref] != null && convs[ref] != rigKey -> null
             ref in deleted -> null
@@ -96,6 +101,14 @@ class ConversationSyncTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path.orEmpty()
                     if (!available) return MockResponse().setResponseCode(404)
+                    if (request.method == "DELETE") {
+                        val id = path.substringAfterLast("/")
+                        deletes.add(id)
+                        if (deleteFails) return MockResponse().setResponseCode(503).setBody("""{"error":"conversation log unavailable"}""")
+                        synchronized(rig) { rig.remove(id) }
+                        gone.add(id)
+                        return MockResponse().setBody("""{"deleted":true,"purged":true,"already_deleted":false}""")
+                    }
                     if (path.startsWith("/api/v1/conversations?")) {
                         val arr = JSONArray()
                         synchronized(rig) { rig.forEach { (id, m) -> arr.put(JSONObject().put("id", id).put("title", "T").put("source", "rig").put("model", "qwen").put("last_seq", m.size)) } }
@@ -124,6 +137,36 @@ class ConversationSyncTest {
 
     private fun client() = ConversationClient(server.url("/").toString(), "t")
     private fun pull(local: FakeLocal) = ConversationSync.pull(client(), local, rigA)
+
+    /** Anders 24/12: what was removed on the phone is deleted on the rig, and never taken from it. */
+    @Test
+    fun aConversationRemovedHereIsDeletedOnTheRigNotTaken() {
+        msg(convA, "user", "a1"); msg(convB, "user", "b1")
+        val local = FakeLocal().apply { removed.add(convA) }
+        val r = pull(local)
+        assertEquals(ConversationSync.Result(1, 1, deletedOnRig = 1), r)
+        assertEquals(listOf(convA), deletes)
+        assertEquals("only that one", setOf(convB), rig.keys)
+        assertEquals(emptyList<String>(), local.texts(convA))
+        assertEquals(listOf("b1"), local.texts(convB))
+        assertEquals("settled: the rig is not asked again", 0, pull(local).deletedOnRig)
+        assertEquals(1, deletes.size)
+    }
+
+    /** The rig could not delete it: it stays away from the phone, and the next pull tries again. */
+    @Test
+    fun aDeletionTheRigRefusesIsTriedAgain() {
+        msg(convA, "user", "a1")
+        val local = FakeLocal().apply { removed.add(convA) }
+        deleteFails = true
+        repeat(2) { assertEquals(ConversationSync.Result(0, 0), pull(local)) }
+        assertEquals(listOf(convA, convA), deletes)
+        assertEquals(emptyList<String>(), local.texts(convA))
+        // Paired anew meanwhile: the same rig under another key still gets it.
+        deleteFails = false
+        assertEquals(1, ConversationSync.pull(client(), local, "rig-a-paired-again").deletedOnRig)
+        assertTrue(rig.isEmpty())
+    }
 
     /** U1-S3e rev. 4: the receipt's read of one conversation, after a recorded voice turn. */
     @Test
