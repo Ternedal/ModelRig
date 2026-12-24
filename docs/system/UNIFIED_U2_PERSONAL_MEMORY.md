@@ -200,5 +200,5 @@ after a restart with a write that is not known to have ended. Mutants: 12 of 12.
 
 From a device: `personal_memory_api_test.go` (the switch, the grant, access ended at each step in four ways, a
 change under way or without an answer, every outcome) and `tests/worker_memory4_manage.py` through the mounted worker routes,
-on the plain store, the encrypted one and the encrypted one with its index. Mutants: 32 of 32. The backend and
+on the plain store, the encrypted one and the encrypted one with its index. Mutants: 33 of 33. The backend and
 the worker's memory routes were also run together once, as two processes, on Linux. Not physical.

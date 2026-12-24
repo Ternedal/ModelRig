@@ -191,7 +191,11 @@ with tempfile.TemporaryDirectory() as tmp:
             check(other.status_code == 200 and other.json()["created_count"] == 1, "later turns are still remembered", other.text)
             cat = next(m for m in rig.seen() if "Misser" in m["value"])
 
-            check([rig.change(sol, v)["outcome"] for v in (ROSE, None)] == ["gone", "changed"] and len(rig.seen()) == 2,
+            conn = sqlite3.connect(path)  # as if both were stored within one tick of the clock
+            conn.execute("UPDATE agent_memories SET updated_at=? WHERE id=?", (sol["updated_at"], sol["id"]))
+            conn.commit()
+            conn.close()
+            check([rig.change(sol, v)["outcome"] for v in (ROSE, None)] == ["changed"] * 2 and len(rig.seen()) == 2,
                   "the version it replaced can be neither corrected nor forgotten by itself")
             stale = {**korn, "version": sol["version"]}
             check([rig.change(stale, v)["outcome"] for v in (ROSE, None)] == ["changed"] * 2 and korn in rig.seen(),

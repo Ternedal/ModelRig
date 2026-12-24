@@ -93,6 +93,9 @@ class MemoryManager:
             seen = self._store.get(change.memory_id)
             if seen.sensitivity == "secret":
                 return self._outcome(GONE)
+            # The version alone does not say so: a coarse clock can give both the same time.
+            if seen.lifecycle_status != "active":
+                return self._outcome(CHANGED)
             if not self._store.changeable(seen):
                 return self._outcome(REFUSED)
             if change.value is None:
