@@ -3926,6 +3926,26 @@ private fun ConversationsScreen(
     }
     var topMenu by remember { mutableStateOf(false) }
     var rowMenuFor by remember { mutableStateOf<Long?>(null) }
+    // U5-V6b: the conversation "Slet" was chosen for; nothing is deleted before the answer.
+    var deleting by remember {
+        mutableStateOf<Pair<ChatDb.ConvMeta, dk.ternedal.modelrig.logic.RecordedRigTurn.Binding>?>(null)
+    }
+    deleting?.let { (c, binding) ->
+        dk.ternedal.modelrig.ui.chat.DeleteConversationDialog(
+            title = c.title,
+            binding = binding,
+            onKeep = { deleting = null },
+            onDelete = {
+                deleting = null
+                runCatching { db.deleteConversation(c.id) }
+                    .onSuccess {
+                        if (c.id == activeConvId) onActiveDeleted()
+                        convos = db.listConversations()
+                    }
+                    .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
+            },
+        )
+    }
 
     Column(Modifier.fillMaxSize().background(KalivTheme.colors.background)) {
         Column(
@@ -4046,9 +4066,8 @@ private fun ConversationsScreen(
                             text = { Text("Slet", color = KalivTheme.colors.danger, fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                db.deleteConversation(id)
-                                if (id == activeConvId) onActiveDeleted()
-                                convos = db.listConversations()
+                                val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                deleting = c to db.bindingOf(id)
                             },
                         )
                     }

@@ -303,6 +303,21 @@ class ConversationSyncPersistenceTest {
         assertNull(idOf(ref))
     }
 
+    /** U5-V6b: why the delete dialog says so: the phone's delete leaves the rig's copy, and a pull brings it back. */
+    @Test
+    fun aConversationDeletedOnlyHereComesBackFromTheRig() {
+        val local = chatDb.syncLocal()
+        val page = listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList()))
+        local.applyFromRig(conv, rigA, page, 1)
+        val id = idOf(ref)!!
+        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Bound(rigA), chatDb.bindingOf(id))
+        chatDb.deleteConversation(id)
+        assertNull(idOf(ref))
+        assertEquals("read from the start again", 0L, local.rigSeq(ref, rigA))
+        assertTrue(local.applyFromRig(conv, rigA, page, 1).created)
+        assertEquals(listOf(Triple(u, "Hej", 0)), rows(idOf(ref)!!))
+    }
+
     @Test
     fun aTurnsOwn410MarksOnlyThisRigsConversation() {
         chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
