@@ -17,6 +17,17 @@ _STAGE_B_SLICE = os.environ.get("MODELRIG_STAGE_B_SLICE", "all").strip() or "all
 if _STAGE_B_SLICE not in {"all", "admission", "midchain", "downstream"}:
     raise AssertionError(f"unsupported Stage-B slice: {_STAGE_B_SLICE!r}")
 
+# ADR-SYS-005 (draft): the admission slice has two parts with different inputs.
+# "prefix" is the Stage B gate checks and the pilot contracts that read product
+# code. "chain" is ADR-DC-023 and onward, which reads only the files matched by
+# stage_b_chain_inputs.txt and therefore runs in a tree that holds nothing
+# else. Unset runs both in one process, exactly as before.
+_STAGE_B_PART = os.environ.get("MODELRIG_STAGE_B_PART", "").strip()
+if _STAGE_B_PART not in {"", "prefix", "chain"}:
+    raise AssertionError(f"unsupported Stage-B part: {_STAGE_B_PART!r}")
+if _STAGE_B_PART and _STAGE_B_SLICE not in {"all", "admission"}:
+    raise AssertionError("MODELRIG_STAGE_B_PART applies to the admission slice only")
+
 
 def _run_exact_task_stage_b_router() -> None:
     path = (
@@ -43,6 +54,53 @@ if _STAGE_B_SLICE in {"midchain", "downstream"}:
         flush=True,
     )
     _run_exact_task_stage_b_router()
+    raise SystemExit(0)
+
+
+# Proposed RSI/DC-L16 contracts live under tests/support and are explicitly
+# attached to this already-discovered physical gate rather than extending the
+# locked top-level test inventory.
+def _run_support_contract(filename: str, module_name: str) -> None:
+    path = ROOT / "tests" / "support" / filename
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec is not None and spec.loader is not None
+    contract = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = contract
+    spec.loader.exec_module(contract)
+    contract.run_contract()
+
+
+# The chain part of the admission slice, in run order. The same five contracts
+# are attached one by one at the end of this file for the undivided run;
+# tests/workflow_stage_b_chain_fingerprint.py pins that the two lists agree.
+_CHAIN_ADMISSION_CONTRACTS = (
+    (
+        "rsi_pilot_runtime_preflight_attestation_proof_contract.py",
+        "RSI DC-L16 ADR-DC-023 host-attested preflight packet contract: PASS",
+    ),
+    (
+        "rsi_pilot_start_authorization_contract.py",
+        "RSI DC-L16 ADR-DC-024 human pilot-start authorization contract: PASS",
+    ),
+    (
+        "rsi_pilot_start_authorization_preflight_provenance_contract.py",
+        "RSI DC-L16 ADR-DC-024 fresh preflight provenance contract: PASS",
+    ),
+    (
+        "rsi_pilot_start_consumption_contract.py",
+        "RSI DC-L16 ADR-DC-025 one-shot start consumption contract: PASS",
+    ),
+    (
+        "rsi_pilot_execution_admission_requirements_contract.py",
+        "RSI DC-L16 ADR-DC-026 execution-admission requirements contract: PASS",
+    ),
+)
+
+if _STAGE_B_PART == "chain":
+    print("Stage B top-level dispatcher: admission chain part (ADR-DC-023 onward)", flush=True)
+    for _filename, _label in _CHAIN_ADMISSION_CONTRACTS:
+        _run_support_contract(_filename, _filename[: -len(".py")])
+        print(_label, flush=True)
     raise SystemExit(0)
 
 
@@ -289,19 +347,6 @@ print(f"Stage B final-gate contracts: {passed} passed, {failed} failed")
 if failed:
     raise SystemExit(1)
 
-# Proposed RSI/DC-L16 contracts live under tests/support and are explicitly
-# attached to this already-discovered physical gate rather than extending the
-# locked top-level test inventory.
-def _run_support_contract(filename: str, module_name: str) -> None:
-    path = ROOT / "tests" / "support" / filename
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    assert spec is not None and spec.loader is not None
-    contract = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = contract
-    spec.loader.exec_module(contract)
-    contract.run_contract()
-
-
 _run_support_contract(
     "rsi_physical_campaign_admission_contract.py",
     "rsi_physical_campaign_admission_contract",
@@ -367,6 +412,10 @@ _run_support_contract(
     "rsi_pilot_product_integration_inventory_contract",
 )
 print("RSI DC-L16 exact-source product integration inventory contract: PASS")
+
+if _STAGE_B_PART == "prefix":
+    print("Stage B top-level dispatcher: admission prefix part complete", flush=True)
+    raise SystemExit(0)
 
 _run_support_contract(
     "rsi_pilot_runtime_preflight_attestation_proof_contract.py",
