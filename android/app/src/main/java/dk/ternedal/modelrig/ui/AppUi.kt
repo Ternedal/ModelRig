@@ -1936,7 +1936,7 @@ private fun ChatScreen(
                         // proposal that has executed nothing. Checked before RAG and
                         // cloud because it is the most restrictive mode.
                         useTools -> {
-                            val viaCloud = mode == "cloud"
+                            val viaCloud = useCloud // as sent: a later switch cannot redirect the turn
                             // Tools live behind the rig's gate, so cloud+tools
                             // routes THROUGH the rig -- a tailnet address the
                             // phone can't reach with Tailscale off (on-device
@@ -2251,7 +2251,7 @@ private fun ChatScreen(
                     dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, cidNow)
                     when {
                         useTools -> {
-                            val viaCloud = mode == "cloud"
+                            val viaCloud = useCloud // as sent: a later switch cannot redirect the turn
                             val prior = history.dropLast(1).filter { it.first != "system" }
                             val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools( // U1-S3f: recorded once (same id)
                                 rigTarget, conversationRef = convRef, userMessageId = userMessageId, userText = t,
