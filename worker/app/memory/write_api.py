@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from collections.abc import Callable
@@ -21,6 +22,7 @@ MAX_MEMORY4_WRITE_BODY_BYTES = 512 * 1024
 _INVALID_WRITE_BODY_DETAIL = "invalid memory completed-turn request"
 LoopbackPolicy = Callable[[Request], bool]
 
+SETTLED_TURN_SCHEMA = "kaliv-memory-settled-turn/v1"
 PREPARED_TURN_SCHEMA = "kaliv-memory-prepared-turn/v1"
 MAX_PREPARED_TURNS = 32
 PREPARED_TURN_SECONDS = 60.0
@@ -49,10 +51,15 @@ class PreparedTurns:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
         self._waiting: dict[str, tuple[float, tuple]] = {}
+        self._storing: set[str] = set()
+
+    def purge(self) -> None:
+        now = self._clock()
+        self._waiting = {k: v for k, v in self._waiting.items() if v[0] > now}
 
     def keep(self, candidates: tuple) -> str:
         now = self._clock()
-        self._waiting = {k: v for k, v in self._waiting.items() if v[0] > now}
+        self.purge()
         while len(self._waiting) >= MAX_PREPARED_TURNS:
             self._waiting.pop(next(iter(self._waiting)))
         ticket = secrets.token_hex(16)
@@ -60,8 +67,25 @@ class PreparedTurns:
         return ticket
 
     def take(self, ticket: str) -> tuple | None:
+        """The proposal, to be stored now; the caller says [stored] when that is over."""
         expires, candidates = self._waiting.pop(ticket, (0.0, None))
-        return candidates if candidates is not None and expires > self._clock() else None
+        if candidates is None or expires <= self._clock():
+            return None
+        self._storing.add(ticket)
+        return candidates
+
+    def stored(self, ticket: str) -> None:
+        self._storing.discard(ticket)
+
+    async def settle(self, ticket: str) -> None:
+        """Returns when nothing more of [ticket] can be stored by this process.
+
+        A proposal not yet taken is dropped, so a commit that arrives later finds nothing;
+        one being stored is waited for, however long it takes and whatever comes of it.
+        """
+        self._waiting.pop(ticket, None)
+        while ticket in self._storing:
+            await asyncio.sleep(0.02)
 
 
 def _loopback_allowed(request: Request) -> bool:
@@ -178,11 +202,10 @@ def build_memory4_write_router(
             )
         except Exception as exc:
             raise unavailable(exc) from exc
-        return {
-            "schema": PREPARED_TURN_SCHEMA,
-            "candidate_count": len(candidates),
-            "ticket": waiting.keep(candidates) if candidates else "",
-        }
+        ticket = waiting.keep(candidates) if candidates else ""
+        if ticket:  # a proposal nobody asks for again is private text; do not keep it either
+            asyncio.get_running_loop().call_later(PREPARED_TURN_SECONDS + 1, waiting.purge)
+        return {"schema": PREPARED_TURN_SCHEMA, "candidate_count": len(candidates), "ticket": ticket}
 
     @router.post("/commit-prepared-turn")
     async def commit_prepared_turn(request: Request) -> dict[str, object]:
@@ -195,6 +218,16 @@ def build_memory4_write_router(
             receipt = await service.commit_prepared(candidates)
         except Exception as exc:
             raise unavailable(exc) from exc
+        finally:
+            waiting.stored(body.ticket)
         return receipt.to_dict()
+
+    @router.post("/settle-prepared-turn")
+    async def settle_prepared_turn(request: Request) -> dict[str, object]:
+        """For a caller that did not get the commit's answer: this one comes when it is over."""
+        _require_loopback(request, loopback_allowed)
+        body = await _read_body(request, CommitPreparedBody)
+        await waiting.settle(body.ticket)
+        return {"schema": SETTLED_TURN_SCHEMA, "ticket": body.ticket}
 
     return router
