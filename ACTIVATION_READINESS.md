@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.23`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2026-12-24 10:54 UTC
+**Genereret:** 2026-12-21 13:15 UTC
 
 ---
 
