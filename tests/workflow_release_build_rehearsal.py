@@ -10,8 +10,16 @@ step that is not written here fails, whatever it is called (#2713 review 6499201
 PyYAML is not in the test environment, so the release is read by a small reader that knows one
 layout and refuses everything else, instead of reading past it: unknown keys on workflow and
 job level (such as env and defaults, which would change what the steps do), other indentation,
-tabs. Only blank lines, comments outside the steps' commands and the version note after a pinned
-action are ignored.
+tabs. Commands are compared character by character, blank lines and comments included. Ignored
+are only blank lines and comments outside them, and the version note after a pinned action.
+
+The two steps that cannot be copied, the version check and the Android release build, are
+derived from the release's own by one written replacement. If the release changes them, the
+rehearsal must follow or the replacement no longer fits; both fail here (review 6499758906).
+
+Not covered, because it does not change what the rehearsed steps build: the release's triggers
+and permissions, and its other jobs (server-tests, ensure-draft-release, determine-matrix,
+release). What the rehearsed jobs need and when they run is pinned below, so a change is seen.
 """
 from __future__ import annotations
 
@@ -25,14 +33,25 @@ PATHS = (  # everything the rehearsed steps build from
     "scripts/stamp_build_identity.py", "scripts/verify_frozen_voice_package.py", "scripts/version_tool.py",
     ".github/workflows/build-and-release.yml", ".github/workflows/release-build-rehearsal.yml")
 UPLOAD = "Upload straight to the release"
-JOBS = (  # rehearsal job, release job, its runner, how many steps it has, the steps left out
-    ("rehearse-android-release", "android-build", "ubuntu-latest", 9, (
-        "Unit tests (JVM)", "Build release APK",
-        "Verify the release APK (signed, right package + version, not debuggable)",
-        "Name APK with the release tag", UPLOAD)),
-    ("rehearse-desktop-jar", "desktop-build", "windows-latest", 5, (UPLOAD,)),
-    ("rehearse-windows-exes", "server-binaries", "windows-latest", 9, (UPLOAD,)),
+UNIT_TESTS = """      - name: Unit tests (JVM)
+        working-directory: android
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+          ./gradlew :app:testDebugUnitTest --no-daemon --console=plain"""
+JOBS = (  # rehearsal job, release job, all its keys, how many steps it has, the steps left out at the end
+    ("rehearse-version", "version-check", {"runs-on": "ubuntu-latest", "steps": ""}, 3, ()),
+    ("rehearse-android-release", "android-build",
+     {"needs": "[server-tests, ensure-draft-release]", "runs-on": "ubuntu-latest", "steps": ""}, 9, (
+         "Verify the release APK (signed, right package + version, not debuggable)",
+         "Name APK with the release tag", UPLOAD)),
+    ("rehearse-desktop-jar", "desktop-build",
+     {"needs": "[server-tests, determine-matrix, ensure-draft-release]",
+      "if": "needs.determine-matrix.outputs.build_desktop == 'true'", "runs-on": "windows-latest", "steps": ""}, 5, (UPLOAD,)),
+    ("rehearse-windows-exes", "server-binaries",
+     {"needs": "[determine-matrix, server-tests, ensure-draft-release]",
+      "if": "needs.determine-matrix.outputs.server_bins == 'true'", "runs-on": "windows-latest", "steps": ""}, 9, (UPLOAD,)),
 )
+TIMEOUT = {"rehearse-version": 10}
 TAG_VERSION = '$expected = $env:GITHUB_REF_NAME.TrimStart("v")'
 FILE_VERSION = "$expected = (Get-Content VERSION -Raw).Trim()"
 CHECKOUT = "      - uses: actions/checkout@"
@@ -52,19 +71,17 @@ concurrency:
   group: release-build-rehearsal-${{{{ github.event.pull_request.number || github.sha }}}}
   cancel-in-progress: true
 jobs:
-  rehearse-version:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-{checkout}
-      - name: Version sites agree with VERSION
-        run: python3 scripts/version_tool.py check --tag "v$(tr -d '[:space:]' < VERSION)"
 """
-ANDROID_RELEASE_VARIANT = """      - name: Release variant, unsigned and unpackaged
-        working-directory: android
-        run: |
-          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
-          ./gradlew :app:compileReleaseKotlin :app:processReleaseResources :app:mergeDexRelease :app:lintVitalRelease --no-daemon --console=plain"""
+TAG_GUARD = "Refuse anything but a release tag"  # asks only whether this is a tag
+REPLACED = {  # release job -> (step, what is replaced in it), each text exactly once
+    "version-check": ("Version sites and tag match VERSION", (
+        ("        env:\n          REF_NAME: ${{ github.ref_name }}\n", ""),
+        ('"$REF_NAME"', '"v$(tr -d \'[:space:]\' < VERSION)"'))),
+    "android-build": ("Build release APK", (
+        ("- name: Build release APK\n", "- name: Release variant, unsigned and unpackaged\n"),
+        (" :app:assembleRelease ", " :app:compileReleaseKotlin :app:processReleaseResources :app:mergeDexRelease :app:lintVitalRelease "))),
+    "server-binaries": ("Smoke test both exes on the real Windows runner", ((TAG_VERSION, FILE_VERSION),)),
+}
 WORKFLOW_KEYS = {"name", "on", "permissions", "jobs"}
 JOB_KEYS = {"needs", "if", "runs-on", "outputs", "steps", "uses"}
 FORBIDDEN = re.compile(r"\bgh\b|secrets|github\.token|GITHUB_TOKEN|attest|upload|git push|assembleRelease|bundleRelease|packageRelease", re.I)
@@ -75,9 +92,21 @@ class Unknown(Exception):
 
 
 def live(text: str) -> str:
-    """Without comments, except inside a step: there they can be part of a command."""
-    lines = [re.sub(r"(uses: \S+@[0-9a-f]{40}) # v\S+$", r"\1", line.rstrip()) for line in text.splitlines()]
-    return "\n".join(line for line in lines if line.strip() and not re.match(r" {0,9}#", line)) + "\n"
+    """Without comments and blank lines, except in a command: there both can change what runs.
+    A command stands ten spaces in; a blank line belongs to it when the next line does."""
+    kept: list[str] = []
+    blank: list[str] = []
+    for line in text.split("\n"):
+        if not line.strip():
+            blank.append(line)
+            continue
+        inside = line.startswith(" " * 10)
+        if inside:
+            kept += blank
+        blank = []
+        if inside or not line.lstrip().startswith("#"):
+            kept.append(re.sub(r"^( {6}- | {8})(uses: \S+@[0-9a-f]{40}) # v\S+$", r"\1\2", line))
+    return "\n".join(kept) + "\n"
 
 
 def key(line: str) -> str:
@@ -96,8 +125,8 @@ def release_jobs(text: str) -> dict[str, tuple[dict[str, str], list[str]]]:
     """job -> (its keys, its steps). Raises Unknown on anything outside the one known layout."""
     if "\t" in text:
         raise Unknown("a tab")
-    lines = live(text).splitlines()
-    top = [key(line) for line in lines if not line.startswith(" ")]
+    lines = live(text).removesuffix("\n").split("\n")
+    top = [key(line) for line in lines if line.strip() and not line.startswith(" ")]
     if set(top) != WORKFLOW_KEYS or len(top) != len(set(top)) or top[-1] != "jobs":
         raise Unknown(f"workflow keys: {top}")
     out: dict[str, tuple[dict[str, str], list[str]]] = {}
@@ -106,7 +135,9 @@ def release_jobs(text: str) -> dict[str, tuple[dict[str, str], list[str]]]:
     section = ""
     for line in lines[lines.index("jobs:") + 1:]:
         indent = len(line) - len(line.lstrip(" "))
-        if indent == 2:
+        if not line.strip() and section == "steps" and steps:
+            steps[-1] += "\n" + line  # live() keeps a blank line only inside a command
+        elif indent == 2:
             if not line.endswith(":") or key(line) in out:
                 raise Unknown(f"job: {line!r}")
             keys, steps, section = {}, [], ""
@@ -132,31 +163,45 @@ def expected(release: str) -> str:
     jobs = release_jobs(release)
     parts = []
     checkouts = set()
-    for name, source, runner, count, left_out in JOBS:
+    for name, source, keys, count, left_out in JOBS:
         if source not in jobs:
             raise Unknown(f"the release has no job {source}")
-        keys, steps = jobs[source]
-        if keys.get("runs-on") != runner or len(steps) != count:
-            raise Unknown(f"{source}: runs on {keys.get('runs-on')} with {len(steps)} steps")
+        have, steps = jobs[source]
+        if have != keys or len(steps) != count:
+            raise Unknown(f"{source}: {have} with {len(steps)} steps")
         names = [step_name(step) for step in steps]
-        if any(names.count(step) != 1 for step in left_out):
-            raise Unknown(f"{source}: the steps left out are not each there once: {names}")
-        kept = [step for step in steps if step_name(step) not in left_out]
-        checkouts.add(kept[0])
-        if source == "server-binaries":
-            if sum(step.count(TAG_VERSION) for step in kept) != 1 or sum(step.count("GITHUB_REF") for step in kept) != 1:
-                raise Unknown(f"{source}: the tag is used in another way")
-            kept = [step.replace(TAG_VERSION, FILE_VERSION) for step in kept]
+        if len(set(names)) != len(names) or tuple(names[len(names) - len(left_out):]) != left_out:
+            raise Unknown(f"{source}: the steps left out are not its last ones: {names}")
+        kept = steps[:len(steps) - len(left_out)]
         if source == "android-build":
-            kept.append(ANDROID_RELEASE_VARIANT)
-        parts.append(f"  {name}:\n    runs-on: {runner}\n    timeout-minutes: 45\n    steps:\n" + "\n".join(kept) + "\n")
+            if UNIT_TESTS not in kept:  # it runs before the build, so it could change it
+                raise Unknown(f"{source}: the unit test step is not the known one")
+            kept.remove(UNIT_TESTS)
+        if source == "version-check":
+            kept = [step for step in kept if step_name(step) != TAG_GUARD]
+            if len(kept) != 2:
+                raise Unknown(f"{source}: {names}")
+        if source in REPLACED:
+            target, changes = REPLACED[source]
+            at = [step_name(step) for step in kept].index(target) if target in names else -1
+            if at < 0:
+                raise Unknown(f"{source}: no step {target}")
+            for old, new in changes:
+                if kept[at].count(old) != 1:
+                    raise Unknown(f"{source}, {target}: {old.strip()!r} is not there once")
+                kept[at] = kept[at].replace(old, new)
+        if any(re.search(r"GITHUB_REF|github\.(ref|event)|REF_NAME", step) for step in kept):
+            raise Unknown(f"{source}: the tag is used in another way")
+        first = kept[0] if kept[0].startswith(CHECKOUT) else f"{source}: {kept[0]}"
+        checkouts.add(first)
+        parts.append(f"  {name}:\n    runs-on: {keys['runs-on']}\n    timeout-minutes: {TIMEOUT.get(name, 45)}\n    steps:\n" + "\n".join(kept) + "\n")
     if len(checkouts) != 1 or not next(iter(checkouts)).startswith(CHECKOUT):
         raise Unknown(f"checkout: {checkouts}")
-    for script in set(re.findall(r"scripts/\w+\.py", "".join(parts))):
+    for script in set(re.findall(r"scripts/[\w/-]+\.\w+", "".join(parts))):
         if script not in PATHS:
             raise Unknown(f"the build uses {script}, which PATHS does not watch")
     paths = "\n".join(f'      - "{path}"' for path in PATHS)
-    return HEAD.format(paths=paths, checkout=checkouts.pop()) + "".join(parts)
+    return HEAD.format(paths=paths) + "".join(parts)
 
 
 def problems(release: str, rehearsal: str) -> list[str]:
@@ -170,7 +215,7 @@ def problems(release: str, rehearsal: str) -> list[str]:
         found.append(f"a rehearsed step can sign, upload or publish: {hit.group(0)}")
     got = live(rehearsal)
     if "\t" in rehearsal or got != want:
-        a, b = want.splitlines(), got.splitlines()
+        a, b = want.split("\n"), got.split("\n")
         at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
         found.append(f"line {at + 1} without comments: expected {a[at:at + 1]}, found {b[at:at + 1]}")
     return found
@@ -180,7 +225,9 @@ def main() -> None:
     release = (WORKFLOWS / "build-and-release.yml").read_text(encoding="utf-8")
     rehearsal = (WORKFLOWS / "release-build-rehearsal.yml").read_text(encoding="utf-8")
     assert problems(release, rehearsal) == [], problems(release, rehearsal)
-    assert problems(release + "\n# a comment\n", "# a comment\n" + rehearsal) == [], "comments are not a difference"
+    assert problems(release + "\n# a comment\n", "# a comment\n\n" + rehearsal) == [], "comments outside the commands are not a difference"
+    both = [text.replace('java-version: "21"', 'java-version: "25"') for text in (release, rehearsal)]
+    assert problems(*both) == [], "a change made on both sides is accepted"
 
     caught = 0
 
@@ -202,19 +249,19 @@ def main() -> None:
         "services": "services:\n{i}  x:\n{i}    image: y\n", "environment": "environment: production\n", "a quoted key": '"env":\n{i}  A: b\n',
         "a flow mapping": "env: {{A: b}}\n", "an unknown key": "something-new: 1\n",
     }
-    ours = [name for name, *_ in JOBS] + ["rehearse-version"]
+    ours = [name for name, *_ in JOBS]
     theirs = [source for _, source, *_ in JOBS]
     for what, block in settings.items():
         for job in ours:
             refuse(f"rehearsal job {job}: {what}", release, swap(rehearsal, f"\n  {job}:\n", f"\n  {job}:\n    " + block.format(i="    ")))
         for job in theirs:
-            if what != "if":  # the release's own jobs may have a condition
+            if what != "if" or f"\n  {job}:\n    if:" not in release:
                 refuse(f"release job {job}: {what}", swap(release, f"\n  {job}:\n", f"\n  {job}:\n    " + block.format(i="    ")), rehearsal)
         refuse(f"rehearsal workflow: {what}", release, swap(rehearsal, "\njobs:\n", "\n" + block.format(i="") + "jobs:\n"))
         refuse(f"release workflow: {what}", swap(release, "\njobs:\n", "\n" + block.format(i="") + "jobs:\n"), rehearsal)
 
     # Settings on a single step, in the version job and the Android step too.
-    for step in ("Version sites agree with VERSION", "Release variant, unsigned and unpackaged", "Build updater exe", "Install platform + build-tools"):
+    for step in ("Version sites and tag match VERSION", "Release variant, unsigned and unpackaged", "Build updater exe", "Install platform + build-tools"):
         for line in ("if: false", "continue-on-error: true", "shell: bash {0} || true", "env: {A: b}", "timeout-minutes: 1"):
             refuse(f"{step}: {line}", release, swap(rehearsal, f"- name: {step}\n", f"- name: {step}\n        {line}\n"))
     for line in ("if: false", "continue-on-error: true", "env: {A: b}"):
@@ -247,6 +294,24 @@ def main() -> None:
         ("the release variant is not linted", release, swap(rehearsal, variant, ":app:mergeDexRelease")),
         ("the release variant's failure is hidden", release, swap(rehearsal, variant + " --no-daemon --console=plain", variant + " --no-daemon --console=plain || true")),
         ("the rehearsal signs an APK", release, swap(rehearsal, variant, variant + " :app:assembleRelease")),
+        # The release's side of the steps that are derived, and of what is left out (review 6499758906).
+        ("the release APK is built with a project property", swap(release, ":app:assembleRelease --no-daemon", ":app:assembleRelease -Pfast=true --no-daemon"), rehearsal),
+        ("the release APK is built in another folder", swap(release, "- name: Build release APK\n        working-directory: android\n", "- name: Build release APK\n        working-directory: android2\n"), rehearsal),
+        ("the release APK is built with another variant", swap(release, ":app:assembleRelease ", ":app:assembleStore "), rehearsal),
+        ("the release APK is built with an env", swap(release, "- name: Build release APK\n", "- name: Build release APK\n        env: {A: b}\n"), rehearsal),
+        ("the release APK build runs one more task", swap(release, ":app:assembleRelease ", ":app:generate :app:assembleRelease "), rehearsal),
+        ("the release's unit test step does something else first", swap(release, "./gradlew :app:testDebugUnitTest", "./prepare.sh && ./gradlew :app:testDebugUnitTest"), rehearsal),
+        ("a step that is left out runs before the build", swap(swap(release, "- name: Name APK with the release tag\n", "- name: X\n"), "- name: Build release APK\n", "- name: Name APK with the release tag\n"), rehearsal),
+        ("the release checks the version differently", swap(release, 'version_tool.py check --tag "$REF_NAME"', 'version_tool.py check --tag "$REF_NAME" --loose'), rehearsal),
+        ("the release's version check gets an env", swap(release, "- name: Version sites and tag match VERSION\n        env:\n", "- name: Version sites and tag match VERSION\n        env:\n          A: b\n"), rehearsal),
+        ("the release's version check gets a step", swap(release, "      - name: Version sites and tag match VERSION\n", "      - run: 'true'\n      - name: Version sites and tag match VERSION\n"), rehearsal),
+        ("a release build waits for less", swap(release, "needs: [server-tests, determine-matrix, ensure-draft-release]", "needs: [determine-matrix, ensure-draft-release]"), rehearsal),
+        ("a release build has another condition", swap(release, "if: needs.determine-matrix.outputs.server_bins == 'true'", "if: always()"), rehearsal),
+        ("a release build has no condition", swap(release, "    if: needs.determine-matrix.outputs.build_desktop == 'true'\n", ""), rehearsal),
+        ("the release uses the tag in a build", swap(release, "run: go build -o ../modelrig-updater", "run: go build -ldflags $env:GITHUB_REF_NAME -o ../modelrig-updater"), rehearsal),
+        ("a blank line inside a command here", release, swap(rehearsal, '          echo "Found: $jar"\n', '\n          echo "Found: $jar"\n')),
+        ("a blank line inside a command in the release", swap(release, '          echo "Found: $jar"\n', '\n          echo "Found: $jar"\n'), rehearsal),
+        ("a space after a line inside a command", release, swap(rehearsal, '          echo "Found: $jar"\n', '          echo "Found: $jar" \n')),
         ("a comment ends a command early", release, swap(rehearsal, 'echo "Found: $jar"', '#echo "Found: $jar"')),
         ("a comment differs inside a command", release, swap(rehearsal, "          # Dead Ollama URL on purpose", "          # Live Ollama URL on purpose")),
         ("the version check checks nothing", release, swap(rehearsal, 'check --tag "v$(tr', '--help "v$(tr')),
