@@ -587,7 +587,8 @@ def build_protected_memory_router(
                     include_deleted=True,
                 )
             )
-            records = reader.history(
+            # A forgotten one has no subject left, so it can only answer for itself.
+            records = [current] if current.lifecycle_status == "deleted" else reader.history(
                 current.subject,
                 current.predicate,
                 access=MemoryReadAccess.METADATA_ONLY,

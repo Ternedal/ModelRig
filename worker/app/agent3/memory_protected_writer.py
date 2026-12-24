@@ -16,6 +16,10 @@ from .memory import (
     MemoryNotFound,
     MemoryRecord,
     MemoryStoreError,
+    StoreTransaction,
+    WriteAheadLog,
+    erase_forgotten,
+    forgotten_content_left,
 )
 from .memory_protected_reader import ProtectedMemoryReader
 from .memory_protection import (
@@ -66,6 +70,7 @@ class ProtectedMemoryWriter:
         self._lock = threading.RLock()
         self._closed = False
         self._conn: sqlite3.Connection | None = None
+        self._wal: WriteAheadLog | None = None
         self._validate_path()
 
         # Reuse the exact read boundary before opening a writable connection.
@@ -88,6 +93,8 @@ class ProtectedMemoryWriter:
                     "protected memory writer requires WAL journal mode"
                 )
             self._validate_migration()
+            self._wal = WriteAheadLog(self._conn, self._lock)
+            self._finish_earlier_forgetting()
         except (sqlite3.Error, MemoryProtectionError, ProtectedMemoryWriteError):
             self._close_connection()
             raise
@@ -99,6 +106,8 @@ class ProtectedMemoryWriter:
 
     def _close_connection(self) -> None:
         connection = self._conn
+        if self._wal is not None:
+            self._wal.close()
         self._conn = None
         if connection is not None:
             connection.close()
@@ -263,7 +272,7 @@ class ProtectedMemoryWriter:
             if float(row["updated_at"]) != expected:
                 raise MemoryConflict("memory changed before protected delete")
             changed = self._execute(
-                "UPDATE agent_memories SET value='',source_ref=NULL,"
+                "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
                 "value_protected=NULL,source_ref_protected=NULL,"
                 "review_status='rejected',lifecycle_status='deleted',"
                 "deleted_at=?,updated_at=?,protection_state='redacted',"
@@ -273,16 +282,21 @@ class ProtectedMemoryWriter:
             ).rowcount
             if changed != 1:
                 raise MemoryConflict("memory changed while protected delete committed")
+            # U2-M1c: the versions it replaced are forgotten with it. The authority is the one
+            # over the memory named; a public or operational version it replaced is erased as a
+            # part of it, while naming such a memory itself is still refused above.
+            erase_forgotten(self._conn, now, protected=True)
             deleted = self._row_locked(cleaned_id)
             if deleted is None:
                 raise ProtectedMemoryWriteError(
                     "protected delete lost the lifecycle tombstone"
                 )
             self._validate_protected_row(deleted)
+        self._wal.empty()
         return MemoryRecord(
             id=cleaned_id,
-            subject=str(row["subject"]),
-            predicate=str(row["predicate"]),
+            subject="",
+            predicate="",
             value="",
             kind=str(row["kind"]),
             sensitivity=str(row["sensitivity"]),
@@ -302,6 +316,18 @@ class ProtectedMemoryWriter:
             deleted_at=now,
             schema_version=int(row["schema_version"]),
         )
+
+    @property
+    def erasure_pending(self) -> bool:
+        """Whether erased text may still be in the write-ahead log."""
+        return self._wal is not None and self._wal.pending
+
+    def _finish_earlier_forgetting(self) -> None:
+        """Finishes the erasure or fails the open; see [MemoryStore._finish_earlier_forgetting]."""
+        if forgotten_content_left(self._conn):
+            with self._transaction():
+                erase_forgotten(self._conn, time.time(), protected=True)
+        self._wal.empty()
 
     def _insert_locked(
         self,
@@ -591,31 +617,19 @@ class ProtectedMemoryWriter:
         if self._closed or self._conn is None:
             raise ProtectedMemoryWriteError("protected memory writer is closed")
 
-    def _transaction(self):
-        writer = self
+    def _transaction(self) -> StoreTransaction:
+        return StoreTransaction(self)
 
-        class Transaction:
-            def __enter__(self_inner):
-                writer._lock.acquire()
-                writer._require_open()
-                try:
-                    writer._execute("BEGIN IMMEDIATE")
-                except Exception:
-                    writer._lock.release()
-                    raise
-                return self_inner
-
-            def __exit__(self_inner, exc_type, exc, _tb):
-                try:
-                    if exc_type is None:
-                        writer._execute("COMMIT")
-                    else:
-                        writer._execute("ROLLBACK")
-                finally:
-                    writer._lock.release()
-                return False
-
-        return Transaction()
+    def _give_up_connection(self) -> None:
+        if self._wal is not None:
+            self._wal.stop()
+        connection, self._conn = self._conn, None
+        self._closed = True
+        try:
+            if connection is not None:
+                connection.close()  # rolls back
+        except Exception:
+            pass  # out of reach either way
 
     def _validate_path(self) -> None:
         if self.path.is_symlink():

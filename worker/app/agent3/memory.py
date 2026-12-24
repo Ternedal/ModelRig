@@ -56,6 +56,192 @@ class MemoryRecord:
         return data
 
 
+# Every deleted memory, and every version one of those replaced, whatever its state.
+_FORGOTTEN = (
+    "WITH RECURSIVE forgotten(id) AS ("
+    "SELECT id FROM agent_memories WHERE lifecycle_status='deleted' "
+    "UNION SELECT m.supersedes_id FROM agent_memories m JOIN forgotten f ON m.id=f.id "
+    "WHERE m.supersedes_id IS NOT NULL) "
+)
+_CONTENT_LEFT = (
+    "id IN (SELECT id FROM forgotten) AND (lifecycle_status<>'deleted' OR subject<>'' "
+    "OR predicate<>'' OR value<>'' OR source_ref IS NOT NULL)"
+)
+_FINGERPRINTS = "agent_memory_protected_verbatim_lookup"
+
+
+def _has_fingerprints(conn: sqlite3.Connection) -> bool:
+    found = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_FINGERPRINTS,))
+    return found.fetchone() is not None
+
+
+def forgotten_content_left(conn: sqlite3.Connection) -> bool:
+    """Whether anything is left of what has been forgotten; reads only."""
+    if conn.execute(_FORGOTTEN + "SELECT 1 FROM agent_memories WHERE " + _CONTENT_LEFT + " LIMIT 1").fetchone():
+        return True
+    return _has_fingerprints(conn) and conn.execute(
+        f"SELECT 1 FROM {_FINGERPRINTS} WHERE memory_id IN "
+        "(SELECT id FROM agent_memories WHERE lifecycle_status='deleted') LIMIT 1"
+    ).fetchone() is not None
+
+
+def erase_forgotten(conn: sqlite3.Connection, now: float, *, protected: bool) -> None:
+    """Make it true that nothing is left of what has been forgotten.
+
+    A forgotten memory is a tombstone without subject, predicate, value or source, and so is
+    every version it replaced. An earlier version of this code left the labels, and the text of
+    replaced versions, so this covers the whole store and not only the memory at hand. Runs
+    in the caller's transaction. In the encrypted store ([protected]) a public or operational
+    version is a plain row and stays one: only its content goes.
+    """
+    kinds = [("", (), "")]
+    if protected:
+        kinds = [
+            (",value_protected=NULL,source_ref_protected=NULL,protection_state='redacted',"
+             "protection_fields='',protection_updated_at=?", (now,), " AND sensitivity IN ('private','secret')"),
+            ("", (), " AND sensitivity NOT IN ('private','secret')"),
+        ]
+    for columns, values, only in kinds:
+        conn.execute(
+            _FORGOTTEN + "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
+            "review_status='rejected',deleted_at=COALESCE(deleted_at,?),"
+            "updated_at=CASE lifecycle_status WHEN 'deleted' THEN updated_at ELSE ? END,"
+            "lifecycle_status='deleted'" + columns + " WHERE " + _CONTENT_LEFT + only,
+            (now, now, *values),
+        )
+    # A fingerprint of a forgotten text is a trace of it, and an index holding more than the
+    # active memories refuses every later write.
+    if _has_fingerprints(conn):
+        conn.execute(
+            f"DELETE FROM {_FINGERPRINTS} WHERE memory_id IN "
+            "(SELECT id FROM agent_memories WHERE lifecycle_status='deleted')"
+        )
+
+
+class WriteAheadLog:
+    """Empties the write-ahead log after an erasure, which still holds the pages from before it.
+
+    The erasure is committed by then and never depends on this. Another connection in the
+    middle of a read keeps SQLite from emptying the log, and nothing makes it try again by
+    itself while the store stays open. So this does, until it has: [pending] says whether
+    erased text may still be on disk.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, lock: Any, *, retry_seconds: float = 1.0):
+        self._conn = conn
+        self._lock = lock
+        self._first = self._wait = retry_seconds
+        self._timer: threading.Timer | None = None
+        self._closed = False
+        self.pending = False
+
+    def empty(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self.pending = not self._truncate()
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if not self.pending:
+                self._wait = self._first
+                return
+            self._timer = threading.Timer(self._wait, self.empty)
+            self._timer.daemon = True
+            try:
+                self._timer.start()
+            except RuntimeError:  # no thread to be had: still pending, and tried at the next forget or open
+                self._timer = None
+            self._wait = min(2 * self._wait, 60.0)
+
+    def _truncate(self) -> bool:
+        try:
+            patience = int(self._conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            self._conn.execute("PRAGMA busy_timeout=0")  # holding the store's lock: do not wait here
+            try:
+                busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                self._conn.execute(f"PRAGMA busy_timeout={patience}")
+            return int(busy) == 0
+        except sqlite3.Error:
+            return False
+
+    def close(self) -> None:
+        """Before the connection closes: one last try, and no more after it."""
+        with self._lock:
+            if self.pending:
+                self.empty()
+            self.stop()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+
+class ClosedConnection:
+    """Stands where a store's connection was: nothing can be read or written through it."""
+
+    in_transaction = False
+
+    def execute(self, *_args: Any) -> Any:
+        raise MemoryStoreError("memory store is closed")
+
+    commit = rollback = execute
+
+    def close(self) -> None:
+        pass
+
+
+class StoreTransaction:
+    """One write transaction of a store, holding its lock from before it begins until it has ended.
+
+    Whatever fails, the lock is let go and no transaction is left behind: the next caller would
+    write into it, or read what was never stored. If SQLite cannot end it, the store gives up
+    its connection (which ends it) and is closed for good; a new one has to be opened.
+
+    A store has [_lock], [_conn], [_require_open] and [_give_up_connection].
+    """
+
+    def __init__(self, store: Any):
+        self._store = store
+
+    def __enter__(self) -> "StoreTransaction":
+        self._store._lock.acquire()
+        try:
+            self._store._require_open()  # under the lock: it may have been closed while we waited
+            self._store._conn.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self._end_and_let_go()
+            raise
+        return self
+
+    def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> bool:
+        try:
+            if exc_type is None:
+                self._store._conn.execute("COMMIT")
+        finally:
+            self._end_and_let_go()
+        return False
+
+    def _end_and_let_go(self) -> None:
+        """Never raises, so the error that led here is the one the caller gets."""
+        try:
+            conn = self._store._conn
+            try:
+                if conn is not None and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                ended = conn is None or not conn.in_transaction
+            except Exception:
+                ended = False
+            if not ended:
+                self._store._give_up_connection()
+        finally:
+            self._store._lock.release()
+
+
 class MemoryStore:
     """Local, user-controlled Agent 3.0 memory with provenance and versioning.
 
@@ -65,7 +251,7 @@ class MemoryStore:
     - explicit user memories default to confirmed;
     - inferred/imported/tool-observed memories default to pending;
     - corrections create a new row and supersede the old row atomically;
-    - deletion erases value/source provenance and leaves a tombstone;
+    - deletion erases subject, predicate, value and source, and leaves a tombstone;
     - normal context excludes pending, rejected, expired, deleted and secret rows.
     """
 
@@ -73,9 +259,11 @@ class MemoryStore:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn: Any = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
+        # Not left to SQLite's build: erased text is overwritten, not just unlinked (U2-M1c).
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute(
             """
@@ -110,10 +298,30 @@ class MemoryStore:
             "ON agent_memories(updated_at DESC)"
         )
         self._conn.commit()
+        self._wal = WriteAheadLog(self._conn, self._lock)
+        try:
+            self._finish_earlier_forgetting()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            self._wal.close()
+            conn, self._conn = self._conn, ClosedConnection()
+            conn.close()
+
+    def _require_open(self) -> None:
+        if isinstance(self._conn, ClosedConnection):
+            raise MemoryStoreError("memory store is closed")
+
+    def _give_up_connection(self) -> None:
+        self._wal.stop()
+        conn, self._conn = self._conn, ClosedConnection()
+        try:
+            conn.close()  # rolls back
+        except Exception:
+            pass  # out of reach either way
 
     def create(
         self,
@@ -217,23 +425,47 @@ class MemoryStore:
             return replacement
 
     def delete(self, memory_id: str) -> MemoryRecord:
-        """Erase value/source provenance and retain a content-free lifecycle tombstone."""
+        """Erase what was remembered and where from; keep a content-free lifecycle tombstone.
+
+        Subject and predicate go too: a model may have put the memory itself in them.
+        Forgetting a memory forgets what it was corrected from too (U2-M1c, #2655): every
+        version it replaced is erased in the same transaction. The files follow as soon as
+        no other connection is reading; see [WriteAheadLog].
+        """
         memory_id = self._clean_id(memory_id)
         now = time.time()
         with self._transaction():
             changed = self._conn.execute(
-                "UPDATE agent_memories SET value='',source_ref=NULL,review_status='rejected',"
-                "lifecycle_status='deleted',updated_at=?,deleted_at=? "
+                "UPDATE agent_memories SET lifecycle_status='deleted',updated_at=?,deleted_at=? "
                 "WHERE id=? AND lifecycle_status!='deleted'",
                 (now, now, memory_id),
             ).rowcount
             if changed != 1:
                 raise MemoryNotFound("memory not found")
-            return self._record(
+            erase_forgotten(self._conn, now, protected=False)
+            deleted = self._record(
                 self._conn.execute(
                     "SELECT * FROM agent_memories WHERE id=?", (memory_id,)
                 ).fetchone()
             )
+        self._wal.empty()
+        return deleted
+
+    @property
+    def erasure_pending(self) -> bool:
+        """Whether erased text may still be in the write-ahead log."""
+        return self._wal.pending
+
+    def _finish_earlier_forgetting(self) -> None:
+        """A store with something left of what was forgotten is not opened (P2.1a on 770f9ebf).
+
+        So this either finishes the erasure or fails the open. Only that rare store needs
+        the write lock here; any other opens as before, also while someone is writing.
+        """
+        if forgotten_content_left(self._conn):
+            with self._transaction():
+                erase_forgotten(self._conn, time.time(), protected=False)
+        self._wal.empty()
 
     def list(
         self,
@@ -465,27 +697,8 @@ class MemoryStore:
                 "SELECT * FROM agent_memories WHERE id=?", (self._clean_id(memory_id),)
             ).fetchone()
 
-    class _Transaction:
-        def __init__(self, store: "MemoryStore"):
-            self.store = store
-
-        def __enter__(self):
-            self.store._lock.acquire()
-            self.store._conn.execute("BEGIN IMMEDIATE")
-            return self
-
-        def __exit__(self, exc_type, _exc, _tb):
-            try:
-                if exc_type is None:
-                    self.store._conn.commit()
-                else:
-                    self.store._conn.rollback()
-            finally:
-                self.store._lock.release()
-            return False
-
-    def _transaction(self) -> "MemoryStore._Transaction":
-        return self._Transaction(self)
+    def _transaction(self) -> StoreTransaction:
+        return StoreTransaction(self)
 
     @staticmethod
     def _clean_text(name: str, value: Any, maximum: int) -> str:

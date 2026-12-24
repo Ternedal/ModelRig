@@ -164,26 +164,18 @@ with tempfile.TemporaryDirectory() as tmp:
         got = rig.ask(QUESTION)
         check(got["context"] == "" and got["receipt"]["included_ids"] == [], "nothing after a restart", got)
 
-    # KNOWN GAPS, for U2-M1c (#2655). These assert what is true TODAY, so that closing one turns
-    # this test red and the line is changed with it. None of them puts a forgotten value in a context
-    # by itself, but "forgotten" must not be claimed while they stand.
-    print("known gaps in forget (U2-M1c)")
     conn = sqlite3.connect(path)
-    rows = conn.execute("SELECT lifecycle_status, value FROM agent_memories ORDER BY created_at").fetchall()
+    rows = conn.execute("SELECT lifecycle_status, value, source_ref FROM agent_memories").fetchall()
     conn.close()
-    check(rows == [("superseded", FACT), ("deleted", "")],
-          "GAP: forgetting the current version keeps the text of the one it replaced", rows)
+    check(rows == [("deleted", "", None)] * 2, "both versions are empty tombstones", rows)
     raw = b"".join(p.read_bytes() for p in Path(tmp).glob("memory.db*"))
-    # Whether SQLite overwrites erased text is a build option (on in Ubuntu's, off in others), and
-    # the store does not ask for it. So the outcome is the build's, not the store's.
-    conn = sqlite3.connect(":memory:")
-    overwrites = conn.execute("PRAGMA secure_delete").fetchone()[0] != 0
-    conn.close()
-    check((b"Kornblomst" in raw) == (not overwrites),
-          f"GAP: the erased value is left in the file unless SQLite's build overwrites it (here: {overwrites})")
+    check(b"Kornblomst" not in raw and b"Solsikke" not in raw, "neither text is left in the database files")
+
+    # Saying it again is a new statement, not a replay: the backend gives every completed turn its
+    # own random source_ref and sends it once. So this is what the user asked for.
     with Rig() as rig:
-        rig.say(FACT, "chat:1")
-        check("Solsikke" in rig.ask(QUESTION)["context"], "GAP: the same completed turn, sent again, remembers it again")
+        check(rig.say(FACT, "chat:3")["created_count"] == 1 and "Solsikke" in rig.ask(QUESTION)["context"],
+              "said again after a forget, it is remembered again")
 
     # P2.1b on 9d65fa21: a caller that stopped waiting for a commit knows nothing about it. A real
     # server and a second connection that holds the real database's write lock.

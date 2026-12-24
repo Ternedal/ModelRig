@@ -323,17 +323,52 @@ check(
     "supersede removes predecessor fingerprint in the same transaction",
 )
 
-# Generic management delete intentionally does not know about the optional sidecar.
-# That must produce fail-closed drift rather than leave a silently trusted fingerprint.
+# U2-M1c: a forget takes the fingerprint with it in the same transaction, and leaves the index
+# usable. A stale one from elsewhere (put in by hand here) still fails closed.
 with ProtectedMemoryReader(path, codec) as reader:
     delete_target = reader.get(history[1].id, access=MemoryReadAccess.LOCAL_MANAGEMENT)
+# Both or neither: a fingerprint that cannot be removed leaves the memory remembered.
+stuck = sqlite3.connect(path)
+stuck.execute("CREATE TRIGGER stuck BEFORE DELETE ON agent_memory_protected_verbatim_lookup "
+              "BEGIN SELECT RAISE(ABORT,'stuck'); END")
+stuck.commit()
+with ProtectedMemoryWriter(path, codec) as writer:
+    expect_error(
+        "a fingerprint that cannot be removed stops the forget",
+        lambda: writer.delete(
+            delete_target.id,
+            access=MemoryWriteAccess.LOCAL_MANAGEMENT,
+            expected_updated_at=delete_target.updated_at,
+        ),
+        sqlite3.IntegrityError,
+        "stuck",
+    )
+with ProtectedMemoryReader(path, codec) as reader:
+    still = reader.get(delete_target.id, access=MemoryReadAccess.LOCAL_MANAGEMENT)
+check(still == delete_target and delete_target.id in sidecar_ids(path), "and leaves both the memory and its fingerprint")
+stuck.execute("DROP TRIGGER stuck")
+stuck.commit()
+stuck.close()
 with ProtectedMemoryWriter(path, codec) as writer:
     writer.delete(
         delete_target.id,
         access=MemoryWriteAccess.LOCAL_MANAGEMENT,
         expected_updated_at=delete_target.updated_at,
     )
-check(delete_target.id in sidecar_ids(path), "generic delete leaves detectable sidecar drift")
+check(delete_target.id not in sidecar_ids(path), "a forget takes the fingerprint with it")
+with ProtectedMemoryWriter(path, codec) as writer:
+    after_forget = apply_protected_consolidation_plan_indexed(
+        writer,
+        MemoryConsolidator().plan([confirmed("W02-BLIND-AFTER-FORGET-3d0f", "conversation:after-forget")], []),
+        access=MemoryWriteAccess.LOCAL_MANAGEMENT,
+    )
+check(after_forget.created_count == 1, "after a forget, new memories are still stored through the index")
+drift = sqlite3.connect(path)
+columns = drift.execute("SELECT schema, value_hmac, indexed_at FROM agent_memory_protected_verbatim_lookup LIMIT 1").fetchone()
+drift.execute("INSERT INTO agent_memory_protected_verbatim_lookup(memory_id,schema,value_hmac,indexed_at) VALUES(?,?,?,?)",
+              (pending.id, *columns))  # replaced earlier, not forgotten: opening the store mends the latter
+drift.commit()
+drift.close()
 with ProtectedMemoryWriter(path, codec) as writer:
     expect_error(
         "stale extra fingerprint fails indexed W02 closed",
@@ -350,7 +385,7 @@ with ProtectedMemoryWriter(path, codec) as writer:
     )
 repair_delete = migrator.migrate(batch_limit=1)
 check(repair_delete.complete, "one-row repair migration prunes stale deleted fingerprint")
-check(delete_target.id not in sidecar_ids(path), "deleted content-derived fingerprint is removed")
+check(pending.id not in sidecar_ids(path), "stale content-derived fingerprint is removed")
 
 # Generic canonical create produces the opposite drift: a missing fingerprint.
 with ProtectedMemoryWriter(path, codec) as writer:
