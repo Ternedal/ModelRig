@@ -50,7 +50,8 @@ class ConversationRigDeletionTest {
     private class FakeLocal(val bound: MutableMap<String, String>) : ConversationSync.Local {
         val deleted = mutableSetOf<String>()
         val removed = mutableSetOf<String>()
-        override fun removedHere(ref: String) = ref in removed
+        var unreadable: Exception? = null
+        override fun removedHere(ref: String): Boolean { unreadable?.let { throw it }; return ref in removed }
         override fun rigSeq(ref: String, rigKey: String): Long? =
             if (ref in removed || ref in deleted || (bound[ref] != null && bound[ref] != rigKey)) null else 0L
         override fun applyFromRig(
@@ -243,6 +244,11 @@ class ConversationRigDeletionTest {
             val local = FakeLocal(mutableMapOf(b to keyA)).apply { removed.add(a) }
             assertFailsWith<OllamaException> { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
             assertEquals(listOf("DELETE /api/v1/conversations/$a"), rig.seen.filter { it.startsWith("DELETE") }, "on a page the pull never came to")
+            // P2.1 on 80906718: the database fails too, on the way out. The first failure is the one given.
+            val second = IllegalStateException("database is locked")
+            local.unreadable = second
+            val first = assertFailsWith<OllamaException> { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
+            assertEquals(listOf<Throwable>(second), first.suppressed.toList())
         }
     }
 
