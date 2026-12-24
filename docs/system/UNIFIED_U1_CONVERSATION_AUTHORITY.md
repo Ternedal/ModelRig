@@ -1170,7 +1170,7 @@ it: another device that already has the conversation keeps its own copy, marked 
   owner question). Only the id is kept on the phone, no title or text.
 - **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
   `ConversationsScreenDeleteTest` (the real screen, database and client against a fake rig).
-  Mutants: 10 of 11 caught; the last (the check for a redirect) is equivalent, since the client never
+  Mutants: 15 of 16 caught; the last (the check for a redirect) is equivalent, since the client never
   follows one.
 - **The Windows desktop** follows the same rule (`DesktopChatDb.deleteConversation`, `ConversationSync.pull`,
   `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already

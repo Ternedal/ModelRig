@@ -37,6 +37,7 @@ class ConversationSyncTest {
     @Volatile private var deleteFails = false
     @Volatile private var unknown = false
     @Volatile private var broken: String? = null
+    @Volatile private var onePerPage = false
 
     private data class Row(val content: String, val provisional: Boolean, val media: Int)
 
@@ -114,8 +115,11 @@ class ConversationSyncTest {
                     }
                     if (path.startsWith("/api/v1/conversations?")) {
                         val arr = JSONArray()
-                        synchronized(rig) { rig.forEach { (id, m) -> arr.put(JSONObject().put("id", id).put("title", "T").put("source", "rig").put("model", "qwen").put("last_seq", m.size)) } }
-                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", false).put("next_cursor", "").toString())
+                        val second = "cursor=p2" in path
+                        val shown = synchronized(rig) { if (!onePerPage) rig.toMap() else rig.entries.toList().let { l -> if (second) l.drop(1) else l.take(1) }.associate { it.key to it.value } }
+                        val more = onePerPage && !second && rig.size > 1
+                        run { shown.forEach { (id, m) -> arr.put(JSONObject().put("id", id).put("title", "T").put("source", "rig").put("model", "qwen").put("last_seq", m.size)) } }
+                        return MockResponse().setBody(JSONObject().put("conversations", arr).put("has_more", more).put("next_cursor", if (more) "p2" else "").toString())
                     }
                     val m = Regex("/api/v1/conversations/([0-9a-f-]+)/messages\\?after_seq=(\\d+)&limit=(\\d+)").find(path)
                         ?: return MockResponse().setResponseCode(404)
@@ -162,6 +166,7 @@ class ConversationSyncTest {
     fun aFailedPullStillDeletesWhatWasRemoved() {
         msg(convB, "user", "b1"); msg(convA, "user", "a1")
         broken = convB
+        onePerPage = true // the pull ends on the first page and never comes to the second
         val local = FakeLocal().apply { removed.add(convA) }
         try {
             pull(local); org.junit.Assert.fail("the failure is still the caller's")
