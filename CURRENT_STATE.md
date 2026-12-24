@@ -433,6 +433,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_staged_video_sink.py`
 - `tests/worker_media_volume.py`
 - `tests/worker_media_work_area.py`
+- `tests/worker_memory4_personal_journey.py`
 - `tests/worker_migrate.py`
 - `tests/worker_netguard.py`
 - `tests/worker_nexus_capability_catalog.py`

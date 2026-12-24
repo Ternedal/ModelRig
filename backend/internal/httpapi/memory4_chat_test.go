@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -52,10 +53,12 @@ func memory4ReceiptResponse(context, target string, candidateCount, rankedCount 
 func memory4DirectServer(t *testing.T, workerURL, ollamaURL string) *server {
 	t.Helper()
 	ollamaURL = localModelProofFront(t, ollamaURL)
+	st := memory4TestStore(t, store.PersonalMemoryGrant)
 	timeout := 2 * time.Second
 	worker := proxy.New(workerURL, timeout)
 	return &server{Deps: Deps{
 		Cfg:        config.Config{RequestTimeout: timeout},
+		Store:      st,
 		Ollama:     proxy.New(ollamaURL, timeout),
 		Worker:     worker,
 		WorkerSlow: worker,
@@ -65,19 +68,7 @@ func memory4DirectServer(t *testing.T, workerURL, ollamaURL string) *server {
 func memory4RouteHandler(t *testing.T, workerURL, ollamaURL string) http.Handler {
 	t.Helper()
 	ollamaURL = localModelProofFront(t, ollamaURL)
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	if err := st.AddDevice(store.Device{
-		ID:        "memory4-device",
-		Name:      "phone",
-		TokenHash: auth.Hash(memory4TestToken),
-		CreatedAt: time.Now(),
-		LastSeen:  time.Now(),
-	}); err != nil {
-		t.Fatalf("AddDevice: %v", err)
-	}
+	st := memory4TestStore(t, store.PersonalMemoryGrant)
 	timeout := 2 * time.Second
 	worker := proxy.New(workerURL, timeout)
 	return New(Deps{
@@ -92,7 +83,25 @@ func memory4RouteHandler(t *testing.T, workerURL, ollamaURL string) http.Handler
 func memory4Request(body string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	return req
+	return req.WithContext(context.WithValue(req.Context(), deviceKey, memory4TestDevice()))
+}
+
+func memory4TestDevice(grants ...string) store.Device {
+	return store.Device{ID: "memory4-device", Name: "phone", TokenHash: auth.Hash(memory4TestToken),
+		CreatedAt: time.Now(), LastSeen: time.Now(), Grants: grants}
+}
+
+// memory4TestStore holds the one test device with exactly these grants.
+func memory4TestStore(t *testing.T, grants ...string) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	if err := st.AddDevice(memory4TestDevice(grants...)); err != nil {
+		t.Fatalf("AddDevice: %v", err)
+	}
+	return st
 }
 
 func TestMemory4ChatFlagOffPreservesExactBodyAndSkipsWorker(t *testing.T) {

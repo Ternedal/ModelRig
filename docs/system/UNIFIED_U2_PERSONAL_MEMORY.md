@@ -1,0 +1,113 @@
+# Unified U2: personal memory
+
+Milestone U2-M1 (#2655) under #2264; execution annex #2541 (G18, journey J3). It reuses Memory 4
+([closure](../memory/MEMORY_4_CLOSURE.md)) and adds no second store. Every memory flag is off by
+default, and nothing here changes that. All data in tests is synthetic.
+
+## 1. Audit (M1a), on `main` `c9c3eaa7`
+
+| Question | Answer in the code |
+|---|---|
+| Is there a durable store with provenance and versions? | Yes: `worker/app/agent3/memory.py`, and an encrypted variant. Correction makes a new version and supersedes the old one. |
+| Does chat read and write it? | Yes, behind four flags, all off: `memory4_chat.go`, `memory4_chat_write.go`, `context_mount.py`, `write_mount.py`. |
+| Which turns? | Only `POST /api/v1/chat`. Tool, document and voice turns neither read nor write memory. |
+| Who does a memory belong to? | **Nobody.** A record has a subject, not an owner. `person_id` in this repository is Kaliv's persona, never the user. |
+| Who could use it? | Before section 2: with the flags on, **every paired device**. |
+| Does the cloud get it? | No. Every record from chat is `private`, and a cloud target excludes those. |
+| Can the user correct and forget? | Only through Agent 3's administration routes, which need Agent 3 switched on. |
+
+## 2. Slice M1b-1: the per-device grant
+
+The same model as the conversations grant (O1, #2541): one installation, one owner, and an explicit
+grant per device, default deny. Person-bound records stay the long-term goal.
+
+- **The grant** is the fixed name `personal_memory` (`store.SetPersonalMemoryGrant`). No device has it,
+  and no other grant implies it.
+- **Scope: the Memory 4 chat path** (`POST /api/v1/chat`), and only that. See the activation stops below.
+- **Who.** The device comes from the bearer token, never from the request, and the grant is read from the
+  device store at the moment of use. An unpaired device or a rotated token counts as no grant.
+  So does a grant given again: a turn belongs to the grant it was authenticated under, and a new one covers
+  only turns that begin after it.
+- **Boundary for reading.** The turn carries its original body through every check that waits for
+  something (the worker, the egress lock, the proof that the model is local). Memory is attached after the
+  last of them, right before the request is handed to the model's HTTP client, and only if the grant still
+  holds. A revocation that has returned by then means no memory is sent. What was already handed over
+  cannot be called back, and the answer to it is delivered.
+- **Boundary for writing.** The worker first proposes what to remember, which takes a model call and stores
+  nothing. The commit is a second, short call made under the grant. **When revoking the grant, unpairing
+  the device or rotating its token has succeeded, nothing more from that device's earlier access is stored.**
+  - A commit is over only when the worker says so. A timeout or a broken connection proves nothing, so the
+    backend then asks `settle-prepared-turn` until it answers. The worker answers when the commit has ended,
+    whatever came of it, or drops the proposal if it was not begun, so a late commit finds nothing.
+  - Ending the access waits up to 20 seconds for that. If it is still not known, a revocation and an
+    unpairing have taken effect, but the answer is an error that says so, not success; a rotation has not
+    happened. Asking again waits again. Only the device in question waits.
+  - The backend writes the commit's ticket in its device store before it begins, so a restart of the backend
+    does not forget it. A power cut is another matter: the file is not flushed to disk (activation stop 5).
+  - A restarted worker has no tickets, so its answer is only good if the old one has ended (stop 5).
+- **Without the grant** the device gets the ordinary chat with the request it sent; Memory 4 neither
+  reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
+  handles the request separately and may change it.) If access ends while the context is fetched, that is
+  also so when the fetch fails.
+- **Not here:** a route to give the grant. It needs its own DC-L16 transition, as the conversations
+  grant did. Until then no device can use memory **through chat**, also with the flags on.
+
+### Activation stops
+
+Personal memory must not be switched on for real data until each of these is closed:
+
+1. **Other ways into the same store.** The grant does not cover Agent 3's memory administration (off by
+   default: `agent3.go`, `production_mount.py`), nor Consciousness Core's own memory write
+   (`experience.py`, off by default). With those on, a paired device reaches the store without it.
+2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
+   own grant. A device that may read conversations but not memory can read it there. To be decided.
+3. **Retention and backup** (O4).
+4. A physical run on Windows and Android.
+5. **One writer at a time, and a durable device store.** Shown on the rig: when a worker or a backend is
+   restarted, the old process has ended and cannot store anything more before the new one answers. The
+   device store, which holds the revocations and the tickets, survives a power cut.
+
+## 3. The journey today
+
+`tests/worker_memory4_personal_journey.py` runs it through the mounted worker routes on the real store,
+with a new app on the same file for each restart. It asserts the context the model would get.
+
+| Step | Result |
+|---|---|
+| Remember, then ask in a request with no history | works, by record id |
+| Restart, ask again | works |
+| Say it twice | one record |
+| Cloud target | gets nothing |
+| Correct | only the current version is eligible |
+| Forget | the model gets nothing, also after a restart |
+
+**Forget is not finished (M1c).** The test pins three gaps, and turns red when one is closed:
+
+1. Forgetting the current version keeps the text of the version it replaced, in a `superseded` row.
+2. The erased text can still be in the database file. Overwriting it is a build option of SQLite, and the
+   store does not ask for it: Ubuntu's build in CI overwrites, another build left the text there. The
+   rig's own Python has not been checked.
+3. The same completed turn, sent again, remembers it again.
+
+## 4. Open
+
+- M1b-2: the grant's administration, with its DC-L16 record.
+- M1c: inspect, correct and forget without Agent 3, and the three gaps.
+- M1d: Windows and Android on the same rig, then the physical run.
+- **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
+  forget still hold the text; what should happen to them is O4.
+
+## 5. Evidence
+
+Go, through the real route table: a granted device, ungranted devices (no grant, other grants, near-miss
+names), and a grant revoked, a grant revoked and given again, a device unpaired and a token rotated at each of five steps: while the context
+is fetched, while it fails, while the model is proved local, while the model answers, and while the turn is
+read for memories. A revocation waits for a commit under way, also when the client has gone, and after a
+commit without an answer it waits for the worker's word (four ways to lose the answer, seven that are not
+its word). The journey test holds the real database's write lock while a commit is asked for: the caller
+gives up, nothing says the commit is over, and it is in fact stored once the lock is gone. The Go tests see
+that a commit is asked for; that it is durable is shown by the journey test, with a scripted extractor and
+no real model. Mutants: 14 of 14 caught before, 17 of 17 for the boundary for writing, 5 of 5 for the grant's generation and the worker's waiting. Not physical; nothing is activated.
+
+Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, P2.2) and
+6494955288 on `9d65fa21` (NO ACCEPT: P2.1b; N5) and 6495639660 on `50f4115c` (NO ACCEPT: P2.1c).
