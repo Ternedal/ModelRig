@@ -1,9 +1,17 @@
 package dk.ternedal.modelrig.ui
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
@@ -11,15 +19,20 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.data.TokenStore
 import dk.ternedal.modelrig.logic.RigDeletedText
+import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
+import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
 import dk.ternedal.modelrig.ui.chat.ConvRowUi
 import dk.ternedal.modelrig.ui.chat.ConversationHistory
 import dk.ternedal.modelrig.ui.chat.ConversationsList
@@ -35,8 +48,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /** U5-V6c: the real history screen finds a conversation by what was said in it. */
@@ -142,6 +157,79 @@ class ConversationsScreenSearchTest {
         compose.onAllNodesWithText("Husk billet nu").assertCountEquals(0)
         gate.countDown()
         waitFor("Husk billet nu")
+    }
+
+    /** P2.1a on #2705: a pull that stores pages and then fails, on the real screen. */
+    @Test
+    fun aPullThatFailsHalfwayLeavesNothingOld() {
+        val next = Semaphore(0)
+        val rig = "rig-a"
+        fun remote(n: Int, title: String) = RemoteConversation("aaaaaaaa-0000-4000-8000-00000000000$n", title, "rig", "qwen", 0)
+        fun id(n: Int) = "cccccccc-0000-4000-8000-00000000000$n"
+        db.syncLocal().applyFromRig(remote(1, "Tur"), rig, listOf(RemoteMessage(1, "assistant", "tag toget", "windows", id(1))), 1)
+        val ended = CountDownLatch(1)
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}, pull = { local ->
+                    try {
+                        next.acquire()
+                        local.applyFromRig(remote(1, "Tur"), rig, listOf(RemoteMessage(2, "assistant", "tag bussen", "windows", id(1))), 2)
+                        next.acquire()
+                        local.applyFromRig(remote(2, "Ny"), rig, listOf(RemoteMessage(1, "assistant", "eller toget", "windows", id(2))), 1)
+                        next.acquire()
+                        error("the rig went away")
+                    } finally {
+                        ended.countDown()
+                    }
+                })
+            }
+        }
+        search("toget")
+        waitFor("tag toget")
+        next.release() // the hit is replaced while the pull goes on
+        waitFor("Ingen match på \"toget\"")
+        compose.onAllNodesWithText("tag toget").assertCountEquals(0)
+        next.release() // a new conversation with a hit
+        waitFor("eller toget")
+        compose.onNodeWithText("Ny").assertIsDisplayed()
+        next.release()
+        assertTrue(ended.await(10, TimeUnit.SECONDS))
+        compose.waitForIdle()
+        compose.onNodeWithText("eller toget").assertIsDisplayed()
+        search("")
+        waitFor("tag bussen") // the preview too
+    }
+
+    /** P2.1a on #2705: an import whose second conversation is broken, through the screen's own menu. */
+    @Test
+    fun anImportThatFailsHalfwayShowsWhatItStored() {
+        val file = File(context.cacheDir, "halv.json").apply {
+            writeText(
+                """{"format":"kaliv-conversations","conversations":[
+                {"title":"Hentet","source":"rig","model":"m","messages":[{"role":"user","content":"om toget"}]}, 7]}""",
+            )
+        }
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
+                }
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                ModelRigTheme(dark = true) { ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}) }
+            }
+        }
+        waitFor("Husk billet")
+        search("toget")
+        waitFor("Ingen match på \"toget\"")
+        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.onNodeWithText("Importér", substring = true).performClick()
+        waitFor("om toget")
+        compose.onNodeWithText("Hentet").assertIsDisplayed()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("import fejlede", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Hentet").assertIsDisplayed()
     }
 
     /** A narrow row: the mark of a conversation deleted on the rig stays, and the match is not cut. */

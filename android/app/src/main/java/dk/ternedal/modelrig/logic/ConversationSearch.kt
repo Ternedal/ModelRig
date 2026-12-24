@@ -7,9 +7,12 @@ package dk.ternedal.modelrig.logic
 object ConversationSearch {
     private const val BEFORE = 12
     private const val AFTER = 70
-    private val SPACES = Regex("\\s+")
+    private val SPACES = Regex("[\\s\\p{Z}]+")
 
-    fun words(typed: String): String = typed.trim().replace(SPACES, " ")
+    /** Every run of spaces, tabs and line breaks is one space, in what is typed and in what is searched. */
+    fun words(text: String): String = text.replace(SPACES, " ").trim()
+
+    fun inTitle(title: String, words: String): Boolean = words(title).contains(words, ignoreCase = true)
 
     /**
      * The line that shows why [text] matches [words], or null when it does not. The same text is
@@ -20,7 +23,7 @@ object ConversationSearch {
      */
     fun line(text: String, words: String, plain: (String) -> String): String? {
         if (words.isEmpty() || !possible(text, words)) return null
-        val shown = listOf(plain(text), text.replace(SPACES, " ")).firstOrNull { it.contains(words, ignoreCase = true) } ?: return null
+        val shown = sequenceOf(plain(text), text).map(::words).firstOrNull { it.contains(words, ignoreCase = true) } ?: return null
         val at = shown.indexOf(words, ignoreCase = true)
         // From a word's start, never from the middle of one.
         val from = if (at <= BEFORE) 0 else shown.indexOf(' ', at - BEFORE).let { if (it in 0 until at) it + 1 else at }
@@ -32,9 +35,17 @@ object ConversationSearch {
     /**
      * A cheap no, so that the formatting is not worked through for every message: apart from link
      * addresses and a code fence's language, the plain form leaves out signs and spaces only.
+     * It may say yes for nothing, but never no to a match, so letters are brought to one case
+     * first, the way ignoreCase compares them, and only then told from signs: U+0345, no letter, is
+     * the same as an iota there.
      */
     private fun possible(text: String, words: String): Boolean =
-        "](" in text || "```" in text || letters(text).contains(letters(words), ignoreCase = true)
+        "](" in text || "```" in text || letters(text).contains(letters(words))
 
-    private fun letters(s: String) = s.filter(Char::isLetterOrDigit)
+    private fun letters(s: String) = buildString(s.length) {
+        for (c in s) {
+            val one = Character.toLowerCase(Character.toUpperCase(c))
+            if (Character.isLetterOrDigit(one)) append(one)
+        }
+    }
 }

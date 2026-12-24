@@ -3756,6 +3756,16 @@ private fun ChatDb.searchHistory(words: String, stop: () -> Boolean): Map<Long, 
     dk.ternedal.modelrig.logic.ConversationSearch.line(text, words) { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it) }
 }
 
+/** U1-S3b: takes what the rig has into [local], page by page. Nothing without a paired rig. */
+private fun pullFromRig(store: TokenStore, local: dk.ternedal.modelrig.logic.ConversationSync.Local) {
+    val rigToken = store.token
+    val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return
+    val rigBase = store.baseUrl ?: return
+    dk.ternedal.modelrig.logic.ConversationSync.pull(
+        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken), local, rigKey, normalize = ::stripEmojis,
+    )
+}
+
 @Composable
 internal fun ConversationsScreen( // internal: its test drives the real screen
     db: ChatDb,
@@ -3766,32 +3776,27 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     onActiveDeleted: () -> Unit,
     onBack: () -> Unit,
     searchMessages: (words: String, stop: () -> Boolean) -> Map<Long, String> = { words, stop -> db.searchHistory(words, stop) },
+    pull: (dk.ternedal.modelrig.logic.ConversationSync.Local) -> Unit = { local -> pullFromRig(store, local) },
 ) {
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
     val history = remember { dk.ternedal.modelrig.ui.chat.ConversationHistory(db.listConversations()) }
     var ioStatus by remember { mutableStateOf<String?>(null) }
-    // U1-S3b: conversations written on the rig by another device appear here. Only while
-    // the rig keeps conversations (O6); a failure leaves the list as it is.
+    // Sent after every stored change, from any thread: the list is read again at once, so neither it
+    // nor a search result stands on an older history while a pull or an import goes on, or after
+    // one that failed halfway.
+    val changed = remember { Channel<Unit>(Channel.CONFLATED) }
     LaunchedEffect(Unit) {
-        val rigToken = store.token
-        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return@LaunchedEffect
-        val rigBase = store.baseUrl ?: return@LaunchedEffect
-        val pulled = withContext(Dispatchers.IO) {
-            runCatching {
-                dk.ternedal.modelrig.logic.ConversationSync.pull(
-                    dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
-                    db.syncLocal(),
-                    rigKey,
-                    normalize = ::stripEmojis,
-                )
-            }.getOrNull()
+        for (one in changed) {
+            val list = withContext(Dispatchers.IO) { runCatching { db.listConversations() } }.getOrNull()
+            if (list != null) history.show(list) else history.messagesChanged()
         }
-        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 ||
-                pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
-            history.show(db.listConversations())
-        } else if (pulled == null) {
-            history.messagesChanged() // it may have failed after some pages were applied
+    }
+    // U1-S3b: conversations written on the rig by another device appear here. Only while
+    // the rig keeps conversations (O6); a failure keeps the pages that were stored.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { pull(dk.ternedal.modelrig.logic.ConversationSync.telling(db.syncLocal()) { changed.trySend(Unit) }) }
         }
     }
 
@@ -3869,15 +3874,18 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                         val dup = existing.filter { it.title == title && it.source == source }
                             .any { db.loadMessages(it.id) == msgs }
                         if (dup) { skipped++; continue }
-                        val cid = db.newConversation(source, model, title)
-                        msgs.forEach { (role, content) -> db.addMessage(cid, role, content) }
+                        try {
+                            val cid = db.newConversation(source, model, title)
+                            msgs.forEach { (role, content) -> db.addMessage(cid, role, content) }
+                        } finally {
+                            changed.trySend(Unit)
+                        }
                         imported++
                     }
                     imported to skipped
                 }
             }
             res.onSuccess { (imp, skip) ->
-                history.show(db.listConversations())
                 ioStatus = "✓ $imp importeret" + (if (skip > 0) " · $skip dubletter sprunget over" else "")
             }.onFailure { ioStatus = "import fejlede: ${safeErrorText(it, "ukendt fejl")}" }
         }
@@ -3950,6 +3958,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                     .onSuccess {
                         if (id == activeConvId) onActiveDeleted()
                         history.show(history.convos.filterNot { it.id == id })
+                        changed.trySend(Unit) // a list read before the delete may still be on its way
                     }
                     .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
             },
@@ -4018,6 +4027,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                         onClick = {
                             db.renameConversation(rid, renameText.trim())
                             history.show(db.listConversations())
+                            changed.trySend(Unit)
                             renamingId = null
                         },
                     ) { Text("Gem", color = if (renameText.isNotBlank()) KalivTheme.colors.signal else KalivTheme.colors.textMuted) }

@@ -80,7 +80,7 @@ class ConversationHistory(initial: List<ChatDb.ConvMeta>, private val settleMs: 
 
     fun visible(): List<ChatDb.ConvMeta> {
         val w = words
-        return if (w.isEmpty()) convos else convos.filter { it.title.contains(w, ignoreCase = true) || match(it.id) != null }
+        return if (w.isEmpty()) convos else convos.filter { ConversationSearch.inTitle(it.title, w) || match(it.id) != null }
     }
 
     /** Above the list when the messages could not be read. */
