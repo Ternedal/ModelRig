@@ -40,7 +40,12 @@ android {
     // minSdk er urørte, så hverken runtime-adfærd eller understøttede
     // enheder ændrer sig. Pixel 6a på riggen kører allerede SDK 37
     // (jf. A4-25f-evidensens android_sdk_int).
-    compileSdk = 37
+    // 37.1, ikke 37.0: Compose 1.13.1 (BOM 2026.12.00) kræver det (#2697).
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "dk.ternedal.modelrig"
@@ -116,7 +121,7 @@ dependencies {
     //    til at TEGNE koden, telefonen til at laese den.
     //  * CameraX giver et livscyklus-bundet kamera uden at vi skal skrive
     //    Camera2-state selv. Vi tager kun de fire moduler vi bruger.
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.zxing:core:3.6.0")
     implementation("androidx.camera:camera-core:1.7.0")
     implementation("androidx.camera:camera-camera2:1.7.0")
     implementation("androidx.camera:camera-lifecycle:1.7.0")
@@ -126,7 +131,7 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.79.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.81.0")
-    testImplementation(platform("androidx.compose:compose-bom:2026.08.00"))
+    testImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.test.ext:junit:1.3.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
@@ -137,7 +142,7 @@ dependencies {
     // Scheduler client contracts need a real HTTP boundary without relying on
     // JDK-only com.sun.net.httpserver, which is absent from AGP's test compiler.
     testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
-    val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
