@@ -6,54 +6,121 @@ Whatever the coroutine does later must use that plan. Both tool branches read th
 again when the request was built, so a switch in between sent a turn planned for the rig,
 with its history, on to the cloud model.
 
-AppUi.kt is not run here: this reads the two handlers and refuses a second look at the
-switch once they have suspended. Each rule is checked against a mutation of the file.
+AppUi.kt is not run here: this reads the two handlers as tokens, so line breaks and spacing do
+not matter. Once a handler has suspended, the names of the switch may not be mentioned at all,
+and the names that carry the plan are declared once, with exactly the value written below. Each
+rule is checked against a mutation of the file. Not covered: a function defined outside the
+handlers that reads the switch for them.
 """
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
-APP_UI = Path(__file__).resolve().parents[1] / "android/app/src/main/java/dk/ternedal/modelrig/ui/AppUi.kt"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+from source_code import code_of, strip_comments  # noqa: E402
+
+APP_UI = ROOT / "android/app/src/main/java/dk/ternedal/modelrig/ui/AppUi.kt"
 HANDLERS = {
     "send": "    val onSend: () -> Unit = onSend@{\n",
     "retry": "    val retry: (Int) -> Unit = retry@{ i ->\n",
 }
-PLAN = "TurnRouter.plan(TurnInput(mode, toolsMode, ragMode, store.cloudKey != null, allowRagCloud))"
-VIA_CLOUD = "val viaCloud = useCloud"
+# The switch, where it is stored, and the planner: read once, before the coroutine.
+SWITCH = ("mode", "chatMode", "toolsMode", "ragMode", "TurnRouter", "TurnInput")
+PLANNED = {
+    "turnPlan": "TurnRouter.plan(TurnInput(mode, toolsMode, ragMode, store.cloudKey != null, allowRagCloud))",
+    "useCloud": "turnPlan.useCloud",
+    "useRag": "turnPlan.useRag",
+    "useTools": "turnPlan.useTools",
+    "toolsWithRag": "turnPlan.toolsWithRag",
+    "viaCloud": "useCloud",
+}
+# What a tool turn sends to the cloud model, only when its plan says so.
+SENT = (
+    'cloudBaseUrl = if (viaCloud) "https://ollama.com" else null,',
+    "cloudKey = if (viaCloud) store.cloudKey else null,",
+)
+TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`\n]+`|\w+|\n|&&|\|\||\?:|\?\.|->|[=!<>]=|\S')
 
 
-def code(text: str) -> str:
-    """Without line comments; string literals keep their place but lose their words."""
-    text = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', text)
-    return re.sub(r"//[^\n]*", "", text)
+def tokens(text: str) -> list[str]:
+    return [t.strip("`") for t in TOKEN.findall(text)]
+
+
+def spelled(text: str) -> str:
+    """The tokens with one space between, without line breaks."""
+    return " " + " ".join(t for t in tokens(text) if t != "\n") + " "
+
+
+def values(body: list[str], name: str) -> list[str]:
+    """What each declaration of, or assignment to, [name] gives it, to the end of the expression."""
+    out = []
+    for k, t in enumerate(body):
+        if t != name or k == 0 or body[k - 1] not in ("val", "var"):
+            continue
+        rest = body[k + 1:]
+        if rest[:1] == [":"]:  # a stated type
+            rest = rest[rest.index("="):]
+        if rest[:1] != ["="]:
+            out.append("?")
+            continue
+        value, depth = [], 0
+        for n, x in enumerate(rest[1:], 1):
+            if x == "\n" and depth == 0 and value:
+                nxt = next((y for y in rest[n:] if y != "\n"), "}")
+                # A line that starts like this goes on with the expression above it.
+                if re.fullmatch(r"\w+|[}@]", nxt) and nxt not in ("as", "else"):
+                    break
+                continue
+            if x == ";" and depth == 0:
+                break
+            depth += {"(": 1, "{": 1, "[": 1, ")": -1, "}": -1, "]": -1}.get(x, 0)
+            if x != "\n":
+                value.append(x)
+        out.append(" ".join(value))
+    return out
 
 
 def problems(source: str) -> list[str]:
+    source = strip_comments(source, ".kt")
     found = []
     for name, start in HANDLERS.items():
         if source.count(start) != 1:
             found.append(f"{name}: handler not found once")
             continue
         body = source[source.index(start) + len(start):]
-        body = code(body[: body.index("\n    }\n")])
+        body = body[: body.index("\n    }\n")]
         before, launch, after = body.partition("\n        scope.launch {\n")
         if not launch:
             found.append(f"{name}: no coroutine found")
             continue
-        if before.count(PLAN) != 1 or "val useCloud = turnPlan.useCloud" not in before:
-            found.append(f"{name}: the route is not planned before the coroutine")
-        for switch in ("mode", "store.chatMode", "toolsMode", "ragMode"):
-            if re.search(rf"(?<![\w.]){re.escape(switch)}\b(?!\s*=[^=])", after):
-                found.append(f"{name}: {switch} is read after the turn was sent")
-        if after.count(VIA_CLOUD) != 1 or len(re.findall(r"\bval viaCloud\b", after)) != 1:
-            found.append(f"{name}: the tool turn does not follow the plan")
+        for switch in SWITCH:
+            # On the text, so that a string template counts too.
+            if re.search(rf"\b{switch}\b", after):
+                found.append(f"{name}: {switch} is mentioned after the turn was sent")
+            if len(re.findall(rf"\b{switch}\b", before)) != len(re.findall(rf"\b{switch}\b", PLANNED["turnPlan"])):
+                found.append(f"{name}: {switch} is read outside the plan")
+        all_tokens = tokens(body)
+        for value, planned in PLANNED.items():
+            if values(all_tokens, value) != [" ".join(tokens(planned))]:
+                found.append(f"{name}: {value} is not the plan's: {values(all_tokens, value)}")
+            if re.search(rf"\bva[lr]\s*\([^)]*\b{value}\b", body):
+                found.append(f"{name}: {value} is declared a second way")
+        for value in ("turnPlan", "useCloud"):
+            if value not in tokens(before):
+                found.append(f"{name}: {value} is not fixed before the coroutine")
+        for sent in SENT:
+            if spelled(after).count(spelled(sent)) != 1:
+                found.append(f"{name}: not sent by the plan: {sent}")
     return found
 
 
 def main() -> None:
     source = APP_UI.read_text(encoding="utf-8")
     assert problems(source) == [], problems(source)
+    assert problems(code_of(APP_UI)) == []
 
     line = "val viaCloud = useCloud // as sent: a later switch cannot redirect the turn"
     assert source.count(line) == 2
@@ -63,16 +130,50 @@ def main() -> None:
     def at(index: int, new: str) -> str:
         return source[:index] + new + source[index + len(line):]
 
+    # A harmless-looking read beside the line, and a value that only starts like the plan's.
+    reads = {
+        "plainly": "store.chatMode",
+        "over two lines": "store\n                                .chatMode",
+        "with spaces": "store . chatMode",
+        "around a comment": "store/* the switch */.chatMode",
+        "in backticks": "store.`chatMode`",
+        "through let": "store.let { it.chatMode }",
+        "null-safe": "store?.chatMode",
+        "in a string template": '"${store.chatMode}"',
+        "of the state": "mode",
+        "of the state, in a template": '"$mode"',
+        "of the tools switch": "toolsMode",
+    }
+    tails = {
+        "or": " || late", "and": " && late", "or, on the next line": "\n    || late",
+        "and, after a blank line": "\n\n    && late", "or, on the line above": " ||\n    late",
+        "infix": " or late", "a comparison": " == late", "a call": ".not()", "a call on the next line": "\n    .not()",
+        "elvis": " ?: late", "after a comment": " /* c */ || late", "xor": ".xor(late)",
+    }
     mutations = {
         "send reads the switch late": at(first, 'val viaCloud = mode == "cloud"'),
         "retry reads the switch late": at(second, 'val viaCloud = mode == "cloud"'),
         "send reads the stored switch": at(first, 'val viaCloud = store.chatMode == "cloud"'),
-        "retry plans again": at(second, "val viaCloud = " + PLAN + ".useCloud"),
+        "retry plans again": at(second, "val viaCloud = " + PLANNED["turnPlan"] + ".useCloud"),
         "send looks at the switch beside the plan": at(first, line.split(" //")[0] + ' || mode == "cloud"'),
         "retry is always local": at(second, "val viaCloud = false"),
+        "send negates the plan": at(first, "val viaCloud = !useCloud"),
+        "send declares it again": at(first, "val viaCloud = useCloud\n    run { val viaCloud = late }"),
+        "send destructures it": at(first, "val viaCloud = useCloud\n    val (viaCloud, x) = late"),
+        "a stated type hides nothing": at(first, "val viaCloud: Boolean = useCloud || late"),
+        "the key without the plan": source.replace("cloudKey = if (viaCloud) store.cloudKey else null", "cloudKey = store.cloudKey", 1),
+        "useCloud changed at the plan": source.replace("val useCloud = turnPlan.useCloud", "val useCloud = turnPlan.useCloud || late", 1),
     }
+    for where, index in (("send", first), ("retry", second)):
+        for how, read in reads.items():
+            mutations[f"{where} reads the switch {how}"] = at(index, f"val viaCloud = useCloud\n    log({read})")
+        for how, tail in tails.items():
+            mutations[f"{where}: {how}"] = at(index, "val viaCloud = useCloud" + tail)
     for name, mutated in mutations.items():
         assert mutated != source and problems(mutated), f"not caught: {name}"
+    # The same meaning, laid out differently, is accepted.
+    for same in ("val viaCloud=useCloud", "val viaCloud =\n    useCloud", "val viaCloud: Boolean = useCloud", "val viaCloud = useCloud;", "val viaCloud = useCloud // mode"):
+        assert problems(at(first, same)) == [], (same, problems(at(first, same)))
     print(f"android turn route: send and retry follow the plan; {len(mutations)} mutations caught")
 
 
