@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import http.server
+import re
 import socket
 import subprocess
 import sys
@@ -201,27 +202,52 @@ def main() -> int:
     check(len(stores) == 1, "what was reached before the lock is recorded once and never overwritten")
 
     print("== the Public firewall profile: restored only when read back (P2.3) ==")
-    profile = lift({"public_profile"})
+    names = {"public_profile", "_profile_line", "READ_PROFILE", "SAY_PROFILE"}
 
-    def switch(on: bool, answer) -> tuple:
-        def fake_ps(_command):
-            if isinstance(answer, Exception):
-                raise answer
-            return answer
-        profile.update(ps=fake_ps, subprocess=subprocess, profile_touched=on)
-        return profile["public_profile"](on), profile["profile_touched"]
+    def switch(on: bool, *, original: str | None = "True", local: str = "True", policy: str | None = None,
+               obeys: bool = True, raises: Exception | None = None, unreadable: bool = False) -> tuple:
+        """One switch on a machine with a local value and, perhaps, a group policy on top.
+        The answer is built only from the stores the command really reads."""
+        world, commands = {"local": local}, []
 
-    check(switch(True, (True, "Public=True")) == (True, False), "on, and read back as on: verified, nothing left to clean up")
-    check(switch(True, (True, "Public=False")) == (False, True), "the switch reports success but reads back off: cleanup stays due")
-    check(switch(True, (False, "access denied")) == (False, True), "the switch fails: cleanup stays due")
-    check(switch(True, subprocess.TimeoutExpired("pwsh", 120)) == (False, True), "the switch hangs: cleanup stays due, no exception")
-    check(switch(False, (True, "Public=False")) == (True, True), "off: cleanup is due")
-    check(switch(False, (False, "boom")) == (False, True), "switching off fails half-way: cleanup is due")
+        def fake_ps(command):
+            commands.append(command)
+            if raises and "Set-Net" in command:
+                raise raises
+            if unreadable:
+                return False, "access denied"
+            asked = re.search(r"Set-NetFirewallProfile -Profile Public -Enabled (\w+)", command)
+            if asked and obeys:
+                world["local"] = asked.group(1)
+            applied = policy or ("True" if world["local"] == "NotConfigured" else world["local"])
+            effective = applied if "-PolicyStore ActiveStore" in command else world["local"]
+            return True, f"local={world['local']} effective={effective}"
+
+        profile = lift(names)
+        profile.update(ps=fake_ps, subprocess=subprocess, profile_touched=on, profile_original=original)
+        return profile["public_profile"](on), profile["profile_touched"], world["local"], commands
+
+    check(switch(True, local="False")[:3] == (True, False, "True"), "on, and both stores read on: verified, nothing left to clean up")
+    check(switch(True, local="False", policy="False")[:2] == (False, True),
+          "local on, but a policy keeps the effective profile off: not restored, cleanup stays due (review 6496564930)")
+    check(switch(False, policy="True")[:2] == (False, True), "local off, but the effective profile is still on: not switched off")
+    check(switch(True, original="NotConfigured", local="False")[:3] == (True, False, "NotConfigured"),
+          "the local value the machine had is put back, not a new one")
+    check(switch(True, local="False", obeys=False)[:2] == (False, True), "the switch reports success but reads back off: cleanup stays due")
+    check(switch(True, local="False", raises=subprocess.TimeoutExpired("pwsh", 120))[:2] == (False, True),
+          "the switch hangs: cleanup stays due, no exception")
+    check(switch(False)[:2] == (True, True), "off: cleanup is due")
+    check(switch(False, raises=OSError("boom"))[:2] == (False, True), "switching off fails half-way: cleanup is due")
+    ok, touched, _, commands = switch(False, original=None, unreadable=True)
+    check((ok, touched) == (False, False) and not any("Set-Net" in c for c in commands),
+          "the value before cannot be read: nothing is changed")
     check(source.count("Set-NetFirewallProfile") == 1 and source.count("profile_touched = False") == 2,
           "every profile change goes through public_profile, and only it clears the flag")
     cleanup = source[source.index("\nfinally:"):]
     check(cleanup.index("if profile_touched:") < cleanup.index("stop_frozen_worker()") and "check(restored" in cleanup,
           "cleanup restores the profile before any other step, and says so when it is not verified")
+    check("gone, why = not task_registered(name)" in cleanup and "check(gone," in cleanup and "once" in cleanup,
+          "cleanup confirms that both test tasks are gone")
 
     print("== py_blocked_with_control: every round, one site for both sides (#2676) ==")
     helper = lift({"py_blocked_with_control"})

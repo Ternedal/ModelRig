@@ -115,24 +115,58 @@ def ps(command: str) -> tuple[bool, str]:
     return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
 
+def _profile_line(command: str) -> tuple[str, str] | None:
+    """(local, effective) state of the Public profile after `command`, or None if unreadable."""
+    try:
+        ok, out = ps(command)
+    except (OSError, subprocess.SubprocessError) as exc:
+        ok, out = False, repr(exc)
+    parts = (out.splitlines() or [""])[-1].split(" ")
+    if ok and len(parts) == 2 and parts[0].startswith("local=") and parts[1].startswith("effective="):
+        return parts[0][len("local="):], parts[1][len("effective="):]
+    print(f"  INFO: the Public firewall profile could not be read ({out[-200:]})")
+    return None
+
+
+READ_PROFILE = ("$l = (Get-NetFirewallProfile -Profile Public).Enabled; "
+                "$e = (Get-NetFirewallProfile -Profile Public -PolicyStore ActiveStore).Enabled; ")
+SAY_PROFILE = '"local=$l effective=$e"'
+
+
 def public_profile(on: bool) -> bool:
     """Switch the Public firewall profile and read it back. True only when it is verified.
 
-    `profile_touched` is set before the attempt and cleared only by a verified switch back on,
-    so the cleanup runs whatever failed in between (#2703 review 6496111454, P2.3)."""
-    global profile_touched
+    Both stores are read: the local one that is changed, and ActiveStore, the effective one the
+    product's own check reads; a group policy can make them differ (#2703 review 6496564930).
+    On means the local value the machine had before the first change. `profile_touched` is set
+    before the attempt and cleared only by a verified switch back on (review 6496111454, P2.3)."""
+    global profile_touched, profile_original
+    if profile_original is None:
+        first = _profile_line(READ_PROFILE + SAY_PROFILE)
+        if first is None:
+            return False  # nothing is changed that could not be put back
+        profile_original = first[0]
+    local, effective = (profile_original, "True") if on else ("False", "False")
     profile_touched = True
-    try:
-        ok, out = ps(f"Set-NetFirewallProfile -Profile Public -Enabled {on}; "
-                     "\"Public=$((Get-NetFirewallProfile -Profile Public).Enabled)\"")
-    except (OSError, subprocess.SubprocessError) as exc:
-        ok, out = False, repr(exc)
-    verified = ok and out.splitlines()[-1:] == [f"Public={on}"]
-    if verified and on:
+    seen = _profile_line(
+        f"Set-NetFirewallProfile -Profile Public -Enabled {local}; "
+        f"foreach ($i in 1..20) {{ {READ_PROFILE}"
+        f"if (\"$l\" -eq '{local}' -and \"$e\" -eq '{effective}') {{ break }}; Start-Sleep -Milliseconds 500 }}; {SAY_PROFILE}")
+    if seen != (local, effective):
+        print(f"  INFO: the Public firewall profile is not verified: wanted {(local, effective)}, read {seen}")
+        return False
+    if on:
         profile_touched = False
-    if not verified:
-        print(f"  INFO: the Public firewall profile is not verified as {'on' if on else 'off'} ({out[-200:]})")
-    return verified
+    return True
+
+
+def task_registered(name: str) -> bool:
+    """Whether the task exists. Raises when that cannot be read: unknown is not 'gone'."""
+    ok, out = ps(f"\"count=$(@(Get-ScheduledTask | Where-Object {{ $_.TaskName -eq '{name}' }}).Count)\"")
+    last = (out.splitlines() or [""])[-1]
+    if not ok or last not in ("count=0", "count=1"):
+        raise RuntimeError(f"whether the task '{name}' exists could not be read ({out[-200:]})")
+    return last == "count=1"
 
 
 def rule_names() -> list[str]:
@@ -352,6 +386,7 @@ NET_URL = "https://www.microsoft.com/"
 NET_URLS = (NET_URL, "https://github.com/", "https://www.cloudflare.com/")
 background: list[subprocess.Popen] = []
 profile_touched = False
+profile_original: str | None = None
 override_rule = f"KalivCI-override-{uuid.uuid4().hex[:8]}"
 watch_state: dict = {}
 
@@ -833,7 +868,7 @@ try:
                 state=task_state,
                 read_checked_at=lambda: last_run().get("checked_at"),
                 enable=lambda: ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null")[0]
-                and task_state() not in ("Disabled", ""),
+                and task_state() in ("Ready", "Running", "Queued"),
                 change=change,
                 sleep=time.sleep,
             )
@@ -878,8 +913,7 @@ try:
         (test-windows-tool-isolation 159052206538; #2703 review 6496111454, P2.2)."""
         got: dict = {}
 
-        def change_and_run() -> None:
-            change()
+        def register() -> bool:
             ok, out = ps(
                 f"$w = Get-ScheduledTask -TaskName '{task}'; "
                 "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; "
@@ -887,13 +921,22 @@ try:
                 "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; "
                 f"Register-ScheduledTask -TaskName '{once}' -Action $w.Actions -Principal $p -Settings $s -Force | Out-Null")
             must(ok, f"the single pass could not be registered ({out[-300:]})")
-            try:
-                got.update(lease_quiesce.run_one_pass(
+            return True
+
+        def change_and_run() -> None:
+            change()
+            got.update(lease_quiesce.run_isolated_pass(
+                register=register,
+                run=lambda: lease_quiesce.run_one_pass(
                     stamp=attestation_stamp,
                     start=lambda: ps(f"Start-ScheduledTask -TaskName '{once}'")[0],
-                    status=once_status, read=last_run, sleep=time.sleep))
-            finally:
-                ps(f"Unregister-ScheduledTask -TaskName '{once}' -Confirm:$false")
+                    status=once_status, read=last_run, sleep=time.sleep),
+                registered=lambda: task_registered(once),
+                # Disabled is Task Scheduler's own word for: no instance queued or running.
+                stop=lambda: ps(f"try {{ Stop-ScheduledTask -TaskName '{once}' }} catch {{ }}; Disable-ScheduledTask -TaskName '{once}' | Out-Null"),
+                ended=lambda: once_status()[0] == "Disabled",
+                remove=lambda: ps(f"Unregister-ScheduledTask -TaskName '{once}' -Confirm:$false"),
+                sleep=time.sleep))
 
         return got if quiesced(change_and_run) is not None else {}
 
@@ -1580,7 +1623,13 @@ finally:
         ps("Remove-Item -LiteralPath 'HKLM:\\SOFTWARE\\Kaliv\\OllamaEgressLock' -Recurse -Force -ErrorAction SilentlyContinue")
     if watch_state:
         for name in (watch_state["task"], f"{watch_state['task']} once"):
-            ps(f"Unregister-ScheduledTask -TaskName '{name}' -Confirm:$false -ErrorAction SilentlyContinue")
+            try:
+                if task_registered(name):
+                    ps(f"try {{ Stop-ScheduledTask -TaskName '{name}' }} catch {{ }}; Unregister-ScheduledTask -TaskName '{name}' -Confirm:$false")
+                gone, why = not task_registered(name), "still registered"
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                gone, why = False, repr(exc)
+            check(gone, f"cleanup: the test task '{name}' is gone" + ("" if gone else f" ({why})"))
         shutil.rmtree(watch_state["dir"], ignore_errors=True)
     ps(f"Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule")
     server.shutdown()
