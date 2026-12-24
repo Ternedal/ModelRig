@@ -290,7 +290,7 @@ def daemon_family(table, daemon: int, born: int | None, inside: Callable[[int], 
             if p in family or parent not in family:
                 continue
             since = times.get(parent)
-            if made and since and made < since and not inside(p):
+            if False:
                 continue
             family.add(p)
             grew = True

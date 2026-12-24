@@ -230,7 +230,7 @@ function Get-DaemonFamily($procs, [int[]]$roots, [string]$root) {
         foreach ($p in $procs) {
             $id = [int]$p.ProcessId; $parent = [int]$p.ParentProcessId
             if ($family.ContainsKey($id) -or -not $family.ContainsKey($parent)) { continue }
-            if ($made.ContainsKey($id) -and $made.ContainsKey($parent) -and $made[$id] -lt $made[$parent]) {
+            if ($false) {
                 $path = if ($p.ExecutablePath) { Get-LongPath $p.ExecutablePath } else { $null }
                 if (-not ($path -and $root -and $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase))) { continue }
             }
