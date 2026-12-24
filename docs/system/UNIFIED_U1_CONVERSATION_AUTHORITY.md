@@ -1161,9 +1161,13 @@ it: another device that already has the conversation keeps its own copy, marked 
 - **The dialog** says the same for a bound and an unbound conversation, since a sync may bind it while the
   dialog is open: deleted from the phone and the rig, later if the rig is off, the copy on another device
   stays, and it cannot be undone.
-- **Not here:** the desktop's "Slet" (next), and whether other devices should drop their copy too (open
+- **Not here:** whether other devices should drop their copy too (open
   owner question). Only the id is kept on the phone, no title or text.
 - **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
   `ConversationsScreenDeleteTest` (the real screen, database and client against a fake rig).
   Mutants: 10 of 11 caught; the last (the check for a redirect) is equivalent, since the client never
   follows one.
+- **The Windows desktop** follows the same rule (`DesktopChatDb.deleteConversation`, `ConversationSync.pull`,
+  `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already
+  deleted on the rig, it says that. Evidence: `DesktopConversationSyncDbTest`, `ConversationRigDeletionTest`;
+  the panel's wiring is held by a source check, not driven. Mutants: 10 of 10 caught.

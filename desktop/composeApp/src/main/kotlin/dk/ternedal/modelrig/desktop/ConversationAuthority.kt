@@ -184,6 +184,10 @@ object ConversationRecording {
  * Pull only, into the desktop's own database. Each page is applied by the database in one
  * transaction: deduped by client id, the rig's text winning over a provisional or different
  * local copy, media reconciled, the cursor moved with it -- or none of it.
+ *
+ * Anders, 24/12: "Slet" also deletes on the rig. What the user removed here ([Local.removedHere])
+ * is never taken again; found on the rig's list, it is deleted there, on whichever rig it is. So
+ * a rig that was off, an error or a new pairing needs no queue: the next pull settles it.
  */
 object ConversationSync {
 
@@ -195,6 +199,9 @@ object ConversationSync {
          * rig's or marked deleted on the rig.
          */
         fun rigSeq(ref: String, rigKey: String): Long?
+
+        /** The user removed this conversation here; never undone. */
+        fun removedHere(ref: String): Boolean
 
         /** U1-S3c-2: the rig ids of the conversations bound to [rigKey] and not marked deleted. */
         fun boundRefs(rigKey: String): List<String>
@@ -210,7 +217,9 @@ object ConversationSync {
         ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0, val markedDeleted: Int = 0)
+    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0, val markedDeleted: Int = 0,
+        /** Conversations removed here that this pull deleted on the rig. */
+        val deletedOnRig: Int = 0)
 
     private val single = Any()
 
@@ -288,7 +297,9 @@ object ConversationSync {
                 if (client.confirmGone(ref) && local.markRigDeleted(ref, rigKey)) marked++
             }
         }
-        return Result(created, added, replaced, marked)
+        // After the walk, so it reads one list. The unreadable ones too: the rig can delete those.
+        val deleted = listed.count { local.removedHere(it) && client.delete(it) == ConversationClient.Deletion.DELETED }
+        return Result(created, added, replaced, marked, deleted)
     }
 }
 

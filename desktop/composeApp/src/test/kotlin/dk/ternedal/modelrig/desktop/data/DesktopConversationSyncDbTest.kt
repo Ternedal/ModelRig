@@ -97,6 +97,49 @@ class DesktopConversationSyncDbTest {
         assertFalse(db.bindRig(id, rigA))
     }
 
+    /** Anders 24/12: a conversation removed here never comes back, not even from a page on the way. */
+    @Test
+    fun aConversationRemovedHereStaysRemoved() = withDatabase { db ->
+        val local = db.syncLocal()
+        val page = listOf(RemoteMessage(1, "user", "Hej", "p", u))
+        assertTrue(local.applyFromRig(conv, rigA, page, 1).created)
+        val id = idOf(db)!!
+        assertFalse(local.removedHere(ref))
+        assertEquals(ref, db.deleteConversation(id), "a rig has it")
+        assertTrue(rows(db, id).isEmpty(), "no message is left either")
+        assertTrue(local.removedHere(ref))
+        assertEquals(1, withSql(db) { c -> c.createStatement().use { s -> s.executeQuery("SELECT COUNT(*) FROM removed_conversation").use { it.next(); it.getInt(1) } } }, "in the file")
+        for (rig in listOf(rigA, "rig-b")) {
+            assertNull(local.rigSeq(ref, rig))
+            assertFalse(local.applyFromRig(conv, rig, page, 1).accepted)
+        }
+        assertNull(idOf(db))
+        assertNull(db.deleteConversation(id), "removing it twice is harmless")
+    }
+
+    /** The rig is asked at once only when one is known to have it; it is remembered either way. */
+    @Test
+    fun removingFollowsTheBinding() = withDatabase { db ->
+        val unbound = db.newConversation("rig", "qwen", "Løs")
+        val unboundRef = db.conversationRef(unbound)
+        assertNull(db.deleteConversation(unbound))
+        if (unboundRef != null) assertTrue(db.syncLocal().removedHere(unboundRef))
+        val id = bound(db)
+        assertTrue(db.markRigDeleted(id, rigA))
+        assertNull(db.deleteConversation(id), "already deleted there")
+        assertTrue(db.syncLocal().removedHere(ref))
+    }
+
+    @Test
+    fun aRemovalThatCannotBeRememberedRemovesNothing() = withDatabase { db ->
+        val id = bound(db)
+        db.addMessage(id, "user", "Hej", clientId = u)
+        withSql(db) { c -> c.createStatement().use { it.execute("CREATE TRIGGER full BEFORE INSERT ON removed_conversation BEGIN SELECT RAISE(ABORT, 'full'); END") } }
+        assertTrue(runCatching { db.deleteConversation(id) }.isFailure)
+        assertEquals(1, rows(db, id).size)
+        assertFalse(db.syncLocal().removedHere(ref))
+    }
+
     @Test
     fun restoreThenPullShowsTheJobOnce() = withDatabase { db ->
         val id = bound(db)
