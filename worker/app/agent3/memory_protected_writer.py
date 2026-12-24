@@ -243,6 +243,11 @@ class ProtectedMemoryWriter:
                 raise MemoryConflict(
                     "memory changed while protected correction was committed"
                 )
+            from .memory_protected_lookup import index_correction_locked
+
+            index_correction_locked(
+                self._conn, self.codec, old_id=old_id, new_id=new_id, fields=fields, indexed_at=now
+            )
         return self._result_record(
             memory_id=new_id,
             fields=fields,

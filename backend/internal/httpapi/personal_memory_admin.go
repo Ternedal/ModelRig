@@ -23,6 +23,7 @@ func (s *server) registerPersonalMemoryRoutes() {
 		s.mux.HandleFunc("PUT /api/v1/admin/devices/{id}/grants/personal-memory", s.handlePersonalMemoryGrantAdmin)
 		s.mux.HandleFunc("DELETE /api/v1/admin/devices/{id}/grants/personal-memory", s.handlePersonalMemoryGrantAdmin)
 	}
+	s.registerPersonalMemoryDeviceRoutes() // see, correct and forget: personal_memory_api.go
 }
 
 // handlePersonalMemoryGrantAdmin is the single mutation surface for the per-device

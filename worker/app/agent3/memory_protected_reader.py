@@ -209,6 +209,7 @@ class ProtectedMemoryReader:
         include_expired: bool = False,
         include_secret: bool = False,
         limit: int = 100,
+        after: tuple[float, str] | None = None,
     ) -> list[MemoryRecord]:
         access = self._access(access)
         self._require_forgetting_finished()
@@ -236,12 +237,15 @@ class ProtectedMemoryReader:
             params.append(time.time())
         if not include_secret:
             clauses.append("sensitivity!='secret'")
+        if after is not None:  # the next page: what comes after this (updated_at, id)
+            clauses.append("(updated_at<? OR (updated_at=? AND id<?))")
+            params.extend((after[0], after[0], after[1]))
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         params.append(self._limit(limit, 500))
         rows = self._execute(
             "SELECT * FROM agent_memories"
             + where
-            + " ORDER BY updated_at DESC LIMIT ?",
+            + " ORDER BY updated_at DESC, id DESC LIMIT ?",
             tuple(params),
         ).fetchall()
         return [self._record(row, access=access) for row in rows]

@@ -393,8 +393,12 @@ class MemoryStore:
         sensitivity: str | None = None,
         confidence: float = 1.0,
         expires_at: float | None = None,
+        expected_updated_at: float | None = None,
     ) -> MemoryRecord:
-        """Create a confirmed user correction and supersede the old version."""
+        """Create a confirmed user correction and supersede the old version.
+
+        With [expected_updated_at], only if the memory is still as the caller saw it.
+        """
         old_id = self._clean_id(memory_id)
         with self._transaction():
             row = self._conn.execute(
@@ -402,6 +406,8 @@ class MemoryStore:
             ).fetchone()
             if row is None or row["lifecycle_status"] != "active":
                 raise MemoryNotFound("active memory not found")
+            if expected_updated_at is not None and row["updated_at"] != expected_updated_at:
+                raise MemoryConflict("memory changed before correction")
             fields = self._validate_fields(
                 subject=row["subject"],
                 predicate=row["predicate"],
@@ -424,17 +430,29 @@ class MemoryStore:
                 raise MemoryConflict("memory changed while correction was being created")
             return replacement
 
-    def delete(self, memory_id: str) -> MemoryRecord:
+    def delete(self, memory_id: str, *, expected_updated_at: float | None = None) -> MemoryRecord:
         """Erase what was remembered and where from; keep a content-free lifecycle tombstone.
 
         Subject and predicate go too: a model may have put the memory itself in them.
         Forgetting a memory forgets what it was corrected from too (U2-M1c, #2655): every
         version it replaced is erased in the same transaction. The files follow as soon as
         no other connection is reading; see [WriteAheadLog].
+
+        With [expected_updated_at], only if the memory is still as the caller saw it: one that
+        has been corrected since is not forgotten by forgetting the version it replaced.
         """
         memory_id = self._clean_id(memory_id)
         now = time.time()
         with self._transaction():
+            if expected_updated_at is not None:
+                row = self._conn.execute(
+                    "SELECT updated_at FROM agent_memories WHERE id=? AND lifecycle_status!='deleted'",
+                    (memory_id,),
+                ).fetchone()
+                if row is None:
+                    raise MemoryNotFound("memory not found")
+                if row["updated_at"] != expected_updated_at:
+                    raise MemoryConflict("memory changed before delete")
             changed = self._conn.execute(
                 "UPDATE agent_memories SET lifecycle_status='deleted',updated_at=?,deleted_at=? "
                 "WHERE id=? AND lifecycle_status!='deleted'",
@@ -477,6 +495,7 @@ class MemoryStore:
         include_expired: bool = False,
         include_secret: bool = False,
         limit: int = 100,
+        after: tuple[float, str] | None = None,
     ) -> list[MemoryRecord]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -497,11 +516,14 @@ class MemoryStore:
             params.append(time.time())
         if not include_secret:
             clauses.append("sensitivity!='secret'")
+        if after is not None:  # the next page: what comes after this (updated_at, id)
+            clauses.append("(updated_at<? OR (updated_at=? AND id<?))")
+            params.extend((after[0], after[0], after[1]))
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         params.append(max(1, min(int(limit), 500)))
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM agent_memories" + where + " ORDER BY updated_at DESC LIMIT ?",
+                "SELECT * FROM agent_memories" + where + " ORDER BY updated_at DESC, id DESC LIMIT ?",
                 tuple(params),
             ).fetchall()
         return [self._record(row) for row in rows]

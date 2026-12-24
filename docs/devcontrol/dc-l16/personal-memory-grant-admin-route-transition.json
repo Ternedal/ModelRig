@@ -50,7 +50,7 @@
       {
         "path": "backend/internal/httpapi/personal_memory_admin.go",
         "signature": "func (s *server) registerPersonalMemoryRoutes()",
-        "sha256": "79a76715ccb9775cdfc01be1b6350b5d955cb6bf6b4be8310c105817d3b19f21"
+        "sha256": "d172b31c09792451985dff1334ca48c23f1d364dfac0a8a199610cddb1b364d9"
       },
       {
         "path": "backend/internal/httpapi/personal_memory_admin.go",

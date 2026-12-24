@@ -50,26 +50,29 @@ class PreparedTurns:
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
-        self._waiting: dict[str, tuple[float, tuple]] = {}
+        self._waiting: dict[str, tuple[float, str, tuple]] = {}
         self._storing: set[str] = set()
 
     def purge(self) -> None:
         now = self._clock()
         self._waiting = {k: v for k, v in self._waiting.items() if v[0] > now}
 
-    def keep(self, candidates: tuple) -> str:
+    def keep(self, candidates: tuple, kind: str = "turn") -> str:
         now = self._clock()
         self.purge()
         while len(self._waiting) >= MAX_PREPARED_TURNS:
             self._waiting.pop(next(iter(self._waiting)))
         ticket = secrets.token_hex(16)
-        self._waiting[ticket] = (now + PREPARED_TURN_SECONDS, candidates)
+        self._waiting[ticket] = (now + PREPARED_TURN_SECONDS, kind, candidates)
         return ticket
 
-    def take(self, ticket: str) -> tuple | None:
-        """The proposal, to be stored now; the caller says [stored] when that is over."""
-        expires, candidates = self._waiting.pop(ticket, (0.0, None))
-        if candidates is None or expires <= self._clock():
+    def take(self, ticket: str, kind: str = "turn") -> tuple | None:
+        """The proposal, to be stored now; the caller says [stored] when that is over.
+
+        A ticket for something else than [kind] is no proposal here, and is spent.
+        """
+        expires, kept, candidates = self._waiting.pop(ticket, (0.0, "", None))
+        if candidates is None or kept != kind or expires <= self._clock():
             return None
         self._storing.add(ticket)
         return candidates
