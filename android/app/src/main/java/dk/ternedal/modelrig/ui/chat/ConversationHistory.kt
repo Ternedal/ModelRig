@@ -14,11 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * The conversation list and the search in it, for the history screen (U5-V6c). Used on the UI thread.
  *
- * [changes] counts the writes to the history ([ChatDb.historyChanges]). [watch] follows it on its own,
- * apart from the reading of the list: a change drops the search result also while the list cannot be
- * read. What [refresh] and [search] have read is used only if the count still is what it was before
- * the reading, and the list not changed here meanwhile ([remove], [rename]). While a refresh is under way, or could not read, the list is not [current]: it is shown,
- * and its titles match, but nothing is said to be missing from it.
+ * [changes] counts the writes to the history ([ChatDb.historyChanges]). [watch] follows it on its
+ * own, apart from the reading of the list: a change drops the search result also while the list
+ * cannot be read. What [refresh] and [search] have read is used only if the count still is what it
+ * was before the reading, and the list was not changed here meanwhile ([remove], [rename]). While a
+ * refresh is under way, or could not read, the list is not [current]: it is shown, and its titles
+ * match, but nothing is said to be missing from it.
  *
  * A search result belongs to one generation: the words, and the history as it was. New words and any
  * change to the history begin a new one, and the old result is gone at that moment.

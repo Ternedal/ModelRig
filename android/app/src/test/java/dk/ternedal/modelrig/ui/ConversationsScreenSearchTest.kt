@@ -306,15 +306,16 @@ class ConversationsScreenSearchTest {
         held.set(gate)
         db.addMessage(ferie, "user", "endnu en") // a change: the list is read, and held
         compose.waitUntil(10_000) { waiting.tryAcquire() }
+        fail.set(true) // every reading after the held one fails
         compose.onNodeWithText("Kode").performTouchInput { longClick() }
         compose.onNodeWithText("Slet").performClick()
         compose.onNodeWithText(DeleteConversationText.TITLE).assertIsDisplayed()
         compose.onNodeWithText("Slet").performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Kode").assertCountEquals(0)
-        fail.set(true) // the late list is dropped, and the next reading fails
-        gate.countDown()
         waitFor(ConversationHistory.LIST_FAILED)
+        gate.countDown() // the late list, with "Kode" in it, is dropped
+        compose.waitForIdle()
         compose.onAllNodesWithText("Kode").assertCountEquals(0)
         compose.onNodeWithText("Ferie").assertIsDisplayed()
 
@@ -333,6 +334,23 @@ class ConversationsScreenSearchTest {
         search("")
         waitFor("endnu en")
         compose.onNodeWithText("Sommer").assertIsDisplayed()
+    }
+
+    /** A rename the database refuses says so, and the title stays. */
+    @Test
+    fun aFailedRenameSaysSo() {
+        compose.setContent {
+            ModelRigTheme(dark = true) { ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}) }
+        }
+        waitFor("Husk billet")
+        compose.onNodeWithText("Ferie").performTouchInput { longClick() }
+        compose.onNodeWithText("Omdøb", substring = true).performClick()
+        compose.onNode(hasSetTextAction() and hasText("Ferie")).performTextReplacement("Sommer")
+        db.writableDatabase.execSQL("ALTER TABLE conversation RENAME TO away")
+        compose.onNodeWithText("Gem").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(ConversationHistory.RENAME_FAILED).assertIsDisplayed()
+        compose.onNodeWithText("Ferie").assertIsDisplayed()
     }
 
     /** Rev. 4 of #2705: a sync replaces a found message while the list keeps failing, on the real screen. */

@@ -6,6 +6,8 @@ import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.logic.ConversationSearch
 import dk.ternedal.modelrig.net.ConversationClient.RemoteConversation
 import dk.ternedal.modelrig.net.ConversationClient.RemoteMessage
+import dk.ternedal.modelrig.net.MediaJobRef
+import dk.ternedal.modelrig.net.RecentMediaJob
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
@@ -203,10 +205,22 @@ class ConversationHistoryTest {
         h.search { w -> read(w).also { fromRig(RemoteMessage(2, "assistant", "Tag toget", "windows", m1)) } }
         assertNull(h.match(h.convos.single().id))
         assertEquals(ConversationHistory.SEARCHING, h.emptyText)
+        // The list too, with a write no one on the screen made, and with the next reading failing:
+        // what was overtaken is not left standing as the known list.
         var n = 0
-        h.refresh { db.listConversations().also { if (n++ == 0) db.newConversation("rig", "m", "Ny") } }
-        assertEquals("read again", 2, n)
         h.type("")
+        val gone = db.newConversation("rig", "m", "Væk")
+        h.refresh {
+            when (n++) {
+                0 -> db.listConversations().also { db.deleteConversation(gone); db.newConversation("rig", "m", "Ny") }
+                1 -> error("disk")
+                else -> {
+                    assertEquals(listOf("Ferie") to ConversationHistory.LIST_FAILED, h.titles() to h.notice)
+                    db.listConversations()
+                }
+            }
+        }
+        assertEquals("read again", 3, n)
         assertEquals(setOf("Ferie", "Ny"), h.titles().toSet())
         assertEquals(ChatDb.historyChanges.value, h.seen)
     }
@@ -227,10 +241,14 @@ class ConversationHistoryTest {
         told("voice") { db.addCompletedVoiceTurn(id, "Hej", "Svar") }
         told("rename") { db.renameConversation(id, "To") }
         told("page") { fromRig(RemoteMessage(1, "assistant", "Tag færgen", "windows", m1)) }
-        told("marked by the sync") { db.syncLocal().markRigDeleted(ref, "rig-a") }
-        told("marked by a turn") { db.markRigDeleted(id, "rig-a") }
+        told("marked by the sync") { assertTrue(db.syncLocal().markRigDeleted(ref, "rig-a")) }
+        assertTrue(db.bindRig(id, "rig-a"))
+        val job = MediaJobRef("j" + "0".repeat(31), MediaJobRef.Kind.IMAGE)
+        told("restored media") { assertEquals(listOf(job), db.addMissingMediaJobs(id, listOf(RecentMediaJob(job, db.conversationRef(id))))) }
+        told("marked by a turn") { assertTrue(db.markRigDeleted(id, "rig-a")) }
         told("another instance") { ChatDb(context).use { it.renameConversation(id, "Tre") } }
-        told("empty") { db.deleteConversationIfEmpty(db.newConversation("rig", "m", "Tom")) }
+        val empty = db.newConversation("rig", "m", "Tom")
+        told("empty") { assertTrue(db.deleteConversationIfEmpty(empty)) }
         told("delete") { db.deleteConversation(id) }
     }
 
