@@ -23,14 +23,37 @@ grant per device, default deny. Person-bound records stay the long-term goal.
 
 - **The grant** is the fixed name `personal_memory` (`store.SetPersonalMemoryGrant`). No device has it,
   and no other grant implies it.
-- **Enforcement** (`memory4Allowed`): the device comes from the bearer token; the grant is read from the
-  device store at the moment of use: before the turn, again before a fetched context is attached, and
-  again before a finished turn is stored. A revoked grant, an unpaired device or a rotated token stops
-  a turn that is under way.
-- **Without it** the device gets the ordinary chat, with the exact request it sent. Nothing is read,
-  nothing is stored, and the answer does not mention memory.
+- **Scope: the Memory 4 chat path** (`POST /api/v1/chat`), and only that. See the activation stops below.
+- **Who.** The device comes from the bearer token, never from the request, and the grant is read from the
+  device store at the moment of use. An unpaired device or a rotated token counts as no grant.
+- **Boundary for reading.** The turn carries its original body through every check that waits for
+  something (the worker, the egress lock, the proof that the model is local). Memory is attached after the
+  last of them, right before the request is handed to the model's HTTP client, and only if the grant still
+  holds. A revocation that has returned by then means no memory is sent. What was already handed over
+  cannot be called back, and the answer to it is delivered.
+- **Boundary for writing.** The worker first proposes what to remember, which takes a model call and stores
+  nothing. The commit is a second, short call made under the grant: revoking it, unpairing the device and
+  rotating its token wait for a commit under way. **Once a revocation has returned, nothing more from that
+  device is stored.** One exception: if the worker does not answer a commit within 15 seconds, the backend
+  lets go without knowing the outcome.
+- **Without the grant** the device gets the ordinary chat with the request it sent; Memory 4 neither
+  reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
+  handles the request separately and may change it.) If access ends while the context is fetched, that is
+  also so when the fetch fails.
 - **Not here:** a route to give the grant. It needs its own DC-L16 transition, as the conversations
-  grant did. Until then no device can use personal memory, also with the flags on.
+  grant did. Until then no device can use memory **through chat**, also with the flags on.
+
+### Activation stops
+
+Personal memory must not be switched on for real data until each of these is closed:
+
+1. **Other ways into the same store.** The grant does not cover Agent 3's memory administration (off by
+   default: `agent3.go`, `production_mount.py`), nor Consciousness Core's own memory write
+   (`experience.py`, off by default). With those on, a paired device reaches the store without it.
+2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
+   own grant. A device that may read conversations but not memory can read it there. To be decided.
+3. **Retention and backup** (O4).
+4. A physical run on Windows and Android.
 
 ## 3. The journey today
 
@@ -64,6 +87,11 @@ with a new app on the same file for each restart. It asserts the context the mod
 
 ## 5. Evidence
 
-Go: the real route table with a granted device, ungranted devices (no grant, other grants, near-miss
-names), and a grant revoked, a device unpaired and a token rotated, each both while the context is
-fetched and while the model answers. Mutants: 7 of 7 caught. Not physical; nothing is activated.
+Go, through the real route table: a granted device, ungranted devices (no grant, other grants, near-miss
+names), and a grant revoked, a device unpaired and a token rotated at each of five steps: while the context
+is fetched, while it fails, while the model is proved local, while the model answers, and while the turn is
+read for memories. A revocation waits for a commit under way, also when the client has gone. These tests see
+that a commit is asked for; that it is durable is shown by the journey test, with a scripted extractor and
+no real model. Mutants: 14 of 14 caught. Not physical; nothing is activated.
+
+Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, P2.2).

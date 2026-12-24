@@ -1,14 +1,19 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"modelrig/internal/auth"
+	"modelrig/internal/proxy"
 	"modelrig/internal/store"
 )
 
@@ -24,10 +29,16 @@ type memory4AccessRig struct {
 	h         http.Handler
 	mu        sync.Mutex
 	reads     int
-	writes    int
+	prepares  int
+	writes    int // committed
 	models    []string
 	onContext func()
+	onProof   func() // the chat path asks Ollama whether the model is local
 	onModel   func()
+	onPrepare func()
+	onCommit  func()
+
+	contextFails bool
 }
 
 func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
@@ -37,22 +48,31 @@ func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
 	rig := &memory4AccessRig{}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		rig.mu.Lock()
+		run := func(count *int, hook func()) {
+			rig.mu.Lock()
+			*count++
+			rig.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
+		}
 		switch r.URL.Path {
 		case memory4ContextPath:
-			rig.reads++
-		case memory4CompletedTurnWritePath:
-			rig.writes++
+			run(&rig.reads, rig.onContext)
+			if rig.contextFails {
+				writeErr(w, http.StatusServiceUnavailable, "no")
+				return
+			}
+			writeJSON(w, http.StatusOK, memory4ReceiptResponse(memory4AccessSecret, "local", 1, 1, []string{"m1"}))
+		case memory4PrepareTurnPath:
+			run(&rig.prepares, rig.onPrepare)
+			writeJSON(w, http.StatusOK, map[string]any{"schema": memory4PreparedTurnSchema, "candidate_count": 1, "ticket": "ticket-1"})
+		case memory4CommitPreparedPath:
+			run(&rig.writes, rig.onCommit)
+			writeJSON(w, http.StatusOK, memory4ValidTurnWriteReceipt())
+		default:
+			t.Errorf("worker path %q", r.URL.Path)
 		}
-		rig.mu.Unlock()
-		if r.URL.Path != memory4ContextPath {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if rig.onContext != nil {
-			rig.onContext()
-		}
-		writeJSON(w, http.StatusOK, memory4ReceiptResponse(memory4AccessSecret, "local", 1, 1, []string{"m1"}))
 	}))
 	t.Cleanup(worker.Close)
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,19 +90,37 @@ func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
 	}))
 	t.Cleanup(model.Close)
 	direct := memory4DirectServer(t, worker.URL, model.URL)
+	proved, err := url.Parse(direct.Ollama.BaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(proved)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" && rig.onProof != nil {
+			rig.onProof()
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	direct.Ollama = proxy.New(front.URL, 5*time.Second)
 	rig.st = memory4TestStore(t, grants...)
 	direct.Deps.Store = rig.st
 	rig.h = New(direct.Deps)
 	return rig
 }
 
-func (rig *memory4AccessRig) chat(t *testing.T) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat", strings.NewReader(memory4AccessChat))
+func (rig *memory4AccessRig) send(ctx context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat", strings.NewReader(memory4AccessChat)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+memory4TestToken)
 	rec := httptest.NewRecorder()
 	rig.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (rig *memory4AccessRig) chat(t *testing.T) {
+	t.Helper()
+	rec := rig.send(context.Background())
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hej") {
 		t.Fatalf("the chat itself must work: %d %s", rec.Code, rec.Body.String())
 	}
@@ -97,7 +135,7 @@ func (rig *memory4AccessRig) chat(t *testing.T) {
 func TestMemory4GrantedDeviceReadsAndWrites(t *testing.T) {
 	rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
 	rig.chat(t)
-	if rig.reads != 1 || rig.writes != 1 || !strings.Contains(rig.models[0], "Solsikke") {
+	if rig.reads != 1 || rig.prepares != 1 || rig.writes != 1 || !strings.Contains(rig.models[0], "Solsikke") {
 		t.Fatalf("reads=%d writes=%d model=%s", rig.reads, rig.writes, rig.models[0])
 	}
 }
@@ -107,7 +145,7 @@ func TestMemory4UngrantedDeviceGetsTheOrdinaryChat(t *testing.T) {
 	for _, grants := range [][]string{nil, {store.ConversationsGrant, "agent4:read"}, {"personal_memory ", "Personal_Memory"}} {
 		rig := newMemory4AccessRig(t, grants...)
 		rig.chat(t)
-		if rig.reads != 0 || rig.writes != 0 {
+		if rig.reads != 0 || rig.prepares != 0 || rig.writes != 0 {
 			t.Fatalf("%v: reads=%d writes=%d", grants, rig.reads, rig.writes)
 		}
 		if strings.TrimSpace(rig.models[0]) != memory4AccessChat {
@@ -135,23 +173,90 @@ func TestMemory4AccessEndsDuringATurn(t *testing.T) {
 			}
 		},
 	}
+	// One step each: what the model may have seen, and how far the write may have come.
+	steps := map[string]struct {
+		at       func(*memory4AccessRig, func())
+		told     bool // the worker was given the finished turn
+		attached bool
+	}{
+		"while the context is fetched": {at: func(rig *memory4AccessRig, f func()) { rig.onContext = f }},
+		"while the context fails": {at: func(rig *memory4AccessRig, f func()) {
+			rig.onContext, rig.contextFails = f, true
+		}},
+		"while the model is proved local": {at: func(rig *memory4AccessRig, f func()) { rig.onProof = f }},
+		"while the model answers":         {at: func(rig *memory4AccessRig, f func()) { rig.onModel = f }, attached: true},
+		"while the turn is read for memories": {
+			at: func(rig *memory4AccessRig, f func()) { rig.onPrepare = f }, attached: true, told: true,
+		},
+	}
 	for name, end := range ends {
-		t.Run(name+" while the context is fetched", func(t *testing.T) {
-			rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
-			rig.onContext = func() { end(t, rig.st) }
-			rig.chat(t)
-			if rig.reads != 1 || strings.Contains(rig.models[0], "Solsikke") || rig.writes != 0 {
-				t.Fatalf("reads=%d writes=%d model=%s", rig.reads, rig.writes, rig.models[0])
+		for when, step := range steps {
+			t.Run(name+" "+when, func(t *testing.T) {
+				rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+				var once sync.Once
+				step.at(rig, func() { once.Do(func() { end(t, rig.st) }) })
+				rig.chat(t)
+				if got := strings.Contains(rig.models[0], "Solsikke"); got != step.attached || rig.reads != 1 {
+					t.Fatalf("attached=%v reads=%d model=%s", got, rig.reads, rig.models[0])
+				}
+				if !step.attached && strings.TrimSpace(rig.models[0]) != memory4AccessChat {
+					t.Fatalf("not the original request: %s", rig.models[0])
+				}
+				if rig.writes != 0 || (rig.prepares == 1) != step.told {
+					t.Fatalf("prepares=%d writes=%d", rig.prepares, rig.writes)
+				}
+			})
+		}
+	}
+}
+
+// Without a revocation a failed context is still the honest error it was.
+func TestMemory4FailedContextIsAnErrorForAGrantedDevice(t *testing.T) {
+	rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+	rig.contextFails = true
+	if rec := rig.send(context.Background()); rec.Code != http.StatusServiceUnavailable || len(rig.models) != 0 {
+		t.Fatalf("%d models=%d", rec.Code, len(rig.models))
+	}
+}
+
+// The write's boundary: ending the access waits for a commit under way, also when the
+// client has gone, so nothing is stored after a revocation has returned.
+func TestMemory4RevocationWaitsForACommitUnderWay(t *testing.T) {
+	for _, clientLeaves := range []bool{false, true} {
+		rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		revoked := make(chan struct{})
+		rig.onCommit = func() {
+			if clientLeaves {
+				cancel()
 			}
-		})
-		t.Run(name+" while the model answers", func(t *testing.T) {
-			rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
-			rig.onModel = func() { end(t, rig.st) }
-			rig.chat(t)
-			if rig.writes != 0 {
-				t.Fatalf("a turn was stored for a device without access: %d", rig.writes)
+			go func() {
+				if _, _, _, err := rig.st.SetPersonalMemoryGrant("memory4-device", false); err != nil {
+					t.Errorf("revoke: %v", err)
+				}
+				close(revoked)
+			}()
+			select {
+			case <-revoked:
+				t.Errorf("client leaves=%v: revoked while the turn was being stored", clientLeaves)
+			case <-time.After(150 * time.Millisecond):
 			}
-		})
+		}
+		rig.send(ctx)
+		select {
+		case <-revoked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the revocation never came through")
+		}
+		if rig.writes != 1 {
+			t.Fatalf("writes=%d", rig.writes)
+		}
+		rig.onCommit = nil
+		rig.send(context.Background())
+		if rig.writes != 1 || rig.reads != 1 {
+			t.Fatalf("after the revocation: reads=%d writes=%d", rig.reads, rig.writes)
+		}
 	}
 }
 

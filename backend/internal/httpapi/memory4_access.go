@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 
 	"modelrig/internal/store"
@@ -17,13 +18,36 @@ import (
 // Anything else -- no authenticated device, no store -- is a no.
 func (s *server) memory4Allowed(r *http.Request) bool {
 	dv, ok := r.Context().Value(deviceKey).(store.Device)
-	if !ok || dv.ID == "" || dv.TokenHash == "" || s.Store == nil {
-		return false
-	}
-	for _, now := range s.Store.Devices() {
-		if now.ID == dv.ID && now.TokenHash == dv.TokenHash {
-			return now.HasGrant(store.PersonalMemoryGrant)
+	return ok && s.Store != nil && s.Store.PersonalMemoryGranted(dv.ID, dv.TokenHash)
+}
+
+// whileMemory4Allowed runs fn under the grant; see Store.WhilePersonalMemoryGranted.
+func (s *server) whileMemory4Allowed(r *http.Request, fn func()) bool {
+	dv, ok := r.Context().Value(deviceKey).(store.Device)
+	return ok && s.Store != nil && s.Store.WhilePersonalMemoryGranted(dv.ID, dv.TokenHash, fn)
+}
+
+type memory4AttachKey struct{}
+
+// withMemory4Body makes modelBody (the turn with its memory context) a candidate
+// for this request. The chat path carries the original body all the way through
+// its own checks, which ask other services, and picks at the very end.
+func (s *server) withMemory4Body(r *http.Request, modelBody []byte) *http.Request {
+	pick := func(original []byte) []byte {
+		if s.memory4Allowed(r) {
+			return modelBody
 		}
+		return original
 	}
-	return false
+	return r.WithContext(context.WithValue(r.Context(), memory4AttachKey{}, pick))
+}
+
+// chatBodyAtDispatch is the authority boundary for reading memory: it is called
+// after the last check that waits for anything, right before the request is handed
+// to the model's HTTP client. A request without memory is returned as it is.
+func chatBodyAtDispatch(r *http.Request, original []byte) []byte {
+	if pick, ok := r.Context().Value(memory4AttachKey{}).(func([]byte) []byte); ok {
+		return pick(original)
+	}
+	return original
 }

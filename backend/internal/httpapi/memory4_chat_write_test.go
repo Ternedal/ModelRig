@@ -29,6 +29,27 @@ func memory4ValidTurnWriteReceipt() map[string]any {
 	}
 }
 
+// memory4AnswerPrepare answers the first step of a write (decoding the turn into posted)
+// and reports whether it did; the second step is the caller's.
+func memory4AnswerPrepare(t *testing.T, w http.ResponseWriter, r *http.Request, posted *memory4CompletedTurnWriteRequest) bool {
+	t.Helper()
+	if r.URL.Path == memory4CommitPreparedPath {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || body["ticket"] != "ticket-1" {
+			t.Errorf("commit body: %v %v", body, err)
+		}
+		return false
+	}
+	if r.URL.Path != memory4PrepareTurnPath {
+		t.Errorf("worker path=%q", r.URL.Path)
+	}
+	if err := json.NewDecoder(r.Body).Decode(posted); err != nil {
+		t.Errorf("decode completed turn: %v", err)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schema": memory4PreparedTurnSchema, "candidate_count": 1, "ticket": "ticket-1"})
+	return true
+}
+
 type memory4FlushRecorder struct {
 	header  http.Header
 	status  int
@@ -98,16 +119,13 @@ func TestMemory4ChatWriteOnlyStreamsExactBytesFlushesAndPostsOriginalTurn(t *tes
 	var writeHits atomic.Int32
 	var posted memory4CompletedTurnWriteRequest
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != memory4CompletedTurnWritePath {
-			t.Errorf("worker path=%q", r.URL.Path)
-		}
 		if !terminalSent.Load() {
 			t.Error("W04-B write arrived before Ollama terminal frame")
 		}
-		writeHits.Add(1)
-		if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
-			t.Errorf("decode completed turn: %v", err)
+		if memory4AnswerPrepare(t, w, r, &posted) {
+			return
 		}
+		writeHits.Add(1)
 		writeJSON(w, http.StatusOK, memory4ValidTurnWriteReceipt())
 	}))
 	defer worker.Close()
@@ -173,11 +191,11 @@ func TestMemory4ChatReadAndWritePersistsOriginalUserNotInjectedContext(t *testin
 		case memory4ContextPath:
 			contextHits.Add(1)
 			writeJSON(w, http.StatusOK, memory4ReceiptResponse(context, "local", 1, 1, []string{"memory-ctx"}))
-		case memory4CompletedTurnWritePath:
-			writeHits.Add(1)
-			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
-				t.Errorf("decode completed turn: %v", err)
+		case memory4PrepareTurnPath, memory4CommitPreparedPath:
+			if memory4AnswerPrepare(t, w, r, &posted) {
+				return
 			}
+			writeHits.Add(1)
 			writeJSON(w, http.StatusOK, memory4ValidTurnWriteReceipt())
 		default:
 			t.Errorf("unexpected worker path %q", r.URL.Path)
@@ -313,7 +331,13 @@ func TestMemory4CompletedTurnWriteReceiptIsStrict(t *testing.T) {
 	t.Setenv(memory4ChatWriteFlag, "1")
 	invalid := memory4ValidTurnWriteReceipt()
 	invalid["candidate_value"] = "must-not-be-accepted"
+	var posted memory4CompletedTurnWriteRequest
+	commits := 0
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if memory4AnswerPrepare(t, w, r, &posted) {
+			return
+		}
+		commits++
 		writeJSON(w, http.StatusOK, invalid)
 	}))
 	defer worker.Close()
@@ -327,5 +351,8 @@ func TestMemory4CompletedTurnWriteReceiptIsStrict(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("write receipt with unknown private-looking field was accepted")
+	}
+	if commits != 1 {
+		t.Fatalf("the receipt was never read: %d commits", commits)
 	}
 }
