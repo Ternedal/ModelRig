@@ -51,12 +51,13 @@ class DeleteConversationDialogTest {
     @Test
     fun onlyTheRigsOwnWordMakesItFinal() {
         val bound = DeleteConversationText.body("Ferie", Binding.Bound("rig-a"))!!
-        assertTrue("kun fra telefonen" in bound && "komme tilbage" in bound)
-        assertFalse("fortrydes" in bound)
+        assertTrue("fra telefonen." in bound && "Har riggen den også" in bound && "når riggen kan nås" in bound)
+        assertFalse("it may never have been on a rig", "og fra riggen" in bound)
+        assertTrue("another device keeps its copy (17/12)", "anden enhed bliver liggende" in bound && "kan ikke fortrydes" in bound)
         assertEquals("a sync may bind it while the dialog is open", bound, DeleteConversationText.body("Ferie", Binding.Unbound))
         val final = DeleteConversationText.body("", Binding.DeletedOnRig)!!
         assertTrue("(uden titel)" in final && "kan ikke fortrydes" in final)
-        assertFalse("komme tilbage" in final)
+        assertFalse("nothing is left to do on the rig", "riggen" in final)
         assertNull("nothing left to ask about", DeleteConversationText.body("Ferie", Binding.Gone))
     }
 }
