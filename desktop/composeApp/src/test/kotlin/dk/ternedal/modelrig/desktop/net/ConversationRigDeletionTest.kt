@@ -227,6 +227,40 @@ class ConversationRigDeletionTest {
         }
     }
 
+    /** A conversation the rig cannot give does not keep the removed ones there. */
+    @Test
+    fun aFailedPullStillDeletesWhatWasRemoved() {
+        fun item(id: String) = """{"id":"$id","title":"T","source":"rig","model":"q","last_seq":1}"""
+        Rig { m, p ->
+            when {
+                m == "DELETE" -> ok(200, """{"deleted":true}""")
+                p.contains("/messages") -> ok(503, """{"error":"conversation log unavailable"}""")
+                p.contains("cursor=p2") -> ok(200, """{"conversations":[${item(a)}],"has_more":false,"next_cursor":""}""")
+                p.startsWith("/api/v1/conversations?") -> ok(200, """{"conversations":[${item(b)}],"has_more":true,"next_cursor":"p2"}""")
+                else -> ok(404)
+            }
+        }.use { rig ->
+            val local = FakeLocal(mutableMapOf(b to keyA)).apply { removed.add(a) }
+            assertFailsWith<OllamaException> { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
+            assertEquals(listOf("DELETE /api/v1/conversations/$a"), rig.seen.filter { it.startsWith("DELETE") }, "on a page the pull never came to")
+        }
+    }
+
+    /** "I never had it" settles it only from the rig that is known to have it. */
+    @Test
+    fun onlyTheConversationsOwnRigCanSayItIsNotThere() {
+        val removed = ConversationSync.Removed(a, keyA)
+        fun now(status: Int, body: String, key: String?) =
+            Rig { _, _ -> ok(status, body) }.use { ConversationSync.deletedNow(ConversationClient(it.base, "t"), removed, key) }
+        val unknown = """{"error":"unknown conversation"}"""
+        assertTrue(now(404, unknown, keyA))
+        assertFalse(now(404, unknown, "rig-b"))
+        assertFalse(now(404, unknown, null))
+        assertTrue(now(200, """{"deleted":true}""", "paired-again"))
+        assertFalse(now(503, "{}", keyA))
+        assertFalse(ConversationSync.deletedNow(null, removed, keyA))
+    }
+
     @Test
     fun deletingBelievesOnlyTheAuthority() {
         val d = ConversationClient.Deletion.DELETED
@@ -257,7 +291,7 @@ class ConversationRigDeletionTest {
         val panel = ui.substring(ui.indexOf("private fun ConversationsPanel("))
         val answer = panel.substring(panel.indexOf("confirmButton = {"))
         val steps = listOf("deletingId = null", "val onRig = db.deleteConversation(c.id)", "if (onRig != null) rigScope.launch {",
-            "syncClient?.delete(onRig)", "if (rig == null ||", "panelError = DeleteConversationText.RIG_LATER", "}.onFailure {")
+            "ConversationSync.deletedNow(syncClient, onRig, syncRigKey)", "if (!gone) {", "panelError = DeleteConversationText.RIG_LATER", "}.onFailure {")
         assertEquals(steps.map { answer.indexOf(it) }.sorted(), steps.map { answer.indexOf(it) })
         assertTrue(steps.all { it in answer })
         val said = dk.ternedal.modelrig.desktop.DeleteConversationText

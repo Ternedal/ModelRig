@@ -667,17 +667,17 @@ class DesktopChatDb(
     /**
      * Removes the conversation here and, in the same transaction, remembers it as removed, so no
      * sync brings it back and the next one deletes it on the rig (the same rule as Android).
-     * Returns its id on the rig when a rig is known to have it, for an attempt at once.
+     * Returns it with its rig when one is known to have it, for an attempt at once.
      */
-    fun deleteConversation(convId: Long): String? = synchronized(persistLock) {
+    fun deleteConversation(convId: Long): dk.ternedal.modelrig.desktop.ConversationSync.Removed? = synchronized(persistLock) {
         val auto = conn.autoCommit
         conn.autoCommit = false
         try {
             val (ref, onRig) = conn.prepareStatement("SELECT ref, rig_key, rig_deleted_at FROM conversation WHERE id=?").use { ps ->
                 ps.setLong(1, convId)
                 ps.executeQuery().use { rs ->
-                    if (!rs.next()) null to false
-                    else rs.getString(1)?.ifEmpty { null } to (rs.getString(2) != null && rs.getObject(3) == null)
+                    if (!rs.next()) null to null
+                    else rs.getString(1)?.ifEmpty { null } to rs.getString(2).takeIf { rs.getObject(3) == null }
                 }
             }
             if (ref != null) conn.prepareStatement("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)").use { ps ->
@@ -687,7 +687,7 @@ class DesktopChatDb(
                 ps.setLong(1, convId); ps.executeUpdate()
             }
             conn.commit()
-            ref.takeIf { onRig }
+            if (ref != null && onRig != null) dk.ternedal.modelrig.desktop.ConversationSync.Removed(ref, onRig) else null
         } catch (e: Exception) {
             conn.rollback()
             throw e

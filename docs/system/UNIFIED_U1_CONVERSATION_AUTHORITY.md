@@ -1175,4 +1175,4 @@ it: another device that already has the conversation keeps its own copy, marked 
 - **The Windows desktop** follows the same rule (`DesktopChatDb.deleteConversation`, `ConversationSync.pull`,
   `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already
   deleted on the rig, it says that. Evidence: `DesktopConversationSyncDbTest`, `ConversationRigDeletionTest`;
-  the panel's wiring is held by a source check, not driven. Mutants: 10 of 10 caught.
+  the panel's wiring is held by a source check, not driven. Mutants: 15 of 15 caught.

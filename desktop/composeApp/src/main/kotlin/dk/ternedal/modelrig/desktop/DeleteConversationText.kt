@@ -8,7 +8,7 @@ package dk.ternedal.modelrig.desktop
  */
 internal object DeleteConversationText {
     const val TITLE = "Slet samtalen?"
-    const val RIG_LATER = "Slettet på computeren. Riggen kunne ikke slette den nu; computeren prøver igen, næste gang samtalerne åbnes."
+    const val RIG_LATER = "Slettet på computeren. Den er ikke slettet på riggen endnu; computeren prøver igen, næste gang samtalerne åbnes."
 
     fun body(title: String, deletedOnRig: Boolean): String {
         val name = title.ifBlank { "Samtalen" }

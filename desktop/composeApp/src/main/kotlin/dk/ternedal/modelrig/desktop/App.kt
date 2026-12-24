@@ -1445,8 +1445,8 @@ private fun ConversationsPanel(
                                                     panelError = if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null
                                                     // At once if the rig answers; otherwise the next sync does it.
                                                     if (onRig != null) rigScope.launch {
-                                                        val rig = withContext(Dispatchers.IO) { syncClient?.delete(onRig) }
-                                                        if (rig == null || rig == dk.ternedal.modelrig.desktop.net.ConversationClient.Deletion.FAILED) {
+                                                        val gone = withContext(Dispatchers.IO) { ConversationSync.deletedNow(syncClient, onRig, syncRigKey) }
+                                                        if (!gone) {
                                                             panelError = DeleteConversationText.RIG_LATER
                                                         }
                                                     }

@@ -105,7 +105,7 @@ class DesktopConversationSyncDbTest {
         assertTrue(local.applyFromRig(conv, rigA, page, 1).created)
         val id = idOf(db)!!
         assertFalse(local.removedHere(ref))
-        assertEquals(ref, db.deleteConversation(id), "a rig has it")
+        assertEquals(dk.ternedal.modelrig.desktop.ConversationSync.Removed(ref, rigA), db.deleteConversation(id), "a rig has it")
         assertTrue(rows(db, id).isEmpty(), "no message is left either")
         assertTrue(local.removedHere(ref))
         assertEquals(1, withSql(db) { c -> c.createStatement().use { s -> s.executeQuery("SELECT COUNT(*) FROM removed_conversation").use { it.next(); it.getInt(1) } } }, "in the file")
