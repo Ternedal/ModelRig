@@ -54,8 +54,8 @@ class CloudAnswerTest {
 
     @Test
     fun aToolAnswerIsTheCloudsOnlyWhenTheRigSaysSo() {
-        assertEquals(CloudAnswer("m", false), CloudAnswer.ofTool(turn(""","origin":"cloud""""), "m"))
-        assertEquals(CloudAnswer("m", false), CloudAnswer.ofTool(turn(""","origin":"cloud","answer_fallback":null"""), "m"))
+        assertEquals(CloudAnswer("m", false, onRig = true), CloudAnswer.ofTool(turn(""","origin":"cloud""""), "m"))
+        assertEquals(CloudAnswer("m", false, onRig = true), CloudAnswer.ofTool(turn(""","origin":"cloud","answer_fallback":null"""), "m"))
         for ((why, extra) in listOf(
             // The app sends no cloud address when the key is gone; the rig then answers "local".
             "local, or the cloud key was gone" to ""","origin":"local"""",

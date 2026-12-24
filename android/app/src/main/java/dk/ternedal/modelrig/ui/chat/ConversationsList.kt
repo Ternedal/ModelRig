@@ -51,7 +51,19 @@ data class ConvRowUi(
     val active: Boolean,
     // U1-S3c: deleted on the rig, kept here read-only.
     val rigDeleted: Boolean = false,
-)
+    // U5-V6a: a saved answer is marked as the cloud's; [cloud] alone may be only what was chosen.
+    val cloudAnswered: Boolean = false,
+) {
+    /**
+     * What a screen reader hears for the icon. Without a marked answer it is only what was chosen
+     * at the start: the first turn may have failed, and voice and older answers carry no mark.
+     */
+    val origin: String get() = when {
+        cloudAnswered -> "Cloud har svaret i samtalen"
+        cloud -> "Startet med cloud valgt"
+        else -> "Startet på riggen"
+    }
+}
 
 @Composable
 fun ConversationsTopBar(
@@ -223,8 +235,7 @@ private fun ConvRow(
             Column(horizontalAlignment = Alignment.End) {
                 Icon(
                     painterResource(if (r.cloud) R.drawable.ic_kaliv_cloud else R.drawable.ic_kaliv_rig_simple),
-                    // The rig's icon is where it began: voice answers and older ones carry no mark.
-                    contentDescription = if (r.cloud) "Cloud er brugt i samtalen" else "Startet på riggen",
+                    contentDescription = r.origin,
                     tint = if (r.active) KalivTokens.Gold.fill else KalivTheme.colors.faint,
                     modifier = Modifier.size(18.dp),
                 )

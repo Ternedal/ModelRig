@@ -7,19 +7,50 @@ import dk.ternedal.modelrig.net.ToolTurn
  * cloud's: a typed answer from a chosen cloud model looked exactly like one from the rig, and so
  * did a retry that fell back to the cloud.
  */
-data class CloudAnswer(val model: String, val fallback: Boolean) {
+data class CloudAnswer(
+    val model: String,
+    val fallback: Boolean,
+    /**
+     * The rig's copy under this reply's id is known to be this answer: the rig said that the cloud
+     * wrote it ([ofTool]), or it stored this phone's writeback as a new message. Otherwise the
+     * rig's copy may be its own answer to the same turn, also when the words are equal.
+     */
+    val onRig: Boolean = false,
+) {
     val label: String get() = if (fallback) "☁ via cloud (rig utilgængelig)" else "☁ Ollama Cloud · $model"
 
-    /** As the phone's database keeps it: one letter for how, then the model's name. */
-    val stored: String get() = (if (fallback) "f:" else "c:") + model
+    /**
+     * As the phone's database keeps it beside [words]: one letter for how, a digest of the words, the
+     * model's name. An app version that does not know the column may replace the words and leave
+     * the mark; the digest then no longer fits, and the mark is not read.
+     */
+    fun storedFor(words: String): String =
+        (if (fallback) "f" else "c").let { if (onRig) it.uppercase() else it } + ":" + digest(words) + ":" + model
 
     companion object {
-        /** Null for anything this app did not write: no mark is better than a wrong one. */
-        fun fromStored(raw: String?): CloudAnswer? = when {
-            raw == null || raw.length <= 2 -> null
-            raw.startsWith("c:") -> CloudAnswer(raw.substring(2), fallback = false)
-            raw.startsWith("f:") -> CloudAnswer(raw.substring(2), fallback = true)
-            else -> null
+        private const val DIGEST = 32
+
+        private fun digest(words: String): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
+                .joinToString("") { "%02x".format(it) }.take(DIGEST)
+
+        /**
+         * The one reading of a stored mark, for the message and for the conversation list. Null for
+         * anything but an assistant's words that the mark was written for: no mark is better than
+         * a wrong one.
+         */
+        fun fromStored(raw: String?, role: String, words: String): CloudAnswer? {
+            if (raw == null || role != "assistant" || words.isBlank()) return null
+            val model = raw.drop(2 + DIGEST + 1)
+            if (model.isBlank()) return null
+            val by = when (raw.take(2)) {
+                "c:" -> CloudAnswer(model, fallback = false)
+                "f:" -> CloudAnswer(model, fallback = true)
+                "C:" -> CloudAnswer(model, fallback = false, onRig = true)
+                "F:" -> CloudAnswer(model, fallback = true, onRig = true)
+                else -> return null
+            }
+            return by.takeIf { it.storedFor(words) == raw }
         }
 
         /**
@@ -29,7 +60,7 @@ data class CloudAnswer(val model: String, val fallback: Boolean) {
          * cloud's, and neither is an answer without a stated origin (an older rig).
          */
         fun ofTool(turn: ToolTurn, model: String): CloudAnswer? =
-            if (turn.origin == "cloud" && !turn.fixedAnswer && turn.answer.isNotBlank()) CloudAnswer(model, fallback = false) else null
+            if (turn.origin == "cloud" && !turn.fixedAnswer && turn.answer.isNotBlank()) CloudAnswer(model, fallback = false, onRig = true) else null
 
         /** The mark under a message. Not on the app's own error text, nor beside no words at all. */
         fun shown(by: CloudAnswer?, error: Boolean, text: String): String? =

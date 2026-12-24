@@ -93,6 +93,9 @@ def problems(files: dict[str, str]) -> list[str]:
         out.append("the mark must be saved with the reply in send and retry")
     if app.count("r.cloud?.let { by -> messages[messages.lastIndex] = messages.last().copy(cloud = by) }") != 1:
         out.append("a reopened conversation must show the saved mark")
+    stored = "turnCloud?.let { db.cloudReplyIsOnRig(%s, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), reply, it) }"
+    if [app.count(stored % cid) for cid in ("cid", "cidNow")] != [1, 1]:
+        out.append("send and retry must keep the mark of an answer the rig stored as new")
     if app.count('cloud = c.source == "cloud" || c.cloudAnswered,') != 1:
         out.append("the conversation list must show that the cloud has answered")
     if app.count("val viaCloud = useCloud") != 2 or 'val viaCloud = mode == "cloud"' in app:
@@ -126,6 +129,7 @@ MUTATIONS = {
     "a mark never handed to the save": ("turnCloud = by", ""),
     "a reopened answer without its mark": ("r.cloud?.let { by ->", "null?.let { by ->"),
     "an onCloud that never finds its bubble": ("(if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud", "(if (!shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud"),
+    "a retry whose mark is lost at the next sync": ("db.cloudReplyIsOnRig(cidNow, ", "db.hasClientMessage(cidNow, "),
     "a list that shows only where it began": (' || c.cloudAnswered,', ","),
     "an onCloud that does nothing": ("cur.copy(cloud = by)", "cur"),
 }

@@ -298,12 +298,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                             val merged = ex.media + m.mediaJobs.filter { j ->
                                 ex.media.none { it.jobId == j.jobId } && j.jobId !in elsewhere
                             }
+                            // U5-V5c: from here on this is the rig's copy. Equal words are no proof that
+                            // the cloud wrote it (the rig may have answered the turn itself), so only a
+                            // mark known to fit the rig's copy stays, and only with its words.
+                            db.execSQL(
+                                "UPDATE message SET cloud=NULL WHERE id=? AND cloud IS NOT NULL AND (content<>? OR substr(cloud,1,2) NOT IN ('C:','F:'))",
+                                arrayOf<Any>(ex.id, m.content),
+                            )
                             if (ex.provisional || ex.content != m.content || merged != ex.media) {
                                 db.execSQL(
-                                    // Other words are the rig's own (it may have answered a turn that
-                                    // fell back here), so the cloud's mark goes with the old ones.
-                                    "UPDATE message SET cloud=CASE WHEN content=? THEN cloud END, content=?, media_jobs=?, provisional=0 WHERE id=?",
-                                    arrayOf<Any>(m.content, m.content, encodeMediaJobs(merged), ex.id),
+                                    "UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE id=?",
+                                    arrayOf<Any>(m.content, encodeMediaJobs(merged), ex.id),
                                 )
                                 replaced++
                             }
@@ -476,6 +481,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
     }
 
+    /**
+     * U5-V5c: the rig stored this phone's writeback of [words] as a new message, so its copy under
+     * [clientId] is the cloud's. Also after a sync that already took the unproven mark away.
+     */
+    fun cloudReplyIsOnRig(convId: Long, clientId: String, words: String, by: dk.ternedal.modelrig.logic.CloudAnswer) = synchronized(persistLock) {
+        writableDatabase.execSQL(
+            "UPDATE message SET cloud=? WHERE conv_id=? AND client_id=? AND role='assistant' AND content=?",
+            arrayOf<Any>(by.copy(onRig = true).storedFor(words), convId, clientId, words),
+        )
+    }
+
     private fun addMessageLocked(
         convId: Long, role: String, content: String, mediaJobs: List<MediaJobRef>, clientId: String? = null, provisional: Boolean = false,
     ): Boolean = storeLocked(convId, role, content, mediaJobs, clientId, provisional) == dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED
@@ -523,8 +539,8 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                         arrayOf<Any>(encodeMediaJobs(present.second + media), present.first),
                     )
                 }
-                // The mark belongs to the words: only if the rig's are the ones the cloud wrote.
-                if (cloud != null) db.execSQL("UPDATE message SET cloud=? WHERE id=? AND content=?", arrayOf<Any>(cloud.stored, present.first, content))
+                // The row may be the rig's copy: marked only if that copy is known to be this answer.
+                if (cloud != null && cloud.onRig) db.execSQL("UPDATE message SET cloud=? WHERE id=? AND content=?", arrayOf<Any>(cloud.storedFor(content), present.first, content))
                 return dk.ternedal.modelrig.logic.LocalSave.Outcome.STORED // already there
             }
         }
@@ -537,7 +553,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             if (id != null) put("client_id", id)
             put("provisional", if (provisional) dk.ternedal.modelrig.logic.InterruptedReply.TEXT_ONLY else 0)
             put("repeatable", if (role == "user" && id != null) 1 else 0)
-            if (cloud != null) put("cloud", cloud.stored)
+            if (cloud != null) put("cloud", cloud.storedFor(content))
         })
         // U1-S3c (P1.1 on #2629, rev. 4): insert() reports a failure as -1, not an exception;
         // only a stored row counts as the message being in the conversation.
@@ -566,7 +582,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             arrayOf(convId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0, c.getInt(5), dk.ternedal.modelrig.logic.CloudAnswer.fromStored(if (c.isNull(6)) null else c.getString(6))))
+                out.add(StoredMessage(c.getString(0), c.getString(1), decodeMediaJobs(c.getString(2)), if (c.isNull(3)) null else c.getString(3), c.getInt(4) != 0, c.getInt(5), dk.ternedal.modelrig.logic.CloudAnswer.fromStored(if (c.isNull(6)) null else c.getString(6), c.getString(0), c.getString(1))))
             }
         }
         return out
@@ -699,12 +715,13 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
 
     fun listConversations(): List<ConvMeta> {
         val out = mutableListOf<ConvMeta>()
+        val cloud = cloudAnswered(null)
         readableDatabase.rawQuery(
-            "SELECT id, title, source, model, updated_at, rig_deleted_at, $CLOUD_ANSWERED FROM conversation ORDER BY updated_at DESC",
+            "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation ORDER BY updated_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) out.add(
-                ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0),
+                ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5), c.getLong(0) in cloud),
             )
         }
         return out
@@ -715,13 +732,29 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             "SELECT id FROM conversation ORDER BY updated_at DESC LIMIT 1", null,
         ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
 
-    fun conversationMeta(convId: Long): ConvMeta? =
+    /** U5-V6a: the conversations (or just [only]) with a mark that a reopened message would show too. */
+    private fun cloudAnswered(only: Long?): Set<Long> {
+        val found = HashSet<Long>()
         readableDatabase.rawQuery(
-            "SELECT id, title, source, model, updated_at, rig_deleted_at, $CLOUD_ANSWERED FROM conversation WHERE id=?",
+            "SELECT conv_id, cloud, role, content FROM message WHERE cloud IS NOT NULL" + if (only == null) "" else " AND conv_id=$only", null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                if (id !in found && dk.ternedal.modelrig.logic.CloudAnswer.fromStored(c.getString(1), c.getString(2), c.getString(3)) != null) found.add(id)
+            }
+        }
+        return found
+    }
+
+    fun conversationMeta(convId: Long): ConvMeta? {
+        val cloud = cloudAnswered(convId)
+        return readableDatabase.rawQuery(
+            "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation WHERE id=?",
             arrayOf(convId.toString()),
         ).use { c ->
-            if (c.moveToFirst()) ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0) else null
+            if (c.moveToFirst()) ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5), c.getLong(0) in cloud) else null
         }
+    }
 
     /** U1-S3c: whether the rig has reported this conversation deleted (read-only here). */
     fun isRigDeleted(convId: Long?): Boolean = convId != null &&
@@ -870,9 +903,6 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     }
 
     companion object {
-        private const val CLOUD_ANSWERED =
-            "EXISTS(SELECT 1 FROM message WHERE message.conv_id=conversation.id AND message.cloud IS NOT NULL)"
-
         /**
          * The schema version the released app (2.0.21) writes and can open. Raising it
          * makes every older app version crash on this database; do that only together

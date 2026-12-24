@@ -25,6 +25,7 @@ class CloudMarkPersistenceTest {
     private val reply = "cccccccc-0000-4000-8000-000000000002"
     private val chosen = CloudAnswer("gpt-oss:120b-cloud", fallback = false)
     private val fellBack = CloudAnswer("kimi:c", fallback = true)
+    private val onRig = CloudAnswer("gpt-oss:120b-cloud", fallback = false, onRig = true)
 
     @Before fun open() { context.deleteDatabase("modelrig.db"); db = ChatDb(context) }
     @After fun close() { db.close(); context.deleteDatabase("modelrig.db") }
@@ -46,22 +47,114 @@ class CloudMarkPersistenceTest {
         assertEquals(listOf(null, chosen, null, fellBack, null), marks(id))
     }
 
-    /** The rig may have finished a turn that fell back here: its own words are not the cloud's. */
+    private val sync get() = db.syncLocal()
+    private val conv = RemoteConversation(ref, "t", "rig", "qwen", 0)
+    private fun fromRig(seq: Long, text: String) = sync.applyFromRig(conv, "rig-a", listOf(RemoteMessage(seq, "assistant", text, "windows", reply)), seq)
+    private fun synced(): Long =
+        db.readableDatabase.rawQuery("SELECT id FROM conversation WHERE ref=?", arrayOf(ref)).use { it.moveToFirst(); it.getLong(0) }
+    /** A conversation the phone began, with [ref], before the rig has any of it. */
+    private fun begun(): Long = db.newConversation("rig", "m", "t").also {
+        db.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, it))
+    }
+
+    /** Equal words are no proof: the rig's own answer is never marked by a cloud answer asked for elsewhere. */
     @Test
-    fun theMarkFollowsTheWordsWhenTheRigReplacesThem() {
-        val sync = db.syncLocal()
-        val conv = RemoteConversation(ref, "t", "rig", "qwen", 0)
-        fun fromRig(seq: Long, text: String) = sync.applyFromRig(conv, "rig-a", listOf(RemoteMessage(seq, "assistant", text, "windows", reply)), seq)
-        fromRig(1, "Riggens svar")
-        val id = db.readableDatabase.rawQuery("SELECT id FROM conversation WHERE ref=?", arrayOf(ref)).use { it.moveToFirst(); it.getLong(0) }
-        save(id, "Reservens svar", fellBack, clientId = reply)
-        assertEquals("the rig's words stay, unmarked", listOf(null), marks(id))
-        save(id, "Riggens svar", fellBack, clientId = reply)
-        assertEquals("the same words, recorded from here", listOf(fellBack), marks(id))
-        fromRig(2, "Riggens svar")
-        assertEquals("the same words again", listOf(fellBack), marks(id))
-        fromRig(3, "Riggens nye svar")
+    fun theRigsOwnAnswerIsNotMarkedByEqualWordsInEitherOrder() {
+        for (by in listOf(fellBack, chosen)) {
+            close(); open()
+            fromRig(1, "Ja.")
+            save(synced(), "Ja.", by, clientId = reply)
+            assertEquals("rig first", listOf(null), marks(synced()))
+            close(); open()
+            val id = begun()
+            save(id, "Ja.", by, clientId = reply)
+            assertEquals(listOf(by), marks(id))
+            fromRig(1, "Ja.")
+            assertEquals("cloud first", id to listOf(null), synced() to marks(id))
+            assertEquals(false, db.conversationMeta(id)!!.cloudAnswered)
+        }
+    }
+
+    /** The rig said that the cloud wrote this turn's answer: its own copy of those words is marked, in either order. */
+    @Test
+    fun anAnswerTheRigCallsTheCloudsIsMarkedInEitherOrder() {
+        fromRig(1, "Slået op.")
+        save(synced(), "Andre ord", onRig, clientId = reply)
+        assertEquals("only the same words", listOf(null), marks(synced()))
+        save(synced(), "Slået op.", onRig, clientId = reply)
+        assertEquals(listOf(onRig), marks(synced()))
+        close(); open()
+        val id = begun()
+        save(id, "Slået op.", onRig, clientId = reply)
+        fromRig(1, "Slået op.")
+        assertEquals(listOf(onRig), marks(id))
+        fromRig(2, "Riggens nye svar")
         assertEquals(listOf(null), marks(id))
+    }
+
+    /** An ordinary cloud answer is written back to the rig: stored there as new, its mark survives the sync, whichever came first. */
+    @Test
+    fun aWrittenBackAnswerKeepsItsMark() {
+        for (by in listOf(chosen, fellBack)) for (syncFirst in listOf(false, true)) {
+            close(); open()
+            val id = begun()
+            save(id, "Fra cloud", by, clientId = reply)
+            if (syncFirst) {
+                fromRig(1, "Fra cloud")
+                assertEquals("not known yet", listOf(null), marks(id))
+            }
+            db.cloudReplyIsOnRig(id, reply, "Fra cloud", by)
+            if (!syncFirst) fromRig(1, "Fra cloud")
+            assertEquals("$by, sync first: $syncFirst", listOf(by.copy(onRig = true)), marks(id))
+            assertEquals(by.label, marks(id).single()!!.label)
+            fromRig(2, "Riggens nye svar")
+            assertEquals(listOf(null), marks(id))
+            db.cloudReplyIsOnRig(id, reply, "Fra cloud", by)
+            assertEquals("too late: other words", listOf(null), marks(id))
+        }
+    }
+
+    /** New app, then the 2.0.23 app's sync (which does not know the column), then the new app again. */
+    @Test
+    fun anOlderAppsNewWordsDoNotInheritTheMark() {
+        val id = begun()
+        save(id, "Reservens svar", fellBack, clientId = reply)
+        db.writableDatabase.execSQL("UPDATE message SET content=?, media_jobs=?, provisional=0 WHERE client_id=?", arrayOf<Any>("Riggens svar", "", reply))
+        db.close(); db = ChatDb(context)
+        assertEquals(listOf(null), marks(id))
+        assertEquals(false, db.listConversations().single().cloudAnswered)
+        assertEquals(false, db.conversationMeta(id)!!.cloudAnswered)
+    }
+
+    /** The list and the reopened message read a mark the same way. */
+    @Test
+    fun anInvalidMarkCountsNowhere() {
+        val id = db.newConversation("rig", "m", "t")
+        save(id, "Svar", chosen)
+        val good = chosen.storedFor("Svar")
+        for ((raw, valid) in listOf(good to true, "" to false, "x" to false, "c:m" to false, "x" + good.drop(1) to false, good.dropLast(chosen.model.length) to false)) {
+            db.writableDatabase.execSQL("UPDATE message SET cloud=? WHERE conv_id=?", arrayOf<Any>(raw, id))
+            assertEquals(raw, listOf(if (valid) chosen else null), marks(id))
+            assertEquals(raw, valid, db.listConversations().single().cloudAnswered)
+            assertEquals(raw, valid, db.conversationMeta(id)!!.cloudAnswered)
+        }
+        db.writableDatabase.execSQL("UPDATE message SET cloud=?, role='user' WHERE conv_id=?", arrayOf<Any>(good, id))
+        assertEquals("not a user's line", listOf(null) to false, marks(id) to db.listConversations().single().cloudAnswered)
+    }
+
+    /** A conversation begun with the cloud chosen, whose turn failed or was then answered by the rig. */
+    @Test
+    fun choosingTheCloudIsNotAnAnswerFromIt() {
+        val id = db.newConversation("cloud", "m", "t")
+        assertEquals(false, db.conversationMeta(id)!!.cloudAnswered)
+        db.addMessage(id, "user", "Hej")
+        save(id, "Fra riggen", null)
+        assertEquals(false, db.conversationMeta(id)!!.cloudAnswered)
+        fun row(cloud: Boolean, answered: Boolean) =
+            dk.ternedal.modelrig.ui.chat.ConvRowUi(1, "t", "", "", cloud, active = false, cloudAnswered = answered).origin
+        assertEquals("Startet på riggen", row(cloud = false, answered = false))
+        assertEquals("Startet med cloud valgt", row(cloud = true, answered = false))
+        assertEquals("Cloud har svaret i samtalen", row(cloud = true, answered = true))
     }
 
     /** The list's icon: a conversation begun on the rig is not "the rig's" once the cloud has answered in it. */
@@ -102,8 +195,14 @@ class CloudMarkPersistenceTest {
     }
 
     @Test
-    fun anUnknownStoredValueIsNoMark() {
-        for (raw in listOf(null, "", "c:", "x:m", "m")) assertNull(raw, CloudAnswer.fromStored(raw))
-        for (by in listOf(chosen, fellBack)) assertEquals(by, CloudAnswer.fromStored(by.stored))
+    fun aStoredMarkIsReadOnlyWithItsOwnWords() {
+        for (by in listOf(chosen, fellBack, onRig, fellBack.copy(onRig = true))) {
+            val raw = by.storedFor("ord")
+            assertEquals(by, CloudAnswer.fromStored(raw, "assistant", "ord"))
+            assertNull(CloudAnswer.fromStored(raw, "assistant", "andre ord"))
+            assertNull(CloudAnswer.fromStored(raw, "user", "ord"))
+            assertNull(CloudAnswer.fromStored(by.storedFor(" "), "assistant", " "))
+        }
+        assertNull(CloudAnswer.fromStored(null, "assistant", "ord"))
     }
 }

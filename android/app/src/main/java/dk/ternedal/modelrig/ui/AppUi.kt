@@ -2147,6 +2147,9 @@ private fun ChatScreen(
                                 convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
                                 boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
                                 stillWritable = { !db.isRigDeleted(cid) },
+                                onReplyStored = {
+                                    turnCloud?.let { db.cloudReplyIsOnRig(cid, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), reply, it) }
+                                },
                                 onGone = {
                                     if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
                                         scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
@@ -2420,6 +2423,9 @@ private fun ChatScreen(
                                 convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
                                 boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
                                 stillWritable = { !db.isRigDeleted(cidNow) },
+                                onReplyStored = {
+                                    if (cidNow != null) turnCloud?.let { db.cloudReplyIsOnRig(cidNow, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), reply, it) }
+                                },
                                 onGone = {
                                     if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
                                         scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
@@ -3927,6 +3933,7 @@ private fun ConversationsScreen(
             preview = previews[c.id] ?: "",
             timeLabel = timeLabel(c.updatedAt),
             cloud = c.source == "cloud" || c.cloudAnswered,
+            cloudAnswered = c.cloudAnswered,
             active = c.id == activeConvId,
             rigDeleted = c.rigDeletedAt != null,
         )
