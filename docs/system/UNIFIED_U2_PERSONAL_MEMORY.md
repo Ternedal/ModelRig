@@ -109,6 +109,9 @@ with a new app on the same file for each restart. It asserts the context the mod
   instance because someone else is writing, the store is not opened, and whatever needed it does not start.
   Every forget also covers the whole store. The encrypted store's reader cannot erase, so until it is done
   it refuses to get, list and show history; chat context only ever holds active memories.
+- **A write that fails** leaves nothing behind: its transaction is ended before anyone else gets the store. If
+  SQLite cannot end it, the store closes itself for good, and memory is refused until the worker has been
+  restarted, rather than showing something that was never stored.
 - **Mixed sensitivity.** The authority is the one over the memory named. A public or operational version it
   replaced is erased with it. A public or operational memory named by itself is still refused by the
   encrypted store's writer (stop 6).
@@ -151,12 +154,12 @@ Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, 
 Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
 erased (nothing is forgotten), a neighbour with its own history, an old version alone, a store from an earlier
 version (also one that is busy when opened, and one only read), a transaction that cannot begin or commit
-(other threads go on), a migrated chain of mixed sensitivity, a reader that closes
+(other threads go on) or cannot be ended (the store is closed), a store closed while a write is on its way, a migrated chain of mixed sensitivity, a reader that closes
 while the store stays open, and a log left by a process that ended. The exact-match index has its own test,
-with a rollback of both. Mutants: 24 of 24 caught.
+with a rollback of both. Mutants: 29 of 29 caught.
 
 Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2.3) and 6496942619 on
-`770f9ebf` (NO ACCEPT: P2.1a, P2.2a).
+`770f9ebf` (NO ACCEPT: P2.1a, P2.2a) and 6497354383 on `3dc8ab82` (NO ACCEPT: P2.2a, P2.2b).
 
 Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
 real routes; six refusals from both states with their audit reason) and the DC-L16 contract. Mutants: 9 of 9.

@@ -16,6 +16,7 @@ from .memory import (
     MemoryNotFound,
     MemoryRecord,
     MemoryStoreError,
+    StoreTransaction,
     WriteAheadLog,
     erase_forgotten,
     forgotten_content_left,
@@ -616,35 +617,19 @@ class ProtectedMemoryWriter:
         if self._closed or self._conn is None:
             raise ProtectedMemoryWriteError("protected memory writer is closed")
 
-    def _transaction(self):
-        writer = self
+    def _transaction(self) -> StoreTransaction:
+        return StoreTransaction(self)
 
-        class Transaction:
-            def __enter__(self_inner):
-                writer._lock.acquire()
-                writer._require_open()
-                try:
-                    writer._execute("BEGIN IMMEDIATE")
-                except Exception:
-                    writer._lock.release()
-                    raise
-                return self_inner
-
-            def __exit__(self_inner, exc_type, exc, _tb):
-                try:
-                    if exc_type is None:
-                        try:
-                            writer._execute("COMMIT")
-                        except BaseException:
-                            writer._execute("ROLLBACK")  # never leave it open for the next caller
-                            raise
-                    else:
-                        writer._execute("ROLLBACK")
-                finally:
-                    writer._lock.release()
-                return False
-
-        return Transaction()
+    def _give_up_connection(self) -> None:
+        if self._wal is not None:
+            self._wal.stop()
+        connection, self._conn = self._conn, None
+        self._closed = True
+        try:
+            if connection is not None:
+                connection.close()  # rolls back
+        except Exception:
+            pass  # out of reach either way
 
     def _validate_path(self) -> None:
         if self.path.is_symlink():

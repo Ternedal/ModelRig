@@ -148,7 +148,10 @@ class WriteAheadLog:
                 return
             self._timer = threading.Timer(self._wait, self.empty)
             self._timer.daemon = True
-            self._timer.start()
+            try:
+                self._timer.start()
+            except RuntimeError:  # no thread to be had: still pending, and tried at the next forget or open
+                self._timer = None
             self._wait = min(2 * self._wait, 60.0)
 
     def _truncate(self) -> bool:
@@ -168,10 +171,75 @@ class WriteAheadLog:
         with self._lock:
             if self.pending:
                 self.empty()
+            self.stop()
+
+    def stop(self) -> None:
+        with self._lock:
             self._closed = True
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
+
+
+class ClosedConnection:
+    """Stands where a store's connection was: nothing can be read or written through it."""
+
+    in_transaction = False
+
+    def execute(self, *_args: Any) -> Any:
+        raise MemoryStoreError("memory store is closed")
+
+    commit = rollback = execute
+
+    def close(self) -> None:
+        pass
+
+
+class StoreTransaction:
+    """One write transaction of a store, holding its lock from before it begins until it has ended.
+
+    Whatever fails, the lock is let go and no transaction is left behind: the next caller would
+    write into it, or read what was never stored. If SQLite cannot end it, the store gives up
+    its connection (which ends it) and is closed for good; a new one has to be opened.
+
+    A store has [_lock], [_conn], [_require_open] and [_give_up_connection].
+    """
+
+    def __init__(self, store: Any):
+        self._store = store
+
+    def __enter__(self) -> "StoreTransaction":
+        self._store._lock.acquire()
+        try:
+            self._store._require_open()  # under the lock: it may have been closed while we waited
+            self._store._conn.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self._end_and_let_go()
+            raise
+        return self
+
+    def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> bool:
+        try:
+            if exc_type is None:
+                self._store._conn.execute("COMMIT")
+        finally:
+            self._end_and_let_go()
+        return False
+
+    def _end_and_let_go(self) -> None:
+        """Never raises, so the error that led here is the one the caller gets."""
+        try:
+            conn = self._store._conn
+            try:
+                if conn is not None and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                ended = conn is None or not conn.in_transaction
+            except Exception:
+                ended = False
+            if not ended:
+                self._store._give_up_connection()
+        finally:
+            self._store._lock.release()
 
 
 class MemoryStore:
@@ -191,7 +259,7 @@ class MemoryStore:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn: Any = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
         # Not left to SQLite's build: erased text is overwritten, not just unlinked (U2-M1c).
@@ -240,7 +308,20 @@ class MemoryStore:
     def close(self) -> None:
         with self._lock:
             self._wal.close()
-            self._conn.close()
+            conn, self._conn = self._conn, ClosedConnection()
+            conn.close()
+
+    def _require_open(self) -> None:
+        if isinstance(self._conn, ClosedConnection):
+            raise MemoryStoreError("memory store is closed")
+
+    def _give_up_connection(self) -> None:
+        self._wal.stop()
+        conn, self._conn = self._conn, ClosedConnection()
+        try:
+            conn.close()  # rolls back
+        except Exception:
+            pass  # out of reach either way
 
     def create(
         self,
@@ -616,35 +697,8 @@ class MemoryStore:
                 "SELECT * FROM agent_memories WHERE id=?", (self._clean_id(memory_id),)
             ).fetchone()
 
-    class _Transaction:
-        def __init__(self, store: "MemoryStore"):
-            self.store = store
-
-        def __enter__(self):
-            self.store._lock.acquire()
-            try:
-                self.store._conn.execute("BEGIN IMMEDIATE")
-            except BaseException:
-                self.store._lock.release()
-                raise
-            return self
-
-        def __exit__(self, exc_type, _exc, _tb):
-            try:
-                if exc_type is None:
-                    try:
-                        self.store._conn.commit()
-                    except BaseException:
-                        self.store._conn.rollback()  # never leave it open for the next caller
-                        raise
-                else:
-                    self.store._conn.rollback()
-            finally:
-                self.store._lock.release()
-            return False
-
-    def _transaction(self) -> "MemoryStore._Transaction":
-        return self._Transaction(self)
+    def _transaction(self) -> StoreTransaction:
+        return StoreTransaction(self)
 
     @staticmethod
     def _clean_text(name: str, value: Any, maximum: int) -> str:
