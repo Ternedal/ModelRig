@@ -273,23 +273,60 @@ def wait_for(session, name: str, state: str, after: int, timeout: float = 10.0) 
     return False
 
 
+class SteppedSession(probe.Session):
+    """The fake rig changes state only while no request is on its way.
+
+    A sample carries the time it was SENT. One sent before the mark but answered after the
+    change is a refusal dated before the break, and the summary then rightly says the lock
+    already refused (exact-head-core 159252334504). A real rig can do that; a test that
+    wants "admitted before, refused after" must not."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._gate = threading.Condition()
+        self._in_flight = 0
+        self._changing = False
+
+    def sample(self, name: str, ask) -> None:
+        with self._gate:
+            self._gate.wait_for(lambda: not self._changing)
+            self._in_flight += 1
+        try:
+            super().sample(name, ask)
+        finally:
+            with self._gate:
+                self._in_flight -= 1
+                self._gate.notify_all()
+
+    def change(self, label: str, state: str) -> int:
+        """Mark, then change the rig. Returns how many records came before the mark."""
+        with self._gate:
+            self._changing = True
+            try:
+                if not self._gate.wait_for(lambda: self._in_flight == 0, timeout=20):
+                    raise RuntimeError("a request to the fake rig never finished")
+                cut = len(self.records)
+                self.mark(label)
+                FakeRig.state = state
+            finally:
+                self._changing = False
+                self._gate.notify_all()
+        return cut
+
+
 def observe(worker_shape: str) -> tuple[list[dict], dict, str]:
     """Admitted, then a break (mark), then the repair (mark): what did the probe write down?"""
     FakeRig.state, FakeRig.worker_shape = "admitted", worker_shape
     out = work / f"run-{worker_shape}.jsonl"
     lines: list[str] = []
-    session = probe.Session(out, echo=lines.append)
+    session = SteppedSession(out, echo=lines.append)
     stop = threading.Event()
     rig = probe.Rig(BASE, BASE, TOKEN, "qwen3:14b", timeout=5)
     threads = probe.start(rig, session, stop, interval=0.05, chat_interval=0.1, backend_chat=True, worker_query=True)
     ok = all(wait_for(session, name, "admitted", 0) for name in probe.PROBES)
-    cut = len(session.records)
-    session.mark("public profile off")
-    FakeRig.state = "refused"
+    cut = session.change("public profile off", "refused")
     ok = ok and all(wait_for(session, name, "refused_lock", cut) for name in probe.PROBES)
-    cut = len(session.records)
-    session.mark("public profile on")
-    FakeRig.state = "admitted"
+    cut = session.change("public profile on", "admitted")
     ok = ok and all(wait_for(session, name, "admitted", cut) for name in probe.PROBES)
     stop.set()
     for thread in threads:
@@ -346,18 +383,14 @@ print("\n-- a 200 that did no work is not a recovery (#2583 review)")
 # answer 200 without having done their work: an error in a 200, and an empty object. The probe
 # must not write that down as "admitted", and the summary must not credit a recovery.
 FakeRig.state, FakeRig.worker_shape = "admitted", "from-2573"
-session = probe.Session(work / "broken-200.jsonl", echo=lambda line: None)
+session = SteppedSession(work / "broken-200.jsonl", echo=lambda line: None)
 stop = threading.Event()
 threads = probe.start(probe.Rig(BASE, BASE, TOKEN, "qwen3:14b", timeout=5), session, stop,
                       interval=0.05, chat_interval=0.1, backend_chat=True, worker_query=True)
 ok = all(wait_for(session, name, "admitted", 0) for name in probe.PROBES)
-cut = len(session.records)
-session.mark("break")
-FakeRig.state = "refused"
+cut = session.change("break", "refused")
 ok = ok and all(wait_for(session, name, "refused_lock", cut) for name in probe.PROBES)
-cut = len(session.records)
-session.mark("repair that answers 200 without working")
-FakeRig.state = "broken-200"
+cut = session.change("repair that answers 200 without working", "broken-200")
 ok = ok and wait_for(session, "admission", "admitted", cut) and all(
     wait_for(session, name, "other", cut) for name in ("backend_chat", "worker_query"))
 time.sleep(0.4)  # several more samples of the broken state

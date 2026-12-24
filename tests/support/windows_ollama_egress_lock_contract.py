@@ -808,6 +808,13 @@ try:
         ps(f"Start-ScheduledTask -TaskName '{task}'")
         return lease_quiesce.wait_past(seen, read=last_run, sleep=time.sleep) or {}
 
+    def first_pass_after(change) -> dict:
+        """What the FIRST pass after `change` attested; {} if the change could not be made
+        quiesced. Unlike until_state_after it never runs another pass to get the answer it
+        wants. run_task(previous) is not enough after a change: a pass that read the machine
+        before the change can attest after it (test-windows-tool-isolation 159052206538)."""
+        return run_task_past(quiesced(change))
+
     def until_state_after(change, state: str, seconds: int = 150) -> dict:
         """Make `change` quiesced, then run passes until one that started after it attests
         `state`. Passes refused after a failed chain write nothing, so the attestation on file
@@ -940,39 +947,47 @@ try:
           f"an ollama.exe running from outside the installation is refused at once, before any pass ({reason})")
     stop(p)
     check(admitted()[0], "and admitted again once it is gone")
-    shutil.copy2(CURL, work / "lib" / "ollama" / "new_runner.exe")
-    ok, reason = admitted()
+    at_once: list[tuple[bool, str]] = []
+
+    def add_runner() -> None:  # asked while the task is paused: no pass can cover it first
+        shutil.copy2(CURL, work / "lib" / "ollama" / "new_runner.exe")
+        at_once.append(admitted())
+
+    r = first_pass_after(add_runner)
+    ok, reason = at_once[0] if at_once else (True, "the runner was not added")
     check(not ok and "installation changed" in reason, f"a new runner executable is refused at once, before any pass ({reason})")
-    r = run_task(r.get("checked_at"))
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and admitted()[0],
           f"the next pass covers it (re-Apply) and attests the new installation ({r.get('action')})")
-    ps(f"Set-NetFirewallRule -Name '{rule_names()[0]}' -Enabled False")
-    r = run_task(r.get("checked_at"))
+    r = first_pass_after(lambda: ps(f"Set-NetFirewallRule -Name '{rule_names()[0]}' -Enabled False"))
     code, _ = lock("Check", work)
     check(r.get("action") == "reapplied" and r.get("state") == "locked" and code == 0 and admitted()[0],
           f"a disabled rule is repaired by re-Apply ({r.get('action')}, {r.get('state')})")
-    ps("Set-NetFirewallProfile -Profile Public -Enabled False")
-    profile_touched = True
-    r = run_task(r.get("checked_at"))
+    profile_touched = True  # before the change: the cleanup must run even if it fails half-way
+    r = first_pass_after(lambda: ps("Set-NetFirewallProfile -Profile Public -Enabled False"))
     ok, reason = admitted()
     check(r.get("state") == "not-locked" and r.get("locked") is False and not ok,
           f"an unrepairable policy (profile off) -> not locked, Kaliv refuses ({reason})")
     check(d.poll() is None, "and the watchdog killed nothing (refusal is Kaliv's admission, not termination)")
-    ps("Set-NetFirewallProfile -Profile Public -Enabled True")
-    profile_touched = False
-    r = run_task(r.get("checked_at"))
+    profile_on: list[bool] = []
+    r = first_pass_after(lambda: profile_on.append(ps("Set-NetFirewallProfile -Profile Public -Enabled True")[0]))
+    profile_touched = profile_on != [True]
     check(r.get("state") == "locked" and admitted()[0], "profile back on -> locked and admitted again")
     reach(CURL, f"http://127.0.0.1:{wport}/bindwild")
     ok, reason = admitted()
     check(not ok and "not on loopback only" in reason,
           f"the SAME attested PID adding an IPv6 wildcard listener is refused at once (no PID change) ({reason})")
-    stop(d)
-    d = start_daemon("0.0.0.0", wport)
-    ok, reason = admitted()
-    check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
-    r = run_task(r.get("checked_at"))
-    check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
     daemon = [d]
+    at_once.clear()
+
+    def restart_on_wildcard() -> None:
+        stop(daemon[0])
+        daemon[0] = start_daemon("0.0.0.0", wport)
+        at_once.append(admitted())
+
+    r = first_pass_after(restart_on_wildcard)
+    ok, reason = at_once[0] if at_once else (True, "the daemon was not restarted")
+    check(not ok, f"the daemon restarted on 0.0.0.0 (wildcard, not loopback only) is refused at once ({reason})")
+    check(r.get("state") == "wrong-daemon" and not admitted()[0], f"and the next pass does not attest it ({r.get('state')})")
 
     def back_on_loopback() -> None:
         stop(daemon[0])
@@ -1111,13 +1126,16 @@ try:
         "import sys, time, urllib.request\n"
         f"d = {str(work)!r}\n"
         "open(d + '/pull-started', 'w').write(sys.argv[1])\n"
-        "ok = False\n"
-        "for _ in range(3):\n"
+        "ok, errors = False, []\n"
+        # One site that does not answer the runner is not a closed window (159297544094: three
+        # tries at one site, all inside the window). The errors are kept: WinError 10013 would
+        # be the block rules, not the network.
+        f"for url in {NET_URLS!r} * 2:\n"
         "    try:\n"
-        f"        urllib.request.urlopen({NET_URL!r}, timeout=8); ok = True; break\n"
-        "    except Exception:\n"
-        "        time.sleep(2)\n"
-        "open(d + '/pull-result', 'w').write('REACHED' if ok else 'FAILED')\n"
+        "        urllib.request.urlopen(url, timeout=8); ok = True; break\n"
+        "    except Exception as exc:\n"
+        "        errors.append(f'{url} {exc!r}'); time.sleep(2)\n"
+        "open(d + '/pull-result', 'w', encoding='utf-8').write('REACHED' if ok else 'FAILED ' + '; '.join(errors))\n"
         "for _ in range(240):\n"
         "    try:\n"
         "        open(d + '/pull-release'); break\n"
@@ -1165,7 +1183,7 @@ try:
     owner_after = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig")).get("owner")
     check(code2 == 2 and "another Pull" in str(out2.get("error")) and owner_after == lease_owner and rule_names() == [],
           f"P1.1: a second, concurrent Pull is refused and leaves the first window's lease alone ({out2.get('error')})")
-    result = (work / "pull-result").read_text() if (work / "pull-result").exists() else "missing"
+    result = (work / "pull-result").read_text(encoding="utf-8") if (work / "pull-result").exists() else "missing"
     check(result == "REACHED", f"inside the window: the daemon executable reaches the internet ({result})")
     r = run_task(in_window.get("checked_at"))
     check(r.get("state") == "maintenance" and r.get("action") == "none" and rule_names() == [] and not admitted()[0],
