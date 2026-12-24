@@ -313,6 +313,8 @@ class ConversationSyncPersistenceTest {
         val unbound = chatDb.newConversation("rig", "qwen", "Løs")
         val id = idOf(ref)!!
         assertEquals("nothing is marked", emptyList<Long>(), chatDb.removeDeletedOnRig())
+        assertFalse("paired anew: the rig is not believed about the old binding", local.markRigDeleted(ref, "rig-a-paired-again"))
+        assertEquals("so the copy stays, as the dialog says it may", emptyList<Long>(), chatDb.removeDeletedOnRig())
         assertTrue(local.markRigDeleted(ref, rigA))
         // Both or neither.
         chatDb.writableDatabase.execSQL("CREATE TRIGGER full BEFORE INSERT ON removed_conversation BEGIN SELECT RAISE(ABORT, 'full'); END")
@@ -327,6 +329,45 @@ class ConversationSyncPersistenceTest {
         assertFalse(local.removedHere(other))
         assertFalse(local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1).accepted)
         assertEquals("once", emptyList<Long>(), chatDb.removeDeletedOnRig())
+    }
+
+    /** The whole way with the real client and database: only the rig's own 410 leads to a removal. */
+    @Test
+    fun onlyAConfirmedDeletionEndsInARemoval() {
+        val local = chatDb.syncLocal()
+        local.applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)
+        val id = idOf(ref)!!
+        var answer = 503 to """{"error":"conversation log unavailable"}"""
+        var listed = 200
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse =
+                if (request.path.orEmpty().startsWith("/api/v1/conversations?")) okhttp3.mockwebserver.MockResponse().setResponseCode(listed)
+                    .setBody("""{"conversations":[],"has_more":false,"next_cursor":""}""")
+                else okhttp3.mockwebserver.MockResponse().setResponseCode(answer.first).setBody(answer.second)
+        }
+        rig.start()
+        try {
+            val client = dk.ternedal.modelrig.net.ConversationClient(rig.url("/").toString(), "t")
+            fun open(key: String = rigA): List<Long> {
+                runCatching { dk.ternedal.modelrig.logic.ConversationSync.pull(client, local, key) }
+                return chatDb.removeDeletedOnRig()
+            }
+            val gone = 410 to """{"error":"conversation deleted"}"""
+            for (no in listOf(answer, 404 to """{"error":"unknown conversation"}""", 410 to "proxy says gone", 200 to "{}")) {
+                answer = no
+                assertEquals("$no", emptyList<Long>(), open())
+            }
+            answer = gone
+            assertEquals("paired anew: not asked about", emptyList<Long>(), open("rig-a-paired-again"))
+            listed = 503
+            assertEquals("the rig cannot be used", emptyList<Long>(), open())
+            assertEquals(id, idOf(ref))
+            listed = 200
+            assertEquals(listOf(id), open())
+        } finally {
+            rig.shutdown()
+        }
     }
 
     /** Anders 24/12: a conversation removed here never comes back, not even from a page already on the way. */

@@ -89,6 +89,29 @@ class DesktopRigDeletionDbTest {
         assertEquals(emptyList(), db.removeDeletedOnRig(), "once")
     }
 
+    /** P2.2 on 37b1f05d: a removal that fails is said, removes nothing, and is done by the next opening. */
+    @Test
+    fun aRemovalThatFailsIsSaidAndTriedAgain() = withDatabase { db ->
+        val id = bound(db)
+        fun open(mayChange: Boolean = true, recorded: MutableList<Throwable> = mutableListOf()) =
+            dk.ternedal.modelrig.desktop.RemovalOnOpening.run(mayChange, db::removeDeletedOnRig) { recorded.add(it) }.let { Triple(it.ids, it.notice, it.error) } to recorded.size
+        val nothing = Triple(emptyList<Long>(), null as String?, null as String?)
+        val said = dk.ternedal.modelrig.desktop.DeleteConversationText
+        assertEquals(nothing to 0, open(), "not confirmed by the rig: it stays")
+        assertFalse(db.markRigDeleted(id, "paired-again"), "nor is a rig believed about another pairing's")
+        assertEquals(nothing to 0, open())
+        assertTrue(db.markRigDeleted(id, rigA))
+        assertEquals(nothing to 0, open(mayChange = false), "a turn is running")
+        assertTrue(db.isRigDeleted(id))
+        fun sql(text: String) = java.sql.DriverManager.getConnection("jdbc:sqlite:$path").use { c -> c.createStatement().use { it.execute(text) } }
+        sql("CREATE TRIGGER full BEFORE INSERT ON removed_conversation BEGIN SELECT RAISE(ABORT, 'full'); END")
+        assertEquals(Triple(emptyList<Long>(), null, said.NOT_REMOVED) to 1, open(), "an error, and no notice of success")
+        assertTrue(db.isRigDeleted(id) && db.loadMessages(id).isNotEmpty(), "all of it is still here")
+        sql("DROP TRIGGER full")
+        assertEquals(Triple(listOf(id), said.removed(1), null) to 0, open())
+        assertTrue(db.listConversations().isEmpty())
+    }
+
     /**
      * Rev. 2 (review): the mark takes the same lock as every write. While a sync holds it in
      * its open transaction, neither mark can slip in; each lands once the sync is done.

@@ -26,7 +26,8 @@ object DeleteConversationText {
             RecordedRigTurn.Binding.DeletedOnRig -> "“$name” slettes fra telefonen. Det kan ikke fortrydes."
             RecordedRigTurn.Binding.Unbound, is RecordedRigTurn.Binding.Bound ->
                 "“$name” slettes fra telefonen. Har riggen den også, slettes den dér, når riggen kan nås. " +
-                    "Dine andre enheder fjerner så deres kopi, næste gang samtalerne åbnes dér. Det kan ikke fortrydes."
+                    "Dine andre enheder fjerner deres kopi, når de hører det fra riggen. Kopien kan blive liggende på en enhed " +
+                    "med en ældre app, eller som er parret på ny. Det kan ikke fortrydes."
         }
     }
 }

@@ -1311,6 +1311,9 @@ private fun ConversationsPanel(
     var listState by remember { mutableStateOf(loadConversationList(::recordConversationLoadFailure) { db.listConversations() }) }
     // U1-S4: conversations another device wrote on the rig appear here. Only while the rig
     // keeps conversations (O6) and the local source is the rig; a failure leaves the list.
+    var panelError by remember {
+        mutableStateOf(if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null)
+    }
     var removedNotice by remember { mutableStateOf<String?>(null) }
     val mayChange by rememberUpdatedState(presentation.contextMutationEnabled)
     LaunchedEffect(Unit) {
@@ -1324,18 +1327,17 @@ private fun ConversationsPanel(
         if (pulled != null && pulled.markedDeleted > 0) onMarked()
         // What the rig said is deleted goes here too (Anders 24/12), also when it said so earlier or is
         // off now. Not while a turn runs: the view could not be cleared; the next opening does it.
-        if (mayChange) runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->
-            if (gone.isNotEmpty()) {
-                gone.forEach(onDeleted)
-                listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
-                removedNotice = DeleteConversationText.removed(gone.size)
-            }
-        }.onFailure { DesktopDiagnostics.record(ConversationStoreOperation.DELETE.diagnosticName, it) }
+        val removal = RemovalOnOpening.run(mayChange, db::removeDeletedOnRig) {
+            DesktopDiagnostics.record(ConversationStoreOperation.DELETE.diagnosticName, it)
+        }
+        if (removal.ids.isNotEmpty()) {
+            removal.ids.forEach(onDeleted)
+            listState = loadConversationList(::recordConversationLoadFailure) { db.listConversations() }
+        }
+        removedNotice = removal.notice
+        removal.error?.let { panelError = it }
     }
     val convos = listState.conversations
-    var panelError by remember {
-        mutableStateOf(if (listState is ConversationListState.Failed) presentConversationStoreError(ConversationStoreOperation.LOAD) else null)
-    }
     var query by remember { mutableStateOf("") }
     var deletingId by remember { mutableStateOf<Long?>(null) }
     val rigScope = rememberCoroutineScope()

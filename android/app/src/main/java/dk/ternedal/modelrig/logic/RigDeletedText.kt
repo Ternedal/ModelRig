@@ -7,7 +7,8 @@ package dk.ternedal.modelrig.logic
  */
 object RigDeletedText {
     const val ROW = "Slettet på rig'en · forsvinder herfra"
-    const val BANNER = "Samtalen er slettet på rig'en. Du kan ikke skrive i den, og den forsvinder herfra, næste gang du åbner samtalerne."
+    const val BANNER = "Samtalen er slettet på rig'en. Du kan ikke skrive i den, og telefonen fjerner den herfra, når samtalerne åbnes."
+    const val NOT_REMOVED = "Samtaler, der er slettet på rig'en, kunne ikke fjernes her. Telefonen prøver igen, næste gang samtalerne åbnes."
     const val PLACEHOLDER = "Slettet på rig'en — kun læsning"
 
     fun removed(count: Int): String =

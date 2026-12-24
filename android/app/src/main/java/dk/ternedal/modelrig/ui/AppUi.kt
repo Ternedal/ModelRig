@@ -3792,7 +3792,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 convos = db.listConversations()
                 ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.removed(gone.size)
             }
-        }
+        }.onFailure { ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.NOT_REMOVED }
     }
     var query by remember { mutableStateOf("") }
 

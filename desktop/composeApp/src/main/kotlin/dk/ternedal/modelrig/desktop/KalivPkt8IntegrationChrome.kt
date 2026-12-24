@@ -222,7 +222,7 @@ internal fun ChatComposer(
             }
         }
         .clip(shape).background(c.Surface).border(1.5.dp, rim, shape).padding(13.dp)) {
-        if (readOnly) Text("Samtalen er slettet på riggen. Den forsvinder herfra, næste gang du åbner samtalerne.", color = c.Warning,
+        if (readOnly) Text("Samtalen er slettet på riggen. Computeren fjerner den herfra, når samtalerne åbnes, og Kaliv ikke er i gang med et svar.", color = c.Warning,
             modifier = Modifier.padding(8.dp))
         BasicTextField(
             value = value, onValueChange = onValue, enabled = enabled, maxLines = 5,

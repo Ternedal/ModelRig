@@ -320,11 +320,11 @@ class ConversationRigDeletionTest {
     @Test
     fun openingThePanelRemovesWhatTheRigDeleted() {
         val ui = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
-        assertEquals(1, Regex("""removeDeletedOnRig\(""").findAll(ui).count())
+        assertEquals(1, Regex("""removeDeletedOnRig""").findAll(ui).count())
         val panel = ui.substring(ui.indexOf("private fun ConversationsPanel("))
         val steps = listOf("val pulled = if (client == null || key == null) null else", "ConversationSync.pull(client, db.syncLocal(), key)",
-            "if (mayChange) runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->", "gone.forEach(onDeleted)",
-            "listState = loadConversationList", "removedNotice = DeleteConversationText.removed(gone.size)", "val convos = listState.conversations")
+            "RemovalOnOpening.run(mayChange, db::removeDeletedOnRig)", "removal.ids.forEach(onDeleted)",
+            "listState = loadConversationList", "removedNotice = removal.notice", "removal.error?.let { panelError = it }", "val convos = listState.conversations")
         var at = 0
         for (step in steps) { val i = panel.indexOf(step, at); assertTrue(i >= at, step); at = i }
         assertTrue("val mayChange by rememberUpdatedState(presentation.contextMutationEnabled)" in panel)
@@ -342,7 +342,7 @@ class ConversationRigDeletionTest {
         assertEquals(steps.map { answer.indexOf(it) }.sorted(), steps.map { answer.indexOf(it) })
         assertTrue(steps.all { it in answer })
         val said = dk.ternedal.modelrig.desktop.DeleteConversationText
-        for (words in listOf("fra computeren.", "Har riggen den også", "når riggen kan nås", "andre enheder fjerner så deres kopi", "kan ikke fortrydes")) {
+        for (words in listOf("fra computeren.", "Har riggen den også", "når riggen kan nås", "når de hører det fra riggen", "ældre app", "parret på ny", "kan ikke fortrydes")) {
             assertTrue(words in said.body("Ferie", false), words)
         }
         assertTrue("allerede slettet på riggen" in said.body("Ferie", true) && "fra riggen" !in said.body("Ferie", true))

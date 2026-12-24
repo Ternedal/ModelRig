@@ -53,7 +53,7 @@ class DeleteConversationDialogTest {
         val bound = DeleteConversationText.body("Ferie", Binding.Bound("rig-a"))!!
         assertTrue("fra telefonen." in bound && "Har riggen den også" in bound && "når riggen kan nås" in bound)
         assertFalse("it may never have been on a rig", "og fra riggen" in bound)
-        assertTrue("the other devices follow (24/12)", "andre enheder fjerner så deres kopi" in bound && "kan ikke fortrydes" in bound)
+        assertTrue("the other devices follow (24/12)", "når de hører det fra riggen" in bound && "ældre app" in bound && "parret på ny" in bound && "kan ikke fortrydes" in bound)
         assertEquals("a sync may bind it while the dialog is open", bound, DeleteConversationText.body("Ferie", Binding.Unbound))
         val final = DeleteConversationText.body("", Binding.DeletedOnRig)!!
         assertTrue("(uden titel)" in final && "kan ikke fortrydes" in final)

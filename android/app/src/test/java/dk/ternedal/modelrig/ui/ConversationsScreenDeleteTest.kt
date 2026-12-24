@@ -152,6 +152,33 @@ class ConversationsScreenDeleteTest {
         }
     }
 
+    /** P2.2 on 37b1f05d: a removal that fails is said, not called done, and the next opening does it. */
+    @Test
+    fun aRemovalThatFailsIsSaidAndTriedAgain() {
+        val texts = dk.ternedal.modelrig.logic.RigDeletedText
+        db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000001', rig_key='rig', rig_deleted_at=1 WHERE id=?", arrayOf<Any>(full))
+        db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000002', rig_key='rig' WHERE id=?", arrayOf<Any>(other))
+        db.writableDatabase.execSQL("CREATE TRIGGER full BEFORE INSERT ON removed_conversation BEGIN SELECT RAISE(ABORT, 'full'); END")
+        val opening = androidx.compose.runtime.mutableStateOf(1)
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                androidx.compose.runtime.key(opening.value) {
+                    ConversationsScreen(db, TokenStore(context), full, onOpen = {}, onNew = {}, onActiveDeleted = { activeDeleted++ }, onBack = {})
+                }
+            }
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithText(texts.NOT_REMOVED).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText(texts.removed(1)).assertCountEquals(0)
+        assertEquals(setOf(full, empty, other), kept())
+        assertEquals(0, activeDeleted)
+        db.writableDatabase.execSQL("DROP TRIGGER full")
+        compose.runOnUiThread { opening.value = 2 }
+        compose.waitUntil(5000) { compose.onAllNodesWithText(texts.removed(1)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText(texts.NOT_REMOVED).assertCountEquals(0)
+        assertEquals("without a rig, only what it had confirmed goes", setOf(empty, other), kept())
+        assertEquals(1, activeDeleted)
+    }
+
     /** The rig deletes it, but its answer is lost: the phone says what it knows, and it stays gone. */
     @Test
     fun aLostAnswerIsNotSaidToBeARefusal() {

@@ -1195,9 +1195,14 @@ Accepted: a conversation deleted by mistake cannot be saved from another device.
   is read. The desktop waits for the next opening if a turn is running.
 - **How.** All of them in one transaction, remembered as removed, so no sync brings them back. If one of them
   was on screen, the view is cleared. The list says how many went.
-- **The dialog** says that the other devices remove their copy the next time the conversations are opened there.
+- **If it fails,** nothing is removed, the list says so, and the next opening tries again.
+- **The dialog** says that the other devices remove their copy when they hear it from the rig, and that a copy may
+  stay on a device with an older app or one that has been paired anew.
 - **The limits.** An app from before this keeps its copy. So does a device that has been paired anew since it
   took the conversation: the rig is only believed about conversations bound to the present pairing.
 - **Evidence.** `whatTheRigDeletedIsRemovedHereToo` (both databases), `openingTheListRemovesWhatWasDeletedElsewhere`
-  (the real Android screen), `openingThePanelRemovesWhatTheRigDeleted` (a source check on the desktop), and
-  `workflow_android_delete_asks_first.py`, which holds the one place that may remove without asking. Mutants: 8 of 8 caught.
+  (the real Android screen), `onlyAConfirmedDeletionEndsInARemoval` (the real client and database), `aRemovalThatFailsIsSaidAndTriedAgain`
+  (both), `openingThePanelRemovesWhatTheRigDeleted` (a source check of the desktop panel), and
+  `workflow_android_delete_asks_first.py`, which holds the one place that may remove without asking. Mutants: 11 of 11 caught.
+
+Changed after ChatGPT review 6500206683 on `37b1f05d` (NO ACCEPT: P2.1 the words, P2.2 a removal that failed was not said).
