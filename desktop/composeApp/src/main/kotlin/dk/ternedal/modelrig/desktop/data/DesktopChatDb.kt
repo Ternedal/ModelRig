@@ -698,6 +698,36 @@ class DesktopChatDb(
         }
     }
 
+    /**
+     * Removes every conversation the rig has said is deleted (Anders 24/12: "Slet" also removes the
+     * copy on the other devices), and remembers them like the user's own deletes. Only the rig's
+     * own word made the mark, so nothing is asked again. Returns their ids here.
+     */
+    fun removeDeletedOnRig(): List<Long> = synchronized(persistLock) {
+        val auto = conn.autoCommit
+        conn.autoCommit = false
+        try {
+            val marked = conn.createStatement().use { st ->
+                st.executeQuery("SELECT id, ref FROM conversation WHERE rig_deleted_at IS NOT NULL").use { rs ->
+                    buildList { while (rs.next()) add(rs.getLong(1) to rs.getString(2)) }
+                }
+            }
+            if (marked.isNotEmpty()) {
+                conn.createStatement().use { it.executeUpdate("DELETE FROM conversation WHERE rig_deleted_at IS NOT NULL") }
+                conn.prepareStatement("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)").use { ps ->
+                    for ((_, ref) in marked) if (!ref.isNullOrEmpty()) { ps.setString(1, ref); ps.executeUpdate() }
+                }
+            }
+            conn.commit()
+            marked.map { it.first }
+        } catch (e: Exception) {
+            conn.rollback()
+            throw e
+        } finally {
+            conn.autoCommit = auto
+        }
+    }
+
     private fun isRemovedHere(ref: String): Boolean =
         conn.prepareStatement("SELECT 1 FROM removed_conversation WHERE ref=?").use { ps ->
             ps.setString(1, ref); ps.executeQuery().use { it.next() }

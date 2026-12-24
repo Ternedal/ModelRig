@@ -116,6 +116,69 @@ class ConversationsScreenDeleteTest {
     @Test
     fun anEmptyConversationIsDeletedOnlyByTheAnswer() = keepThenDelete("Tom", empty, active = false)
 
+    /** Anders 24/12: deleted on another device. Opening the list removes it here, says so, and only it. */
+    @Test
+    fun openingTheListRemovesWhatWasDeletedElsewhere() {
+        val gone = "aaaaaaaa-0000-4000-8000-000000000001"
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/v1/conversations?") -> okhttp3.mockwebserver.MockResponse().setBody("""{"conversations":[],"has_more":false,"next_cursor":""}""")
+                    gone in path -> okhttp3.mockwebserver.MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
+                    else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404).setBody("""{"error":"unknown conversation"}""")
+                }
+            }
+        }
+        rig.start()
+        try {
+            val store = TokenStore(context)
+            store.baseUrl = rig.url("/").toString()
+            val key = dk.ternedal.modelrig.logic.ConversationSync.rigKey(store.token)
+            if (key == null) { // no keystore here: the mark as a sync before this one left it
+                db.writableDatabase.execSQL("UPDATE conversation SET ref=?, rig_key='rig', rig_deleted_at=1 WHERE id=?", arrayOf<Any>(gone, full))
+            } else {
+                db.writableDatabase.execSQL("UPDATE conversation SET ref=?, rig_key=? WHERE id=?", arrayOf<Any>(gone, key, full))
+            }
+            db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000002', rig_key=? WHERE id=?", arrayOf<Any>(key ?: "rig", other))
+            show(full)
+            compose.waitUntil(10000) { compose.onAllNodesWithText(dk.ternedal.modelrig.logic.RigDeletedText.removed(1)).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("one the rig does not know stays", setOf(empty, other), kept())
+            compose.onAllNodesWithText("Ferie").assertCountEquals(0)
+            assertEquals("it was the one on screen", 1, activeDeleted)
+        } finally {
+            rig.shutdown()
+        }
+    }
+
+    /** P2.2 on 37b1f05d: a removal that fails is said, not called done, and the next opening does it. */
+    @Test
+    fun aRemovalThatFailsIsSaidAndTriedAgain() {
+        val texts = dk.ternedal.modelrig.logic.RigDeletedText
+        db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000001', rig_key='rig', rig_deleted_at=1 WHERE id=?", arrayOf<Any>(full))
+        db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000002', rig_key='rig' WHERE id=?", arrayOf<Any>(other))
+        db.writableDatabase.execSQL("CREATE TRIGGER full BEFORE INSERT ON removed_conversation BEGIN SELECT RAISE(ABORT, 'full'); END")
+        val opening = androidx.compose.runtime.mutableStateOf(1)
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                androidx.compose.runtime.key(opening.value) {
+                    ConversationsScreen(db, TokenStore(context), full, onOpen = {}, onNew = {}, onActiveDeleted = { activeDeleted++ }, onBack = {})
+                }
+            }
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithText(texts.NOT_REMOVED).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText(texts.removed(1)).assertCountEquals(0)
+        assertEquals(setOf(full, empty, other), kept())
+        assertEquals(0, activeDeleted)
+        db.writableDatabase.execSQL("DROP TRIGGER full")
+        compose.runOnUiThread { opening.value = 2 }
+        compose.waitUntil(5000) { compose.onAllNodesWithText(texts.removed(1)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText(texts.NOT_REMOVED).assertCountEquals(0)
+        assertEquals("without a rig, only what it had confirmed goes", setOf(empty, other), kept())
+        assertEquals(1, activeDeleted)
+    }
+
     /** The rig deletes it, but its answer is lost: the phone says what it knows, and it stays gone. */
     @Test
     fun aLostAnswerIsNotSaidToBeARefusal() {
