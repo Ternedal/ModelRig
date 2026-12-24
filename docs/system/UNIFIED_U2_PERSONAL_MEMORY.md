@@ -14,7 +14,7 @@ default, and nothing here changes that. All data in tests is synthetic.
 | Who does a memory belong to? | **Nobody.** A record has a subject, not an owner. `person_id` in this repository is Kaliv's persona, never the user. |
 | Who could use it? | Before section 2: with the flags on, **every paired device**. |
 | Does the cloud get it? | No. Every record from chat is `private`, and a cloud target excludes those. |
-| Can the user correct and forget? | Only through Agent 3's administration routes, which need Agent 3 switched on. |
+| Can the user correct and forget? | Before M1c-2: only through Agent 3's administration routes, which need Agent 3 switched on. |
 
 ## 2. Slice M1b-1: the per-device grant
 
@@ -23,7 +23,8 @@ grant per device, default deny. Person-bound records stay the long-term goal.
 
 - **The grant** is the fixed name `personal_memory` (`store.SetPersonalMemoryGrant`). No device has it,
   and no other grant implies it.
-- **Scope: the Memory 4 chat path** (`POST /api/v1/chat`), and only that. See the activation stops below.
+- **Scope: the Memory 4 chat path** (`POST /api/v1/chat`) and the routes in M1c-2, and only those. See the
+  activation stops below.
 - **Who.** The device comes from the bearer token, never from the request, and the grant is read from the
   device store at the moment of use. An unpaired device or a rotated token counts as no grant.
   So does a grant given again: a turn belongs to the grant it was authenticated under, and a new one covers
@@ -129,12 +130,44 @@ with a new app on the same file for each restart. It asserts the context the mod
 - **Not covered:** backups made before the forget (O4), the conversation itself (deleted on its own), and
   copies outside SQLite's files (the disk, the file system).
 
+### See, correct and forget from a device (M1c-2, the rig)
+
+Three Bearer routes for a device that holds `personal_memory` (decided by Anders, #2541 comment 8027589411;
+accepted: a lost phone with the grant can see the memories until it is unpaired). They are there only with
+`KALIV_PERSONAL_MEMORY_API=1`, exactly, for both the backend and the worker, and the worker's need its memory
+write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write memory for them to work. Recorded in
+[their DC-L16 transition](../devcontrol/dc-l16/personal-memory-device-routes-transition.json).
+
+| Route | What it does |
+|---|---|
+| `POST /api/v1/memories/list` | `{"cursor"}`, empty for the first page. Every memory in force, newest first, 50 at a time; `next_cursor` is empty on the last page |
+| `POST /api/v1/memories/correct` | `{"id", "version", "value"}`; answers with the memory as it is now |
+| `POST /api/v1/memories/forget` | `{"id", "version"}`; forgets it, and every version it replaced |
+
+- **`version` is the memory as the device saw it.** If it has changed since, nothing happens and the answer is
+  409 `memory_changed`. Naming a version that has been replaced does nothing either, so nobody forgets the old
+  text and believes that the current one is gone. The store decides that in the transaction that changes it.
+- **The grant** is checked before the worker is asked and again right before a memory is returned. A change
+  is prepared and committed in two steps, with the same tickets as a chat turn, so ending the device's access
+  waits for it, and nothing is changed for the device after that has succeeded. An answer that has been
+  handed over when the access ends cannot be called back.
+- **No answer is not "no".** If the worker's answer to a change is lost, the device is told
+  `memory_change_unknown`, and should look again. If its access ends while a change is carried out, it is told
+  `memory_changed_access_ended`: the change was made. 404 `memory_gone` means that there is no such memory.
+- **What is shown:** also memories that have expired, because they are still stored; they can be forgotten but
+  not corrected. Not shown: secret memories, where a memory came from, and the versions a correction has
+  replaced. **Those are still stored** until the memory is forgotten, so a correction does not erase the old text.
+- **What cannot be changed:** public and operational memories in the encrypted store (stop 6). They are shown
+  with `can_correct` and `can_forget` false. Chat only makes private ones.
+- **A correction** is at most 4,000 characters, as long as a memory from chat can be, keeps the memory's expiry,
+  and now also updates the encrypted store's exact-match index, in the same transaction. Before, a correction
+  left the index stale, and every later turn was refused until it was repaired.
+- **The log** names the device, the action and the result, never the memory or its id. That is why the id is in
+  the body: the backend's ordinary request log writes the address of every request.
+
 ## 4. Open
 
-- M1c-2: inspect, correct and forget from devices that hold the grant (decided by Anders, same comment;
-  accepted: a lost phone with the grant can see the memories until it is unpaired). A correction made
-  outside the chat does not update the exact-match index yet, which then refuses later writes; that must be
-  closed with it.
+- M1c-2, the clients: the screens on Android and Windows. The rig's part is above.
 - M1d: Windows and Android on the same rig, then the physical run.
 - **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
   forget still hold the text; what should happen to them is O4.
@@ -167,3 +200,10 @@ Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2
 Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
 real routes; six refusals from both states with their audit reason) and the DC-L16 contract; a revocation
 after a restart with a write that is not known to have ended. Mutants: 12 of 12.
+
+From a device: `personal_memory_api_test.go` (the switch, the grant, access ended at each step in four ways, a
+change under way or without an answer, every outcome) and `tests/worker_memory4_manage.py` through the mounted worker routes,
+on the plain store, the encrypted one and the encrypted one with its index. Mutants: 41 of 41. The backend and
+the worker's memory routes were also run together once, as two processes, on Linux. Not physical.
+
+Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1-N4).

@@ -1,0 +1,103 @@
+{
+  "schema": "kaliv-personal-memory-device-routes-transition/v1",
+  "repository": "Ternedal/ModelRig",
+  "scope": "personal-memory-device-routes-only",
+  "purpose": "Unified U2-M1c-2 (#2655): three Bearer routes by which a paired device that holds the 'personal_memory' grant sees, corrects and forgets what is remembered. Registered from registerPersonalMemoryRoutes, so the sealed server.go is unchanged; that function's hash in the grant administration record is changed for this one call. Default off here and in the worker.",
+  "authorization": {
+    "issue": 2541,
+    "comment_id": 8027589411,
+    "authorized_by": "Ternedal",
+    "decision": "see, correct and forget memories from devices that hold the personal_memory grant; accepted: a lost phone with the grant can see them until it is unpaired"
+  },
+  "registered_from": {
+    "path": "backend/internal/httpapi/personal_memory_api.go",
+    "function": "registerPersonalMemoryDeviceRoutes",
+    "called_by": "registerPersonalMemoryRoutes"
+  },
+  "routes": [
+    "POST /api/v1/memories/list",
+    "POST /api/v1/memories/correct",
+    "POST /api/v1/memories/forget"
+  ],
+  "implementation_choice": {
+    "feature_flag": "KALIV_PERSONAL_MEMORY_API",
+    "exact_opt_in_value": "1",
+    "default_off": true,
+    "bearer_authenticated": true,
+    "required_grant": "personal_memory",
+    "grant_checked_before_the_worker_is_asked": true,
+    "grant_checked_again_before_memory_is_returned": true,
+    "changes_committed_under_the_grant": true,
+    "loopback_worker_only": true,
+    "audited": "changes only, without the memory or its id",
+    "cloud_reached": false,
+    "production_activation": false,
+    "no_memory_id_in_an_address": true
+  },
+  "authority_state": {
+    "production_activation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false
+  },
+  "pinned_sources": {
+    "normalization": "as in personal-memory-grant-admin-route-transition.json",
+    "functions": [
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (s *server) registerPersonalMemoryDeviceRoutes()",
+        "sha256": "51f2a5fa68487abc13c3287e9bdd0f6d556c5b0b8db0a966a7a5620b17c05504"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (m *personalMemory) UnmarshalJSON(",
+        "sha256": "e0bdc9776df659aef2236cb4ae2a0d90029588b4cedfcf9fd0ed2e405c2a1f1c"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func readPersonalMemoryRequest(",
+        "sha256": "168dd106d2f295f0290ab3242de347139f99fc240af2d19576f43b045cade39c"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (s *server) personalMemoryRefused(",
+        "sha256": "5c79b339f950ca4cd0f7e5e1deebb9267e06de4e80d2c0b520a55c1889028689"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (s *server) handlePersonalMemoryList(",
+        "sha256": "957b96bc7cbb759c93e00f12e5d2ad50fd154fa29b5bf871670cc3a0721e318c"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (s *server) handlePersonalMemoryCorrect(",
+        "sha256": "50f94c6df93a9a30629faa19d61248c0aa9e360151156819dd4ec4f1554a58ba"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (s *server) handlePersonalMemoryForget(",
+        "sha256": "4f0da06fa71a53087befeb82302075672bc1dcbab07ba8cf65909c4215029d70"
+      },
+      {
+        "path": "backend/internal/httpapi/personal_memory_api.go",
+        "signature": "func (s *server) changePersonalMemory(",
+        "sha256": "b31170462e19a49cf2713c0c7d498c43b8ebafc519d61af47644739be2eee31d"
+      },
+      {
+        "path": "backend/internal/httpapi/memory4_chat_write.go",
+        "signature": "func (s *server) commitMemory4Ticket(",
+        "sha256": "e7062f271a7aae313000cbf239cefb53b167e52950c90b0448a19cf727360ceb"
+      },
+      {
+        "path": "backend/internal/httpapi/memory4_access.go",
+        "signature": "func (s *server) memory4Allowed(",
+        "sha256": "a2670ecec1fb0feccd5a3c32ad52c0b139d556af82e801cbf7259d482b49d678"
+      },
+      {
+        "path": "backend/internal/httpapi/memory4_access.go",
+        "signature": "func (s *server) whileMemory4Allowed(",
+        "sha256": "3d9021c262a2a634d6ad7b86ef4c94536c13c24a492f4a52ca527b64d9c36157"
+      }
+    ],
+    "flag_constant": "personalMemoryAPIFlag = \"KALIV_PERSONAL_MEMORY_API\""
+  }
+}

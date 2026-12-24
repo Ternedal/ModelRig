@@ -243,6 +243,11 @@ class ProtectedMemoryWriter:
                 raise MemoryConflict(
                     "memory changed while protected correction was committed"
                 )
+            from .memory_protected_lookup import index_correction_locked
+
+            index_correction_locked(
+                self._conn, self.codec, old_id=old_id, new_id=new_id, fields=fields, indexed_at=now
+            )
         return self._result_record(
             memory_id=new_id,
             fields=fields,
@@ -258,6 +263,7 @@ class ProtectedMemoryWriter:
         *,
         access: MemoryWriteAccess,
         expected_updated_at: float,
+        only_active: bool = False,
     ) -> MemoryRecord:
         self._access(access)
         cleaned_id = self._clean_id(memory_id)
@@ -268,6 +274,8 @@ class ProtectedMemoryWriter:
             row = self._row_locked(cleaned_id)
             if row is None or row["lifecycle_status"] == "deleted":
                 raise MemoryNotFound("memory not found")
+            if only_active and row["lifecycle_status"] != "active":  # as in [MemoryStore.delete]
+                raise MemoryConflict("memory was replaced before protected delete")
             self._validate_protected_row(row)
             if float(row["updated_at"]) != expected:
                 raise MemoryConflict("memory changed before protected delete")

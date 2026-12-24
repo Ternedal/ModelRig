@@ -314,24 +314,8 @@ func (s *server) requestMemory4CompletedTurnWrite(
 	if err != nil || ticket == "" { // nothing worth remembering
 		return err
 	}
-	if !s.whileMemory4Allowed(r, ticket, func(ended func()) {
-		answered := false
-		defer func() {
-			if answered {
-				ended()
-				return
-			}
-			timeout, pause := memory4SettleTimeout, memory4SettlePause
-			go func() {
-				s.settleMemory4Turn(r, ticket, timeout, pause)
-				ended()
-			}()
-		}()
-		// Not the client's context: if it left now, the worker could still commit after
-		// the grant was let go.
-		body, err = s.postMemory4Worker(context.WithoutCancel(r.Context()), r, memory4CommitPreparedPath, map[string]string{"ticket": ticket}, memory4CommitTimeout)
-		answered = err == nil
-	}) {
+	body, allowed, err := s.commitMemory4Ticket(r, memory4CommitPreparedPath, ticket)
+	if !allowed {
 		return errors.New("memory access ended before the turn was stored")
 	}
 	if err != nil {
@@ -350,6 +334,32 @@ func (s *server) requestMemory4CompletedTurnWrite(
 		return err
 	}
 	return validateMemory4WriteReceipt(receipt)
+}
+
+// commitMemory4Ticket has the worker carry out what it prepared under ticket, and gives its
+// answer; allowed is false when the device's access had ended, and then nothing was asked for.
+// An error is no answer: what was asked for may have been done, or be done still, and the use
+// of the grant lasts until the worker has said that it is over.
+func (s *server) commitMemory4Ticket(r *http.Request, path, ticket string) (body []byte, allowed bool, err error) {
+	allowed = s.whileMemory4Allowed(r, ticket, func(ended func()) {
+		answered := false
+		defer func() {
+			if answered {
+				ended()
+				return
+			}
+			timeout, pause := memory4SettleTimeout, memory4SettlePause
+			go func() {
+				s.settleMemory4Turn(r, ticket, timeout, pause)
+				ended()
+			}()
+		}()
+		// Not the client's context: if it left now, the worker could still commit after
+		// the grant was let go.
+		body, err = s.postMemory4Worker(context.WithoutCancel(r.Context()), r, path, map[string]string{"ticket": ticket}, memory4CommitTimeout)
+		answered = err == nil
+	})
+	return body, allowed, err
 }
 
 // settleMemory4Turn returns when the worker has said that nothing more of the ticket can be
@@ -394,6 +404,10 @@ func memory4Settled(body []byte, ticket string) bool {
 }
 
 func (s *server) postMemory4Worker(ctx context.Context, r *http.Request, path string, payload any, timeout time.Duration) ([]byte, error) {
+	return s.postMemory4WorkerUpTo(ctx, r, path, payload, timeout, memory4MaxWriteResponseBytes)
+}
+
+func (s *server) postMemory4WorkerUpTo(ctx context.Context, r *http.Request, path string, payload any, timeout time.Duration, most int64) ([]byte, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -415,11 +429,11 @@ func (s *server) postMemory4Worker(ctx context.Context, r *http.Request, path st
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, errors.New("memory completed-turn write worker refused request")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, memory4MaxWriteResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > memory4MaxWriteResponseBytes {
+	if int64(len(body)) > most {
 		return nil, errors.New("memory completed-turn write response exceeds bound")
 	}
 	return body, nil
