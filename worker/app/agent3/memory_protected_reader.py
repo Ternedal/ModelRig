@@ -7,7 +7,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable
 
-from .memory import MemoryNotFound, MemoryRecord, MemoryStoreError
+from .memory import MemoryNotFound, MemoryRecord, MemoryStoreError, forgotten_content_left
 from .memory_protection import (
     ENVELOPE_SCHEMA,
     MemoryProtectionCodec,
@@ -110,6 +110,7 @@ class ProtectedMemoryReader:
         self.busy_timeout_ms = max(1, min(int(busy_timeout_ms), 120_000))
         self._closed = False
         self._conn: sqlite3.Connection | None = None
+        self._forgetting_finished = False
         self._validate_path()
         uri = f"file:{self.path.resolve().as_posix()}?mode=ro"
         try:
@@ -159,6 +160,25 @@ class ProtectedMemoryReader:
     def __exit__(self, _exc_type, _exc, _tb) -> None:
         self.close()
 
+    def _require_forgetting_finished(self) -> None:
+        """Read-only, so it cannot finish what an earlier version left; it must not show it either.
+
+        Opening the store for writing finishes it. Once seen finished it stays so, since every
+        forget finishes itself. [context_records] is outside this: it gives active rows only.
+        """
+        if self._forgetting_finished:
+            return
+        self._require_open()
+        try:
+            left = forgotten_content_left(self._conn)
+        except sqlite3.Error as exc:
+            raise ProtectedMemoryReadError(
+                f"protected memory query failed closed: {type(exc).__name__}"
+            ) from exc
+        if left:
+            raise ProtectedMemoryReadError("forgotten memories are not erased yet: open the store for writing first")
+        self._forgetting_finished = True
+
     def get(
         self,
         memory_id: str,
@@ -167,6 +187,7 @@ class ProtectedMemoryReader:
         include_deleted: bool = False,
     ) -> MemoryRecord:
         access = self._access(access)
+        self._require_forgetting_finished()
         row = self._execute(
             "SELECT * FROM agent_memories WHERE id=?",
             (self._clean_id(memory_id),),
@@ -190,6 +211,7 @@ class ProtectedMemoryReader:
         limit: int = 100,
     ) -> list[MemoryRecord]:
         access = self._access(access)
+        self._require_forgetting_finished()
         self._validate_secret_access(access, include_secret)
         clauses: list[str] = []
         params: list[Any] = []
@@ -233,6 +255,7 @@ class ProtectedMemoryReader:
         include_secret: bool = False,
     ) -> list[MemoryRecord]:
         access = self._access(access)
+        self._require_forgetting_finished()
         self._validate_secret_access(access, include_secret)
         clauses = ["subject=?", "predicate=?"]
         params: list[Any] = [
