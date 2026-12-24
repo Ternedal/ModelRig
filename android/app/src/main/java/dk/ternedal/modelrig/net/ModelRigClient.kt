@@ -1372,6 +1372,9 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
         clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
         refusal = RigRefusal.fromTurn(o),
+        origin = o.optString("origin").takeIf { it == "local" || it == "cloud" },
+        // Any value counts: a code this app does not know is still not the model's answer.
+        fixedAnswer = !o.isNull("answer_fallback") || !o.isNull("answer_source"),
     )
 
     /**
@@ -1627,6 +1630,10 @@ data class ToolTurn(
      * null on older rigs and on every ordinary turn.
      */
     val refusal: RigRefusal? = null,
+    /** Where the turn's model ran: "local" or "cloud" as the rig says; null on older rigs. */
+    val origin: String? = null,
+    /** The answer is the rig's own fixed text (`answer_fallback` or `answer_source`), not the model's words. */
+    val fixedAnswer: Boolean = false,
 )
 
 /** One refused media tool call: what was asked for and the rig's code for why not. */
