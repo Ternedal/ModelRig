@@ -60,8 +60,8 @@ class Legacy:
     def __init__(self, path):
         self.s = MemoryStore(str(path))
 
-    def create(self, value):
-        return self.s.create(subject="user", predicate="p", value=value, source_ref="ref:" + value)
+    def create(self, value, subject="user", predicate="p"):
+        return self.s.create(subject=subject, predicate=predicate, value=value, source_ref="ref:" + value)
 
     def correct(self, old, value):
         return self.s.correct(old.id, value=value, source_ref="ref:" + value)
@@ -81,8 +81,8 @@ class Protected(Legacy):
         MemoryProtectionMigrator(path, MemoryProtectionCodec(Provider())).migrate()
         self.s = ProtectedMemoryWriter(path, MemoryProtectionCodec(Provider()))
 
-    def create(self, value):
-        return self.s.create(access=LOCAL, subject="user", predicate="p", value=value, source_ref="ref:" + value)
+    def create(self, value, subject="user", predicate="p"):
+        return self.s.create(access=LOCAL, subject=subject, predicate=predicate, value=value, source_ref="ref:" + value)
 
     def correct(self, old, value):
         return self.s.correct(old.id, access=LOCAL, expected_updated_at=old.updated_at, value=value,
@@ -97,13 +97,13 @@ def rows(path, protected):
     conn = sqlite3.connect(path)
     extra = ",value_protected,source_ref_protected" if protected else ""
     found = {r[0]: r[1:] for r in conn.execute(
-        f"SELECT id,lifecycle_status,value,source_ref{extra} FROM agent_memories")}
+        f"SELECT id,lifecycle_status,value,source_ref{extra},subject,predicate FROM agent_memories")}
     conn.close()
     return found
 
 
 def empty(row):
-    return row[0] == "deleted" and row[1] == "" and all(v is None for v in row[2:])
+    return row[0] == "deleted" and row[1] == "" and row[-2:] == ("", "") and all(v is None for v in row[2:-2])
 
 
 def files(path):
@@ -153,6 +153,13 @@ for kind in (Legacy, Protected):
             check(False, "forgetting twice is not found")
         except MemoryNotFound:
             check(True, "forgetting twice is not found")
+
+        # A model chooses subject and predicate, and may put the memory itself in them.
+        labelled = store.create("GGG-labelled", subject="LLL-subject", predicate="LLL-predicate")
+        check(b"LLL-subject" in files(path), "control: the labels are on disk")
+        forgotten = store.delete(labelled)
+        check((forgotten.subject, forgotten.predicate) == ("", "") and b"LLL-" not in files(path),
+              "subject and predicate are forgotten too, also in the table's index")
 
         # An old version alone: it and what it replaced, never the one that replaced it.
         store.delete(other)

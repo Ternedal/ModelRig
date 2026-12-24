@@ -195,6 +195,9 @@ deleted_resp = client.delete(f"/experimental/agent3/memory/{corrected['id']}")
 check(deleted_resp.status_code == 200, "memory can be deleted through API")
 deleted = deleted_resp.json()["memory"]
 check(deleted["lifecycle_status"] == "deleted" and deleted["value"] == "", "delete response is a redacted tombstone")
+own = client.get(f"/experimental/agent3/memory/{corrected['id']}/history")
+check(own.status_code == 200 and [m["id"] for m in own.json()["memories"]] == [corrected["id"]],
+      "a forgotten memory answers its history with itself only")
 check(client.get("/experimental/agent3/memory/missing").status_code == 404, "missing memory returns 404")
 check(client.post(f"/experimental/agent3/memory/{pending.id}/confirm").status_code == 409, "reconfirming a confirmed memory returns conflict")
 

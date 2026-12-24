@@ -323,8 +323,8 @@ check(
     "supersede removes predecessor fingerprint in the same transaction",
 )
 
-# Generic management delete intentionally does not know about the optional sidecar.
-# That must produce fail-closed drift rather than leave a silently trusted fingerprint.
+# U2-M1c: a forget takes the fingerprint with it in the same transaction, and leaves the index
+# usable. A stale one from elsewhere (put back by hand here) still fails closed.
 with ProtectedMemoryReader(path, codec) as reader:
     delete_target = reader.get(history[1].id, access=MemoryReadAccess.LOCAL_MANAGEMENT)
 with ProtectedMemoryWriter(path, codec) as writer:
@@ -333,7 +333,20 @@ with ProtectedMemoryWriter(path, codec) as writer:
         access=MemoryWriteAccess.LOCAL_MANAGEMENT,
         expected_updated_at=delete_target.updated_at,
     )
-check(delete_target.id in sidecar_ids(path), "generic delete leaves detectable sidecar drift")
+check(delete_target.id not in sidecar_ids(path), "a forget takes the fingerprint with it")
+with ProtectedMemoryWriter(path, codec) as writer:
+    after_forget = apply_protected_consolidation_plan_indexed(
+        writer,
+        MemoryConsolidator().plan([confirmed("W02-BLIND-AFTER-FORGET-3d0f", "conversation:after-forget")], []),
+        access=MemoryWriteAccess.LOCAL_MANAGEMENT,
+    )
+check(after_forget.created_count == 1, "after a forget, new memories are still stored through the index")
+drift = sqlite3.connect(path)
+columns = drift.execute("SELECT schema, value_hmac, indexed_at FROM agent_memory_protected_verbatim_lookup LIMIT 1").fetchone()
+drift.execute("INSERT INTO agent_memory_protected_verbatim_lookup(memory_id,schema,value_hmac,indexed_at) VALUES(?,?,?,?)",
+              (delete_target.id, *columns))
+drift.commit()
+drift.close()
 with ProtectedMemoryWriter(path, codec) as writer:
     expect_error(
         "stale extra fingerprint fails indexed W02 closed",
