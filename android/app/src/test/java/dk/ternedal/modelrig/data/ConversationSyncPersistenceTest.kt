@@ -318,6 +318,35 @@ class ConversationSyncPersistenceTest {
         assertEquals(listOf(Triple(u, "Hej", 0)), rows(idOf(ref)!!))
     }
 
+    /** U5-V6b: the binding changes while the delete dialog is open; what it said, and the delete, still hold. */
+    @Test
+    fun theDeleteDialogsWordsHoldWhenTheBindingChangesUnderIt() {
+        val local = chatDb.syncLocal()
+        val page = listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList()))
+        fun said(id: Long) = dk.ternedal.modelrig.logic.DeleteConversationText.body("Ferie", chatDb.bindingOf(id))
+        val id = chatDb.newConversation("rig", "qwen", "Ferie")
+        chatDb.writableDatabase.execSQL("UPDATE conversation SET ref=? WHERE id=?", arrayOf<Any>(ref, id))
+        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Unbound, chatDb.bindingOf(id))
+        val shown = said(id)!!
+        assertTrue("komme tilbage" in shown)
+        assertTrue(local.applyFromRig(conv, rigA, page, 1).accepted)
+        assertEquals(dk.ternedal.modelrig.logic.RecordedRigTurn.Binding.Bound(rigA), chatDb.bindingOf(id))
+        assertEquals("bound meanwhile", shown, said(id))
+        chatDb.deleteConversation(id)
+        assertNull("gone: nothing to ask", said(id))
+        assertTrue("and it does come back", local.applyFromRig(conv, rigA, page, 1).created)
+        // The rig's own word is never taken back, so its sentence cannot turn false.
+        val again = idOf(ref)!!
+        assertTrue(local.markRigDeleted(ref, rigA))
+        val final = said(again)!!
+        assertTrue("kan ikke fortrydes" in final)
+        assertFalse(local.applyFromRig(conv, rigA, page, 2).accepted)
+        assertEquals(final, said(again))
+        chatDb.deleteConversation(again)
+        chatDb.deleteConversation(again) // already gone: harmless
+        assertNull(idOf(ref))
+    }
+
     @Test
     fun aTurnsOwn410MarksOnlyThisRigsConversation() {
         chatDb.syncLocal().applyFromRig(conv, rigA, listOf(RemoteMessage(1, "user", "Hej", "windows", u, emptyList())), 1)

@@ -3928,19 +3928,18 @@ private fun ConversationsScreen(
     var rowMenuFor by remember { mutableStateOf<Long?>(null) }
     // U5-V6b: the conversation "Slet" was chosen for; nothing is deleted before the answer.
     var deleting by remember {
-        mutableStateOf<Pair<ChatDb.ConvMeta, dk.ternedal.modelrig.logic.RecordedRigTurn.Binding>?>(null)
+        mutableStateOf<Pair<Long, String>?>(null)
     }
-    deleting?.let { (c, binding) ->
+    deleting?.let { (id, body) ->
         dk.ternedal.modelrig.ui.chat.DeleteConversationDialog(
-            title = c.title,
-            binding = binding,
+            body = body,
             onKeep = { deleting = null },
             onDelete = {
                 deleting = null
-                runCatching { db.deleteConversation(c.id) }
+                runCatching { db.deleteConversation(id) }
                     .onSuccess {
-                        if (c.id == activeConvId) onActiveDeleted()
-                        convos = db.listConversations()
+                        if (id == activeConvId) onActiveDeleted()
+                        convos = convos.filterNot { it.id == id }
                     }
                     .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
             },
@@ -4067,7 +4066,15 @@ private fun ConversationsScreen(
                             onClick = {
                                 rowMenuFor = null
                                 val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
-                                deleting = c to db.bindingOf(id)
+                                runCatching { dk.ternedal.modelrig.logic.DeleteConversationText.body(c.title, db.bindingOf(id)) }
+                                    .onSuccess { body ->
+                                        if (body != null) deleting = id to body
+                                        else {
+                                            convos = convos.filterNot { it.id == id }
+                                            ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.ALREADY_GONE
+                                        }
+                                    }
+                                    .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
                             },
                         )
                     }

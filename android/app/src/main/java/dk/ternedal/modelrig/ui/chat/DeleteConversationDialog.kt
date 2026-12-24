@@ -5,21 +5,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import dk.ternedal.modelrig.logic.DeleteConversationText
-import dk.ternedal.modelrig.logic.RecordedRigTurn
 import dk.ternedal.modelrig.ui.theme.KalivTheme
 
-/** U5-V6b: asks before a conversation is deleted from this phone. */
+/** U5-V6b: asks before a conversation is deleted from this phone. [body] is [DeleteConversationText.body]. */
 @Composable
 fun DeleteConversationDialog(
-    title: String,
-    binding: RecordedRigTurn.Binding,
+    body: String,
     onKeep: () -> Unit,
     onDelete: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onKeep,
         title = { Text(DeleteConversationText.TITLE, color = KalivTheme.colors.textHigh) },
-        text = { Text(DeleteConversationText.body(title, binding), color = KalivTheme.colors.textMuted) },
+        text = { Text(body, color = KalivTheme.colors.textMuted) },
         dismissButton = {
             TextButton(onClick = onKeep) { Text(DeleteConversationText.KEEP, color = KalivTheme.colors.textHigh) }
         },

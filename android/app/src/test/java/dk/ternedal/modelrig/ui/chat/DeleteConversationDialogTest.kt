@@ -9,6 +9,7 @@ import dk.ternedal.modelrig.logic.RecordedRigTurn.Binding
 import dk.ternedal.modelrig.ui.theme.ModelRigTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -27,14 +28,14 @@ class DeleteConversationDialogTest {
 
     private fun show(binding: Binding) = compose.setContent {
         ModelRigTheme(dark = true) {
-            DeleteConversationDialog("Ferie", binding, onKeep = { kept++ }, onDelete = { deleted++ })
+            DeleteConversationDialog(DeleteConversationText.body("Ferie", binding)!!, onKeep = { kept++ }, onDelete = { deleted++ })
         }
     }
 
     @Test
     fun showingItDeletesNothingAndKeepKeeps() {
         show(Binding.Bound("rig-a"))
-        compose.onNodeWithText(DeleteConversationText.body("Ferie", Binding.Bound("rig-a"))).assertIsDisplayed()
+        compose.onNodeWithText(DeleteConversationText.body("Ferie", Binding.Bound("rig-a"))!!).assertIsDisplayed()
         assertEquals(0 to 0, kept to deleted)
         compose.onNodeWithText("Behold").performClick()
         assertEquals(1 to 0, kept to deleted)
@@ -48,12 +49,14 @@ class DeleteConversationDialogTest {
     }
 
     @Test
-    fun aConversationTheRigMayHoldIsNotCalledGoneForGood() {
-        val onRig = DeleteConversationText.body("Ferie", Binding.Bound("rig-a"))
-        assertTrue("komme tilbage" in onRig)
-        assertFalse("fortrydes" in onRig)
-        val gone = DeleteConversationText.body("", Binding.DeletedOnRig)
-        assertTrue("(uden titel)" in gone && "kan ikke fortrydes" in gone)
-        assertFalse("komme tilbage" in gone)
+    fun onlyTheRigsOwnWordMakesItFinal() {
+        val bound = DeleteConversationText.body("Ferie", Binding.Bound("rig-a"))!!
+        assertTrue("kun fra telefonen" in bound && "komme tilbage" in bound)
+        assertFalse("fortrydes" in bound)
+        assertEquals("a sync may bind it while the dialog is open", bound, DeleteConversationText.body("Ferie", Binding.Unbound))
+        val final = DeleteConversationText.body("", Binding.DeletedOnRig)!!
+        assertTrue("(uden titel)" in final && "kan ikke fortrydes" in final)
+        assertFalse("komme tilbage" in final)
+        assertNull("nothing left to ask about", DeleteConversationText.body("Ferie", Binding.Gone))
     }
 }
