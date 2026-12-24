@@ -56,6 +56,28 @@ class MemoryRecord:
         return data
 
 
+def replaced_versions(conn: sqlite3.Connection, memory_id: str) -> list[str]:
+    """Every version [memory_id] replaced, newest first. Both stores share the columns used."""
+    return [
+        str(row[0])
+        for row in conn.execute(
+            "WITH RECURSIVE chain(id) AS ("
+            "SELECT supersedes_id FROM agent_memories WHERE id=? "
+            "UNION SELECT m.supersedes_id FROM agent_memories m JOIN chain ON m.id=chain.id"
+            ") SELECT id FROM chain WHERE id IS NOT NULL",
+            (memory_id,),
+        ).fetchall()
+    ]
+
+
+def empty_write_ahead_log(conn: sqlite3.Connection) -> None:
+    """Best effort after an erasure that is already committed: never turns it into a failure."""
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    except sqlite3.Error:
+        pass
+
+
 class MemoryStore:
     """Local, user-controlled Agent 3.0 memory with provenance and versioning.
 
@@ -76,6 +98,8 @@ class MemoryStore:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
+        # Not left to SQLite's build: erased text is overwritten, not just unlinked (U2-M1c).
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute(
             """
@@ -217,10 +241,23 @@ class MemoryStore:
             return replacement
 
     def delete(self, memory_id: str) -> MemoryRecord:
-        """Erase value/source provenance and retain a content-free lifecycle tombstone."""
+        """Erase value/source provenance and retain a content-free lifecycle tombstone.
+
+        Forgetting a memory forgets what it was corrected from too (U2-M1c, #2655): every
+        version it replaced is erased in the same transaction. The write-ahead log, which
+        still holds the old pages, is then emptied, unless another connection is reading;
+        in that case SQLite empties it at a later checkpoint.
+        """
         memory_id = self._clean_id(memory_id)
         now = time.time()
         with self._transaction():
+            for old_id in replaced_versions(self._conn, memory_id):
+                self._conn.execute(
+                    "UPDATE agent_memories SET value='',source_ref=NULL,review_status='rejected',"
+                    "lifecycle_status='deleted',updated_at=?,deleted_at=? "
+                    "WHERE id=? AND lifecycle_status!='deleted'",
+                    (now, now, old_id),
+                )
             changed = self._conn.execute(
                 "UPDATE agent_memories SET value='',source_ref=NULL,review_status='rejected',"
                 "lifecycle_status='deleted',updated_at=?,deleted_at=? "
@@ -229,11 +266,14 @@ class MemoryStore:
             ).rowcount
             if changed != 1:
                 raise MemoryNotFound("memory not found")
-            return self._record(
+            deleted = self._record(
                 self._conn.execute(
                     "SELECT * FROM agent_memories WHERE id=?", (memory_id,)
                 ).fetchone()
             )
+        with self._lock:
+            empty_write_ahead_log(self._conn)
+        return deleted
 
     def list(
         self,

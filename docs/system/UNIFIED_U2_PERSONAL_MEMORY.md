@@ -46,18 +46,21 @@ with a new app on the same file for each restart. It asserts the context the mod
 | Correct | only the current version is eligible |
 | Forget | the model gets nothing, also after a restart |
 
-**Forget is not finished (M1c).** The test pins three gaps, and turns red when one is closed:
+### Forget (M1c-1)
 
-1. Forgetting the current version keeps the text of the version it replaced, in a `superseded` row.
-2. The erased text can still be in the database file. Overwriting it is a build option of SQLite, and the
-   store does not ask for it: Ubuntu's build in CI overwrites, another build left the text there. The
-   rig's own Python has not been checked.
-3. The same completed turn, sent again, remembers it again.
+- **The whole chain.** Forgetting a memory erases every version it replaced, in one transaction, in the
+  plain and the encrypted store. Erasing an old version alone leaves the current one.
+- **The files.** Both stores ask SQLite to overwrite erased text, and empty the write-ahead log after
+  the erasure. An open reader can delay that last part, never the forget itself.
+- **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
+  completed turn gets its own random `source_ref` and is sent once.
+- **Not covered:** backups made before the forget (O4), the conversation itself (deleted on its own), and
+  copies outside SQLite's files (the disk, the file system).
 
 ## 4. Open
 
 - M1b-2: the grant's administration, with its DC-L16 record.
-- M1c: inspect, correct and forget without Agent 3, and the three gaps.
+- M1c-2: inspect, correct and forget without Agent 3.
 - M1d: Windows and Android on the same rig, then the physical run.
 - **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
   forget still hold the text; what should happen to them is O4.
@@ -66,4 +69,8 @@ with a new app on the same file for each restart. It asserts the context the mod
 
 Go: the real route table with a granted device, ungranted devices (no grant, other grants, near-miss
 names), and a grant revoked, a device unpaired and a token rotated, each both while the context is
-fetched and while the model answers. Mutants: 7 of 7 caught. Not physical; nothing is activated.
+fetched and while the model answers. Mutants: 7 of 7 caught.
+
+Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
+erased (nothing is forgotten), a neighbour with its own history, an old version alone, an open reader.
+Mutants: 6 of 6 caught. Not physical; nothing is activated.

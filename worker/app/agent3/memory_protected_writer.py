@@ -16,6 +16,8 @@ from .memory import (
     MemoryNotFound,
     MemoryRecord,
     MemoryStoreError,
+    empty_write_ahead_log,
+    replaced_versions,
 )
 from .memory_protected_reader import ProtectedMemoryReader
 from .memory_protection import (
@@ -273,12 +275,26 @@ class ProtectedMemoryWriter:
             ).rowcount
             if changed != 1:
                 raise MemoryConflict("memory changed while protected delete committed")
+            # U2-M1c: the versions it replaced are forgotten with it.
+            for old_id in replaced_versions(self._conn, cleaned_id):
+                self._execute(
+                    "UPDATE agent_memories SET value='',source_ref=NULL,"
+                    "value_protected=NULL,source_ref_protected=NULL,"
+                    "review_status='rejected',lifecycle_status='deleted',"
+                    "deleted_at=?,updated_at=?,protection_state='redacted',"
+                    "protection_fields='',protection_updated_at=? "
+                    "WHERE id=? AND lifecycle_status!='deleted'",
+                    (now, now, now, old_id),
+                )
+                self._validate_protected_row(self._row_locked(old_id))
             deleted = self._row_locked(cleaned_id)
             if deleted is None:
                 raise ProtectedMemoryWriteError(
                     "protected delete lost the lifecycle tombstone"
                 )
             self._validate_protected_row(deleted)
+        with self._lock:
+            empty_write_ahead_log(self._conn)
         return MemoryRecord(
             id=cleaned_id,
             subject=str(row["subject"]),
