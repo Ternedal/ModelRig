@@ -62,7 +62,10 @@ $h = @{ 'X-Admin-Key' = $env:MODELRIG_ADMIN_KEY }
 Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:8080/api/v1/admin/devices/<device-id>/grants/personal-memory" -Headers $h
 ```
 
-Revoking is the same with `-Method Delete`. When it has answered, nothing more from the device is stored.
+Revoking is the same with `-Method Delete`. When it has answered with success, nothing more from the
+device's earlier access is stored. It can take up to 20 seconds. If a memory write is still not known to have
+ended, it answers 503: the grant is gone, but ask again. The route reaches the worker, on this machine, for one
+thing only: whether a write left from before a restart of the backend is over.
 
 ### Activation stops
 
@@ -162,4 +165,5 @@ Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2
 `770f9ebf` (NO ACCEPT: P2.1a, P2.2a) and 6497354383 on `3dc8ab82` (NO ACCEPT: P2.2a, P2.2b).
 
 Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
-real routes; six refusals from both states with their audit reason) and the DC-L16 contract. Mutants: 9 of 9.
+real routes; six refusals from both states with their audit reason) and the DC-L16 contract; a revocation
+after a restart with a write that is not known to have ended. Mutants: 12 of 12.

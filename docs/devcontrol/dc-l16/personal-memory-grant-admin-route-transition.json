@@ -30,7 +30,8 @@
     "audited": true,
     "fixed_grant": "personal_memory",
     "independent_of_memory_flags": true,
-    "worker_reached": false,
+    "worker_reached": true,
+    "worker_reached_for": "on revoke only: asks the loopback worker whether a memory write begun before a backend restart has ended",
     "production_activation": false
   },
   "authority_state": {

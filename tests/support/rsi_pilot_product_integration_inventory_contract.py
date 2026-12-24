@@ -533,7 +533,9 @@ def run_contract() -> None:
                                    'audited': True,
                                    'fixed_grant': 'personal_memory',
                                    'independent_of_memory_flags': True,
-                                   'worker_reached': False,
+                                   'worker_reached': True,
+                                   'worker_reached_for': 'on revoke only: asks the loopback worker whether a memory write '
+                                                         'begun before a backend restart has ended',
                                    'production_activation': False},
          'authority_state': {'production_activation_authorized': False,
                              'merge_authorized': False,
