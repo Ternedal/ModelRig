@@ -250,12 +250,12 @@ def main() -> None:
         "a flow mapping": "env: {{A: b}}\n", "an unknown key": "something-new: 1\n",
     }
     ours = [name for name, *_ in JOBS]
-    theirs = [source for _, source, *_ in JOBS]
+    theirs = {source: keys for _, source, keys, *_ in JOBS}
     for what, block in settings.items():
         for job in ours:
             refuse(f"rehearsal job {job}: {what}", release, swap(rehearsal, f"\n  {job}:\n", f"\n  {job}:\n    " + block.format(i="    ")))
-        for job in theirs:
-            if what != "if" or f"\n  {job}:\n    if:" not in release:
+        for job, keys in theirs.items():
+            if what not in keys:  # a second one is not valid YAML; another condition is tried below
                 refuse(f"release job {job}: {what}", swap(release, f"\n  {job}:\n", f"\n  {job}:\n    " + block.format(i="    ")), rehearsal)
         refuse(f"rehearsal workflow: {what}", release, swap(rehearsal, "\njobs:\n", "\n" + block.format(i="") + "jobs:\n"))
         refuse(f"release workflow: {what}", swap(release, "\njobs:\n", "\n" + block.format(i="") + "jobs:\n"), rehearsal)
