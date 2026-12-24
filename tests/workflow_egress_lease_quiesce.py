@@ -512,10 +512,10 @@ print("\n-- only a known 'no' from Windows skips the owner case (review 65016382
 GOOD = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
 SEEN = "O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;SY)"  # what the runner answers
 OWNED = "O:BUD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;SY)"
-NO = "This security ID may not be assigned as the owner of this object. (0x8007051B)"
+YES, NO = "owner-change=ok", "owner-change=0x8007051B"
 
 
-def owner_attempt(*, change=(True, ""), during=(True, SEEN), restore=(True, ""), after=(True, SEEN)):
+def owner_attempt(*, change=(True, YES), during=(True, SEEN), restore=(True, ""), after=(True, SEEN)):
     """(answer, error, what was done). `during` and `after` are the reads before and after restore."""
     done = []
 
@@ -538,13 +538,20 @@ got, err, done = owner_attempt(during=(True, OWNED))
 check(got is not None and got[0] is True and done == ORDER, "Windows lets Users own it: supported, put back and read again")
 got, err, done = owner_attempt()
 check(got is not None and got[0] is False and "still BA" in got[1] and done == ORDER, "success reported, Administrators kept: a known no")
-got, err, done = owner_attempt(change=(False, NO))
+got, err, done = owner_attempt(change=(True, NO + "\r\n"))
 check(got is not None and got[0] is False and "0x8007051B" in got[1], "refused as an invalid owner, Administrators kept: a known no")
 for label, kwargs, want in [
-    ("the change fails with another error", dict(change=(False, "Access is denied. (0x80070005)")), "the attempt failed"),
-    ("the change fails without a word", dict(change=(False, "")), "the attempt failed"),
+    ("the change fails with another code", dict(change=(True, "owner-change=0x80070005")), "the attempt failed"),
+    ("the change fails with the Win32 number alone", dict(change=(True, "owner-change=0x0000051B")), "the attempt failed"),
+    ("the command fails without a word", dict(change=(False, "")), "gave no result"),
+    ("the command succeeds without a word", dict(change=(True, "")), "gave no result"),
+    ("the command fails, but printed the code", dict(change=(False, NO)), "gave no result"),
+    ("the error text happens to hold 1307", dict(change=(False, "The RPC server is unavailable (PID 1307)")), "gave no result"),
+    ("the error text quotes the right code", dict(change=(False, "log: 0x8007051B may not be assigned as the owner; Access is denied")), "gave no result"),
+    ("the code stands in other output", dict(change=(True, "warning 1307\n" + NO)), "gave no result"),
+    ("another code, with the right one in the text", dict(change=(True, "owner-change=0x80070005 (0x8007051B)")), "gave no result"),
     ("the change hangs", dict(change=TimeoutError("pwsh timed out")), "pwsh timed out"),
-    ("the change fails, yet Users own it", dict(change=(False, NO), during=(True, OWNED)), "the attempt failed"),
+    ("the change fails, yet Users own it", dict(change=(True, NO), during=(True, OWNED)), "the attempt failed"),
     ("the owner cannot be read", dict(during=(False, "Access is denied.")), "could not be read"),
     ("the read fails but prints a good owner", dict(during=(False, SEEN)), "could not be read"),
     ("the read is empty", dict(during=(True, "")), "could not be read"),
@@ -574,6 +581,7 @@ for label, old, new in (
 ):
     check(source_text.count(old) == 1 and changes_outside_a_pause(source_text.replace(old, new)) != [], f"caught: {label}")
 check("quiesced(try_the_owner) is not None" in contract and "lease_quiesce.try_users_as_owner(" in contract
+      and "change=change_the_owner" in contract and "$e.HResult" in contract and "\'owner-change=0x{0:X8}\' -f" in contract
       and contract.count("until_state_after(protect_the_task, ") == 2 and "lease_quiesce.protected(read_task_sddl())" in contract,
       "the contract decides on that answer, and reads the task as protected after both restores")
 chain_cases = contract[contract.find('print("\\n-- #2584'):contract.find('print("\\n-- #2555')]

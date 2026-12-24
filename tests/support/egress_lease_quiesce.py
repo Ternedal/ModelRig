@@ -259,7 +259,18 @@ def run_isolated_pass(
 
 ADMINS = {"BA", "SY", "S-1-5-32-544", "S-1-5-18"}  # Administrators and SYSTEM
 USERS = {"BU", "S-1-5-32-545"}
-INVALID_OWNER = re.compile(r"0x8007051B|\b1307\b|may not be assigned as the owner", re.I)
+INVALID_OWNER = 0x8007051B  # HRESULT of ERROR_INVALID_OWNER: this SID may not be the owner of an object
+
+
+def change_code(answer: tuple[bool, str]) -> int | None:
+    """What the owner change ended with: None for success, otherwise the HRESULT of the exception
+    itself. The command must have run and its WHOLE output be the one line it prints for this;
+    numbers in an error text are never read as the code (#2717 review 6501770191)."""
+    ok, text = answer
+    found = re.fullmatch(r"owner-change=(ok|0x[0-9A-F]{8})", text.strip()) if ok else None
+    if not found:
+        raise RuntimeError(f"the owner change gave no result ({text.strip()[-200:]!r}, command ok: {ok})")
+    return None if found.group(1) == "ok" else int(found.group(1), 16)
 
 
 def read_sddl(answer: tuple[bool, str]) -> tuple[str, list[tuple[str, str]]]:
@@ -288,20 +299,20 @@ def try_users_as_owner(
     """Whether this Windows lets Users own the task, and what it answered. Always put back.
 
     False only when Windows is KNOWN to say no: it reported success and kept Administrators or
-    SYSTEM, or it refused with "invalid owner" and kept them. Everything else is a failure and
+    SYSTEM, or it refused with exactly INVALID_OWNER and kept them. Everything else is a failure and
     raises, so that a broken attempt is never reported as "not supported" (#2717 review
     6501638297, P2.1b): another error, an owner that cannot be read, a third owner, or a task
     that is not seen protected again afterwards."""
     try:
-        ok, detail = change()
+        code = change_code(change())
+        said = "reported success" if code is None else f"ended with 0x{code:08X}"
         owner, _ = read_sddl(read())
-        detail = " ".join(detail.split())[-200:]
-        if owner in USERS and ok:
+        if owner in USERS and code is None:
             answer = True, "Users own it"
-        elif owner in ADMINS and (ok or INVALID_OWNER.search(detail)):
-            answer = False, f"the change {'reported success' if ok else f'was refused: {detail}'}, and the owner is still {owner}"
+        elif owner in ADMINS and code in (None, INVALID_OWNER):
+            answer = False, f"the change {said}, and the owner is still {owner}"
         else:
-            raise RuntimeError(f"the attempt failed (command ok: {ok}, owner {owner}): {detail}")
+            raise RuntimeError(f"the attempt failed: the change {said}, and the owner is {owner}")
     finally:
         back, why = restore()
         if not back:

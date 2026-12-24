@@ -1219,9 +1219,17 @@ try:
     # Only a known "no" from Windows skips the case; an attempt that went wrong is a failed check.
     owner_tried: list[tuple[bool, str]] = []
 
+    def change_the_owner() -> tuple[bool, str]:
+        """One line: ok, or the HRESULT of the innermost exception, not its text."""
+        return ps("try { $s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                  f"$t = $s.GetFolder('\\').GetTask('{task}') }} catch {{ throw 'the task could not be opened' }}; "
+                  f"try {{ $t.SetSecurityDescriptor('{users_own_it}', 0); 'owner-change=ok' }} "
+                  "catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; "
+                  "'owner-change=0x{0:X8}' -f $e.HResult }")
+
     def try_the_owner() -> None:
         owner_tried.append(lease_quiesce.try_users_as_owner(
-            change=lambda: set_task_sddl(users_own_it), read=read_task_sddl, restore=lambda: set_task_sddl(good_sddl)))
+            change=change_the_owner, read=read_task_sddl, restore=lambda: set_task_sddl(good_sddl)))
 
     def users_own_the_task() -> None:
         must(set_task_sddl(users_own_it)[0] and lease_quiesce.read_sddl(read_task_sddl())[0] in lease_quiesce.USERS,
