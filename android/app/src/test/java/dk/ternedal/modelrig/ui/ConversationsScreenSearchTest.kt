@@ -171,6 +171,8 @@ class ConversationsScreenSearchTest {
         assertTrue("wrapped: $seen", laid.lineCount > 2)
         assertFalse("no line is cut: $seen", (0..last).any { laid.isLineEllipsized(it) })
         assertEquals("to the last character: $seen", long.length, laid.getLineEnd(last, visibleEnd = true))
-        assertFalse("the row is as high as the text: $seen", laid.didOverflowHeight)
+        // The height the row really gave the text, not the flag of the copy that semantics lays out.
+        val given = compose.onNodeWithText(long).fetchSemanticsNode().size.height
+        if (given + 1 < laid.getLineBottom(last)) throw IllegalStateException("the row cuts the text at $given: $seen")
     }
 }
