@@ -49,8 +49,23 @@ grant per device, default deny. Person-bound records stay the long-term goal.
   reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
   handles the request separately and may change it.) If access ends while the context is fetched, that is
   also so when the fetch fails.
-- **Not here:** a route to give the grant. It needs its own DC-L16 transition, as the conversations
-  grant did. Until then no device can use memory **through chat**, also with the flags on.
+- **Administration (M1b-2).** `PUT` / `DELETE /api/v1/admin/devices/{id}/grants/personal-memory`, decided by
+  Anders on 24/12 (#2541 comment 8027589411) to work like the conversations grant: mounted only on exactly
+  `KALIV_PERSONAL_MEMORY_GRANT_ADMIN=1`, loopback callers only, `X-Admin-Key` against `MODELRIG_ADMIN_KEY`,
+  never Bearer, every attempt audited. Independent of the memory flags. Recorded in
+  [its DC-L16 transition](../devcontrol/dc-l16/personal-memory-grant-admin-route-transition.json).
+
+On the rig itself (PowerShell; the backend needs the switch and the key when it starts):
+
+```powershell
+$h = @{ 'X-Admin-Key' = $env:MODELRIG_ADMIN_KEY }
+Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:8080/api/v1/admin/devices/<device-id>/grants/personal-memory" -Headers $h
+```
+
+Revoking is the same with `-Method Delete`. When it has answered with success, nothing more from the
+device's earlier access is stored. It can take up to 20 seconds. If a memory write is still not known to have
+ended, it answers 503: the grant is gone, but ask again. The route reaches the worker, on this machine, for one
+thing only: whether a write left from before a restart of the backend is over.
 
 ### Activation stops
 
@@ -116,9 +131,10 @@ with a new app on the same file for each restart. It asserts the context the mod
 
 ## 4. Open
 
-- M1b-2: the grant's administration, with its DC-L16 record.
-- M1c-2: inspect, correct and forget without Agent 3. A correction made outside the chat does not update
-  the exact-match index yet, which then refuses later writes; that must be closed with it.
+- M1c-2: inspect, correct and forget from devices that hold the grant (decided by Anders, same comment;
+  accepted: a lost phone with the grant can see the memories until it is unpaired). A correction made
+  outside the chat does not update the exact-match index yet, which then refuses later writes; that must be
+  closed with it.
 - M1d: Windows and Android on the same rig, then the physical run.
 - **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
   forget still hold the text; what should happen to them is O4.
@@ -147,3 +163,7 @@ with a rollback of both. Mutants: 29 of 29 caught.
 
 Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2.3) and 6496942619 on
 `770f9ebf` (NO ACCEPT: P2.1a, P2.2a) and 6497354383 on `3dc8ab82` (NO ACCEPT: P2.2a, P2.2b).
+
+Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
+real routes; six refusals from both states with their audit reason) and the DC-L16 contract; a revocation
+after a restart with a write that is not known to have ended. Mutants: 12 of 12.
