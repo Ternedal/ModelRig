@@ -335,6 +335,40 @@ class ConversationsScreenSearchTest {
         compose.onNodeWithText("Sommer").assertIsDisplayed()
     }
 
+    /** Rev. 4 of #2705: a sync replaces a found message while the list keeps failing, on the real screen. */
+    @Test
+    fun aHitDoesNotOutliveItsMessageWhileTheListFails() {
+        val fail = AtomicBoolean(false)
+        val remote = RemoteConversation("aaaaaaaa-0000-4000-8000-000000000001", "Tur", "rig", "qwen", 0)
+        fun page(seq: Long, text: String) = db.syncLocal().applyFromRig(
+            remote, "rig-a", listOf(RemoteMessage(seq, "assistant", text, "windows", "cccccccc-0000-4000-8000-000000000001")), seq,
+        )
+        page(1, "tag toget")
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}, readList = {
+                    if (fail.get()) error("disk")
+                    db.listConversations()
+                })
+            }
+        }
+        search("toget")
+        waitFor("tag toget")
+        fail.set(true)
+        db.addMessage(ferie, "user", "noget andet")
+        waitFor(ConversationHistory.LIST_FAILED)
+        waitFor("tag toget") // still true, and found again
+        page(2, "tag bussen")
+        waitFor(ConversationHistory.LIST_UNKNOWN)
+        compose.onAllNodesWithText("tag toget").assertCountEquals(0)
+        search("bussen")
+        waitFor("tag bussen")
+        compose.onNodeWithText(ConversationHistory.LIST_FAILED).assertIsDisplayed()
+        fail.set(false)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(ConversationHistory.LIST_FAILED).fetchSemanticsNodes().isEmpty() }
+        waitFor("tag bussen")
+    }
+
     /** A narrow row: the mark of a conversation deleted on the rig stays, and the match is not cut. */
     @Test
     fun theMatchIsSeenWholeAlsoOnAConversationDeletedOnTheRig() {

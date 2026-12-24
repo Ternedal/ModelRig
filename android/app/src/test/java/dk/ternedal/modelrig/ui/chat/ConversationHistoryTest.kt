@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -39,7 +40,7 @@ class ConversationHistoryTest {
     private fun ConversationHistory.searchNow() = runBlocking { search { read(it) } }
     private fun ConversationHistory.titles() = visible().map { it.title }
     private fun fromRig(vararg m: RemoteMessage) = db.syncLocal().applyFromRig(conv, "rig-a", m.toList(), m.last().seq)
-    private fun history() = ConversationHistory(db.listConversations(), settleMs = 0, retryMs = 0)
+    private fun history() = ChatDb.historyChanges.value.let { ConversationHistory(db.listConversations(), ChatDb.historyChanges, it, settleMs = 0, retryMs = 0) }
     private fun ConversationHistory.refreshNow() = runBlocking { refresh { db.listConversations() } }
 
     @Test
@@ -162,10 +163,52 @@ class ConversationHistoryTest {
         assertNull(h.notice)
         h.search { read(it) }
         assertEquals("Ingen match på \"banan\"", h.emptyText)
-        val unread = ConversationHistory(null, settleMs = 0, retryMs = 0)
+        val unread = ConversationHistory(null, ChatDb.historyChanges, ChatDb.historyChanges.value, settleMs = 0, retryMs = 0)
         assertEquals(ConversationHistory.LIST_UNKNOWN to false, unread.emptyText to unread.current)
         unread.refresh { emptyList() }
         assertEquals("Ingen samtaler endnu", unread.emptyText)
+    }
+
+    /** Rev. 4 of #2705: the list keeps failing, and a sync replaces the words that were found. */
+    @Test
+    fun aChangeIsTakenInWhileTheListCannotBeRead() = runBlocking {
+        fromRig(RemoteMessage(1, "assistant", "Tag færgen", "windows", m1))
+        val h = history()
+        val id = h.convos.single().id
+        val watching = launch(start = CoroutineStart.UNDISPATCHED) { h.watch() }
+        val gate = Channel<Unit>(Channel.UNLIMITED)
+        val refreshing = launch(start = CoroutineStart.UNDISPATCHED) { h.refresh { gate.receive(); error("disk") } }
+        gate.send(Unit)
+        while (h.notice != ConversationHistory.LIST_FAILED) yield()
+        h.type("færgen"); h.search { read(it) }
+        assertEquals("Tag færgen", h.match(id))
+        val before = h.seen
+        fromRig(RemoteMessage(2, "assistant", "Tag toget", "windows", m1))
+        while (h.seen == before) yield()
+        assertNull("gone, though the list is still not read", h.match(id))
+        assertEquals(ConversationHistory.LIST_FAILED to emptyList<String>(), h.notice to h.titles())
+        h.search { read(it) }
+        assertNull(h.match(id))
+        h.type("toget"); h.search { read(it) }
+        assertEquals("the new words are found meanwhile", "Tag toget", h.match(id))
+        refreshing.cancel(); watching.cancel()
+    }
+
+    /** A write that lands beside a reading, before the watch has told of it: neither result is used. */
+    @Test
+    fun aReadingThatAWriteOvertookIsNotUsed() = runBlocking {
+        fromRig(RemoteMessage(1, "assistant", "Tag færgen", "windows", m1))
+        val h = history()
+        h.type("færgen")
+        h.search { w -> read(w).also { fromRig(RemoteMessage(2, "assistant", "Tag toget", "windows", m1)) } }
+        assertNull(h.match(h.convos.single().id))
+        assertEquals(ConversationHistory.SEARCHING, h.emptyText)
+        var n = 0
+        h.refresh { db.listConversations().also { if (n++ == 0) db.newConversation("rig", "m", "Ny") } }
+        assertEquals("read again", 2, n)
+        h.type("")
+        assertEquals(setOf("Ferie", "Ny"), h.titles().toSet())
+        assertEquals(ChatDb.historyChanges.value, h.seen)
     }
 
     /** Every write to the history is told, by any instance: what each one changes, a new count follows. */

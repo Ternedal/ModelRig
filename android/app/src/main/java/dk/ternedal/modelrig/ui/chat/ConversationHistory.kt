@@ -2,19 +2,22 @@ package dk.ternedal.modelrig.ui.chat
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.logic.ConversationSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * The conversation list and the search in it, for the history screen (U5-V6c). Used on the UI thread.
  *
- * The list has a revision: [refresh] uses what it read only if the list was not changed meanwhile
- * ([remove], [rename]), and reads again otherwise, so an old reading never takes the place of a newer
- * list. While a refresh is under way, or could not read, the list is not [current]: it is shown,
+ * [changes] counts the writes to the history ([ChatDb.historyChanges]). [watch] follows it on its own,
+ * apart from the reading of the list: a change drops the search result also while the list cannot be
+ * read. What [refresh] and [search] have read is used only if the count still is what it was before
+ * the reading, and the list not changed here meanwhile ([remove], [rename]). While a refresh is under way, or could not read, the list is not [current]: it is shown,
  * and its titles match, but nothing is said to be missing from it.
  *
  * A search result belongs to one generation: the words, and the history as it was. New words and any
@@ -22,6 +25,9 @@ import kotlinx.coroutines.delay
  */
 class ConversationHistory(
     initial: List<ChatDb.ConvMeta>?,
+    private val changes: StateFlow<Long>,
+    /** The count from before [initial] was read. */
+    since: Long,
     private val settleMs: Long = 200,
     private val retryMs: Long = 2_000,
 ) {
@@ -49,14 +55,30 @@ class ConversationHistory(
         private set
     private var messages by mutableStateOf<Messages>(Messages.Reading)
 
+    /** The count this history has taken in. */
+    var seen by mutableLongStateOf(since)
+        private set
+
     private val words get() = ConversationSearch.words(typed)
 
-    /** The history has changed: reads the list until it has one that nothing has overtaken. */
+    /** Follows the writes for as long as the screen is there; never waits for a reading. */
+    suspend fun watch() {
+        changes.collect { n ->
+            if (n != seen) {
+                seen = n
+                current = false
+                begin()
+            }
+        }
+    }
+
+    /** Reads the list until it has one that nothing has overtaken. Run again for each new [seen]. */
     suspend fun refresh(read: suspend () -> List<ChatDb.ConvMeta>) {
         current = false
         begin()
         while (true) {
             val mine = revision
+            val at = changes.value
             val list = try {
                 read()
             } catch (e: CancellationException) {
@@ -64,9 +86,10 @@ class ConversationHistory(
             } catch (_: Exception) {
                 null
             }
-            if (mine != revision) continue
+            if (mine != revision || at != changes.value) continue
             if (list != null) {
                 replace(list)
+                seen = at
                 current = true
                 listFailed = false
                 return
@@ -104,6 +127,7 @@ class ConversationHistory(
         val asked = words
         if (asked.isEmpty()) return
         delay(settleMs)
+        val at = changes.value
         val got = try {
             Messages.Read(read(asked))
         } catch (e: CancellationException) {
@@ -111,7 +135,8 @@ class ConversationHistory(
         } catch (_: Exception) {
             Messages.Failed
         }
-        if (mine == generation) messages = got
+        // A write meanwhile: [watch] begins a new generation for it, and this result is not used.
+        if (mine == generation && at == changes.value) messages = got
     }
 
     /** The line that matched in this conversation's messages. */

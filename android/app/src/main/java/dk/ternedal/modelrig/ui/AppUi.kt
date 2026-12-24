@@ -3782,15 +3782,17 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
     // Counted before the first reading, so a write that lands beside it is read again.
-    val since = remember { ChatDb.historyChanges.value }
-    val history = remember { dk.ternedal.modelrig.ui.chat.ConversationHistory(runCatching { readList() }.getOrNull()) }
+    val history = remember {
+        val since = ChatDb.historyChanges.value
+        dk.ternedal.modelrig.ui.chat.ConversationHistory(runCatching { readList() }.getOrNull(), ChatDb.historyChanges, since)
+    }
     var ioStatus by remember { mutableStateOf<String?>(null) }
     // Every stored change, whoever made it: a pull, an import, a turn, a delete or a rename; also one
     // that an earlier, closed screen began, and one before a failure halfway.
-    LaunchedEffect(Unit) {
-        ChatDb.historyChanges.collect { n ->
-            if (n != since || !history.current) history.refresh { withContext(Dispatchers.IO) { readList() } }
-        }
+    // Followed apart from the reading: a list that cannot be read never holds a change back.
+    LaunchedEffect(Unit) { history.watch() }
+    LaunchedEffect(history.seen) {
+        if (!history.current) history.refresh { withContext(Dispatchers.IO) { readList() } }
     }
     // U1-S3b: conversations written on the rig by another device appear here. Only while
     // the rig keeps conversations (O6); a failure keeps the pages that were stored.
