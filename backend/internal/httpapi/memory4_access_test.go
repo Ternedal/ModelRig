@@ -174,6 +174,13 @@ func TestMemory4AccessEndsDuringATurn(t *testing.T) {
 				t.Errorf("revoke: %v %v", changed, err)
 			}
 		},
+		"revoked and given again": func(t *testing.T, st *store.Store) {
+			for _, on := range []bool{false, true} {
+				if _, _, changed, err := st.SetPersonalMemoryGrant("memory4-device", on); err != nil || !changed {
+					t.Errorf("%v: %v %v", on, changed, err)
+				}
+			}
+		},
 		"unpaired": func(t *testing.T, st *store.Store) {
 			if ok, err := st.DeleteDevice("memory4-device"); err != nil || !ok {
 				t.Errorf("unpair: %v %v", ok, err)
@@ -216,6 +223,12 @@ func TestMemory4AccessEndsDuringATurn(t *testing.T) {
 				}
 				if rig.writes != 0 || (rig.prepares == 1) != step.told {
 					t.Fatalf("prepares=%d writes=%d", rig.prepares, rig.writes)
+				}
+				if name == "revoked and given again" { // the next turn is under the new grant
+					rig.contextFails = false
+					if rig.send(context.Background()); rig.writes != 1 || !strings.Contains(rig.models[1], "Solsikke") {
+						t.Fatalf("the next turn: writes=%d model=%s", rig.writes, rig.models[1])
+					}
 				}
 			})
 		}
@@ -325,7 +338,7 @@ func TestMemory4RevocationNeedsTheWorkersWordAfterAnUnknownCommit(t *testing.T) 
 					t.Fatalf("answered (%v) while the commit may still be stored", err)
 				case <-time.After(250 * time.Millisecond):
 				}
-				if rig.st.PersonalMemoryGranted("memory4-device", auth.Hash(memory4TestToken)) {
+				if rig.st.Devices()[0].HasGrant(store.PersonalMemoryGrant) {
 					t.Fatal("the grant itself is gone at once")
 				}
 				close(over)
@@ -351,7 +364,7 @@ func TestMemory4RevocationNeedsTheWorkersWordAfterAnUnknownCommit(t *testing.T) 
 func TestMemory4UnpairingAnswersHonestly(t *testing.T) {
 	st := memory4TestStore(t, store.PersonalMemoryGrant)
 	var ended func()
-	st.WhilePersonalMemoryGranted("memory4-device", auth.Hash(memory4TestToken), "ticket-1", func(e func()) { ended = e })
+	st.WhilePersonalMemoryGranted(memory4TestDevice(), "ticket-1", func(e func()) { ended = e })
 	was := store.MemoryUseWait
 	store.MemoryUseWait = 30 * time.Millisecond
 	t.Cleanup(func() { store.MemoryUseWait = was })
@@ -389,7 +402,7 @@ func TestMemory4UnpairingAsksAboutWritesFromBeforeARestart(t *testing.T) {
 	if err := before.AddDevice(store.Device{ID: "d", TokenHash: "h", Grants: []string{store.PersonalMemoryGrant}}); err != nil {
 		t.Fatal(err)
 	}
-	before.WhilePersonalMemoryGranted("d", "h", "ticket-1", func(func()) {}) // and the process ends here
+	before.WhilePersonalMemoryGranted(store.Device{ID: "d", TokenHash: "h"}, "ticket-1", func(func()) {}) // and the process ends here
 	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)

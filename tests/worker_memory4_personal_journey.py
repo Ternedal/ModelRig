@@ -27,8 +27,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.agent3.memory import MemoryStore  # noqa: E402
 from app.memory import MemoryCandidateExtractor  # noqa: E402
 from app.memory.context_mount import close_memory4_context, mount_memory4_context  # noqa: E402
-from app.memory.write_api import PreparedTurns  # noqa: E402
+from app.memory.write_api import PreparedTurns, build_memory4_write_router  # noqa: E402
 from app.memory.write_mount import close_memory4_write, mount_memory4_write  # noqa: E402
+from app.memory.write_service import DurableCandidateWrite, MemoryCompletedTurnWriteService  # noqa: E402
 
 passed = failed = 0
 
@@ -216,6 +217,42 @@ with tempfile.TemporaryDirectory() as tmp:
         check(post("commit-prepared-turn", ticket, 5)[0] == 409 and stored() == now, "so a commit that arrives late stores nothing")
         ticket = rig.prepare(FACT, "chat:once")
         check([post("commit-prepared-turn", ticket, 5)[0] for _ in range(2)] == [200, 409], "a ticket works once")
+
+    # The real store's commit blocks the whole worker, so above no route could have answered early
+    # anyway. Here the store does not block, and only the route's own waiting holds the answer back.
+    print("a store that does not block the worker")
+    begun, let_go = threading.Event(), threading.Event()
+
+    async def slow_commit(candidates):
+        begun.set()
+        while not let_go.is_set():
+            await asyncio.sleep(0.01)
+        return DurableCandidateWrite(considered_count=1, created_ids=("m1",), superseded_ids=(), superseding_ids=(),
+                                     deduped_ids=(), skipped_count=0, replayed=False, sent_to_store=True)
+
+    app = FastAPI()
+    app.include_router(build_memory4_write_router(MemoryCompletedTurnWriteService(extract=scripted, commit=slow_commit)))
+    with serve(app) as base, httpx.Client(base_url=f"{base}/experimental/memory4", timeout=10) as http:
+        def ticket_for(ref):
+            r = http.post("/prepare-completed-turn", json={"user_text": FACT, "assistant_text": "Okay.", "source_ref": ref})
+            return r.json()["ticket"]
+
+        ticket, other = ticket_for("chat:slow"), ticket_for("chat:other")
+        committing = threading.Thread(target=lambda: httpx.post(
+            f"{base}/experimental/memory4/commit-prepared-turn", json={"ticket": ticket}, timeout=10))
+        committing.start()
+        check(begun.wait(5), "the commit is under way")
+        check(http.post("/settle-prepared-turn", json={"ticket": other}).status_code == 200,
+              "the worker answers about another ticket meanwhile")
+        try:
+            http.post("/settle-prepared-turn", json={"ticket": ticket}, timeout=0.5)
+            early = True
+        except httpx.TimeoutException:
+            early = False
+        check(not early, "but not about the one being stored")
+        let_go.set()
+        committing.join(10)
+        check(http.post("/settle-prepared-turn", json={"ticket": ticket}).status_code == 200, "until it is over")
 
     print("tickets")
     now = [0.0]

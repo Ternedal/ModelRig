@@ -62,7 +62,7 @@ func TestEndingAccessWaitsForAUseOfMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 			ended := make(chan error, 1)
-			if !st.WhilePersonalMemoryGranted("d", "old", "t", func(done func()) {
+			if !st.WhilePersonalMemoryGranted(Device{ID: "d", TokenHash: "old"}, "t", func(done func()) {
 				defer done()
 				go func() { ended <- end(st) }()
 				select {
@@ -77,7 +77,7 @@ func TestEndingAccessWaitsForAUseOfMemory(t *testing.T) {
 			if err := <-ended; err != nil {
 				t.Fatal(err)
 			}
-			if st.WhilePersonalMemoryGranted("d", "old", "u", func(func()) { t.Error("used after access ended") }) {
+			if st.WhilePersonalMemoryGranted(Device{ID: "d", TokenHash: "old"}, "u", func(func()) { t.Error("used after access ended") }) {
 				t.Fatal("still granted")
 			}
 		})
@@ -102,7 +102,7 @@ func TestAnUnsettledUseOfMemoryIsNeverAnsweredWithSuccess(t *testing.T) {
 			}
 		}
 		var done func()
-		if !st.WhilePersonalMemoryGranted("d", "old-d", "t1", func(ended func()) { done = ended }) {
+		if !st.WhilePersonalMemoryGranted(Device{ID: "d", TokenHash: "old-d"}, "t1", func(ended func()) { done = ended }) {
 			t.Fatal("control: the granted device")
 		}
 		return st, path, done
@@ -119,7 +119,7 @@ func TestAnUnsettledUseOfMemoryIsNeverAnsweredWithSuccess(t *testing.T) {
 			_, _, _, err := st.SetPersonalMemoryGrant("d", false)
 			unsettled(t, err)
 		}
-		if again, _ := Open(path); again.PersonalMemoryGranted("d", "old-d") || st.PersonalMemoryGranted("d", "old-d") {
+		if again, _ := Open(path); again.PersonalMemoryGranted(Device{ID: "d", TokenHash: "old-d"}) || st.PersonalMemoryGranted(Device{ID: "d", TokenHash: "old-d"}) {
 			t.Fatal("the grant must be gone at once, also on disk")
 		}
 		done()
@@ -146,7 +146,7 @@ func TestAnUnsettledUseOfMemoryIsNeverAnsweredWithSuccess(t *testing.T) {
 		st, _, done := open(t)
 		_, ok, err := st.RotateToken("d", "new")
 		unsettled(t, err)
-		if ok || !st.PersonalMemoryGranted("d", "old-d") {
+		if ok || !st.PersonalMemoryGranted(Device{ID: "d", TokenHash: "old-d"}) {
 			t.Fatal("the caller never got the new token, so the old one must still work")
 		}
 		done()
@@ -157,7 +157,7 @@ func TestAnUnsettledUseOfMemoryIsNeverAnsweredWithSuccess(t *testing.T) {
 	t.Run("two uses", func(t *testing.T) {
 		st, _, first := open(t)
 		var second func()
-		st.WhilePersonalMemoryGranted("d", "old-d", "t2", func(ended func()) { second = ended })
+		st.WhilePersonalMemoryGranted(Device{ID: "d", TokenHash: "old-d"}, "t2", func(ended func()) { second = ended })
 		first()
 		first()
 		_, _, _, err := st.SetPersonalMemoryGrant("d", false)
@@ -198,7 +198,7 @@ func TestAnUnsettledUseOfMemoryIsNeverAnsweredWithSuccess(t *testing.T) {
 		if err := os.Mkdir(path+".tmp", 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if st.WhilePersonalMemoryGranted("d", "old-d", "t9", func(func()) { t.Error("began") }) {
+		if st.WhilePersonalMemoryGranted(Device{ID: "d", TokenHash: "old-d"}, "t9", func(func()) { t.Error("began") }) {
 			t.Fatal("not on disk")
 		}
 		if err := os.Remove(path + ".tmp"); err != nil {
@@ -222,4 +222,48 @@ func TestAnUnsettledUseOfMemoryIsNeverAnsweredWithSuccess(t *testing.T) {
 			t.Fatal(ok, err)
 		}
 	})
+}
+
+// P2.1c on 50f4115c: a grant given again is a new one, and does not cover work that was
+// authenticated under the one before it.
+func TestAGrantGivenAgainDoesNotCoverEarlierWork(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddDevice(Device{ID: "d", TokenHash: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	now := func() Device {
+		t.Helper()
+		dv, ok := st.TouchByTokenHash("h", time.Now())
+		if !ok {
+			t.Fatal("not authenticated")
+		}
+		return dv
+	}
+	set := func(set func(string, bool) (Device, bool, bool, error), on bool) {
+		t.Helper()
+		if _, _, _, err := set("d", on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ungranted := now()
+	set(st.SetPersonalMemoryGrant, true)
+	first := now()
+	set(st.SetPersonalMemoryGrant, true) // already given: the same grant
+	set(st.SetConversationsGrant, true)  // another grant changes nothing here
+	set(st.SetConversationsGrant, false)
+	if !st.PersonalMemoryGranted(first) || st.PersonalMemoryGranted(ungranted) {
+		t.Fatal("the work under the grant, and only that")
+	}
+	set(st.SetPersonalMemoryGrant, false)
+	set(st.SetPersonalMemoryGrant, true)
+	second := now()
+	if st.PersonalMemoryGranted(first) || st.WhilePersonalMemoryGranted(first, "t1", func(func()) { t.Error("stored") }) {
+		t.Fatal("work from before the revocation")
+	}
+	if !st.PersonalMemoryGranted(second) || !st.WhilePersonalMemoryGranted(second, "t2", func(ended func()) { ended() }) {
+		t.Fatal("control: work under the new grant")
+	}
 }
