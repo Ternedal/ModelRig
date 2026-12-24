@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
-from app.agent3.memory import MemoryNotFound, MemoryStore  # noqa: E402
+from app.agent3.memory import MemoryNotFound, MemoryStore, MemoryStoreError  # noqa: E402
 from app.agent3.memory_protected_reader import MemoryReadAccess, ProtectedMemoryReader, ProtectedMemoryReadError  # noqa: E402
 from app.agent3.memory_protected_writer import MemoryWriteAccess, ProtectedMemoryWriteError, ProtectedMemoryWriter  # noqa: E402
 from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectionCodec  # noqa: E402
@@ -302,23 +302,16 @@ for kind in (Legacy, Protected):
 
 
 class Failing:
-    """A connection whose [statement] fails once, as SQLite's own would."""
+    """A connection on which each of [statements] fails once, as SQLite's own would."""
 
-    def __init__(self, conn, statement):
-        self.conn, self.statement = conn, statement
-
-    def _maybe(self, sql):
-        if self.statement == sql:
-            self.statement = None
-            raise sqlite3.OperationalError("disk I/O error")
+    def __init__(self, conn, *statements):
+        self.conn, self.statements = conn, list(statements)
 
     def execute(self, sql, *args):
-        self._maybe(sql)
+        if sql in self.statements:
+            self.statements.remove(sql)
+            raise sqlite3.OperationalError(f"disk I/O error in {sql}")
         return self.conn.execute(sql, *args)
-
-    def commit(self):
-        self._maybe("COMMIT")
-        self.conn.commit()
 
     def __getattr__(self, name):
         return getattr(self.conn, name)
@@ -352,6 +345,86 @@ for kind in (Legacy, Protected):
             check(elsewhere(lambda: store.delete(keep) or True), f"{statement}: and forget")
             check(elsewhere(lambda: store.close() or True), f"{statement}: and close")
             check(len(rows(Path(tmp) / "m.db", kind is Protected)) == 2, f"{statement}: the failed one was not stored")
+
+# P2.2a on 3dc8ab82: a transaction that cannot be ended either. The store is then closed for good, so
+# nobody writes into it or reads what was never stored.
+for kind in (Legacy, Protected):
+    print("a transaction that cannot be ended,", kind.name)
+    for what, statements in {"commit": ("COMMIT", "ROLLBACK"), "the work in it": ("BODY", "ROLLBACK"), "refused by SQLite": ()}.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.db"
+            store = kind(path)
+            store.create("SSS-keep")
+            real = store.s._conn
+            if statements:
+                store.s._conn = Failing(real, *statements)
+            else:  # SQLite itself, not a stand-in
+                real.set_authorizer(lambda action, arg, *_: sqlite3.SQLITE_DENY
+                                    if action == sqlite3.SQLITE_TRANSACTION and arg != "BEGIN" else sqlite3.SQLITE_OK)
+            try:
+                if "BODY" in statements:
+                    with store.s._transaction():
+                        real.execute("UPDATE agent_memories SET subject='VVV-never'")
+                        store.s._conn.execute("BODY")
+                else:
+                    store.create("VVV-never")
+                check(False, f"{what}: the error is passed on")
+            except sqlite3.DatabaseError as exc:
+                check("ROLLBACK" not in str(exc), f"{what}: the error is passed on, the first one", exc)
+
+            def refused(work):
+                try:
+                    work()
+                except MemoryStoreError as exc:
+                    return "closed" in str(exc)
+                return False
+            asked = {"write": lambda: store.create("WWW-next"), "forget": lambda: store.s.delete("x") if kind is Legacy else
+                     store.s.delete("x", access=LOCAL, expected_updated_at=1)}
+            if kind is Legacy:
+                asked |= {"context": store.s.context_records, "list": store.s.list, "get": lambda: store.s.get("x"),
+                          "history": lambda: store.s.history("user", "p")}
+            for name, work in asked.items():
+                answer = []
+                check(elsewhere(lambda: answer.append(refused(work)) or True) and answer == [True], f"{what}: {name} is refused at once")
+            check(elsewhere(lambda: store.close() or True), f"{what}: and it can be closed")
+            again = kind.reopen(path)
+            again.create("WWW-next")
+            again.close()
+            found = rows(path, kind is Protected)
+            check(len(found) == 2 and b"VVV-" not in repr(found).encode(), f"{what}: a new store works, without what failed", found)
+
+# P2.2b on 3dc8ab82: closed between the check of the access and the transaction.
+for kind in (Legacy, Protected):
+    print("closed while a write is on its way,", kind.name)
+    with tempfile.TemporaryDirectory() as tmp:
+        store = kind(Path(tmp) / "m.db")
+        on_its_way, go_on, answered, leave, outcome = *(threading.Event() for _ in range(4)), []
+        begin = store.s._transaction
+
+        def held():
+            on_its_way.set()
+            go_on.wait(10)
+            return begin()
+        store.s._transaction = held
+
+        def write():
+            try:
+                store.create("XXX-late")
+                outcome.append("stored")
+            except MemoryStoreError as exc:
+                outcome.append(str(exc))
+            answered.set()
+            leave.wait(30)  # a new thread can get an ended one's id, and with it a lock it left behind
+        writing = threading.Thread(target=write, daemon=True)
+        writing.start()
+        check(on_its_way.wait(10), "control: the write is on its way")
+        store.close()
+        go_on.set()
+        answered.wait(10)
+        check(len(outcome) == 1 and "closed" in outcome[0], "it is refused", outcome)
+        check(elsewhere(lambda: store.close() or True), "and does not keep the lock")
+        check(rows(Path(tmp) / "m.db", kind is Protected) == {}, "nothing was stored")
+        leave.set()
 
 # P2.3 on f1cabceb: the plain store lets a correction change the sensitivity, and a migrated chain keeps
 # its public versions as plain rows.
