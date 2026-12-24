@@ -144,6 +144,35 @@ def main() -> int:
     probe_calls = [n for n in ast.walk(fn["_probe"]) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "probe_result"] if "_probe" in fn else []
     check(len(probe_calls) == 1, "_probe takes its verdict from probe_result (exit code and output)")
 
+    print("== blocked_with_control (curl): every round, one site for both sides ==")
+    curl_helper = lift({"blocked_with_control", "reach_any"})
+    curl_sites = ("a", "b", "c")
+
+    def curl_run(app: dict, control: dict, attempts: int = 6) -> tuple:
+        asked = []
+
+        def fake_reach(exe, url, *_flags) -> bool:
+            asked.append((exe, url))
+            return (control if exe == "curl" else app)[url]
+
+        curl_helper.update(Path=Path, CURL="curl", NET_URLS=curl_sites, reach=fake_reach,
+                           time=type("T", (), {"sleep": staticmethod(lambda _s: None)}))
+        return curl_helper["blocked_with_control"]("app", curl_sites, attempts=attempts), asked
+
+    shut, open_ = dict.fromkeys(curl_sites, False), dict.fromkeys(curl_sites, True)
+    out, asked = curl_run(shut, open_)
+    check(out == (True, True) and asked == [("curl", "a"), ("app", "a"), ("curl", "a")], f"one good round is enough ({out})")
+    out, asked = curl_run(shut, {**open_, "a": False})
+    check(out == (True, True) and asked[3:] == [("curl", "b"), ("app", "b"), ("curl", "b")],
+          f"a site that turns the control away: the next one, for both sides ({out})")
+    out, asked = curl_run(shut, shut)
+    check(out == (True, False) and len(asked) == 18, f"no site answers the control: six rounds, not proven ({out})")
+    out, _ = curl_run({**shut, "a": True}, {**open_, "a": False})
+    check(out == (False, True), f"the app got through in an earlier round: not blocked ({out})")
+    check(curl_helper["reach_any"]("app") is True, "reach_any: one site that answers is enough")
+    curl_run(shut, open_)
+    check(curl_helper["reach_any"]("app") is False, "reach_any: no site answers -> not reached")
+
     print("== py_blocked_with_control: every round, one site for both sides (#2676) ==")
     helper = lift({"py_blocked_with_control"})
     sites = ("a", "b", "c")

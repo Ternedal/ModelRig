@@ -126,12 +126,19 @@ def reach(exe: Path, url: str, *flags: str) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() not in ("", "000")
 
 
-def blocked_with_control(exe: Path, url: str, *flags: str, attempts: int = 6) -> tuple[bool, bool]:
+def reach_any(exe: Path) -> bool:
+    """A positive control: one site that does not answer the runner is not a missing network."""
+    return any(reach(exe, url) for url in NET_URLS)
+
+
+def blocked_with_control(exe: Path, urls: tuple[str, ...], *flags: str, attempts: int = 6) -> tuple[bool, bool]:
     """(blocked in EVERY attempt, control reached before and after in at least one attempt).
 
-    The internet can flake; a flaky control is retried, but the fake is never allowed through."""
+    The internet can flake; a flaky control is retried on the next site, but the fake is never
+    allowed through. Both sides are asked for the same site in the same round."""
     blocked_all, control_ok = True, False
-    for _ in range(attempts):
+    for attempt in range(attempts):
+        url = urls[attempt % len(urls)]
         control_a = reach(CURL, url, *flags)
         still_blocked = not reach(exe, url, *flags)  # P2.12: probed in EVERY round, no short-circuit
         blocked_all = blocked_all and still_blocked
@@ -305,7 +312,8 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 loop_url = f"http://127.0.0.1:{port}/"
 lan_url = f"http://{outside_address()}:{port}/"
 NET_URL = "https://www.microsoft.com/"
-# For the Python probe, which one site can turn away while it answers curl (#2676).
+# One site can turn a probe away while it answers another (#2676; 159401599933: the app did
+# not reach it before the lock was applied, the runner did).
 NET_URLS = (NET_URL, "https://github.com/", "https://www.cloudflare.com/")
 background: list[subprocess.Popen] = []
 profile_touched = False
@@ -527,8 +535,8 @@ try:
         check(reach(fake, loop_url), "the fake app reaches loopback")
     else:
         pre = {"app -> loopback": reach(fake, loop_url),
-               "app -> internet": retry(lambda: reach(fake, NET_URL)),
-               "runner -> internet": retry(lambda: reach(runner, NET_URL)),
+               "app -> internet": retry(lambda: reach_any(fake)),
+               "runner -> internet": retry(lambda: reach_any(runner)),
                "daemon executable -> internet": retry(lambda: any(py_reach(daemon_exe, url) for url in NET_URLS))}
         check(all(pre.values()),
               f"the fake daemon, app and runner reach loopback and the internet (not vacuous) ({pre})")
@@ -552,7 +560,7 @@ try:
     check(reach(fake, loop_url), "locked: loopback still works (Kaliv -> Ollama)")
     if not ONLY_FROZEN:
         for label, exe in (("ollama app.exe", fake), ("the runner", runner)):
-            blocked, control = blocked_with_control(exe, NET_URL)
+            blocked, control = blocked_with_control(exe, NET_URLS)
             check(blocked and control, f"locked: {label} -> internet blocked while the control gets through ({blocked}, {control})")
         blocked, control = py_blocked_with_control(daemon_exe, NET_URLS)
         check(blocked and control, f"locked: the daemon executable -> internet blocked, control interpreter gets through ({blocked}, {control})")
@@ -577,7 +585,7 @@ try:
         connected, line = mapped_connect(daemon_exe, "127.0.0.1", port)
         check(connected, f"locked: the same socket from the daemon executable still reaches loopback ({line})")
         if reach(CURL, NET_URL, "-6"):
-            blocked, control = blocked_with_control(fake, NET_URL, "-6")
+            blocked, control = blocked_with_control(fake, (NET_URL,), "-6")
             check(blocked and control, "locked: IPv6 internet blocked, IPv6 control gets through")
         else:
             print("  SKIP (not counted): the runner has no IPv6 route; IPv6 is a rig-gate item")
