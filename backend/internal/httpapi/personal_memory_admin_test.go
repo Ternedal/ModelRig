@@ -6,8 +6,11 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"modelrig/internal/store"
 )
@@ -131,5 +134,53 @@ func TestPersonalMemoryGrantAdminRefusals(t *testing.T) {
 				t.Fatalf("%s %s: no %q in %s", c.name, method, c.audit, logs.String())
 			}
 		}
+	}
+}
+
+// The operator is told that it is over only when it is, also about a commit from before a restart.
+func TestPersonalMemoryGrantAdminRevocationIsHonestAboutAnUnsettledWrite(t *testing.T) {
+	was := store.MemoryUseWait
+	store.MemoryUseWait = 60 * time.Millisecond
+	t.Cleanup(func() { store.MemoryUseWait = was })
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddDevice(store.Device{ID: "d", TokenHash: "h", Grants: []string{store.PersonalMemoryGrant}}); err != nil {
+		t.Fatal(err)
+	}
+	st.WhilePersonalMemoryGranted("d", "h", "ticket-1", func(func()) {}) // and the process ends here
+	if st, err = store.Open(path); err != nil {
+		t.Fatal(err)
+	}
+	var over atomic.Bool
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !over.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"schema": memory4SettledTurnSchema, "ticket": "ticket-1"})
+	}))
+	defer worker.Close()
+	_, logs := memoryAdminRig(t, "1")
+	direct := memory4DirectServer(t, worker.URL, worker.URL)
+	direct.Deps.Store = st
+	h := New(direct.Deps)
+	revoke := func() *httptest.ResponseRecorder {
+		return memoryGrantAdmin(h, "DELETE", "d", grantAdminTestKey, loopback)
+	}
+	rec := revoke()
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "the grant is revoked, but") ||
+		!strings.Contains(logs.String(), `result="revoked_write_unsettled"`) || strings.Contains(logs.String(), `result="success"`) {
+		t.Fatalf("%d %s %s", rec.Code, rec.Body, logs)
+	}
+	if st.PersonalMemoryGranted("d", "h") {
+		t.Fatal("the grant is gone at once")
+	}
+	over.Store(true)
+	store.MemoryUseWait = 10 * time.Second
+	if rec := revoke(); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("settled: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -54,7 +54,7 @@
       {
         "path": "backend/internal/httpapi/personal_memory_admin.go",
         "signature": "func (s *server) handlePersonalMemoryGrantAdmin(",
-        "sha256": "5fb36dfb89e031cc8077e4dc14750ed66a39aa0fb9baf211e152b6717627983a"
+        "sha256": "c963182d81f0ce80de0b6e45530a5934c412fc0a4519cc8e812c84554b66873b"
       },
       {
         "path": "backend/internal/httpapi/handlers.go",

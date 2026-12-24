@@ -549,7 +549,7 @@ def run_contract() -> None:
                                            'sha256': '79a76715ccb9775cdfc01be1b6350b5d955cb6bf6b4be8310c105817d3b19f21'},
                                           {'path': 'backend/internal/httpapi/personal_memory_admin.go',
                                            'signature': 'func (s *server) handlePersonalMemoryGrantAdmin(',
-                                           'sha256': '5fb36dfb89e031cc8077e4dc14750ed66a39aa0fb9baf211e152b6717627983a'},
+                                           'sha256': 'c963182d81f0ce80de0b6e45530a5934c412fc0a4519cc8e812c84554b66873b'},
                                           {'path': 'backend/internal/httpapi/handlers.go',
                                            'signature': 'func isLoopbackRemote(',
                                            'sha256': 'c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0'},

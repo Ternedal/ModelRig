@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -60,7 +61,15 @@ func (s *server) handlePersonalMemoryGrantAdmin(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	if !enabled {
+		s.settleEarlierMemory4Writes(r, deviceID)
+	}
 	device, found, changed, err := s.Store.SetPersonalMemoryGrant(deviceID, enabled)
+	if errors.Is(err, store.ErrMemoryUseUnsettled) {
+		s.auditPersonalMemoryGrant(deviceID, action, "revoked_write_unsettled")
+		writeErr(w, http.StatusServiceUnavailable, "the grant is revoked, but a memory write from the device is not known to have ended; try again")
+		return
+	}
 	if err != nil {
 		s.auditPersonalMemoryGrant(deviceID, action, "persistence_failed")
 		writeErr(w, http.StatusServiceUnavailable, "personal memory grant change could not be persisted")
