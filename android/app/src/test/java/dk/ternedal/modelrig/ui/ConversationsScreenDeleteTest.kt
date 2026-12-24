@@ -115,4 +115,70 @@ class ConversationsScreenDeleteTest {
 
     @Test
     fun anEmptyConversationIsDeletedOnlyByTheAnswer() = keepThenDelete("Tom", empty, active = false)
+
+    /** Bound to another rig than the one the phone is on: this rig not having it settles nothing. */
+    @Test
+    fun anotherRigsConversationIsSaidToBeLeft() = withRig { rig, asked ->
+        TokenStore(context).baseUrl = rig.url("/").toString()
+        db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000003', rig_key='elsewhere' WHERE id=?", arrayOf<Any>(full))
+        show(null)
+        chooseDelete("Ferie")
+        compose.onNodeWithText("Slet").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText(DeleteConversationText.RIG_LATER).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, asked.size)
+    }
+
+    private fun withRig(test: (okhttp3.mockwebserver.MockWebServer, List<String>) -> Unit) {
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (request.method == "DELETE") asked.add(request.path.orEmpty())
+                return okhttp3.mockwebserver.MockResponse().setResponseCode(404).setBody("""{"error":"unknown conversation"}""")
+            }
+        }
+        rig.start()
+        try { test(rig, asked) } finally { rig.shutdown() }
+    }
+
+    /** Anders 24/12: the answer deletes on the rig too, at once when it answers; if not, it says so. */
+    @Test
+    fun theAnswerAlsoDeletesOnTheRig() {
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var up = false
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (request.method != "DELETE") return okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                asked.add(request.path.orEmpty())
+                return if (up) okhttp3.mockwebserver.MockResponse().setBody("""{"deleted":true}""")
+                else okhttp3.mockwebserver.MockResponse().setResponseCode(503)
+            }
+        }
+        rig.start()
+        try {
+            TokenStore(context).baseUrl = rig.url("/").toString()
+            val refs = listOf(full to "aaaaaaaa-0000-4000-8000-000000000001", empty to "aaaaaaaa-0000-4000-8000-000000000002")
+            for ((id, ref) in refs) {
+                db.writableDatabase.execSQL("UPDATE conversation SET ref=?, rig_key='rig' WHERE id=?", arrayOf<Any>(ref, id))
+            }
+            show(null)
+            chooseDelete("Ferie")
+            assertEquals("the dialog alone asks nothing of the rig", 0, asked.size)
+            compose.onNodeWithText("Slet").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithText(DeleteConversationText.RIG_LATER).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("gone here also when the rig fails", setOf(empty, other), kept())
+            up = true
+            compose.onNodeWithText("Tom").performTouchInput { longClick() }
+            compose.waitForIdle()
+            compose.onNodeWithText("Slet").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Slet").performClick()
+            compose.waitUntil(5000) { asked.size == 2 }
+            assertEquals(refs.map { "/api/v1/conversations/${it.second}" }, asked)
+            assertEquals(setOf(other), kept())
+        } finally {
+            rig.shutdown()
+        }
+    }
 }
