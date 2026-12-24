@@ -3926,7 +3926,7 @@ private fun ConversationsScreen(
             title = c.title,
             preview = previews[c.id] ?: "",
             timeLabel = timeLabel(c.updatedAt),
-            cloud = c.source == "cloud",
+            cloud = c.source == "cloud" || c.cloudAnswered,
             active = c.id == activeConvId,
             rigDeleted = c.rigDeletedAt != null,
         )

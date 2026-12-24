@@ -25,6 +25,8 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         // U1-S3c: when the rig reported this conversation deleted (epoch ms), else null.
         // Kept locally and read-only until the user deletes it here (#2541, 17/12).
         val rigDeletedAt: Long? = null,
+        /** U5-V6a: the cloud wrote at least one of the saved answers, whatever [source] it began with. */
+        val cloudAnswered: Boolean = false,
     )
 
     data class PresetMeta(
@@ -698,11 +700,11 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     fun listConversations(): List<ConvMeta> {
         val out = mutableListOf<ConvMeta>()
         readableDatabase.rawQuery(
-            "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation ORDER BY updated_at DESC",
+            "SELECT id, title, source, model, updated_at, rig_deleted_at, $CLOUD_ANSWERED FROM conversation ORDER BY updated_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) out.add(
-                ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5)),
+                ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0),
             )
         }
         return out
@@ -715,10 +717,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
 
     fun conversationMeta(convId: Long): ConvMeta? =
         readableDatabase.rawQuery(
-            "SELECT id, title, source, model, updated_at, rig_deleted_at FROM conversation WHERE id=?",
+            "SELECT id, title, source, model, updated_at, rig_deleted_at, $CLOUD_ANSWERED FROM conversation WHERE id=?",
             arrayOf(convId.toString()),
         ).use { c ->
-            if (c.moveToFirst()) ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5)) else null
+            if (c.moveToFirst()) ConvMeta(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0) else null
         }
 
     /** U1-S3c: whether the rig has reported this conversation deleted (read-only here). */
@@ -868,6 +870,9 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
     }
 
     companion object {
+        private const val CLOUD_ANSWERED =
+            "EXISTS(SELECT 1 FROM message WHERE message.conv_id=conversation.id AND message.cloud IS NOT NULL)"
+
         /**
          * The schema version the released app (2.0.21) writes and can open. Raising it
          * makes every older app version crash on this database; do that only together

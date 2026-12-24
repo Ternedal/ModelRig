@@ -64,6 +64,20 @@ class CloudMarkPersistenceTest {
         assertEquals(listOf(null), marks(id))
     }
 
+    /** The list's icon: a conversation begun on the rig is not "the rig's" once the cloud has answered in it. */
+    @Test
+    fun theConversationListKnowsThatTheCloudAnswered() {
+        val rigOnly = db.newConversation("rig", "m", "a")
+        save(rigOnly, "Fra riggen", null)
+        val mixed = db.newConversation("rig", "m", "b")
+        save(mixed, "Fra riggen", null)
+        save(mixed, "Fra reserven", fellBack)
+        val empty = db.newConversation("rig", "m", "c")
+        assertEquals(mapOf(rigOnly to false, mixed to true, empty to false), db.listConversations().associate { it.id to it.cloudAnswered })
+        assertEquals(true, db.conversationMeta(mixed)!!.cloudAnswered)
+        assertEquals("the source stays what it began with", "rig", db.conversationMeta(mixed)!!.source)
+    }
+
     /** A database from before the column opens, and its answers claim nothing. */
     @Test
     fun anOlderDatabaseOpensWithoutMarks() {

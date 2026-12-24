@@ -223,7 +223,8 @@ private fun ConvRow(
             Column(horizontalAlignment = Alignment.End) {
                 Icon(
                     painterResource(if (r.cloud) R.drawable.ic_kaliv_cloud else R.drawable.ic_kaliv_rig_simple),
-                    contentDescription = if (r.cloud) "Cloud" else "Rig",
+                    // The rig's icon is where it began: voice answers and older ones carry no mark.
+                    contentDescription = if (r.cloud) "Cloud er brugt i samtalen" else "Startet på riggen",
                     tint = if (r.active) KalivTokens.Gold.fill else KalivTheme.colors.faint,
                     modifier = Modifier.size(18.dp),
                 )
