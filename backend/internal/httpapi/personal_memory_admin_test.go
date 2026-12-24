@@ -150,7 +150,7 @@ func TestPersonalMemoryGrantAdminRevocationIsHonestAboutAnUnsettledWrite(t *test
 	if err := st.AddDevice(store.Device{ID: "d", TokenHash: "h", Grants: []string{store.PersonalMemoryGrant}}); err != nil {
 		t.Fatal(err)
 	}
-	st.WhilePersonalMemoryGranted("d", "h", "ticket-1", func(func()) {}) // and the process ends here
+	st.WhilePersonalMemoryGranted(store.Device{ID: "d", TokenHash: "h"}, "ticket-1", func(func()) {}) // and the process ends here
 	if st, err = store.Open(path); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestPersonalMemoryGrantAdminRevocationIsHonestAboutAnUnsettledWrite(t *test
 		!strings.Contains(logs.String(), `result="revoked_write_unsettled"`) || strings.Contains(logs.String(), `result="success"`) {
 		t.Fatalf("%d %s %s", rec.Code, rec.Body, logs)
 	}
-	if st.PersonalMemoryGranted("d", "h") {
+	if st.Devices()[0].HasGrant(store.PersonalMemoryGrant) {
 		t.Fatal("the grant is gone at once")
 	}
 	over.Store(true)
