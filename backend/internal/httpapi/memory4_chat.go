@@ -135,11 +135,16 @@ func (s *server) handleMemory4ChatRead(w http.ResponseWriter, r *http.Request) {
 		target = "local"
 	}
 	ctx, err := s.requestMemory4Context(r, query, target)
+	if !s.memory4Allowed(r) { // revoked meanwhile: the ordinary chat, whatever memory answered
+		restoreMemory4ChatBody(r, probe, originalLength)
+		s.handleChat(w, r)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "memory context unavailable")
 		return
 	}
-	if ctx.Context == "" || !s.memory4Allowed(r) { // revoked while the context was fetched
+	if ctx.Context == "" {
 		restoreMemory4ChatBody(r, probe, originalLength)
 		s.handleChat(w, r)
 		return
@@ -150,10 +155,8 @@ func (s *server) handleMemory4ChatRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "memory context could not be attached safely")
 		return
 	}
-	r.Body = io.NopCloser(bytes.NewReader(modelBody))
-	r.ContentLength = int64(len(modelBody))
-	r.Header.Del("Content-Length")
-	s.handleChat(w, r)
+	restoreMemory4ChatBody(r, probe, originalLength)
+	s.handleChat(w, s.withMemory4Body(r, modelBody))
 }
 
 func memory4QueryForTurn(raw []byte) (string, bool) {

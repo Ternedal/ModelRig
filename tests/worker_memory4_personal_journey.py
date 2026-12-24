@@ -67,10 +67,20 @@ class Rig:
         close_memory4_write(self.app)
 
     def say(self, text, ref):
-        r = self.http.post("/experimental/memory4/commit-completed-turn",
-                           json={"user_text": text, "assistant_text": "Okay.", "source_ref": ref})
+        """The two steps the backend takes; it checks the device's grant between them."""
+        r = self.commit(self.prepare(text, ref))
         assert r.status_code == 200, r.text
         return r.json()
+
+    def prepare(self, text, ref):
+        r = self.http.post("/experimental/memory4/prepare-completed-turn",
+                           json={"user_text": text, "assistant_text": "Okay.", "source_ref": ref})
+        assert r.status_code == 200, r.text
+        assert set(r.json()) == {"schema", "candidate_count", "ticket"}, r.text
+        return r.json()["ticket"]
+
+    def commit(self, ticket):
+        return self.http.post("/experimental/memory4/commit-prepared-turn", json={"ticket": ticket})
 
     def ask(self, query, target="local"):
         r = self.http.post("/experimental/memory4/context-for-turn", json={
@@ -91,6 +101,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     print("remember, and recall in a new conversation")
     with Rig() as rig:
+        ticket = rig.prepare(FACT, "chat:0")
+        check(ticket and rig.ask(QUESTION)["context"] == "" and MemoryStore(path).list() == [],
+              "a proposal stores nothing: this is where a revoked device stops")
+        check(rig.commit("0" * 32).status_code == 409, "an unknown ticket stores nothing")
+    with Rig() as rig:
+        check(rig.commit(ticket).status_code == 409 and rig.ask(QUESTION)["context"] == "",
+              "a proposal does not survive a restart")
         receipt = rig.say(FACT, "chat:1")
         check(receipt["created_count"] == 1, "the user's own statement is stored", receipt)
         first_id = receipt["created_ids"][0]

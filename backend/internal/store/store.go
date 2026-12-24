@@ -51,6 +51,11 @@ type data struct {
 // handful of paired devices. Migrate to SQLite (modernc.org/sqlite, pure Go)
 // when device counts or write frequency grow. See STATUS.md.
 type Store struct {
+	// use is held for reading while a grant is being used for something durable
+	// (WhilePersonalMemoryGranted), and for writing by whatever ends a device's
+	// access. So when a revocation has returned, no such use is still running.
+	// Always taken before mu.
+	use  sync.RWMutex
 	mu   sync.Mutex
 	path string
 	d    data
@@ -152,6 +157,8 @@ func (s *Store) Devices() []Device {
 // so a revoke can never report success while the device survives a restart.
 // Returns (true, nil) only when a device was removed and the change hit disk.
 func (s *Store) DeleteDevice(id string) (bool, error) {
+	s.use.Lock()
+	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := -1
@@ -207,6 +214,8 @@ func (s *Store) TouchByTokenHash(hash string, now time.Time) (Device, bool) {
 // token leak can never silently fail to take effect on disk (which would leave
 // the old, leaked token valid again after a restart).
 func (s *Store) RotateToken(id, newHash string) (Device, bool, error) {
+	s.use.Lock()
+	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.d.Devices {

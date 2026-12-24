@@ -22,6 +22,8 @@ func (s *Store) SetAgent4ReadGrant(
 // previous in-memory grant slice is restored before the error is returned.
 // Callers pass a constant; this is not an arbitrary-scope API.
 func (s *Store) setFixedGrant(deviceID, grant string, enabled bool) (Device, bool, bool, error) {
+	s.use.Lock()
+	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

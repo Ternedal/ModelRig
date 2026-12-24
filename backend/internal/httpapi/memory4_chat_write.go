@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,12 +17,17 @@ import (
 
 const (
 	memory4ChatWriteFlag              = "KALIV_MEMORY4_CHAT_WRITE_ENABLED"
-	memory4CompletedTurnWritePath     = "/experimental/memory4/commit-completed-turn"
+	memory4PrepareTurnPath            = "/experimental/memory4/prepare-completed-turn"
+	memory4CommitPreparedPath         = "/experimental/memory4/commit-prepared-turn"
+	memory4PreparedTurnSchema         = "kaliv-memory-prepared-turn/v1"
 	memory4TurnWriteReceiptSchema     = "kaliv-memory-completed-turn-write-receipt/v1"
 	memory4MaxCompletedTurnCharacters = 16_000
 	memory4MaxWriteResponseBytes      = 64 << 10
 	memory4MaxObservedFrameBytes      = 256 << 10
 	memory4MaxDurableIDBytes          = 100
+	// Longer than the store waits for a busy database (5 s), so the outcome is known.
+	// Ending a device's access waits for a commit under way, so it is not longer.
+	memory4CommitTimeout = 15 * time.Second
 )
 
 type memory4CompletedTurnWriteRequest struct {
@@ -88,7 +94,7 @@ func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if !s.memory4Allowed(r) { // revoked or unpaired while the model answered
+	if !s.memory4Allowed(r) { // revoked while the model answered: the worker is not told of the turn
 		return
 	}
 	sourceRef, err := memory4NewChatSourceRef()
@@ -277,6 +283,11 @@ func (o *memory4ChatWriteObserver) completedAssistant() (string, bool) {
 	return assistant, true
 }
 
+// requestMemory4CompletedTurnWrite stores one finished turn in two steps. First the
+// worker proposes what to remember, which takes a model call and stores nothing. Then
+// the proposal is committed under the device's grant, which cannot be revoked while
+// that runs. This is the authority boundary for writing memory: once a revocation has
+// returned, nothing more from that device is stored.
 func (s *server) requestMemory4CompletedTurnWrite(
 	r *http.Request,
 	turn memory4CompletedTurnWriteRequest,
@@ -284,43 +295,27 @@ func (s *server) requestMemory4CompletedTurnWrite(
 	if s.Worker == nil || !scheduleWorkerIsLoopback(s.Worker.BaseURL) {
 		return errors.New("memory completed-turn write requires loopback worker")
 	}
-	payload, err := json.Marshal(turn)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(
-		r.Context(),
-		http.MethodPost,
-		s.Worker.BaseURL+memory4CompletedTurnWritePath,
-		bytes.NewReader(payload),
-	)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if rid := r.Header.Get("X-Request-ID"); rid != "" {
-		req.Header.Set("X-Request-ID", rid)
-	}
-
 	timeout := s.Cfg.RequestTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	resp, err := memory4WorkerHTTPClient(timeout).Do(req)
+	body, err := s.postMemory4Worker(r.Context(), r, memory4PrepareTurnPath, turn, timeout)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return errors.New("memory completed-turn write worker refused request")
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, memory4MaxWriteResponseBytes+1))
-	if err != nil {
+	ticket, err := memory4PreparedTicket(body)
+	if err != nil || ticket == "" { // nothing worth remembering
 		return err
 	}
-	if len(body) > memory4MaxWriteResponseBytes {
-		return errors.New("memory completed-turn write response exceeds bound")
+	if !s.whileMemory4Allowed(r, func() {
+		// Not the client's context: if it left now, the worker could still commit after
+		// the grant was let go.
+		body, err = s.postMemory4Worker(context.WithoutCancel(r.Context()), r, memory4CommitPreparedPath, map[string]string{"ticket": ticket}, memory4CommitTimeout)
+	}) {
+		return errors.New("memory access ended before the turn was stored")
+	}
+	if err != nil {
+		return err
 	}
 	if err := requireMemory4WriteReceiptFields(body); err != nil {
 		return err
@@ -335,6 +330,61 @@ func (s *server) requestMemory4CompletedTurnWrite(
 		return err
 	}
 	return validateMemory4WriteReceipt(receipt)
+}
+
+func (s *server) postMemory4Worker(ctx context.Context, r *http.Request, path string, payload any, timeout time.Duration) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Worker.BaseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if rid := r.Header.Get("X-Request-ID"); rid != "" {
+		req.Header.Set("X-Request-ID", rid)
+	}
+	resp, err := memory4WorkerHTTPClient(timeout).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, errors.New("memory completed-turn write worker refused request")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, memory4MaxWriteResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > memory4MaxWriteResponseBytes {
+		return nil, errors.New("memory completed-turn write response exceeds bound")
+	}
+	return body, nil
+}
+
+// memory4PreparedTicket reads the worker's answer to a prepared turn: the ticket that
+// commits it, or "" when there is nothing to store.
+func memory4PreparedTicket(body []byte) (string, error) {
+	var prepared struct {
+		Schema         string `json:"schema"`
+		CandidateCount int    `json:"candidate_count"`
+		Ticket         string `json:"ticket"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&prepared); err != nil {
+		return "", err
+	}
+	if err := ensureMemory4JSONEOF(dec); err != nil {
+		return "", err
+	}
+	if prepared.Schema != memory4PreparedTurnSchema || prepared.CandidateCount < 0 ||
+		(prepared.CandidateCount == 0) != (prepared.Ticket == "") || len(prepared.Ticket) > memory4MaxDurableIDBytes {
+		return "", errors.New("memory prepared-turn answer is invalid")
+	}
+	return prepared.Ticket, nil
 }
 
 func requireMemory4WriteReceiptFields(raw []byte) error {
