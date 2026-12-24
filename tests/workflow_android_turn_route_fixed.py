@@ -8,8 +8,8 @@ with its history, on to the cloud model.
 
 AppUi.kt is not run here: this reads the two handlers as tokens, so line breaks and spacing do
 not matter. Once a handler has suspended, the names of the switch may not be mentioned at all,
-and the names that carry the plan are declared once, with exactly the value written below. Each
-rule is checked against a mutation of the file. Not covered: a function defined outside the
+and the names that carry the plan are declared once as a val, with exactly the value written
+below, and used only in the expressions listed here. Each rule is checked against a mutation of the file. Not covered: a function defined outside the
 handlers that reads the switch for them.
 """
 from __future__ import annotations
@@ -42,6 +42,29 @@ SENT = (
     'cloudBaseUrl = if (viaCloud) "https://ollama.com" else null,',
     "cloudKey = if (viaCloud) store.cloudKey else null,",
 )
+# Every other place a handler may use the planned names: they are only read there, once each. A
+# later assignment, a parameter or a loop variable of the same name is not on the list.
+READS = (
+    "(if (useCloud) store.cloudSystem else store.rigSystem)",
+    "when { useTools -> {",
+    "useRag -> dk.ternedal.modelrig.logic.RecordedRigTurn.rag(",
+    "} useCloud -> {",
+    "turnPlan, turnStop,",
+    "stop = turnStop, viaCloud = viaCloud,",
+    "model = if (viaCloud) cModel else rigModel, binding",
+    "model = if (viaCloud) cModel else rigModel,",
+    "rag = toolsWithRag, ragSource = if (toolsWithRag) srcFilter else null,",
+    *SENT,
+)
+ONLY = {
+    "send": (
+        "if (useRag) null else taken.image",
+        'source = if (useCloud) "cloud" else if (useRag) "rag" else "rig",',
+        "model = if (useCloud) cModel else rigModel,",
+        "if (err == null && !useTools && !useRag && (useCloud || didFallback)) {",
+    ),
+    "retry": ("if (err == null && !useTools && !useRag && (useCloud || retryFellBack)) {",),
+}
 TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`\n]+`|\w+|\n|&&|\|\||\?:|\?\.|->|[=!<>]=|\S')
 
 
@@ -111,9 +134,18 @@ def problems(source: str) -> list[str]:
         for value in ("turnPlan", "useCloud"):
             if value not in tokens(before):
                 found.append(f"{name}: {value} is not fixed before the coroutine")
-        for sent in SENT:
-            if spelled(after).count(spelled(sent)) != 1:
-                found.append(f"{name}: not sent by the plan: {sent}")
+        rest = spelled(body)
+        for value, planned in PLANNED.items():
+            line = spelled(f"val {value} = {planned}")  # val: it cannot be given another value later
+            if rest.count(line) != 1:
+                found.append(f"{name}: {value} is not declared once as a val of the plan")
+            rest = rest.replace(line, "  ")
+        for read in READS + ONLY[name]:
+            if rest.count(spelled(read)) != 1:
+                found.append(f"{name}: expected once: {read}")
+            rest = rest.replace(spelled(read), "  ", 1)
+        for m in re.finditer(r"\b(" + "|".join(PLANNED) + r")\b", rest):
+            found.append(f"{name}: {m[1]} is used outside the list: {rest[max(0, m.start() - 40):m.end() + 40]}")
     return found
 
 
@@ -169,10 +201,34 @@ def main() -> None:
             mutations[f"{where} reads the switch {how}"] = at(index, f"val viaCloud = useCloud\n    log({read})")
         for how, tail in tails.items():
             mutations[f"{where}: {how}"] = at(index, "val viaCloud = useCloud" + tail)
+    # Each planned name, in each handler: a var changed later, and the same name for something else.
+    starts = {where: source.index(start) for where, start in HANDLERS.items()}
+    for where, begin in starts.items():
+        for value, planned in PLANNED.items():
+            decl = f"val {value} = {planned}"
+            k = source.index(decl, begin)
+            put = lambda new: source[:k] + new + source[k + len(decl):]
+            for how, new in {
+                "a var": f"var {value} = {planned}",
+                "a var changed later": f"var {value} = {planned}\n    {value} = late",
+                "a var changed on two lines": f"var {value} = {planned}\n    {value}\n        = late",
+                "a var changed in a lambda": f"var {value} = {planned}\n    run {{ {value} = late }}",
+                "changed through this": f"var {value} = {planned}\n    this.{value} = late",
+                "a typed var changed later": f"var {value}: Boolean = {planned}; {value} = late",
+                "a delegate": f"val {value} by late",
+                "a lambda parameter": decl + f"\n    late.let {{ {value} -> use({value}) }}",
+                "a typed lambda parameter": decl + f"\n    val f = {{ {value}: Boolean -> use(1) }}",
+                "a loop variable": decl + f"\n    for ({value} in late) use(1)",
+                "a function parameter": decl + f"\n    fun f({value}: Boolean) = 1",
+                "a destructured value": decl + f"\n    val (a, {value}) = late",
+                "a reference": decl + f"\n    use(::{value})",
+                "in backticks": decl + f"\n    `{value}` = late",
+            }.items():
+                mutations[f"{where}: {value} as {how}"] = put(new)
     for name, mutated in mutations.items():
         assert mutated != source and problems(mutated), f"not caught: {name}"
     # The same meaning, laid out differently, is accepted.
-    for same in ("val viaCloud=useCloud", "val viaCloud =\n    useCloud", "val viaCloud: Boolean = useCloud", "val viaCloud = useCloud;", "val viaCloud = useCloud // mode"):
+    for same in ("val viaCloud=useCloud", "val viaCloud =\n    useCloud", "val viaCloud = useCloud;", "val viaCloud = useCloud // mode"):
         assert problems(at(first, same)) == [], (same, problems(at(first, same)))
     print(f"android turn route: send and retry follow the plan; {len(mutations)} mutations caught")
 
