@@ -153,6 +153,30 @@ public static extern System.IntPtr OpenProcess(uint access, bool inherit, uint p
 public static extern bool GetProcessTimes(System.IntPtr h, out long created, out long exited, out long kernel, out long user);
 [DllImport("kernel32.dll", SetLastError = true)]
 public static extern bool CloseHandle(System.IntPtr h);
+[DllImport("ntdll.dll")]
+public static extern int NtQueryInformationProcess(System.IntPtr h, int kind, byte[] data, int size, out int returned);
+// PROCESS_TELEMETRY_ID_INFORMATION (kind 64): the number Windows counts up for every process it
+// creates and does not give out again before a restart. 0 unless every part of the answer agrees:
+// long enough, about this process, and the start key carries the same number.
+// Same reading as read_generation in worker/app/ollama_egress_probe_windows.py.
+public static long ReadGeneration(byte[] data, int returned, uint pid) {
+    const int head = 64;
+    if (returned < head || returned > data.Length) return 0;
+    uint headerSize = System.BitConverter.ToUInt32(data, 0);
+    long number = System.BitConverter.ToInt64(data, 40);
+    if (headerSize < head || headerSize > returned || System.BitConverter.ToUInt32(data, 4) != pid || number <= 0) return 0;
+    return (System.BitConverter.ToInt64(data, 8) & 0xFFFFFFFFFFFFL) == number ? number : 0;
+}
+public static long Generation(uint pid) {
+    System.IntPtr h = OpenProcess(0x1000, false, pid);
+    if (h == System.IntPtr.Zero) return 0;
+    try {
+        byte[] data = new byte[1 << 17];
+        int returned;
+        if (NtQueryInformationProcess(h, 64, data, data.Length, out returned) != 0) return 0;
+        return ReadGeneration(data, returned, pid);
+    } finally { CloseHandle(h); }
+}
 '@
 # The process creation FILETIME (what Kaliv's admission compares), or $null.
 function Get-ProcessCreated([int]$processId) {
@@ -212,17 +236,15 @@ function Get-InstallDirProblem {
     $null
 }
 
-# The processes in $roots and their descendants, as @{ pid = $true }, from ONE snapshot.
+# The processes in $roots and their descendants by parent number, as @{ pid = $true }.
 # Windows keeps ParentProcessId after the parent has ended, and gives the number out again: a
-# daemon that got the number of a dead parent would inherit that parent's whole tree (seen in
-# CI 24/12: lsass.exe and svchost.exe). A child cannot be older than its parent, so an older
-# process is not one. Doubt still counts it in: a creation time that is missing on either
-# side, and an older process that runs from the installation ($root, with a trailing
-# backslash), since a clock set back can make a real runner look older.
-# Same rule as daemon_family in worker/app/ollama_egress_lock.py.
-function Get-DaemonFamily($procs, [int[]]$roots, [string]$root) {
-    $made = @{}
-    foreach ($p in $procs) { if ($p.CreationDate) { $made[[int]$p.ProcessId] = ([datetime]$p.CreationDate).ToUniversalTime() } }
+# daemon that got a dead parent's number would inherit that parent's whole tree (seen in CI
+# 24/12: lsass.exe and svchost.exe). $generation (@{ pid = number }) holds the number Windows
+# counts up for every process it creates. A parent exists before its child, so a process with a
+# LOWER generation than the one that now holds its parent's number is not its child. That is the
+# only ground for leaving one out: no clock, no path, no name. A process whose generation is not
+# in the list is counted in. Same rule as daemon_family in worker/app/ollama_egress_lock.py.
+function Get-DaemonFamily($procs, [int[]]$roots, [hashtable]$generation) {
     $family = @{}
     foreach ($id in $roots) { $family[$id] = $true }
     do {
@@ -230,18 +252,48 @@ function Get-DaemonFamily($procs, [int[]]$roots, [string]$root) {
         foreach ($p in $procs) {
             $id = [int]$p.ProcessId; $parent = [int]$p.ParentProcessId
             if ($family.ContainsKey($id) -or -not $family.ContainsKey($parent)) { continue }
-            if ($made.ContainsKey($id) -and $made.ContainsKey($parent) -and $made[$id] -lt $made[$parent]) {
-                $path = if ($p.ExecutablePath) { Get-LongPath $p.ExecutablePath } else { $null }
-                if (-not ($path -and $root -and $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase))) { continue }
-            }
+            if ($generation.ContainsKey($id) -and $generation.ContainsKey($parent) -and $generation[$id] -lt $generation[$parent]) { continue }
             $family[$id] = $true; $added = $true
         }
     } while ($added)
     $family
 }
 
-# The executables that must be locked: what is installed, plus what actually runs.
+# The generations that hold for a process list taken between two readings: a number whose
+# generation is the same before and after belonged to one process all along.
+function Get-KnownGenerations([hashtable]$before, [hashtable]$after) {
+    $known = @{}
+    foreach ($id in $before.Keys) { if ($before[$id] -gt 0 -and $after[$id] -eq $before[$id]) { $known[$id] = $before[$id] } }
+    $known
+}
+
+function Get-Generations($procs) {
+    $all = @{}
+    foreach ($p in $procs) { $all[[int]$p.ProcessId] = [Kaliv.Path]::Generation([uint32]$p.ProcessId) }
+    $all
+}
+
+# The executables that must be locked: what is installed, plus what actually runs. By the
+# parent numbers alone first. If that finds a process from outside the installation, look
+# again at a new list taken between two readings of the generations: only a process that is
+# shown to be older than the daemon is then left out.
 function Get-Inventory {
+    $procs = @(Get-CimInstance Win32_Process)
+    $inv = Get-InventoryFrom $procs @{}
+    $root = ((Get-LongPath $OllamaDir) + '').TrimEnd('\') + '\'
+    $foreign = @($inv.paths.Values | Where-Object { -not $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    if ($foreign.Count -eq 0 -and $inv.unknown.Count -eq 0) { return $inv }
+    $before = Get-Generations $procs
+    $listening = @($inv.listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique) -join ','
+    $procs = @(Get-CimInstance Win32_Process)
+    $again = Get-InventoryFrom $procs $null $before
+    # Another process took the port meanwhile: the first answer stands, and the next pass looks anew.
+    if ((@($again.listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique) -join ',') -ne $listening) { return $inv }
+    $again
+}
+
+# One inventory from one process list. -before: read the generations again after the list.
+function Get-InventoryFrom($procs, $generation, [hashtable]$before) {
     $paths = @{}
     $script:inventoryUnknown = @()
     $add = {
@@ -255,7 +307,6 @@ function Get-Inventory {
     Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' } |
         ForEach-Object { & $add $_.FullName $_.FullName }
 
-    $procs = @(Get-CimInstance Win32_Process)
     $byId = @{}
     foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
     # What must be covered: every ollama* process, and the process on the port with ALL
@@ -267,13 +318,14 @@ function Get-Inventory {
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
     $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port })
+    if ($before) { $generation = Get-KnownGenerations $before (Get-Generations $procs) }
     $roots = @()
     foreach ($c in $listen) {
         $id = [int]$c.OwningProcess
         if (-not $byId.ContainsKey($id)) { $script:inventoryUnknown += "listener pid $id (not in the process snapshot)" }
         elseif ($id -gt 4) { $wanted[$id] = $true; $roots += $id }
     }
-    $family = Get-DaemonFamily $procs $roots (((Get-LongPath $OllamaDir) + '').TrimEnd('\') + '\')
+    $family = Get-DaemonFamily $procs $roots $generation
     $consoleHost = (Join-Path ([Environment]::SystemDirectory) 'conhost.exe').ToLowerInvariant()
     foreach ($id in @($family.Keys)) {
         $p = $byId[$id]

@@ -631,17 +631,16 @@ try:
     # processes that parent left behind (job 159722480231: lsass.exe and svchost.exe).
     sys.path.insert(0, str(ROOT / "worker"))
     from app import ollama_egress_lock as egress, ollama_egress_probe_windows as live
-    table = live.processes()
-    mine = [row for row in table if row[0] == os.getpid()]
-    check(len(mine) == 1 and mine[0][1] == os.getppid() and mine[0][3] == live.process_created(os.getpid())
-          and mine[0][2].lower() == Path(sys.executable).name.lower(),
-          f"the snapshot gives this process its number, parent, name and creation time ({mine})")
-    ok, seen = ps("@(Get-CimInstance Win32_Process | ForEach-Object { '{0}:{1}' -f $_.ProcessId, $_.ParentProcessId }) -join ','")
-    windows = {tuple(map(int, pair.split(":"))) for pair in seen.split(",")} if ok else set()
-    after = {(row[0], row[1]) for row in live.processes()}
-    both = {(row[0], row[1]) for row in table} & after  # those that lived through Windows' own answer
-    check(len(both) > 20 and both <= windows, f"and every lasting process as Windows itself lists it ({len(both)}, missing {sorted(both - windows)[:5]})")
-    check(sum(row[3] is None for row in table) <= 2, "with a creation time for all but the idle process and System")
+    first, second = (subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2))
+    order = [live.process_generation(p) for p in (os.getpid(), first.pid, second.pid)]
+    check(None not in order and order[0] < order[1] < order[2] and order[1] == live.process_generation(first.pid),
+          f"Windows counts every new process up, and keeps the number it gave ({order})")
+    _, asked = ps(f"$t = [regex]::Match((Get-Content -Raw -LiteralPath '{SCRIPT}'), \"(?s)Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'\\r?\\n(.*?)\\r?\\n'@\").Groups[1].Value; "
+                  f"Add-Type -Namespace Kaliv -Name Path -MemberDefinition $t; [Kaliv.Path]::Generation({first.pid})")
+    check(asked == str(order[1]), f"and the watchdog's own reading is the same number ({asked})")
+    stop(first)
+    stop(second)
+    check(live.process_generation(0) is None, "no number for a process that cannot be asked")
     d, orphan, orphans = daemon_with_reused_number(dport)
     if d is None:
         print(f"  INFO: Windows did not give a daemon the number of a dead parent ({len(orphans)} candidates); "
@@ -652,9 +651,14 @@ try:
         code, out = lock("Check", work, port=dport, offline=False)
         check(code == 0 and out.get("uncovered") == [] and orphan not in out.get("pids", []),
               f"a daemon with a reused number does not inherit older processes -> ok ({out.get('uncovered')}, {out.get('unknown_processes')})")
-        root = str(work).lower().rstrip("\\") + "\\"
-        family = egress.daemon_family(live.processes(), d.pid, live.process_created(d.pid),
-                                      lambda p: (live.image_path(p) or "").lower().startswith(root))
+        numbers = lambda rows: {row[0]: live.process_generation(row[0]) for row in rows}
+        table = live.processes()
+        before = numbers(table)
+        table = live.processes()
+        known = egress.known_generations(before, numbers(table))
+        check(known.get(orphan, 0) < known.get(d.pid, 0) and orphan in egress.daemon_family(table, d.pid, {}),
+              f"the older process has the lower number, and the parent numbers alone would have counted it in ({known.get(orphan)}, {known.get(d.pid)})")
+        family = egress.daemon_family(table, d.pid, known)
         check(d.pid in family and orphan not in family, f"and Kaliv's own probe agrees ({sorted(family)})")
         stop(d)
     for pid in orphans:

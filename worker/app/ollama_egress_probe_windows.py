@@ -5,9 +5,10 @@
   admission can require "only the attested daemon, on loopback only".
 * ``process_created(pid)``: the creation FILETIME (GetProcessTimes), so a reused PID
   or a restarted daemon is not the attested one.
-* ``processes()``: (pid, parent pid, image name, creation FILETIME) of every process, from one
-  NtQuerySystemInformation snapshot. The time comes with the snapshot, so it is known for
-  processes this user may not open, and it belongs to the same process as the numbers.
+* ``processes()``: (pid, parent pid, image name) of every process (Toolhelp snapshot).
+* ``process_generation(pid)``: the number Windows counts up for every process it creates and
+  does not give out again before a restart (NtQueryInformationProcess,
+  ProcessTelemetryIdInformation); None unless Windows gives it and it checks out.
 * ``image_path(pid)``: the full long Win32 image path (QueryFullProcessImageNameW +
   GetLongPathNameW), or None when either fails (a deleted or renamed image included).
 
@@ -24,9 +25,10 @@ TCP_TABLE_OWNER_PID_LISTENER = 3
 ERROR_INSUFFICIENT_BUFFER = 122
 NO_ERROR = 0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-SYSTEM_PROCESS_INFORMATION = 5
-STATUS_SUCCESS = 0
-STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+ERROR_NO_MORE_FILES = 18
+PROCESS_TELEMETRY_ID_INFORMATION = 64
+TH32CS_SNAPPROCESS = 0x2
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
 class _ROW4(ctypes.Structure):
@@ -41,18 +43,21 @@ class _ROW6(ctypes.Structure):
                 ("dwState", wintypes.DWORD), ("dwOwningPid", wintypes.DWORD)]
 
 
-class _UNICODE_STRING(ctypes.Structure):
-    _fields_ = [("Length", ctypes.c_uint16), ("MaximumLength", ctypes.c_uint16), ("Buffer", ctypes.c_void_p)]
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260)]
 
 
-class _PROCESS_INFO(ctypes.Structure):
-    """The start of SYSTEM_PROCESS_INFORMATION; the rest of each entry is not read."""
-    _fields_ = [("NextEntryOffset", ctypes.c_uint32), ("NumberOfThreads", ctypes.c_uint32),
-                ("WorkingSetPrivateSize", ctypes.c_int64), ("HardFaultCount", ctypes.c_uint32),
-                ("NumberOfThreadsHighWatermark", ctypes.c_uint32), ("CycleTime", ctypes.c_uint64),
-                ("CreateTime", ctypes.c_int64), ("UserTime", ctypes.c_int64), ("KernelTime", ctypes.c_int64),
-                ("ImageName", _UNICODE_STRING), ("BasePriority", ctypes.c_int32),
-                ("UniqueProcessId", ctypes.c_void_p), ("InheritedFromUniqueProcessId", ctypes.c_void_p)]
+class _TELEMETRY_ID(ctypes.Structure):
+    """The fixed start of PROCESS_TELEMETRY_ID_INFORMATION; names and paths follow it."""
+    _fields_ = [("HeaderSize", ctypes.c_uint32), ("ProcessId", ctypes.c_uint32),
+                ("ProcessStartKey", ctypes.c_uint64), ("CreateTime", ctypes.c_uint64),
+                ("CreateInterruptTime", ctypes.c_uint64), ("CreateUnbiasedInterruptTime", ctypes.c_uint64),
+                ("ProcessSequenceNumber", ctypes.c_uint64), ("SessionCreateTime", ctypes.c_uint64),
+                ("SessionId", ctypes.c_uint32), ("BootId", ctypes.c_uint32)]
 
 
 def _port(raw: int) -> int:
@@ -94,6 +99,7 @@ def listeners(port: int) -> list[tuple[int, str]]:
 def _kernel32():
     k = ctypes.WinDLL("kernel32.dll", use_last_error=True)
     k.OpenProcess.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     return k
 
 
@@ -112,42 +118,58 @@ def process_created(pid: int) -> int | None:
         k.CloseHandle(handle)
 
 
-def parse_processes(data: bytes, base: int) -> list[tuple[int, int, str, int | None]]:
-    """The entries in one snapshot. ``base`` is the address the buffer had when it was filled:
-    the names are pointers into it. Anything that points outside the snapshot raises."""
-    out, at, head = [], 0, ctypes.sizeof(_PROCESS_INFO)
-    while True:
-        if at + head > len(data):
-            raise OSError("process snapshot entry outside the snapshot")
-        entry = _PROCESS_INFO.from_buffer_copy(data, at)
-        name = ""
-        if entry.ImageName.Length:
-            start = (entry.ImageName.Buffer or 0) - base
-            if start < 0 or start + entry.ImageName.Length > len(data):
-                raise OSError("process name outside the snapshot")
-            name = data[start:start + entry.ImageName.Length].decode("utf-16-le", "replace")
-        out.append((int(entry.UniqueProcessId or 0), int(entry.InheritedFromUniqueProcessId or 0), name,
-                    int(entry.CreateTime) or None))
-        if not entry.NextEntryOffset:
-            return out
-        at += entry.NextEntryOffset
+def read_generation(data: bytes, returned: int, pid: int) -> int | None:
+    """The generation in one answer from Windows, or None unless every part of it agrees: it is
+    long enough, it is about ``pid``, and the start key carries the same number."""
+    head = ctypes.sizeof(_TELEMETRY_ID)
+    if not head <= returned <= len(data):
+        return None
+    info = _TELEMETRY_ID.from_buffer_copy(data)
+    number = int(info.ProcessSequenceNumber)
+    if not head <= info.HeaderSize <= returned or info.ProcessId != pid or number <= 0:
+        return None
+    return number if int(info.ProcessStartKey) & 0xFFFFFFFFFFFF == number else None
 
 
-def processes() -> list[tuple[int, int, str, int | None]]:
-    query = ctypes.WinDLL("ntdll.dll").NtQuerySystemInformation
-    query.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
-    query.restype = ctypes.c_uint32
-    size = 1 << 19
-    for _ in range(8):  # the list can grow between the calls
-        buffer = ctypes.create_string_buffer(size)
-        needed = wintypes.ULONG(0)
-        status = query(SYSTEM_PROCESS_INFORMATION, buffer, size, ctypes.byref(needed))
-        if status == STATUS_SUCCESS:
-            return parse_processes(buffer.raw, ctypes.addressof(buffer))
-        if status != STATUS_INFO_LENGTH_MISMATCH:
-            raise OSError(f"NtQuerySystemInformation failed (0x{status:08x})")
-        size = max(size * 2, int(needed.value) + (1 << 16))
-    raise OSError("the process list kept growing")
+def process_generation(pid: int) -> int | None:
+    k = _kernel32()
+    handle = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        query = ctypes.WinDLL("ntdll.dll").NtQueryInformationProcess
+        query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+        query.restype = ctypes.c_int32
+        buffer = ctypes.create_string_buffer(1 << 17)
+        returned = wintypes.ULONG(0)
+        if query(handle, PROCESS_TELEMETRY_ID_INFORMATION, buffer, len(buffer), ctypes.byref(returned)) != 0:
+            return None
+        return read_generation(buffer.raw, int(returned.value), int(pid))
+    finally:
+        k.CloseHandle(handle)
+
+
+def processes() -> list[tuple[int, int, str]]:
+    k = _kernel32()
+    snap = k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        raise OSError(f"CreateToolhelp32Snapshot failed ({ctypes.get_last_error()})")
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        out = []
+        if not k.Process32FirstW(snap, ctypes.byref(entry)):
+            raise OSError(f"Process32FirstW failed ({ctypes.get_last_error()})")
+        while True:
+            out.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
+            if not k.Process32NextW(snap, ctypes.byref(entry)):
+                error = ctypes.get_last_error()
+                if error != ERROR_NO_MORE_FILES:  # a failure is not the end of the list
+                    raise OSError(f"Process32NextW failed ({error})")
+                break
+        return out
+    finally:
+        k.CloseHandle(snap)
 
 
 def image_path(pid: int) -> str | None:
