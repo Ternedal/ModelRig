@@ -107,3 +107,120 @@ def wait_past(
             return now
         sleep(1)
     return None
+
+
+# Task Scheduler's LastTaskResult while a run has not ended: running, never run, queued.
+NOT_ENDED = (0x41301, 0x41303, 0x41325)
+
+
+def run_one_pass(
+    *,
+    stamp: Callable[[], object],
+    start: Callable[[], bool],
+    status: Callable[[], tuple[str, int]],
+    read: Callable[[], dict],
+    sleep: Callable[[float], object],
+    attempts: int = 300,
+) -> dict:
+    """Start one pass, wait until THAT run has ended, and return what it attested.
+
+    The caller guarantees that no other pass can run meanwhile (the scheduled task is
+    disabled, and the task behind `start` is new and has no trigger). `status` is that
+    task's (State, LastTaskResult); `stamp` changes when the attestation is written.
+
+    Raises RuntimeError when no stamp could be read before the start (nothing is started then:
+    the old file would pass for a new one), the start failed, the run did not end or was killed, nothing was
+    written, the result is unreadable, or it does not fit the exit code (0 only for 'locked').
+    It never starts a second pass, and it does not judge the state: a wrong answer is returned
+    as it is, for the caller's check to fail on."""
+    def read_stamp() -> object:
+        for _ in range(20):
+            now = stamp()
+            if now is not None:
+                return now
+            sleep(0.5)
+        return None
+
+    before = read_stamp()
+    if before is None:
+        raise RuntimeError("no attestation to compare with could be read; the single pass was not started")
+    if not start():
+        raise RuntimeError("the single pass could not be started")
+    for _ in range(attempts):
+        state, code = status()
+        if state == "Ready" and code not in NOT_ENDED:
+            break
+        sleep(0.5)
+    else:
+        raise RuntimeError("the single pass did not end")
+    if code not in (0, 1):
+        raise RuntimeError(f"the single pass ended with {code}, not a verdict")
+    if read_stamp() in (None, before):
+        raise RuntimeError("the single pass wrote no attestation")
+    got = read()
+    if not isinstance(got, dict) or not got.get("checked_at"):
+        raise RuntimeError("the single pass's attestation could not be read")
+    if (code == 0) != (got.get("state") == "locked"):
+        raise RuntimeError(f"exit code {code} does not fit the attested state {got.get('state')!r}")
+    return got
+
+
+def run_isolated_pass(
+    *,
+    register: Callable[[], bool],
+    run: Callable[[], dict],
+    registered: Callable[[], bool],
+    stop: Callable[[], object],
+    ended: Callable[[], bool],
+    remove: Callable[[], object],
+    sleep: Callable[[float], object],
+    attempts: int = 120,
+) -> dict:
+    """Register a one-off task, `run` it, and return the result only when the task is known to
+    have ended and to be gone. The caller enables the real task afterwards, so a copy that may
+    still write would bring back the race.
+
+    Whatever fails, also a registration that raised, the task is stopped, confirmed ended,
+    removed and confirmed absent, in that order. What stop() and remove() answer proves
+    nothing; ended() and registered() do, and one that raises is 'not known'. A task that is
+    not known to have ended is left registered, so that the caller's cleanup can find it."""
+
+    def retire() -> str | None:
+        """None when the task is gone, otherwise what is not known."""
+        try:
+            if not registered():
+                return None
+        except Exception:  # noqa: BLE001 - unknown: treat it as there
+            pass
+        for _ in range(attempts):
+            try:
+                stop()
+                if ended():
+                    break
+            except Exception:  # noqa: BLE001 - unknown is not 'ended'; ask again
+                pass
+            sleep(0.5)
+        else:
+            return "the one-off task is not known to have ended"
+        try:
+            remove()
+        except Exception:  # noqa: BLE001 - registered() decides
+            pass
+        try:
+            return "the one-off task is still registered" if registered() else None
+        except Exception as exc:  # noqa: BLE001
+            return f"the one-off task is not known to be removed ({exc!r})"
+
+    try:
+        if not register():
+            raise RuntimeError("the one-off task could not be registered")
+        got = run()
+    except BaseException as exc:
+        problem = retire()
+        if problem:
+            raise RuntimeError(f"{exc!r}; and {problem}") from exc
+        raise
+    problem = retire()
+    if problem:
+        raise RuntimeError(problem)
+    return got

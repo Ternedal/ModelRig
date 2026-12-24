@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +60,28 @@ func deadLoopbackPort(t *testing.T) int {
 		}
 	}()
 	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// The helper must keep its port and never answer HTTP. Without this, a return to the old
+// "listen, close, hand out the number" helper would only show as a rare failure elsewhere.
+func TestDeadLoopbackPortStaysTakenAndNeverAnswers(t *testing.T) {
+	addr := fmt.Sprintf("127.0.0.1:%d", deadLoopbackPort(t))
+	if ln, err := net.Listen("tcp", addr); err == nil {
+		_ = ln.Close()
+		t.Fatalf("%s is free: another test's server could be given it", addr)
+	}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	for i := 0; i < 3; i++ {
+		resp, err := client.Get("http://" + addr + "/")
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatalf("request %d got an HTTP answer: %s", i+1, resp.Status)
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			t.Fatalf("request %d hung instead of failing at once: %v", i+1, err)
+		}
+	}
 }
 
 func TestPairServerBaseURLUsesConfiguredOwnerAddress(t *testing.T) {

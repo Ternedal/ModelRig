@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import http.server
+import re
 import socket
 import subprocess
 import sys
@@ -127,7 +128,7 @@ def main() -> int:
                      and n.operand.func.id == "py_reach"]
     check(not negated_reach, "no blocked check is 'not py_reach(...)' (unknown would count as blocked)")
     blocked_on_daemon = [ast.unparse(c) for c in calls if c.func.id == "py_blocked_with_control"]
-    check(blocked_on_daemon == ["py_blocked_with_control(daemon_exe, NET_URLS)"] * 2,
+    check(blocked_on_daemon == ["py_blocked_with_control(daemon_exe, sites_before[daemon_exe])"] * 2,
           f"both daemon-blocked checks go through py_blocked_with_control ({blocked_on_daemon})")
     check([ast.unparse(c) for c in calls if c.func.id == "py_blocked"] == ["py_blocked(exe, url)"],
           "py_blocked is called there and nowhere else")
@@ -143,6 +144,121 @@ def main() -> int:
     check(returns_probe_equals("py_reach", "reached"), "py_reach is true only on 'reached'")
     probe_calls = [n for n in ast.walk(fn["_probe"]) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "probe_result"] if "_probe" in fn else []
     check(len(probe_calls) == 1, "_probe takes its verdict from probe_result (exit code and output)")
+
+    print("== blocked_with_control (curl): every round, one site for both sides ==")
+    curl_helper = lift({"blocked_with_control", "sites_reached"})
+    curl_sites = ("a", "b", "c")
+
+    def curl_run(app: dict, control: dict, attempts: int = 6) -> tuple:
+        asked = []
+
+        def fake_reach(exe, url, *_flags) -> bool:
+            asked.append((exe, url))
+            return (control if exe == "curl" else app)[url]
+
+        curl_helper.update(Path=Path, CURL="curl", reach=fake_reach,
+                           time=type("T", (), {"sleep": staticmethod(lambda _s: None)}))
+        return curl_helper["blocked_with_control"]("app", curl_sites, attempts=attempts), asked
+
+    shut, open_ = dict.fromkeys(curl_sites, False), dict.fromkeys(curl_sites, True)
+    out, asked = curl_run(shut, open_)
+    check(out == (True, True) and asked == [("curl", "a"), ("app", "a"), ("curl", "a")], f"one good round is enough ({out})")
+    out, asked = curl_run(shut, {**open_, "a": False})
+    check(out == (True, True) and asked[3:] == [("curl", "b"), ("app", "b"), ("curl", "b")],
+          f"a site that turns the control away: the next one, for both sides ({out})")
+    out, asked = curl_run(shut, shut)
+    check(out == (True, False) and len(asked) == 18, f"no site answers the control: six rounds, not proven ({out})")
+    out, _ = curl_run({**shut, "a": True}, {**open_, "a": False})
+    check(out == (False, True), f"the app got through in an earlier round: not blocked ({out})")
+
+    print("== before and after the lock, together (#2703 review 6496111454, P2.1) ==")
+
+    def before_after(app_before: dict, app_after: dict, control_after: dict) -> tuple:
+        """The contract's own order: which sites the app reaches, then the lock, then the check."""
+        before = curl_helper["sites_reached"](lambda url: app_before[url], curl_sites)
+        world = {"curl": control_after, "app": app_after}
+        asked = []
+        curl_helper["reach"] = lambda exe, url, *_f: (asked.append((exe, url)), world[exe][url])[1]
+        return before, curl_helper["blocked_with_control"]("app", before), {url for _exe, url in asked}
+
+    only = lambda *names: {s: s in names for s in curl_sites}  # noqa: E731
+    before, out, _ = before_after(open_, shut, open_)
+    check(before == curl_sites and out == (True, True), f"reached before, blocked after, control through: proven ({out})")
+    before, out, sites_asked = before_after(only("b"), shut, only("a", "c"))
+    check(before == ("b",) and out == (True, False) and sites_asked == {"b"},
+          f"the app reached only b, the control only a and c: not proven ({out})")
+    before, out, _ = before_after(only("b"), shut, only("b"))
+    check(out == (True, True), f"the same site before and after: proven ({out})")
+    before, out, _ = before_after(shut, shut, open_)
+    check(before == () and out == (False, False), f"the app reached nothing before the lock: nothing is proven ({out})")
+    before, out, _ = before_after(only("a", "b"), only("b"), only("b"))
+    check(out[0] is False, f"the app gets through in one round: not blocked ({out})")
+    late = {s: [False, True] for s in curl_sites}
+    check(curl_helper["sites_reached"](lambda url: late[url].pop(0), curl_sites) == curl_sites, "a site that answers the second time counts")
+    source = code_of(CONTRACT)
+    check("blocked_with_control(exe, sites_before[exe])" in source and "_with_control(exe, NET_URLS)" not in source,
+          "the contract checks each executable only on the sites it reached before the lock")
+    stores = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "sites_before" and isinstance(n.ctx, ast.Store)]
+    check(len(stores) == 1, "what was reached before the lock is recorded once and never overwritten")
+
+    print("== the Public firewall profile: restored only when read back (P2.3) ==")
+    names = {"public_profile", "_profile_line", "READ_PROFILE", "SAY_PROFILE"}
+
+    def switch(on: bool, *, original: str | None = "True", local: str = "True", policy: str | None = None,
+               obeys: bool = True, raises: Exception | None = None, unreadable: bool = False,
+               first: str | None = None) -> tuple:
+        """One switch on a machine with a local value and, perhaps, a group policy on top.
+        The answer is built only from the stores the command really reads."""
+        world, commands = {"local": local}, []
+
+        def fake_ps(command):
+            commands.append(command)
+            if raises and "Set-Net" in command:
+                raise raises
+            if unreadable:
+                return False, "access denied"
+            if first is not None and len(commands) == 1:
+                return True, first
+            asked = re.search(r"Set-NetFirewallProfile -Profile Public -Enabled (\w+)", command)
+            if asked and obeys:
+                world["local"] = asked.group(1)
+            applied = policy or ("True" if world["local"] == "NotConfigured" else world["local"])
+            effective = applied if "-PolicyStore ActiveStore" in command else world["local"]
+            return True, f"local={world['local']} effective={effective}"
+
+        profile = lift(names)
+        profile.update(ps=fake_ps, subprocess=subprocess, profile_touched=on, profile_original=original)
+        return profile["public_profile"](on), profile["profile_touched"], world["local"], commands
+
+    check(switch(True, local="False")[:3] == (True, False, "True"), "on, and both stores read on: verified, nothing left to clean up")
+    check(switch(True, local="False", policy="False")[:2] == (False, True),
+          "local on, but a policy keeps the effective profile off: not restored, cleanup stays due (review 6496564930)")
+    check(switch(False, policy="True")[:2] == (False, True), "local off, but the effective profile is still on: not switched off")
+    check(switch(True, original="NotConfigured", local="False")[:3] == (True, False, "NotConfigured"),
+          "the local value the machine had is put back, not a new one")
+    check(switch(True, local="False", obeys=False)[:2] == (False, True), "the switch reports success but reads back off: cleanup stays due")
+    check(switch(True, local="False", raises=subprocess.TimeoutExpired("pwsh", 120))[:2] == (False, True),
+          "the switch hangs: cleanup stays due, no exception")
+    check(switch(False)[:2] == (True, True), "off: cleanup is due")
+    check(switch(False, raises=OSError("boom"))[:2] == (False, True), "switching off fails half-way: cleanup is due")
+    ok, touched, _, commands = switch(False, original=None, unreadable=True)
+    check((ok, touched) == (False, False) and not any("Set-Net" in c for c in commands),
+          "the value before cannot be read: nothing is changed")
+    for answer, why in [("local= effective=True", "an empty local value"), ("local=Maybe effective=True", "an unknown local value"),
+                        ("local=true effective=True", "a value in another spelling"), ("local=True effective=", "an empty effective value"),
+                        ("local=True effective=False", "the firewall already off"), ("", "no answer at all")]:
+        ok, touched, local, commands = switch(False, original=None, first=answer)
+        check((ok, touched, local) == (False, False, "True") and not any("Set-Net" in c for c in commands),
+              f"the command succeeds with {why}: nothing is changed (review 6496870121)")
+    for value in ("True", "NotConfigured"):
+        check(switch(False, original=None, local=value)[:3] == (True, True, "False"), f"a usable value before ({value}): switched off")
+    check(source.count("Set-NetFirewallProfile") == 1 and source.count("profile_touched = False") == 2,
+          "every profile change goes through public_profile, and only it clears the flag")
+    cleanup = source[source.index("\nfinally:"):]
+    check(cleanup.index("if profile_touched:") < cleanup.index("stop_frozen_worker()") and "check(restored" in cleanup,
+          "cleanup restores the profile before any other step, and says so when it is not verified")
+    check("gone, why = not task_registered(name)" in cleanup and "check(gone," in cleanup and "once" in cleanup,
+          "cleanup confirms that both test tasks are gone")
 
     print("== py_blocked_with_control: every round, one site for both sides (#2676) ==")
     helper = lift({"py_blocked_with_control"})
@@ -171,6 +287,7 @@ def main() -> int:
     check(out == (True, False) and len(asked) == 12, f"no site answers the control: six rounds, not proven ({out}, {len(asked)})")
     out, _ = run({**blocked, "a": "reached"}, {**up, "a": "failed"})
     check(out == (False, True), f"the daemon got through in an earlier round: not blocked ({out})")
+    check(helper["py_blocked_with_control"]("daemon.exe", ()) == (False, False), "no site reached before the lock: nothing is proven")
     out, _ = run({**blocked, "a": "unknown"}, up)
     check(out == (False, True), f"an unknown answer is not a block ({out})")
 

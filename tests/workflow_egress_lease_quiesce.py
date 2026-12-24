@@ -225,7 +225,8 @@ print("\n-- the Windows contract's adapter uses wait_past's attestation, never a
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from support.source_code import code_of  # noqa: E402
 
-contract = code_of(Path(__file__).resolve().parent / "support" / "windows_ollama_egress_lock_contract.py")
+contract_path = Path(__file__).resolve().parent / "support" / "windows_ollama_egress_lock_contract.py"
+contract = code_of(contract_path)
 start = contract.find("def run_task_past(")
 end = contract.find("\n    def ", start + 1)
 body = contract[start:end] if start >= 0 else ""
@@ -247,7 +248,183 @@ for label in ("back on loopback -> locked and admitted", "\"restored\")", "paren
           and "run_task(r.get(" not in window.split("until_state_after(")[-1],
           f"main 6e4eaa7c 141/5: {label.strip(chr(34)+')')} waits for a pass after the restoring change")
 
-for name in ("task_state", "quiesced", "run_task_past", "until_state_after"):
+
+print("\n-- one identified pass (#2703 review 6496111454, P2.2)")
+RUNNING, NEVER = ("Running", 0x41301), ("Ready", 0x41303)
+
+
+def one(statuses, *, start_ok=True, writes=True, result=None, attempts=20, stamp=None):
+    """One simulated run. `statuses` are what the scheduler says, in order; the last repeats."""
+    seq, starts, stamps = list(statuses), [], [1]
+
+    def start():
+        starts.append(1)
+        return start_ok
+
+    def status():
+        now = seq.pop(0) if len(seq) > 1 else seq[0]
+        if writes and now not in (RUNNING, NEVER):
+            stamps[0] = 2
+        return now
+
+    try:
+        got = q.run_one_pass(stamp=stamp or (lambda: stamps[0]), start=start, status=status, read=lambda: result,
+                             sleep=lambda _s: None, attempts=attempts)
+        return got, None, len(starts)
+    except RuntimeError as exc:
+        return None, str(exc), len(starts)
+
+
+good = {"checked_at": "T", "state": "locked"}
+bad = {"checked_at": "T", "state": "not-locked"}
+got, err, starts = one([NEVER, RUNNING, RUNNING, ("Ready", 0)], result=good)
+check(got == good and starts == 1, "not seen as ended before it has run; its attestation is returned")
+got, err, starts = one([RUNNING, ("Ready", 1)], result=bad)
+check(got == bad and starts == 1, "a wrong first answer is returned as it is, and no second pass is started")
+for label, kwargs, want in [
+    ("the start fails", dict(statuses=[("Ready", 0)], start_ok=False, result=good), "could not be started"),
+    ("the run never ends", dict(statuses=[RUNNING], result=good), "did not end"),
+    ("it never begins", dict(statuses=[NEVER], result=good), "did not end"),
+    ("the run is killed", dict(statuses=[("Ready", 0x41306)], result=good), "not a verdict"),
+    ("nothing is written", dict(statuses=[("Ready", 1)], writes=False, result=good), "wrote no attestation"),
+    ("the result is unreadable", dict(statuses=[("Ready", 1)], result={}), "could not be read"),
+    ("the exit code says refused, the file says locked", dict(statuses=[("Ready", 1)], result=good), "does not fit"),
+    ("the exit code says locked, the file does not", dict(statuses=[("Ready", 0)], result=bad), "does not fit"),
+]:
+    got, err, starts = one(**kwargs)
+    check(got is None and want in (err or "") and starts == 1, f"{label}: fails, not replaced by another pass ({err})")
+# P2.2b (review 6496564930): the stat fails before the start, and the pass writes nothing.
+reads = []
+
+
+def blind_then_old():
+    reads.append(1)
+    return None if len(reads) <= 20 else 1
+
+
+got, err, starts = one([("Ready", 1)], writes=False, result=bad, stamp=blind_then_old)
+check(got is None and starts == 0 and "not started" in (err or ""), f"no stamp before: nothing is started ({err})")
+reads.clear()
+got, err, starts = one([("Ready", 1)], writes=False, result=bad, stamp=lambda: (reads.append(1), None if len(reads) == 1 else 1)[1])
+check(got is None and starts == 1 and "wrote no attestation" in (err or ""),
+      f"a stat that fails once is read again, and the old file is not a new one ({err})")
+
+print("\n-- the one-off task is known to be gone before the real one is enabled (P2.2a)")
+
+
+class OneOff:
+    """The one-off task. `fail` names the calls that raise; `ignore` those that do nothing."""
+
+    def __init__(self, *, fail=(), ignore=(), run_raises=None, register_leaves=True, ends_after=0):
+        self.fail, self.ignore, self.run_raises = set(fail), set(ignore), run_raises
+        self.register_leaves, self.ends_after = register_leaves, ends_after
+        self.there = self.alive = False
+        self.log: list[str] = []
+
+    def _do(self, name) -> bool:
+        if not self.log or self.log[-1] != name:
+            self.log.append(name)
+        if name in self.fail:
+            raise TimeoutError(f"{name} timed out")
+        return name not in self.ignore
+
+    def register(self) -> bool:
+        self.there = self.register_leaves
+        return self._do("register")
+
+    def run(self) -> dict:
+        self.alive = True
+        self._do("run")
+        if self.run_raises:
+            raise self.run_raises
+        self.alive = False
+        return dict(good)
+
+    def stop(self) -> bool:
+        if self._do("stop"):
+            self.ends_after -= 1
+            self.alive = self.alive and self.ends_after >= 0
+        return False  # what the command answers is not evidence
+
+    def ended(self) -> bool:
+        self._do("ended")
+        return not self.alive
+
+    def remove(self) -> bool:
+        if self._do("remove"):
+            self.there = False
+        return True  # says yes also when it did nothing
+
+    def registered(self) -> bool:
+        if "registered" in self.fail and "remove" in self.log:
+            raise TimeoutError("Get-ScheduledTask timed out")
+        return self.there
+
+    def isolated(self):
+        """Through quiesce, as the contract does it: what is known when the real task is enabled?"""
+        got: dict = {}
+        rig = Rig(checked_at="B")
+        rig_enable = rig.enable
+
+        def enable():
+            self.log.append("enable original")
+            return rig_enable()
+
+        def change():
+            got.update(q.run_isolated_pass(register=self.register, run=self.run, registered=self.registered, stop=self.stop,
+                                           ended=self.ended, remove=self.remove, sleep=lambda _s: None, attempts=5))
+        try:
+            q.quiesce(disable=rig.disable, state=rig.state, read_checked_at=rig.read, enable=enable, change=change,
+                      sleep=lambda _s: None)
+        except Exception as exc:  # noqa: BLE001 - the contract counts it as a failed check
+            return None, str(exc), rig
+        return got, None, rig
+
+
+GONE = ["register", "run", "stop", "ended", "remove", "enable original"]
+task = OneOff()
+got, err, rig = task.isolated()
+check(got == good and task.log == GONE and not task.there and rig.enabled,
+      f"ended, removed and confirmed absent, and only then the original is enabled ({task.log})")
+task = OneOff(run_raises=RuntimeError("the single pass did not end"), ends_after=2)
+got, err, rig = task.isolated()
+check(got is None and "did not end" in err and not task.alive and not task.there and task.log[-2:] == ["remove", "enable original"],
+      f"a run that did not end is stopped, confirmed ended and removed before the original is enabled ({err})")
+task = OneOff(ignore=["remove"])
+got, err, rig = task.isolated()
+check(got is None and "still registered" in err and rig.enabled, f"the removal did nothing: no result, though the pass was good ({err})")
+task = OneOff(fail=["registered"])
+got, err, rig = task.isolated()
+check(got is None and "not known to be removed" in err and rig.enabled, f"whether it is gone cannot be read: no result ({err})")
+task = OneOff(run_raises=TimeoutError("status timed out"), ignore=["stop"])
+got, err, rig = task.isolated()
+check(got is None and "status timed out" in err and "not known to have ended" in err and task.there and rig.enabled,
+      f"it cannot be stopped: both errors are told, and it stays registered for the cleanup to find ({err})")
+task = OneOff(fail=["ended"])
+got, err, rig = task.isolated()
+check(got is None and "not known to have ended" in err, f"whether it has ended cannot be read: no result ({err})")
+task = OneOff(fail=["register"])
+got, err, rig = task.isolated()
+check(got is None and "register timed out" in err and not task.there and "remove" in task.log and "run" not in task.log,
+      f"the registration timed out but took effect: it is removed, and never run ({err})")
+task = OneOff(fail=["register"], register_leaves=False)
+got, err, rig = task.isolated()
+check(got is None and task.log == ["register", "enable original"], f"the registration left nothing: nothing to remove ({err})")
+
+op = contract.find("def one_pass_after(")
+op_body = contract[op:contract.find("\n    def ", contract.find("return got if", op))] if op >= 0 else ""
+check("return got if quiesced(change_and_run) is not None else {}" in op_body and "run_task" not in op_body
+      and 0 < op_body.find("            change()") < op_body.find("lease_quiesce.run_isolated_pass("),
+      "one_pass_after: the change and the single pass both happen while the scheduled task is paused")
+check(all(part in op_body for part in ("registered=lambda: task_registered(once)", "ended=lambda: once_status()[0] == ",
+                                       "Stop-ScheduledTask", "Disable-ScheduledTask", "Unregister-ScheduledTask")),
+      "the contract hands over the real stop, end, removal and absence checks")
+check('task_state() in ("Ready", "Running", "Queued")' in Path(contract_path).read_text(encoding="utf-8"),
+      "an unknown state after Enable is not an enabled task")
+check("Trigger" not in op_body and contract.count("= one_pass_after(") == 5,
+      "the single pass has no trigger, and the five changed cases use it")
+
+for name in ("task_state", "quiesced", "run_task_past", "until_state_after", "one_pass_after"):
     defined = contract.find(f"def {name}(")
     uses = [i for i in range(len(contract)) if contract.startswith(f"{name}(", i) and not contract.startswith("def ", i - 4)]
     check(defined >= 0 and uses and min(uses) > defined,
