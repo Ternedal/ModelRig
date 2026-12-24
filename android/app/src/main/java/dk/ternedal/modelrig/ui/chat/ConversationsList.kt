@@ -53,6 +53,8 @@ data class ConvRowUi(
     val rigDeleted: Boolean = false,
     // U5-V6a: a saved answer is marked as the cloud's; [cloud] alone is only how it is registered.
     val cloudAnswered: Boolean = false,
+    // U5-V6c: the line that matched a search, instead of [preview] and beside [rigDeleted].
+    val match: String? = null,
 ) {
     /**
      * What a screen reader hears for the icon. Without a marked answer it says only how the
@@ -221,7 +223,16 @@ private fun ConvRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else if (r.preview.isNotEmpty()) {
+                }
+                if (r.match != null) {
+                    Spacer(Modifier.height(2.dp))
+                    // Never cut: the line is short but for the match itself, which must be seen.
+                    Text(
+                        r.match,
+                        style = TextStyle(fontFamily = KalivType.Inter, fontSize = 14.sp),
+                        color = KalivTheme.colors.textMuted,
+                    )
+                } else if (!r.rigDeleted && r.preview.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         r.preview,
