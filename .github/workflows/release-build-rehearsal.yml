@@ -45,121 +45,181 @@ concurrency:
 jobs:
   rehearse-version:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Version sites agree with VERSION
-      run: python3 scripts/version_tool.py check --tag "v$(tr -d '[:space:]' < VERSION)"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version sites agree with VERSION
+        run: python3 scripts/version_tool.py check --tag "v$(tr -d '[:space:]' < VERSION)"
+
   rehearse-android-release:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-      with:
-        distribution: temurin
-        java-version: '21'
-    - name: Set up Android SDK
-      uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-      with:
-        packages: platform-tools
-    - name: Install platform + build-tools
-      run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-    - name: Release variant, unsigned and unpackaged
-      working-directory: android
-      run: 'echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-        ./gradlew :app:compileReleaseKotlin :app:processReleaseResources :app:mergeDexRelease :app:lintVitalRelease --no-daemon --console=plain
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
 
-        '
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Install platform + build-tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Release variant, unsigned and unpackaged
+        working-directory: android
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+          ./gradlew :app:compileReleaseKotlin :app:processReleaseResources :app:mergeDexRelease :app:lintVitalRelease --no-daemon --console=plain
+
   rehearse-desktop-jar:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-      with:
-        distribution: temurin
-        java-version: '21'
-    - name: Build + package runnable jar (native to this OS)
-      working-directory: desktop
-      shell: bash
-      run: ./gradlew :composeApp:packageUberJarForCurrentOS --no-daemon --console=plain
-    - name: Locate the packaged jar
-      id: findjar
-      working-directory: desktop
-      shell: bash
-      run: 'jar=$(find composeApp/build/compose/jars -name "*.jar" | head -1)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-        echo "Found: $jar"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
 
-        # The upload step runs from the job''s default working directory
+      - name: Build + package runnable jar (native to this OS)
+        working-directory: desktop
+        shell: bash
+        run: ./gradlew :composeApp:packageUberJarForCurrentOS --no-daemon --console=plain
 
-        # (repo root), not this step''s `working-directory: desktop` -- so the
+      - name: Locate the packaged jar
+        id: findjar
+        working-directory: desktop
+        shell: bash
+        run: |
+          jar=$(find composeApp/build/compose/jars -name "*.jar" | head -1)
+          echo "Found: $jar"
+          # The upload step runs from the job's default working directory
+          # (repo root), not this step's `working-directory: desktop` -- so the
+          # recorded path must include that prefix or the upload can't find the
+          # file (this bit v0.19.6: "No files were found"). Still true now that
+          # the upload is `gh release upload` rather than upload-artifact.
+          echo "path=desktop/$jar" >> "$GITHUB_OUTPUT"
 
-        # recorded path must include that prefix or the upload can''t find the
-
-        # file (this bit v0.19.6: "No files were found"). Still true now that
-
-        # the upload is `gh release upload` rather than upload-artifact.
-
-        echo "path=desktop/$jar" >> "$GITHUB_OUTPUT"
-
-        '
   rehearse-windows-exes:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-      with:
-        go-version: stable
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - name: Build backend exe
-      working-directory: backend
-      run: go build -o ../modelrig-server-windows-x64.exe ./cmd/modelrig-server
-    - name: Build voice-capable worker exe (PyInstaller)
-      run: 'python -m pip install -r worker/requirements.txt -r worker/requirements-release-voice.txt pyinstaller==6.22.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-        # The packed worker has no source tree to hash, and hashing its own exe
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
 
-        # answers a different question than the readiness page asks (F-607).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
 
-        # Decide the code identity here, from the code, and pack it in -- so a
+      - name: Build backend exe
+        # go.mod lives in backend/, not the repo root -- v0.20.14's first run
+        # failed on exactly this (built from root, no module found).
+        working-directory: backend
+        run: go build -o ../modelrig-server-windows-x64.exe ./cmd/modelrig-server
 
-        # frozen worker reports what it was BUILT FROM and the two sides can
+      - name: Build voice-capable worker exe (PyInstaller)
+        run: |
+          python -m pip install -r worker/requirements.txt -r worker/requirements-release-voice.txt pyinstaller==6.22.3
+          # The packed worker has no source tree to hash, and hashing its own exe
+          # answers a different question than the readiness page asks (F-607).
+          # Decide the code identity here, from the code, and pack it in -- so a
+          # frozen worker reports what it was BUILT FROM and the two sides can
+          # actually be compared. Without this the exe raises rather than
+          # guessing, which is deliberate: a worker that cannot say what it is
+          # does not get to take part in physical evidence.
+          python scripts/stamp_build_identity.py
+          # bodyrig is a sibling of worker, not an installed dependency. The
+          # runtime's sys.path adjustment is invisible to static analysis.
+          # Voice providers import native engines lazily. Include their modules,
+          # data and DLLs in the executable, as in the voice-capable v2.0.15.
+          pyinstaller --noconfirm --onefile --name modelrig-worker-windows-x64 --paths . --paths worker --collect-all faster_whisper --collect-all ctranslate2 --collect-all soundfile --collect-all piper --collect-all piper_tts --collect-all onnxruntime --collect-all av --collect-all nvidia worker/run_worker.py
+          python scripts/verify_frozen_voice_package.py dist/modelrig-worker-windows-x64.exe
+          if ($LASTEXITCODE -ne 0) { throw "frozen voice payload verification failed" }
 
-        # actually be compared. Without this the exe raises rather than
+      - name: Build supervisor exe
+        # Keeps the worker + server alive at logon (scripts/kaliv-autostart.ps1).
+        # go.mod is in backend/, like the server exe above.
+        working-directory: backend
+        run: go build -o ../modelrig-supervisor-windows-x64.exe ./cmd/modelrig-supervisor
 
-        # guessing, which is deliberate: a worker that cannot say what it is
+      - name: Build updater exe
+        # Controlled update-with-rollback for the rig (run by hand or scheduled).
+        working-directory: backend
+        run: go build -o ../modelrig-updater-windows-x64.exe ./cmd/modelrig-updater
 
-        # does not get to take part in physical evidence.
+      - name: Smoke test both exes on the real Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Dead Ollama URL on purpose: /healthz must not depend on it
+          $env:MODELRIG_OLLAMA_URL = "http://127.0.0.1:9"
+          $worker = Start-Process -FilePath ".\dist\modelrig-worker-windows-x64.exe" -PassThru -NoNewWindow
+          $server = $null
+          try {
+            # onefile exes self-extract on first start; poll instead of guessing a sleep
+            $wh = $null
+            foreach ($i in 1..90) {
+              try { $wh = Invoke-RestMethod -Uri http://127.0.0.1:8099/healthz -TimeoutSec 3; break }
+              catch { Start-Sleep -Seconds 2 }
+            }
+            if (-not $wh -or $wh.service -ne "modelrig-worker") { throw "worker healthz failed: $($wh | ConvertTo-Json -Compress)" }
+            Write-Host "worker exe OK: $($wh.service) $($wh.version)"
 
-        python scripts/stamp_build_identity.py
+            $server = Start-Process -FilePath ".\modelrig-server-windows-x64.exe" -PassThru -NoNewWindow
+            $sh = $null
+            foreach ($i in 1..10) {
+              try { $sh = Invoke-RestMethod -Uri http://127.0.0.1:8080/healthz -TimeoutSec 3; break }
+              catch { Start-Sleep -Seconds 2 }
+            }
+            $expected = (Get-Content VERSION -Raw).Trim()
+            if (-not $sh -or $sh.version -ne $expected) { throw "server healthz failed or wrong version: got '$($sh.version)', expected '$expected'" }
+            Write-Host "server exe OK: version $($sh.version)"
 
-        # bodyrig is a sibling of worker, not an installed dependency. The
-
-        # runtime''s sys.path adjustment is invisible to static analysis.
-
-        # Voice providers import native engines lazily. Include their modules,
-
-        # data and DLLs in the executable, as in the voice-capable v2.0.15.
-
-        pyinstaller --noconfirm --onefile --name modelrig-worker-windows-x64 --paths . --paths worker --collect-all faster_whisper --collect-all ctranslate2 --collect-all soundfile --collect-all piper --collect-all piper_tts --collect-all onnxruntime --collect-all av --collect-all nvidia worker/run_worker.py
-
-        python scripts/verify_frozen_voice_package.py dist/modelrig-worker-windows-x64.exe
-
-        if ($LASTEXITCODE -ne 0) { throw "frozen voice payload verification failed" }
-
-        '
-    - name: Build supervisor exe
-      working-directory: backend
-      run: go build -o ../modelrig-supervisor-windows-x64.exe ./cmd/modelrig-supervisor
-    - name: Build updater exe
-      working-directory: backend
-      run: go build -o ../modelrig-updater-windows-x64.exe ./cmd/modelrig-updater
-    - name: Smoke test both exes on the real Windows runner
-      shell: pwsh
-      run: "$ErrorActionPreference = \"Stop\"\n# Dead Ollama URL on purpose: /healthz must not depend on it\n$env:MODELRIG_OLLAMA_URL = \"http://127.0.0.1:9\"\n$worker = Start-Process -FilePath \".\\dist\\modelrig-worker-windows-x64.exe\" -PassThru -NoNewWindow\n$server = $null\ntry {\n  # onefile exes self-extract on first start; poll instead of guessing a sleep\n  $wh = $null\n  foreach ($i in 1..90) {\n    try { $wh = Invoke-RestMethod -Uri http://127.0.0.1:8099/healthz -TimeoutSec 3; break }\n    catch { Start-Sleep -Seconds 2 }\n  }\n  if (-not $wh -or $wh.service -ne \"modelrig-worker\") { throw \"worker healthz failed: $($wh | ConvertTo-Json -Compress)\" }\n  Write-Host \"worker exe OK: $($wh.service) $($wh.version)\"\n\n  $server = Start-Process -FilePath \".\\modelrig-server-windows-x64.exe\" -PassThru -NoNewWindow\n  $sh = $null\n  foreach ($i in 1..10) {\n    try { $sh = Invoke-RestMethod -Uri http://127.0.0.1:8080/healthz -TimeoutSec 3; break }\n    catch { Start-Sleep -Seconds 2 }\n  }\n  $expected = (Get-Content VERSION -Raw).Trim()\n  if (-not $sh -or $sh.version -ne $expected) { throw \"server healthz failed or wrong version: got '$($sh.version)', expected '$expected'\" }\n  Write-Host \"server exe OK: version $($sh.version)\"\n\n  # Deeper than /healthz: validate the whole-chain report + the honest\n  # capability object (both exes are up here). Ollama is intentionally\n  # dead, so don't assert overall ok -- assert the parts that don't\n  # depend on it: worker version + all 5 capability keys present.\n  # The first /health/full on a cold runner took 3.4 s (2.0.21), 5.1 s and\n  # 4.2 s (2.0.22, attempts 1 and 2); 5 s failed a release on timing alone.\n  # Allow 30 s and print the time, so a real slowdown is visible, not hidden.\n  $hfWatch = [System.Diagnostics.Stopwatch]::StartNew()\n  $hf = Invoke-RestMethod -Uri http://127.0.0.1:8099/health/full -TimeoutSec 30\n  $hfWatch.Stop()\n  Write-Host \"health/full answered in $($hfWatch.ElapsedMilliseconds) ms\"\n  if ($hf.checks.worker.version -ne $expected) { throw \"health/full worker version mismatch: got '$($hf.checks.worker.version)', expected '$expected'\" }\n  foreach ($k in @(\"asr\",\"tts\",\"pdf\",\"docx\",\"cuda\")) {\n    if ($null -eq $hf.capabilities.$k) { throw \"health/full missing capability key '$k'\" }\n  }\n  # The rig needs both voice engines. Presence of keys with false\n  # values allowed a core-only worker to replace a working voice rig.\n  if ($hf.capabilities.asr -ne $true -or $hf.capabilities.tts -ne $true) {\n    throw \"Release worker must include ASR and TTS: $($hf.capabilities | ConvertTo-Json -Compress)\"\n  }\n  # Timed like /health/full (#2632, review 6411137235): limits unchanged, the time is logged\n  # so a slow voice status is visible at the next release before it fails one.\n  $asrWatch = [System.Diagnostics.Stopwatch]::StartNew()\n  $asr = Invoke-RestMethod http://127.0.0.1:8099/voice/asr/status -TimeoutSec 10\n  $asrWatch.Stop()\n  Write-Host \"voice/asr/status answered in $($asrWatch.ElapsedMilliseconds) ms\"\n  $ttsWatch = [System.Diagnostics.Stopwatch]::StartNew()\n  $tts = Invoke-RestMethod http://127.0.0.1:8099/voice/tts/status -TimeoutSec 10\n  $ttsWatch.Stop()\n  Write-Host \"voice/tts/status answered in $($ttsWatch.ElapsedMilliseconds) ms\"\n  if ($asr.available -ne $true -or $tts.available -ne $true) {\n    throw \"Frozen voice providers are unavailable\"\n  }\n  Write-Host \"health/full OK: worker $($hf.checks.worker.version); capabilities $($hf.capabilities | ConvertTo-Json -Compress)\"\n}\nfinally {\n  if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }\n  if ($worker -and -not $worker.HasExited) { Stop-Process -Id $worker.Id -Force -ErrorAction SilentlyContinue }\n}\n"
+            # Deeper than /healthz: validate the whole-chain report + the honest
+            # capability object (both exes are up here). Ollama is intentionally
+            # dead, so don't assert overall ok -- assert the parts that don't
+            # depend on it: worker version + all 5 capability keys present.
+            # The first /health/full on a cold runner took 3.4 s (2.0.21), 5.1 s and
+            # 4.2 s (2.0.22, attempts 1 and 2); 5 s failed a release on timing alone.
+            # Allow 30 s and print the time, so a real slowdown is visible, not hidden.
+            $hfWatch = [System.Diagnostics.Stopwatch]::StartNew()
+            $hf = Invoke-RestMethod -Uri http://127.0.0.1:8099/health/full -TimeoutSec 30
+            $hfWatch.Stop()
+            Write-Host "health/full answered in $($hfWatch.ElapsedMilliseconds) ms"
+            if ($hf.checks.worker.version -ne $expected) { throw "health/full worker version mismatch: got '$($hf.checks.worker.version)', expected '$expected'" }
+            foreach ($k in @("asr","tts","pdf","docx","cuda")) {
+              if ($null -eq $hf.capabilities.$k) { throw "health/full missing capability key '$k'" }
+            }
+            # The rig needs both voice engines. Presence of keys with false
+            # values allowed a core-only worker to replace a working voice rig.
+            if ($hf.capabilities.asr -ne $true -or $hf.capabilities.tts -ne $true) {
+              throw "Release worker must include ASR and TTS: $($hf.capabilities | ConvertTo-Json -Compress)"
+            }
+            # Timed like /health/full (#2632, review 6411137235): limits unchanged, the time is logged
+            # so a slow voice status is visible at the next release before it fails one.
+            $asrWatch = [System.Diagnostics.Stopwatch]::StartNew()
+            $asr = Invoke-RestMethod http://127.0.0.1:8099/voice/asr/status -TimeoutSec 10
+            $asrWatch.Stop()
+            Write-Host "voice/asr/status answered in $($asrWatch.ElapsedMilliseconds) ms"
+            $ttsWatch = [System.Diagnostics.Stopwatch]::StartNew()
+            $tts = Invoke-RestMethod http://127.0.0.1:8099/voice/tts/status -TimeoutSec 10
+            $ttsWatch.Stop()
+            Write-Host "voice/tts/status answered in $($ttsWatch.ElapsedMilliseconds) ms"
+            if ($asr.available -ne $true -or $tts.available -ne $true) {
+              throw "Frozen voice providers are unavailable"
+            }
+            Write-Host "health/full OK: worker $($hf.checks.worker.version); capabilities $($hf.capabilities | ConvertTo-Json -Compress)"
+          }
+          finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+            if ($worker -and -not $worker.HasExited) { Stop-Process -Id $worker.Id -Force -ErrorAction SilentlyContinue }
+          }

@@ -4,15 +4,15 @@
 release-build-rehearsal.yml runs the build steps of build-and-release.yml on pull requests and
 main. It is worth something only while the two are the same, so this compares them step by step.
 The differences allowed are written here; any other fails. Each rule is checked with a mutation.
+
+PyYAML is not in the test environment, so the workflows are read as text: the steps are copied
+word for word, and only comments and blank lines are left out of the comparison.
 """
 from __future__ import annotations
 
-import copy
 import re
 import sys
 from pathlib import Path
-
-import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 JOBS = {  # rehearsal job -> (release job, the release job's steps that are left out)
@@ -27,100 +27,107 @@ TAG_VERSION = '$expected = $env:GITHUB_REF_NAME.TrimStart("v")'
 FILE_VERSION = "$expected = (Get-Content VERSION -Raw).Trim()"
 RELEASE_VARIANT = ("./gradlew :app:compileReleaseKotlin :app:processReleaseResources :app:mergeDexRelease "
                    ":app:lintVitalRelease --no-daemon --console=plain")
+FORBIDDEN = re.compile(r"\bgh\b|secrets|github\.token|GITHUB_TOKEN|attest|upload|git push|assembleRelease|bundleRelease|packageRelease", re.I)
 
 
-def live(run: str) -> str:
-    return "\n".join(line for line in run.splitlines() if not line.strip().startswith("#"))
+def live(text: str) -> str:
+    """Without comments (whole lines, and the version note after a pinned action) and blank lines."""
+    lines = [re.sub(r"(uses: \S+@[0-9a-f]{40}) #.*$", r"\1", line.rstrip()) for line in text.splitlines()]
+    return "\n".join(line for line in lines if line.strip() and not line.strip().startswith("#"))
 
 
-def problems(release: dict, rehearsal: dict) -> list[str]:
+def jobs(text: str) -> dict[str, tuple[str, list[str]]]:
+    """job -> (its lines before the steps, its steps), all without comments."""
+    out = {}
+    body = live(text).split("\njobs:\n", 1)[1]
+    for block in re.split(r"^(?=  [\w-]+:$)", body, flags=re.M):
+        if not block.strip():
+            continue
+        name = block.splitlines()[0].strip().rstrip(":")
+        head, _, steps = block.partition("\n    steps:\n")
+        out[name] = (head, [s.rstrip("\n") for s in re.split(r"^(?=      - )", steps, flags=re.M) if s.strip()])
+    return out
+
+
+def step_name(step: str) -> str:
+    found = re.match(r"      - name: (.*)", step)
+    return found.group(1) if found else step.splitlines()[0].strip()
+
+
+def runner(head: str) -> list[str]:
+    return re.findall(r"^    runs-on: (.*)$", head, flags=re.M)
+
+
+def problems(release: str, rehearsal: str) -> list[str]:
     found = []
-    if set(rehearsal["jobs"]) != {*JOBS, "rehearse-version"}:
-        found.append(f"unexpected jobs: {sorted(rehearsal['jobs'])}")
+    theirs, ours = jobs(release), jobs(rehearsal)
+    if set(ours) != {*JOBS, "rehearse-version"}:
+        found.append(f"unexpected jobs: {sorted(ours)}")
     for name, (source, left_out) in JOBS.items():
-        theirs, ours = release["jobs"].get(source), rehearsal["jobs"].get(name)
-        if not theirs or not ours:
+        if source not in theirs or name not in ours:
             found.append(f"{name}: a job is missing")
             continue
-        steps = theirs["steps"]
-        missing = set(left_out) - {s.get("name") for s in steps}
+        (their_head, steps), (our_head, got) = theirs[source], ours[name]
+        missing = set(left_out) - {step_name(s) for s in steps}
         if missing:
             found.append(f"{name}: the release no longer has {sorted(missing)}; look at the list again")
-        want = [copy.deepcopy(s) for s in steps if s.get("name") not in left_out]
-        for step in want:
-            if "run" in step:
-                step["run"] = step["run"].replace(TAG_VERSION, FILE_VERSION)
-        got = ours["steps"]
+        want = [s.replace(TAG_VERSION, FILE_VERSION) for s in steps if step_name(s) not in left_out]
         if name == "rehearse-android-release":
-            if RELEASE_VARIANT not in live(got[-1].get("run", "")):
+            if not got or RELEASE_VARIANT not in got[-1]:
                 found.append(f"{name}: the release variant is not built last")
             got = got[:-1]
-        if theirs["runs-on"] != ours["runs-on"]:
+        if not runner(their_head) or runner(their_head) != runner(our_head):
             found.append(f"{name}: another runner than the release")
-        if want != got:
-            differs = next((s.get("name") or s.get("uses") for s, t in zip(want, got) if s != t), "the number of steps")
+        if want != got or not want:
+            differs = next((step_name(a) for a, b in zip(want, got) if a != b), "the number of steps")
             found.append(f"{name}: differs from {source} at: {differs}")
-        if "if" in ours or "continue-on-error" in ours:
-            found.append(f"{name}: may be skipped or fail quietly")
-    if rehearsal.get("permissions") != {"contents": "read"}:
+    text = live(rehearsal)
+    if re.findall(r"^( *)permissions:(.*)$", text, flags=re.M) != [("", "")] or "\npermissions:\n  contents: read\nconcurrency:" not in text:
         found.append("the rehearsal has more than read access")
-    for name, job in rehearsal["jobs"].items():
-        if "permissions" in job:
-            found.append(f"{name}: sets its own permissions")
-        for step in job["steps"]:
-            text = live(step.get("run", "")) + " " + str(step.get("uses", "")) + " " + str(step.get("env", ""))
-            if re.search(r"\bgh\b|secrets|github\.token|attest|upload|git push|assembleRelease|bundleRelease|packageRelease", text, re.I):
-                found.append(f"{name}: a step can sign, upload or publish")
+    if re.search(r"^    (if|continue-on-error):|^        continue-on-error:", text, flags=re.M):
+        found.append("a job may be skipped or fail quietly")
+    hit = FORBIDDEN.search(text)
+    if hit:
+        found.append(f"a step can sign, upload or publish: {hit.group(0)}")
     return found
 
 
-def load(name: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
-
-
 def main() -> None:
-    release, rehearsal = load("build-and-release.yml"), load("release-build-rehearsal.yml")
+    release = (WORKFLOWS / "build-and-release.yml").read_text(encoding="utf-8")
+    rehearsal = (WORKFLOWS / "release-build-rehearsal.yml").read_text(encoding="utf-8")
     assert problems(release, rehearsal) == [], problems(release, rehearsal)
-    on = rehearsal[True]  # YAML 1.1 reads the key `on` as true
-    assert set(on) == {"push", "pull_request"} and on["push"]["paths"] == on["pull_request"]["paths"], on
+    assert [len(jobs(release)[source][1]) for source, _ in JOBS.values()] == [9, 5, 9], "the release's steps are not all read"
+
+    triggers = live(rehearsal).split("\npermissions:", 1)[0]
+    lists = [re.findall(r'^      - "(.*)"$', part, flags=re.M) for part in triggers.split("  pull_request:\n")]
+    assert len(lists) == 2 and lists[0] == lists[1], "push and pull_request do not watch the same paths"
     assert {"android/**", "backend/**", "desktop/**", "worker/**", "VERSION",
-            ".github/workflows/build-and-release.yml"} <= set(on["pull_request"]["paths"])
+            ".github/workflows/build-and-release.yml"} <= set(lists[0]), lists[0]
 
-    def step(doc: dict, job: str, part: str) -> dict:
-        return next(s for s in doc["jobs"][job]["steps"] if part in (s.get("name") or ""))
+    def swap(text: str, old: str, new: str) -> str:
+        assert old in text, f"the mutation no longer fits: {old}"
+        return text.replace(old, new, 1)
 
-    def mutate(which: str, change) -> list[str]:
-        docs = {"release": copy.deepcopy(release), "rehearsal": copy.deepcopy(rehearsal)}
-        change(docs[which])
-        return problems(docs["release"], docs["rehearsal"])
-
-    def replace(job: str, part: str, old: str, new: str):
-        def change(doc: dict) -> None:
-            target = step(doc, job, part)
-            assert old in target["run"], (job, part, old)
-            target["run"] = target["run"].replace(old, new)
-        return change
-
+    java, variant = 'java-version: "21"', ":app:mergeDexRelease :app:lintVitalRelease"
+    version_job = "  rehearse-version:\n    runs-on: ubuntu-latest\n"
     mutations = {
-        "the release builds the worker with another flag": ("release", replace(
-            "server-binaries", "voice-capable worker", "--collect-all av", "--collect-all avx")),
-        "the release gets a new build step": ("release", lambda d: d["jobs"]["desktop-build"]["steps"].insert(3, {"name": "new", "run": "true"})),
-        "the release uses another Java": ("release", lambda d: d["jobs"]["android-build"]["steps"][1]["with"].update({"java-version": "25"})),
-        "the release renames a step that is left out": ("release", lambda d: step(d, "android-build", "Build release APK").update(name="Build")),
-        "the smoke test is weaker here": ("rehearsal", replace(
-            "rehearse-windows-exes", "Smoke test", "$sh.version -ne $expected", "$false")),
-        "the release variant is not built": ("rehearsal", replace(
-            "rehearse-android-release", "Release variant", ":app:lintVitalRelease", "")),
-        "the rehearsal signs an APK": ("rehearsal", replace(
-            "rehearse-android-release", "Release variant", ":app:lintVitalRelease", ":app:lintVitalRelease :app:assembleRelease")),
-        "the rehearsal uploads": ("rehearsal", lambda d: d["jobs"]["rehearse-version"]["steps"].append({"run": "gh release upload v1 x"})),
-        "the rehearsal may write": ("rehearsal", lambda d: d.update(permissions={"contents": "write"})),
-        "a job may write": ("rehearsal", lambda d: d["jobs"]["rehearse-version"].update(permissions={"contents": "write"})),
-        "a job fails quietly": ("rehearsal", lambda d: d["jobs"]["rehearse-desktop-jar"].update({"continue-on-error": True})),
-        "another runner": ("rehearsal", lambda d: d["jobs"]["rehearse-windows-exes"].update({"runs-on": "ubuntu-latest"})),
+        "the release builds the worker with another flag": (swap(release, "--collect-all av ", "--collect-all avx "), rehearsal),
+        "the release gets a new build step": (
+            swap(release, "      - name: Locate the packaged jar\n", "      - name: New\n        run: 'true'\n      - name: Locate the packaged jar\n"), rehearsal),
+        "the release uses another Java": (release.replace(java, 'java-version: "25"'), rehearsal),
+        "the release renames a step that is left out": (swap(release, "- name: Build release APK\n", "- name: Build APK\n"), rehearsal),
+        "the smoke test is weaker here": (release, swap(rehearsal, "$sh.version -ne $expected", "$false")),
+        "the release variant is not built": (release, swap(rehearsal, variant, ":app:mergeDexRelease")),
+        "the rehearsal signs an APK": (release, swap(rehearsal, variant, variant + " :app:assembleRelease")),
+        "the rehearsal uploads": (release, swap(rehearsal, "run: python3 scripts/version_tool.py", "run: gh release upload v1 x; python3 scripts/version_tool.py")),
+        "the rehearsal may write": (release, swap(rehearsal, "contents: read", "contents: write")),
+        "a job may write": (release, swap(rehearsal, version_job, version_job + "    permissions:\n      contents: write\n")),
+        "a job fails quietly": (release, swap(rehearsal, version_job, version_job + "    continue-on-error: true\n")),
+        "a job is skipped": (release, swap(rehearsal, version_job, version_job + "    if: false\n")),
+        "another runner": (release, swap(rehearsal, "  rehearse-windows-exes:\n    runs-on: windows-latest", "  rehearse-windows-exes:\n    runs-on: ubuntu-latest")),
     }
-    for name, (which, change) in mutations.items():
-        assert mutate(which, change), f"not caught: {name}"
+    for name, (their, our) in mutations.items():
+        assert problems(their, our), f"not caught: {name}"
     print(f"release rehearsal: the same steps as the release, and it can publish nothing; {len(mutations)} mutations caught")
 
 
