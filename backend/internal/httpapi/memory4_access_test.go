@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +39,9 @@ type memory4AccessRig struct {
 	onModel   func()
 	onPrepare func()
 	onCommit  func()
+	commit    http.HandlerFunc // instead of the ordinary answer to a commit
+	settle    http.HandlerFunc
+	settles   int
 
 	contextFails bool
 }
@@ -69,7 +74,14 @@ func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
 			writeJSON(w, http.StatusOK, map[string]any{"schema": memory4PreparedTurnSchema, "candidate_count": 1, "ticket": "ticket-1"})
 		case memory4CommitPreparedPath:
 			run(&rig.writes, rig.onCommit)
+			if rig.commit != nil {
+				rig.commit(w, r)
+				return
+			}
 			writeJSON(w, http.StatusOK, memory4ValidTurnWriteReceipt())
+		case memory4SettlePreparedPath:
+			run(&rig.settles, nil)
+			rig.settle(w, r)
 		default:
 			t.Errorf("worker path %q", r.URL.Path)
 		}
@@ -257,6 +269,144 @@ func TestMemory4RevocationWaitsForACommitUnderWay(t *testing.T) {
 		if rig.writes != 1 || rig.reads != 1 {
 			t.Fatalf("after the revocation: reads=%d writes=%d", rig.reads, rig.writes)
 		}
+	}
+}
+
+// P2.1b on 9d65fa21: that the backend stopped waiting for a commit proves nothing about it.
+// Only the worker's own word that the commit is over lets a revocation succeed.
+func TestMemory4RevocationNeedsTheWorkersWordAfterAnUnknownCommit(t *testing.T) {
+	old := []time.Duration{memory4CommitTimeout, memory4SettleTimeout, memory4SettlePause}
+	memory4CommitTimeout, memory4SettleTimeout, memory4SettlePause = 50*time.Millisecond, 50*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { memory4CommitTimeout, memory4SettleTimeout, memory4SettlePause = old[0], old[1], old[2] })
+	drop := func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+	const settled = `{"schema":"kaliv-memory-settled-turn/v1","ticket":"ticket-1"}`
+	answer := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	commits := map[string]http.HandlerFunc{
+		"no answer in time": hang, "the connection breaks": drop, "refused": answer(503, "{}"), "redirected": answer(307, ""),
+	}
+	noWord := map[string]http.HandlerFunc{
+		"no answer in time": hang, "the connection breaks": drop, "refused": answer(503, settled),
+		"no such route": answer(404, "{}"), "another ticket": answer(200, strings.Replace(settled, "ticket-1", "ticket-2", 1)),
+		"another schema": answer(200, strings.Replace(settled, "v1", "v2", 1)), "nothing": answer(200, "{}"),
+	}
+	for how, commit := range commits {
+		for word, notYet := range noWord {
+			if how != word && how != "no answer in time" && word != "no answer in time" {
+				continue // each once is enough
+			}
+			t.Run(how+", then "+word, func(t *testing.T) {
+				rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+				over := make(chan struct{})
+				rig.commit = commit
+				rig.settle = func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-over:
+						_, _ = io.WriteString(w, settled)
+					default:
+						notYet(w, r)
+					}
+				}
+				rig.send(context.Background()) // the chat itself is not held up
+				revoked := make(chan error, 1)
+				go func() { _, _, _, err := rig.st.SetPersonalMemoryGrant("memory4-device", false); revoked <- err }()
+				select {
+				case err := <-revoked:
+					t.Fatalf("answered (%v) while the commit may still be stored", err)
+				case <-time.After(250 * time.Millisecond):
+				}
+				if rig.st.PersonalMemoryGranted("memory4-device", auth.Hash(memory4TestToken)) {
+					t.Fatal("the grant itself is gone at once")
+				}
+				close(over)
+				select {
+				case err := <-revoked:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("the revocation never came through")
+				}
+				rig.mu.Lock()
+				defer rig.mu.Unlock()
+				if rig.writes != 1 || rig.settles < 2 {
+					t.Fatalf("writes=%d settles=%d", rig.writes, rig.settles)
+				}
+			})
+		}
+	}
+}
+
+// What the person ending the access is told while a write is not known to have ended.
+func TestMemory4UnpairingAnswersHonestly(t *testing.T) {
+	st := memory4TestStore(t, store.PersonalMemoryGrant)
+	var ended func()
+	st.WhilePersonalMemoryGranted("memory4-device", auth.Hash(memory4TestToken), "ticket-1", func(e func()) { ended = e })
+	was := store.MemoryUseWait
+	store.MemoryUseWait = 30 * time.Millisecond
+	t.Cleanup(func() { store.MemoryUseWait = was })
+	s := &server{Deps: Deps{Store: st}}
+	rec := httptest.NewRecorder()
+	s.handleTokenRotate(rec, memory4Request("{}"))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not rotated") || strings.Contains(rec.Body.String(), `"token"`) {
+		t.Fatalf("rotate: %d %s", rec.Code, rec.Body)
+	}
+	unpair := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/", nil)
+		req.SetPathValue("id", "memory4-device")
+		rec := httptest.NewRecorder()
+		s.handleDeviceRevoke(rec, req)
+		return rec
+	}
+	for range 2 {
+		if rec := unpair(); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "is unpaired, but") {
+			t.Fatalf("unpair: %d %s", rec.Code, rec.Body)
+		}
+	}
+	ended()
+	if rec := unpair(); rec.Code != http.StatusNotFound {
+		t.Fatalf("settled: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A backend that restarted during a commit still asks the worker before a device is let go.
+func TestMemory4UnpairingAsksAboutWritesFromBeforeARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	before, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := before.AddDevice(store.Device{ID: "d", TokenHash: "h", Grants: []string{store.PersonalMemoryGrant}}); err != nil {
+		t.Fatal(err)
+	}
+	before.WhilePersonalMemoryGranted("d", "h", "ticket-1", func(func()) {}) // and the process ends here
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Value
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked.Store(r.URL.Path + " " + string(body))
+		writeJSON(w, http.StatusOK, map[string]string{"schema": memory4SettledTurnSchema, "ticket": "ticket-1"})
+	}))
+	defer worker.Close()
+	req := httptest.NewRequest(http.MethodDelete, "/", nil)
+	req.SetPathValue("id", "d")
+	rec := httptest.NewRecorder()
+	(&server{Deps: Deps{Store: st, Worker: proxy.New(worker.URL, time.Second)}}).handleDeviceRevoke(rec, req)
+	if got, _ := asked.Load().(string); rec.Code != http.StatusOK || got != memory4SettlePreparedPath+` {"ticket":"ticket-1"}` {
+		t.Fatalf("%d %s, asked %q", rec.Code, rec.Body, got)
 	}
 }
 

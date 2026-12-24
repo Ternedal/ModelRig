@@ -22,9 +22,9 @@ func (s *server) memory4Allowed(r *http.Request) bool {
 }
 
 // whileMemory4Allowed runs fn under the grant; see Store.WhilePersonalMemoryGranted.
-func (s *server) whileMemory4Allowed(r *http.Request, fn func()) bool {
+func (s *server) whileMemory4Allowed(r *http.Request, ticket string, fn func(ended func())) bool {
 	dv, ok := r.Context().Value(deviceKey).(store.Device)
-	return ok && s.Store != nil && s.Store.WhilePersonalMemoryGranted(dv.ID, dv.TokenHash, fn)
+	return ok && s.Store != nil && s.Store.WhilePersonalMemoryGranted(dv.ID, dv.TokenHash, ticket, fn)
 }
 
 type memory4AttachKey struct{}
