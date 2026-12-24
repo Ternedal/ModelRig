@@ -110,25 +110,28 @@ object ToolConfirmationPolicy {
         fun show(text: String, media: List<MediaJobRef>)
         fun setCard(card: ToolTurn?)
         fun setCardError(text: String)
-        /** Suspends: the user can navigate or switch Tools off meanwhile. */
-        suspend fun persist(conv: Long, text: String, media: List<MediaJobRef>)
-
         /**
-         * U1-S3f: a recorded turn's answer, saved under the reply's client id ([clientId], the
-         * id the rig records it under), so the rig's copy and this one are one message.
+         * Saves everything the card leaves, in order, as one step: all of it is on its way before
+         * the first suspension, so nothing can come in between (P2.2a on #2689). Suspends: the
+         * user can navigate or switch Tools off meanwhile.
          */
-        suspend fun persistReply(conv: Long, text: String, media: List<MediaJobRef>, clientId: String) =
-            persist(conv, text, media)
+        suspend fun persist(conv: Long, lines: List<Line>)
     }
+
+    /**
+     * One saved line. [replyId] (U1-S3f): a recorded turn's answer is saved under the reply's
+     * client id, the id the rig records it under, so the rig's copy and this one are one message.
+     */
+    data class Line(val text: String, val media: List<MediaJobRef>, val replyId: String? = null)
 
     /**
      * Applies the rig's answer for card [cid] proposed in [ownerConv].
      *
      * Every screen change re-reads the current conversation and card right
      * before it happens, and all of them happen BEFORE the first suspension
-     * (persistence). Nothing after a suspension changes the screen, so a
-     * navigation during persistence can never move a card or message into
-     * another conversation.
+     * (persistence). After a suspension the host may only mark the very message
+     * it could not store (LocalSave.mark), so a navigation during persistence can
+     * never move a card or message into another conversation.
      */
     suspend fun apply(
         cid: String,
@@ -171,13 +174,13 @@ object ToolConfirmationPolicy {
         }
         val notice = notices.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotEmpty() }
         if (notice != null && ownerOnScreen()) host.show(notice, emptyList())
-        // The only suspensions. No screen change follows them.
-        if (save != null && ownerConv != null) {
-            val answered = error == null && res is Result.Resolved
-            if (answered && replyId != null) host.persistReply(ownerConv, save.first, save.second, replyId)
-            else host.persist(ownerConv, save.first, save.second)
-        }
-        if (notice != null && ownerConv != null) host.persist(ownerConv, notice, emptyList())
+        val answered = error == null && res is Result.Resolved
+        val lines = listOfNotNull(
+            save?.let { (text, media) -> Line(text, media, if (answered) replyId else null) },
+            notice?.let { Line(it, emptyList()) },
+        )
+        // The only suspension. No card or message is put on screen after it.
+        if (ownerConv != null && lines.isNotEmpty()) host.persist(ownerConv, lines)
     }
 
     /**

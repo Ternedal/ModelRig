@@ -887,12 +887,12 @@ private fun ChatScreen(
     // U1-S3c: the rig reported this conversation deleted; it is kept here, read-only, until
     // the user deletes it (#2541, 17/12). Nothing can be sent in it, to the rig or the cloud.
     var rigDeleted by remember { mutableStateOf(false) }
-    LaunchedEffect(convId) {
-        val id = convId
-        rigDeleted = id != null && withContext(Dispatchers.IO) { db.isRigDeleted(id) }
-    }
     // Navigation generation distinguishes A -> B -> A from an unchanged target.
     var voiceNavigationRevision by remember { mutableStateOf(0) }
+    // The saved conversation being opened; no turn starts before it is on screen.
+    val opening = remember { dk.ternedal.modelrig.logic.ConversationOpen() }
+    // "Prøv igen" on a conversation that could not be read (P2.3a on #2689).
+    var openAttempt by remember { mutableStateOf(0) }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<okhttp3.Call?>(null) }
@@ -981,6 +981,10 @@ private fun ChatScreen(
      * Returnerer true hvis optagelsen faktisk koerer.
      */
     fun startVoiceCaptureGuarded(): Boolean {
+        if (opening.closed) {
+            voiceError = opening.closedText
+            return false
+        }
         if (rigDeleted) {
             voiceError = dk.ternedal.modelrig.logic.RigDeletedText.PLACEHOLDER
             return false
@@ -1226,6 +1230,8 @@ private fun ChatScreen(
         // A navigation change during ASR/TTS must not retarget persistence.
         val conversationAtVoiceStart = convId
         val navigationRevisionAtVoiceStart = voiceNavigationRevision
+        // Its history is read from the screen (P2.3 on #2689).
+        if (opening.closed) { voiceError = opening.closedText; return }
         val modelAtVoiceStart = currentModel
         // U1-S3c (P1.1 on #2629, rev. 2): what the turn sends is fixed here, on the UI thread,
         // with its owner: the history shown now (not whatever the list holds later on IO),
@@ -1433,6 +1439,7 @@ private fun ChatScreen(
                     )) return@launch
                 // Both messages are one durable SQLite transaction, under the turn's ids. Do
                 // not read/write Compose navigation state from an IO dispatcher.
+                dk.ternedal.modelrig.logic.LocalSave.cards.settled() // as a text turn (P2.2 on #2689)
                 val receipt = withContext(Dispatchers.IO) {
                     val saved = if (turnRecorded) {
                         // Rev. 4 (P2.4b/P2.4c): a recorded turn is stored as the rig's journal holds
@@ -1664,7 +1671,7 @@ private fun ChatScreen(
 
     LaunchedEffect(cloudModelTick) { cloudModel = store.cloudModel }
 
-    LaunchedEffect(openConvId) {
+    LaunchedEffect(openConvId, openAttempt) {
         // The send path creates the conversation lazily and reports its id
         // through onConvChanged -- which lands right here, while the first
         // reply is still streaming. Clearing and reloading on THAT change
@@ -1673,48 +1680,52 @@ private fun ChatScreen(
         // the first send after a fresh pairing, never after a restart, where
         // convId already exists). Only a switch to a DIFFERENT conversation
         // reloads; the id this screen just minted is already on screen.
-        if (openConvId != null && openConvId == convId) return@LaunchedEffect
-        voiceNavigationRevision++
-        pendingToolOwner = null
-        // A voice turn belongs to the conversation it started in.
-        stopVoiceTurn()
-        messages.clear()
-        // A pending confirmation belongs to the conversation that proposed it.
-        // Leaving it on screen across a switch means approving an action in the
-        // wrong context -- the confirmation_id still points at the old thread.
-        // The rig would happily execute it: it parked the arguments, not the UI.
-        pendingTool = null
-        showToolCtl = false
-        convId = openConvId
-        if (openConvId != null) {
-            val loaded = withContext(Dispatchers.IO) {
-                Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))
-            }
-            val (meta, msgs, deletedOnRig) = loaded
+        // P2.3 on #2689: the decision, and no turn until the conversation is on screen: ConversationOpen.
+        val published = opening.open(openConvId, shown = convId, clear = {
+            voiceNavigationRevision++
+            pendingToolOwner = null
+            // A voice turn belongs to the conversation it started in.
+            stopVoiceTurn()
+            messages.clear()
+            // A pending confirmation belongs to the conversation that proposed it.
+            // Leaving it on screen across a switch means approving an action in the
+            // wrong context -- the confirmation_id still points at the old thread.
+            // The rig would happily execute it: it parked the arguments, not the UI.
+            pendingTool = null
+            showToolCtl = false
+            convId = openConvId
+            rigDeleted = false // read with the conversation, below (N5 on #2689)
+        }, ready = { dk.ternedal.modelrig.logic.LocalSave.cards.settled() }, read = { id -> withContext(Dispatchers.IO) {
+            val rows = db.loadMessagesWithMedia(id) to db.isRigDeleted(id)
+            // Last: a conversation deleted while it was read is missing, not empty.
+            db.conversationMeta(id)?.let { Triple(it, rows.first, rows.second) }
+        } }) { (meta, msgs, deletedOnRig) ->
+            // A mark that landed while the rows were read is kept.
+            if (deletedOnRig) rigDeleted = true
             // Strip emojis from OLD assistant replies on load too. The finalize-time
             // strip only cleans new replies; without this, opening a conversation
             // made before the persona/strip landed still shows the old 🌟✨ filler.
             // #2419: stored image-job ids come back as bubbles, which re-poll the rig.
             // U1-S3c-3: saved ids come back, so a retry names the same message; an unanswered
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
-            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
+            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, rigDeleted, ::stripEmojis).forEach { r ->
                 messages.add(
                     Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
                 )
             }
-            if (meta != null) {
-                // NB: for cloud we deliberately do NOT restore the model from
-                // the conversation's metadata. store.cloudModel (set in the
-                // picker) is the single authority for which cloud model runs;
-                // restoring per-conversation here fought the picker and left
-                // the chip showing a stale model after a switch (Anders, 8/7).
-                if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
-                if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-                if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-            }
+            // NB: for cloud we deliberately do NOT restore the model from
+            // the conversation's metadata. store.cloudModel (set in the
+            // picker) is the single authority for which cloud model runs;
+            // restoring per-conversation here fought the picker and left
+            // the chip showing a stale model after a switch (Anders, 8/7).
+            if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
+            if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+            if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
             cloudModel = store.cloudModel
+        }
+        if (published && openConvId != null) {
             // #2475: jobs the rig recorded for this conversation that no message shows -- the
             // app died between the rig's answer and its own save. Older rigs, no pairing, no
             // network: nothing happens. Ownership (this conversation still open, nothing in
@@ -1752,7 +1763,7 @@ private fun ChatScreen(
         val t = taken.text
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && taken.image == null) || busy) return@onSend
-        if (rigDeleted) return@onSend
+        if (rigDeleted || opening.closed) return@onSend
         // An open confirmation card blocks a new turn (desktop #933).
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
@@ -1789,6 +1800,8 @@ private fun ChatScreen(
             // persist: create conversation lazily, then the user message
             // U1-S3c (P1.1 on #2629, rev. 4): admitted against the database (TurnAdmission):
             // the user message stored in its conversation, or nothing is sent.
+            // A card's line is stored before the next question (P2.2 on #2689).
+            dk.ternedal.modelrig.logic.LocalSave.cards.settled()
             val admission = withContext(Dispatchers.IO) {
                 dk.ternedal.modelrig.logic.TurnAdmission.admit(
                     conversation = convAtSend,
@@ -2095,38 +2108,46 @@ private fun ChatScreen(
             )
             val saved = (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
-            withContext(Dispatchers.IO) {
+            dk.ternedal.modelrig.logic.LocalSave.finishTurn(
                 // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
                 // the same id replaces it on the next sync. Rev. 2 (P2.2a): reply and note in one
                 // transaction.
-                db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
-            }
-            if (proposal != null && shown()) {
-                // Nothing to show yet -- unless the turn queued media: then its bubble stays.
-                messages.getOrNull(idx)?.let {
-                    if (saved && jobs.isNotEmpty()) messages[idx] = it.copy(mediaJobs = jobs)
-                    else messages.removeAt(idx)
-                }
-            }
-            // O5: a turn the cloud answered did not pass the rig; write it there now, to the
-            // rig only. In the background: the answer is already on screen and saved here.
-            if (err == null && !useTools && !useRag && (useCloud || didFallback)) {
-                val reply = finalText
-                scope.launch(Dispatchers.IO) {
-                    dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
-                        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
-                        convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
-                        boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
-                        stillWritable = { !db.isRigDeleted(cid) },
-                        onGone = {
-                            if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
-                                scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
-                            }
-                        },
-                    )
-                }
-            }
-            busy = false
+                save = if (!saved && plan.note == null) null else ({
+                    db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
+                }),
+                shown = { notSaved ->
+                    if (proposal != null && shown()) {
+                        // Nothing to show yet -- unless the turn queued media: then its bubble stays.
+                        messages.getOrNull(idx)?.let {
+                            if (saved && jobs.isNotEmpty()) messages[idx] = it.copy(mediaJobs = jobs)
+                            else messages.removeAt(idx)
+                        }
+                    }
+                    // As the desktop: an answer this phone could not store says so under it.
+                    if (notSaved != null && shown()) messages.getOrNull(idx)?.let { messages[idx] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }
+                },
+                record = {
+                    // O5: a turn the cloud answered did not pass the rig; write it there now, to the
+                    // rig only. In the background: the answer is already on screen, saved here or not.
+                    if (err == null && !useTools && !useRag && (useCloud || didFallback)) {
+                        val reply = finalText
+                        scope.launch(Dispatchers.IO) {
+                            dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
+                                dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
+                                convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
+                                boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                                stillWritable = { !db.isRigDeleted(cid) },
+                                onGone = {
+                                    if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
+                                        scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                release = { busy = false },
+            )
         }
     }
 
@@ -2135,7 +2156,7 @@ private fun ChatScreen(
     // duplicate DB row. Uses the CURRENT mode/model/RAG settings, which is
     // usually what you want (you just hit retry right after the failure).
     val retry: (Int) -> Unit = retry@{ i ->
-        if (busy || rigDeleted) return@retry
+        if (busy || rigDeleted || opening.closed) return@retry
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
         if (!errMsg.error) return@retry
@@ -2182,6 +2203,7 @@ private fun ChatScreen(
         var toolFollowUp: String? = null
         var retryFellBack = false
         scope.launch {
+            dk.ternedal.modelrig.logic.LocalSave.cards.settled() // as a send (P2.2 on #2689)
             // #2475: same rig-facing conversation id as the original send.
             val convRef = cidNow?.let { id -> withContext(Dispatchers.IO) { db.conversationRef(id) } }
             val owner = dk.ternedal.modelrig.logic.TurnOwner(navAtRetry, cidNow)
@@ -2361,31 +2383,36 @@ private fun ChatScreen(
             if (cidNow != null && savedReply && proposal != null && shown()) {
                 messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
             }
-            if (cidNow != null && (savedReply || plan.note != null)) {
+            dk.ternedal.modelrig.logic.LocalSave.finishTurn(
                 // Rev. 2 (P2.2a): reply and note in one transaction, as the send path.
-                withContext(Dispatchers.IO) {
+                save = if (cidNow == null || (!savedReply && plan.note == null)) null else ({
                     db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
-                }
-            }
-            // O5: a turn the cloud answered did not pass the rig; write it there now, to the
-            // rig only. In the background: the answer is already on screen and saved here.
-            if (err == null && !useTools && !useRag && (useCloud || retryFellBack)) {
-                val reply = finalText
-                scope.launch(Dispatchers.IO) {
-                    dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
-                        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
-                        convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
-                        boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
-                        stillWritable = { !db.isRigDeleted(cidNow) },
-                        onGone = {
-                            if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
-                                scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
-                            }
-                        },
-                    )
-                }
-            }
-            busy = false
+                }),
+                shown = { notSaved ->
+                    if (notSaved != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }
+                },
+                record = {
+                    // O5: a turn the cloud answered did not pass the rig; write it there now, to the
+                    // rig only. In the background: the answer is already on screen, saved here or not.
+                    if (err == null && !useTools && !useRag && (useCloud || retryFellBack)) {
+                        val reply = finalText
+                        scope.launch(Dispatchers.IO) {
+                            dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
+                                dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
+                                convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
+                                boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
+                                stillWritable = { !db.isRigDeleted(cidNow) },
+                                onGone = {
+                                    if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
+                                        scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                release = { busy = false },
+            )
         }
     }
 
@@ -2403,6 +2430,7 @@ private fun ChatScreen(
                             // stop it, and bump the revision even when convId is
                             // already null (the switch effect does not run then).
                             overflow = false; voiceNavigationRevision++; stopVoiceTurn()
+                            opening.none(); rigDeleted = false
                             messages.clear(); convId = null; onConvChanged(null)
                         })
                         DropdownMenuItem(text = { Text("Samtaler") }, onClick = { overflow = false; onOpenConversations() })
@@ -2937,7 +2965,7 @@ private fun ChatScreen(
                     // turn is accepted for its conversation (onSend); a refusal keeps it.
                     // A turn that cannot start now leaves the queue and the draft untouched.
                     // It is sent as itself: the draft is not touched (rev. 5).
-                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)) {
+                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.closed)) {
                         queueSendItem = item
                         onSend()
                     }
@@ -3059,7 +3087,17 @@ private fun ChatScreen(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
         )
         // messages
-        if (messages.isEmpty()) {
+        if (opening.failed) {
+            // Not an empty conversation: nothing can be sent in it until it has been read.
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(dk.ternedal.modelrig.logic.ConversationOpen.FAILED_TEXT, color = KalivTheme.colors.danger, fontSize = 14.sp)
+                TextButton(onClick = { openAttempt++ }) { Text("Prøv igen", color = KalivTheme.colors.signal) }
+            }
+        } else if (messages.isEmpty()) {
             Column(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.Center,
@@ -3393,14 +3431,19 @@ private fun ChatScreen(
                                         inFlight = toolInFlightFor == prop.confirmationId,
                                     )
                                 ) {
+                                    // P2.2 on #2689: the line belongs to the card's owner.
+                                    val expiredConv = pendingToolOwner?.conversation
                                     pendingTool = null
                                     // Saved like any other answer: after a restart the conversation
                                     // should still say that nothing was done. (A card carries no media
                                     // references any more; they were saved when they arrived.)
-                                    val expired = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT
-                                    messages.add(Msg("assistant", expired, mediaJobs = prop.mediaJobs))
-                                    convId?.let { id ->
-                                        withContext(Dispatchers.IO) { db.addMessage(id, "assistant", expired, prop.mediaJobs) }
+                                    val line = Msg("assistant", dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT, mediaJobs = prop.mediaJobs)
+                                    if (expiredConv == convId) messages.add(line)
+                                    if (expiredConv != null) {
+                                        // Queued in this very step: neither the card's effect ending nor
+                                        // leaving the screen stops it, and the next turn waits for it.
+                                        val stored = dk.ternedal.modelrig.logic.LocalSave.cards.add { db.saveLine(expiredConv, line.text, line.mediaJobs) }
+                                        scope.launch { stored.await()?.let { why -> dk.ternedal.modelrig.logic.LocalSave.mark(messages, line) { it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, why)) } } }
                                     }
                                 }
                             }
@@ -3478,7 +3521,8 @@ private fun ChatScreen(
                                                 .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
                                             // All screen changes re-check the current conversation and card
                                             // and happen before the only suspension (persistence); see
-                                            // ToolConfirmationPolicy.apply.
+                                            // ToolConfirmationPolicy.apply. After it, only a line it could not
+                                            // store is marked, on that very message.
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
@@ -3492,10 +3536,12 @@ private fun ChatScreen(
                                                     dk.ternedal.modelrig.net.ConversationClient.replyMessageId(it.clientMessageId)
                                                 },
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                                                    // What this decision put on screen, so a line it could not store is marked there.
+                                                    private val put = mutableListOf<Msg>()
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
                                                     override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                                                        messages.add(Msg("assistant", text, mediaJobs = media))
+                                                        messages.add(Msg("assistant", text, mediaJobs = media).also { put += it })
                                                     }
                                                     // A chained card keeps the owner and rig of the card it follows.
                                                     override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) {
@@ -3506,11 +3552,13 @@ private fun ChatScreen(
                                                     // Persist it. What you approved, and what Kaliv did about it,
                                                     // belongs in the conversation that proposed it -- not only in
                                                     // RAM until the next app restart.
-                                                    override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
-                                                    }
-                                                    override suspend fun persistReply(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>, clientId: String) {
-                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media, clientId = clientId) }
+                                                    override suspend fun persist(conv: Long, lines: List<dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Line>) {
+                                                        val bubbles = lines.map { l -> put.firstOrNull { it.text == l.text }?.also { put.remove(it) } }
+                                                        // All queued in this step; the screen may be left from here on.
+                                                        val stored = dk.ternedal.modelrig.logic.LocalSave.cards.addAll(lines.map { l -> { db.saveLine(conv, l.text, l.media, l.replyId) } })
+                                                        stored.forEachIndexed { n, line ->
+                                                            line.await()?.let { why -> dk.ternedal.modelrig.logic.LocalSave.mark(messages, bubbles[n]) { it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, why)) } }
+                                                        }
                                                     }
                                                 },
                                             )
@@ -3664,7 +3712,7 @@ private fun ChatScreen(
                             onSend()
                         }
                     },
-                    sendEnabled = canSendNow && !busy &&
+                    sendEnabled = canSendNow && !busy && !opening.closed &&
                         dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
                     onStop = { activeStop?.stop(); activeCall?.cancel() },
