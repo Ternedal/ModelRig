@@ -6,21 +6,28 @@ get, never a model's words. The extractor is scripted; the fact is synthetic.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.agent3.memory import MemoryStore  # noqa: E402
 from app.memory import MemoryCandidateExtractor  # noqa: E402
 from app.memory.context_mount import close_memory4_context, mount_memory4_context  # noqa: E402
+from app.memory.write_api import PreparedTurns  # noqa: E402
 from app.memory.write_mount import close_memory4_write, mount_memory4_write  # noqa: E402
 
 passed = failed = 0
@@ -87,6 +94,21 @@ class Rig:
             "query": query, "target": target, "subjects": [], "max_results": 12, "max_context_chars": 12000})
         assert r.status_code == 200, r.text
         return r.json()
+
+
+@contextlib.contextmanager
+def serve(app):
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    until = time.monotonic() + 15
+    while not server.started and time.monotonic() < until:
+        time.sleep(0.02)
+    try:
+        yield f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)
 
 
 FACT = "Husk, at mit testprojekt hedder Solsikke"
@@ -161,6 +183,69 @@ with tempfile.TemporaryDirectory() as tmp:
     with Rig() as rig:
         rig.say(FACT, "chat:1")
         check("Solsikke" in rig.ask(QUESTION)["context"], "GAP: the same completed turn, sent again, remembers it again")
+
+    # P2.1b on 9d65fa21: a caller that stopped waiting for a commit knows nothing about it. A real
+    # server and a second connection that holds the real database's write lock.
+    print("a commit whose answer never came")
+    path = str(Path(tmp) / "settle.db")
+    os.environ["KALIV_AGENT3_MEMORY_DB"] = path
+    with Rig() as rig, serve(rig.app) as base:
+        def post(step, ticket, wait):
+            """The status, or None when no answer came in time."""
+            try:
+                r = httpx.post(f"{base}/experimental/memory4/{step}", json={"ticket": ticket}, timeout=wait)
+                return r.status_code, r.json()
+            except httpx.TimeoutException:
+                return None
+
+        def stored():
+            store = MemoryStore(path)
+            try:
+                return len(store.list())
+            finally:
+                store.close()
+
+        ticket = rig.prepare(FACT, "chat:late")
+        blocker = sqlite3.connect(path, isolation_level=None)
+        blocker.execute("BEGIN IMMEDIATE")
+        check(post("commit-prepared-turn", ticket, 0.3) is None, "the commit does not answer in time")
+        check(post("settle-prepared-turn", ticket, 0.3) is None, "nor is it said to be over while it can still be stored")
+        blocker.execute("ROLLBACK")
+        blocker.close()
+        said = post("settle-prepared-turn", ticket, 10)
+        now = stored()
+        check(said == (200, {"schema": "kaliv-memory-settled-turn/v1", "ticket": ticket}), "over, and said so", said)
+        check(now == 1, "it WAS stored after the caller gave up: a timeout proves nothing", now)
+        time.sleep(0.3)
+        check(stored() == now, "nothing more after that answer")
+
+        ticket = rig.prepare("Husk, at min testkat hedder Mis", "chat:never")
+        check(post("settle-prepared-turn", ticket, 5)[0] == 200, "a proposal not yet taken is dropped")
+        check(post("commit-prepared-turn", ticket, 5)[0] == 409 and stored() == now, "so a commit that arrives late stores nothing")
+        ticket = rig.prepare(FACT, "chat:once")
+        check([post("commit-prepared-turn", ticket, 5)[0] for _ in range(2)] == [200, 409], "a ticket works once")
+
+    print("tickets")
+    now = [0.0]
+    turns = PreparedTurns(clock=lambda: now[0])
+    old = turns.keep(("a",))
+    now[0] = 60.0
+    check(turns.take(old) is None, "not after 60 seconds")
+    turns.keep(("b",))
+    now[0] = 121.0
+    turns.purge()
+    check(not turns._waiting, "an expired proposal is not kept in memory")
+    kept = [turns.keep((i,)) for i in range(33)]
+    check(len(turns._waiting) == 32 and turns.take(kept[0]) is None and turns.take(kept[32]) == (32,), "at most 32; the oldest goes")
+
+    async def waits_for_the_storing():
+        asked = asyncio.create_task(turns.settle(kept[32]))
+        await asyncio.sleep(0.1)
+        early = asked.done()
+        turns.stored(kept[32])
+        await asyncio.wait_for(asked, 5)
+        return early
+    check(asyncio.run(waits_for_the_storing()) is False, "a ticket being stored is waited for, also by a store that does not block")
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

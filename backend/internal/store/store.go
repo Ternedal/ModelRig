@@ -42,6 +42,9 @@ type Pairing struct {
 type data struct {
 	Devices  []Device           `json:"devices"`
 	Pairings map[string]Pairing `json:"pairings"`
+	// MemoryWrites are the memory writes begun and not known to have ended, by ticket,
+	// with the device each is from. On disk, so a restart does not forget them.
+	MemoryWrites map[string]string `json:"memory_writes,omitempty"`
 }
 
 // Store is a mutex-guarded JSON-file store.
@@ -51,14 +54,13 @@ type data struct {
 // handful of paired devices. Migrate to SQLite (modernc.org/sqlite, pure Go)
 // when device counts or write frequency grow. See STATUS.md.
 type Store struct {
-	// use is held for reading while a grant is being used for something durable
-	// (WhilePersonalMemoryGranted), and for writing by whatever ends a device's
-	// access. So when a revocation has returned, no such use is still running.
-	// Always taken before mu.
-	use  sync.RWMutex
 	mu   sync.Mutex
 	path string
 	d    data
+	// memoryUses counts d.MemoryWrites per device, for those who wait for them.
+	// earlierWrites are those of a previous process, not yet taken up. Guarded by mu.
+	memoryUses    map[string]*memoryUse
+	earlierWrites map[string]string
 }
 
 // Open loads the store from path, creating an empty file if absent.
@@ -76,6 +78,11 @@ func Open(path string) (*Store, error) {
 	}
 	if s.d.Pairings == nil {
 		s.d.Pairings = map[string]Pairing{}
+	}
+	s.earlierWrites = map[string]string{}
+	for ticket, deviceID := range s.d.MemoryWrites {
+		s.earlierWrites[ticket] = deviceID
+		s.beginMemoryUseLocked(deviceID)
 	}
 	return s, nil
 }
@@ -156,9 +163,8 @@ func (s *Store) Devices() []Device {
 // cannot be persisted, the device list is restored and (false, err) is returned,
 // so a revoke can never report success while the device survives a restart.
 // Returns (true, nil) only when a device was removed and the change hit disk.
+// ErrMemoryUseUnsettled means the removal did hit disk, also when repeated.
 func (s *Store) DeleteDevice(id string) (bool, error) {
-	s.use.Lock()
-	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := -1
@@ -169,7 +175,7 @@ func (s *Store) DeleteDevice(id string) (bool, error) {
 		}
 	}
 	if idx == -1 {
-		return false, nil
+		return false, s.awaitMemoryUsesLocked(id)
 	}
 	old := s.d.Devices
 	next := append(append([]Device{}, old[:idx]...), old[idx+1:]...)
@@ -178,7 +184,7 @@ func (s *Store) DeleteDevice(id string) (bool, error) {
 		s.d.Devices = old // roll back: revoke did NOT durably happen
 		return false, err
 	}
-	return true, nil
+	return true, s.awaitMemoryUsesLocked(id)
 }
 
 // LastSeenPersistInterval bounds how often TouchByTokenHash rewrites the store.
@@ -212,12 +218,15 @@ func (s *Store) TouchByTokenHash(hash string, now time.Time) (Device, bool) {
 // closed: if the new hash cannot be persisted, the old hash is restored and
 // (Device{}, false, err) is returned, so a rotation prompted by a suspected
 // token leak can never silently fail to take effect on disk (which would leave
-// the old, leaked token valid again after a restart).
+// the old, leaked token valid again after a restart). It first waits for memory
+// writes under the old token; ErrMemoryUseUnsettled means nothing was rotated, since
+// the caller would otherwise never get the new token.
 func (s *Store) RotateToken(id, newHash string) (Device, bool, error) {
-	s.use.Lock()
-	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.awaitMemoryUsesLocked(id); err != nil {
+		return Device{}, false, err
+	}
 	for i := range s.d.Devices {
 		if s.d.Devices[i].ID == id {
 			oldHash := s.d.Devices[i].TokenHash
