@@ -238,6 +238,10 @@ class ConversationHistoryTest {
         told("message") { db.addMessage(id, "user", "Hej") }
         told("line") { db.saveLine(id, "Svar", emptyList()) }
         told("reply") { db.addReplyAndNote(id, "Svar", emptyList(), null, false, "Note") }
+        val reply = "cccccccc-0000-4000-8000-0000000000aa"
+        val by = dk.ternedal.modelrig.logic.CloudAnswer("gpt", fallback = false)
+        db.addReplyAndNote(id, "Fra cloud", emptyList(), reply, false, null, by)
+        told("the rig has the cloud's answer") { db.cloudReplyIsOnRig(id, reply, "Fra cloud", by) }
         told("voice") { db.addCompletedVoiceTurn(id, "Hej", "Svar") }
         told("rename") { db.renameConversation(id, "To") }
         told("page") { fromRig(RemoteMessage(1, "assistant", "Tag færgen", "windows", m1)) }

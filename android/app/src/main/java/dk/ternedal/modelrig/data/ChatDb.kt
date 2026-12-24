@@ -238,7 +238,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                 // Re-read inside the transaction: a local save or another pull may have run, or the
                 // user may have removed the conversation while its page was on the way.
                 if (isRemovedHere(db, conv.id)) {
-                    return@synchronized dk.ternedal.modelrig.logic.ConversationSync.Applied(false, false, 0, 0)
+                    return@storing dk.ternedal.modelrig.logic.ConversationSync.Applied(false, false, 0, 0)
                 }
                 var convId: Long? = null
                 db.rawQuery("SELECT id, rig_key, rig_deleted_at FROM conversation WHERE ref=?", arrayOf(conv.id)).use { c ->
@@ -498,7 +498,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * U5-V5c: the rig stored this phone's writeback of [words] as a new message, so its copy under
      * [clientId] is the cloud's. Also after a sync that already took the unproven mark away.
      */
-    fun cloudReplyIsOnRig(convId: Long, clientId: String, words: String, by: dk.ternedal.modelrig.logic.CloudAnswer) = synchronized(persistLock) {
+    fun cloudReplyIsOnRig(convId: Long, clientId: String, words: String, by: dk.ternedal.modelrig.logic.CloudAnswer) = storing {
         writableDatabase.execSQL(
             "UPDATE message SET cloud=? WHERE conv_id=? AND client_id=? AND role='assistant' AND content=?",
             arrayOf<Any>(by.copy(onRig = true).storedFor(words), convId, clientId, words),
