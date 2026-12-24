@@ -3879,8 +3879,27 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     var renamingId by remember { mutableStateOf<Long?>(null) }
     var renameText by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("d/M HH:mm", Locale.getDefault()) }
-    val visible = remember(convos, query) {
-        if (query.isBlank()) convos else convos.filter { it.title.contains(query, ignoreCase = true) }
+    // U5-V6c: titles match at once, the messages a moment after the typing stops.
+    var found by remember { mutableStateOf<dk.ternedal.modelrig.logic.ConversationSearch.Found?>(null) }
+    LaunchedEffect(convos, query) {
+        val words = dk.ternedal.modelrig.logic.ConversationSearch.query(query)
+        if (words.isEmpty()) { found = null; return@LaunchedEffect }
+        delay(200)
+        found = withContext(Dispatchers.IO) {
+            runCatching {
+                db.searchMessages(words, stop = { !isActive }).mapValues { (_, text) ->
+                    dk.ternedal.modelrig.logic.ConversationSearch.line(text, words, dk.ternedal.modelrig.ui.chat::previewFromMarkdown)
+                }
+            }.fold(
+                { dk.ternedal.modelrig.logic.ConversationSearch.Found(words, it) },
+                { dk.ternedal.modelrig.logic.ConversationSearch.Found(words, emptyMap(), failed = true) },
+            )
+        }
+    }
+    val foundLines = dk.ternedal.modelrig.logic.ConversationSearch.lines(found, query)
+    val visible = remember(convos, query, foundLines) {
+        val words = dk.ternedal.modelrig.logic.ConversationSearch.query(query)
+        if (words.isEmpty()) convos else convos.filter { it.title.contains(words, ignoreCase = true) || foundLines?.containsKey(it.id) == true }
     }
 
     // -- Skaerm 7-hjaelpere: preview pr. samtale + tidsmaerker + grupper -----
@@ -3912,7 +3931,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         dk.ternedal.modelrig.ui.chat.ConvRowUi(
             id = c.id,
             title = c.title,
-            preview = previews[c.id] ?: "",
+            preview = foundLines?.get(c.id) ?: previews[c.id] ?: "",
             timeLabel = timeLabel(c.updatedAt),
             cloud = c.source == "cloud",
             active = c.id == activeConvId,
@@ -4015,10 +4034,18 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 }
             }
         }
+        if (foundLines != null && found?.failed == true) {
+            Text(
+                dk.ternedal.modelrig.logic.ConversationSearch.TITLES_ONLY,
+                color = KalivTheme.colors.danger, fontSize = 12.sp, modifier = Modifier.padding(start = 17.dp, top = 6.dp),
+            )
+        }
         if (visible.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (convos.isEmpty()) "Ingen samtaler endnu" else "Ingen match p\u00e5 \"$query\"",
+                    if (convos.isEmpty()) "Ingen samtaler endnu"
+                    else if (foundLines == null) dk.ternedal.modelrig.logic.ConversationSearch.SEARCHING
+                    else "Ingen match p\u00e5 \"$query\"",
                     color = KalivTheme.colors.textMuted, fontSize = 14.sp,
                 )
             }

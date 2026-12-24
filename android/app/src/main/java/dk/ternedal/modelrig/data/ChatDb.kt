@@ -684,6 +684,26 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         return out
     }
 
+    /**
+     * U5-V6c: the newest message with [query] in it, for each conversation that has one, as it is
+     * shown. Compared in Kotlin: SQLite's own LIKE folds case for a-z only, and reads % and _ as
+     * wildcards. [stop] is asked between rows, so a search for words already typed over ends.
+     */
+    fun searchMessages(query: String, stop: () -> Boolean = { false }): Map<Long, String> {
+        val out = HashMap<Long, String>()
+        if (query.isBlank()) return out
+        readableDatabase.rawQuery("SELECT conv_id, role, content, provisional FROM message ORDER BY id DESC", null).use { c ->
+            while (!stop() && c.moveToNext()) {
+                val id = c.getLong(0)
+                if (id in out) continue
+                // The line about an interrupted reply is this phone's, not something that was said.
+                val text = dk.ternedal.modelrig.logic.InterruptedReply.split(c.getString(1), c.getString(2), c.getInt(3)).first
+                if (text.contains(query, ignoreCase = true)) out[id] = text
+            }
+        }
+        return out
+    }
+
     fun listConversations(): List<ConvMeta> {
         val out = mutableListOf<ConvMeta>()
         readableDatabase.rawQuery(
