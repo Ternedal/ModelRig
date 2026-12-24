@@ -1154,7 +1154,12 @@ it: another device that already has the conversation keeps its own copy, marked 
   holds it, the sync deletes it there. So a rig that was off, an error, a lost grant or a new pairing needs
   no queue: the next time the conversations are opened settles it.
 - **At once when it can.** After the answer in the dialog, the phone also asks the rig right away if the
-  conversation is bound to one. If that fails, the screen says that it will be tried again.
+  conversation is bound to one. If the rig is not done with it, the screen says that it will be tried again.
+  That includes a conversation bound to another rig than the one the phone is on: that this one never had it
+  says nothing about the other.
+- **A sync that fails** on one conversation still deletes the removed ones it can find on the rig's list.
+- **The limits.** The rig marks it deleted at once and removes its file then or at its next start. If the
+  app's data is cleared before the rig has answered, the pending deletion is forgotten with it.
 - **What counts as deleted.** Only the authority's own answers: 200 with `deleted: true`, or its 404 for an
   id it never had. Anything else is tried again.
 - **Both or neither.** If the removal cannot be remembered, nothing is removed.

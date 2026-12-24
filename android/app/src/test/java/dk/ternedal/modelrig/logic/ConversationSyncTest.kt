@@ -35,6 +35,8 @@ class ConversationSyncTest {
     private val gone = mutableSetOf<String>()
     private val deletes = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile private var deleteFails = false
+    @Volatile private var unknown = false
+    @Volatile private var broken: String? = null
 
     private data class Row(val content: String, val provisional: Boolean, val media: Int)
 
@@ -104,6 +106,7 @@ class ConversationSyncTest {
                     if (request.method == "DELETE") {
                         val id = path.substringAfterLast("/")
                         deletes.add(id)
+                        if (unknown) return MockResponse().setResponseCode(404).setBody("""{"error":"unknown conversation"}""")
                         if (deleteFails) return MockResponse().setResponseCode(503).setBody("""{"error":"conversation log unavailable"}""")
                         synchronized(rig) { rig.remove(id) }
                         gone.add(id)
@@ -117,6 +120,7 @@ class ConversationSyncTest {
                     val m = Regex("/api/v1/conversations/([0-9a-f-]+)/messages\\?after_seq=(\\d+)&limit=(\\d+)").find(path)
                         ?: return MockResponse().setResponseCode(404)
                     val id = m.groupValues[1]
+                    if (id == broken) return MockResponse().setResponseCode(503).setBody("""{"error":"conversation log unavailable"}""")
                     if (id in gone) return MockResponse().setResponseCode(410).setBody("""{"error":"conversation deleted"}""")
                     val after = m.groupValues[2].toLong()
                     val all = synchronized(rig) { rig[id].orEmpty().filter { it.getLong("seq") > after } }
@@ -151,6 +155,38 @@ class ConversationSyncTest {
         assertEquals(listOf("b1"), local.texts(convB))
         assertEquals("settled: the rig is not asked again", 0, pull(local).deletedOnRig)
         assertEquals(1, deletes.size)
+    }
+
+    /** A conversation the rig cannot give does not keep the removed ones there, wherever they are listed. */
+    @Test
+    fun aFailedPullStillDeletesWhatWasRemoved() {
+        msg(convB, "user", "b1"); msg(convA, "user", "a1")
+        broken = convB
+        val local = FakeLocal().apply { removed.add(convA) }
+        try {
+            pull(local); org.junit.Assert.fail("the failure is still the caller's")
+        } catch (_: dk.ternedal.modelrig.net.ModelRigException) {
+        }
+        assertEquals(listOf(convA), deletes)
+        assertEquals(setOf(convB), rig.keys)
+    }
+
+    /** "I never had it" settles it only from the rig that is known to have it. */
+    @Test
+    fun onlyTheConversationsOwnRigCanSayItIsNotThere() {
+        val removed = ConversationSync.Removed(convA, rigA)
+        available = false // no such route: not an answer
+        assertEquals(false, ConversationSync.deletedNow(client(), removed, rigA))
+        available = true
+        unknown = true
+        assertEquals(true, ConversationSync.deletedNow(client(), removed, rigA))
+        assertEquals("another rig", false, ConversationSync.deletedNow(client(), removed, "rig-b"))
+        assertEquals("no pairing", false, ConversationSync.deletedNow(client(), removed, null))
+        unknown = false
+        assertEquals("deleted is deleted, also after pairing anew", true, ConversationSync.deletedNow(client(), removed, "rig-a-paired-again"))
+        deleteFails = true
+        assertEquals(false, ConversationSync.deletedNow(client(), removed, rigA))
+        assertEquals("no rig", false, ConversationSync.deletedNow(null, removed, rigA))
     }
 
     /** The rig could not delete it: it stays away from the phone, and the next pull tries again. */
