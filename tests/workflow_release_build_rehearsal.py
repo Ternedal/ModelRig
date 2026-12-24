@@ -16,6 +16,8 @@ are only blank lines and comments outside them, and the version note after a pin
 The two steps that cannot be copied, the version check and the Android release build, are
 derived from the release's own by one written replacement. If the release changes them, the
 rehearsal must follow or the replacement no longer fits; both fail here (review 6499758906).
+The two steps that are left out but run before a rehearsed one, the tag guard and the Android
+unit tests, are pinned whole (review 6500185075).
 
 Not covered, because it does not change what the rehearsed steps build: the release's triggers
 and permissions, and its other jobs (server-tests, ensure-draft-release, determine-matrix,
@@ -38,6 +40,20 @@ UNIT_TESTS = """      - name: Unit tests (JVM)
         run: |
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
           ./gradlew :app:testDebugUnitTest --no-daemon --console=plain"""
+TAG_GUARD = r'''      - name: Refuse anything but a release tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::build-and-release runs only on a release tag; this run is on $REF_TYPE '$REF_NAME'. Nothing was built or published."
+            exit 1
+          fi
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$REF_NAME' is not a release tag (vX.Y.Z). Nothing was built or published."
+            exit 1
+          fi
+          echo "release tag $REF_NAME"'''
 JOBS = (  # rehearsal job, release job, all its keys, how many steps it has, the steps left out at the end
     ("rehearse-version", "version-check", {"runs-on": "ubuntu-latest", "steps": ""}, 3, ()),
     ("rehearse-android-release", "android-build",
@@ -72,7 +88,6 @@ concurrency:
   cancel-in-progress: true
 jobs:
 """
-TAG_GUARD = "Refuse anything but a release tag"  # asks only whether this is a tag
 REPLACED = {  # release job -> (step, what is replaced in it), each text exactly once
     "version-check": ("Version sites and tag match VERSION", (
         ("        env:\n          REF_NAME: ${{ github.ref_name }}\n", ""),
@@ -178,9 +193,9 @@ def expected(release: str) -> str:
                 raise Unknown(f"{source}: the unit test step is not the known one")
             kept.remove(UNIT_TESTS)
         if source == "version-check":
-            kept = [step for step in kept if step_name(step) != TAG_GUARD]
-            if len(kept) != 2:
-                raise Unknown(f"{source}: {names}")
+            if kept[0] != TAG_GUARD:  # it runs before the version check, so it could change it
+                raise Unknown(f"{source}: the first step is not the known tag guard")
+            kept = kept[1:]
         if source in REPLACED:
             target, changes = REPLACED[source]
             at = [step_name(step) for step in kept].index(target) if target in names else -1
@@ -277,6 +292,8 @@ def main() -> None:
     refuse("another trigger", release, swap(rehearsal, "  pull_request:\n", "  pull_request_target:\n"))
     refuse("paths are ignored instead", release, rehearsal.replace("    paths:\n", "    paths-ignore:\n"))
 
+    at = release.index("      - name: Refuse anything but a release tag\n")
+    guard = release[at:release.index("      - uses: ", at)]
     java, variant = 'java-version: "21"', ":app:mergeDexRelease :app:lintVitalRelease"
     for name, their, our in (
         ("the release builds the worker with another flag", swap(release, "--collect-all av ", "--collect-all avx "), rehearsal),
@@ -302,6 +319,12 @@ def main() -> None:
         ("the release APK build runs one more task", swap(release, ":app:assembleRelease ", ":app:generate :app:assembleRelease "), rehearsal),
         ("the release's unit test step does something else first", swap(release, "./gradlew :app:testDebugUnitTest", "./prepare.sh && ./gradlew :app:testDebugUnitTest"), rehearsal),
         ("a step that is left out runs before the build", swap(swap(release, "- name: Name APK with the release tag\n", "- name: X\n"), "- name: Build release APK\n", "- name: Name APK with the release tag\n"), rehearsal),
+        ("the tag guard does something more", swap(release, '          echo "release tag $REF_NAME"\n', '          echo "release tag $REF_NAME"\n          echo A=b >> "$GITHUB_ENV"\n'), rehearsal),
+        ("the tag guard accepts more", swap(release, r"^v[0-9]+\.[0-9]+\.[0-9]+$", r"^v[0-9]+"), rehearsal),
+        ("the tag guard gets a setting", swap(release, "- name: Refuse anything but a release tag\n", "- name: Refuse anything but a release tag\n        continue-on-error: true\n"), rehearsal),
+        ("the tag guard has another name", swap(release, "- name: Refuse anything but a release tag\n", "- name: Guard\n"), rehearsal),
+        ("the tag guard comes after the checkout", swap(swap(release, guard, ""), "      - name: Version sites and tag match VERSION\n", guard + "      - name: Version sites and tag match VERSION\n"), rehearsal),
+        ("the tag guard is gone", swap(release, guard, ""), rehearsal),
         ("the release checks the version differently", swap(release, 'version_tool.py check --tag "$REF_NAME"', 'version_tool.py check --tag "$REF_NAME" --loose'), rehearsal),
         ("the release's version check gets an env", swap(release, "- name: Version sites and tag match VERSION\n        env:\n", "- name: Version sites and tag match VERSION\n        env:\n          A: b\n"), rehearsal),
         ("the release's version check gets a step", swap(release, "      - name: Version sites and tag match VERSION\n", "      - run: 'true'\n      - name: Version sites and tag match VERSION\n"), rehearsal),
