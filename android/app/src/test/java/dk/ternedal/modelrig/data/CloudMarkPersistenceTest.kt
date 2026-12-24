@@ -142,6 +142,26 @@ class CloudMarkPersistenceTest {
         assertEquals("not a user's line", listOf(null) to false, marks(id) to db.listConversations().single().cloudAnswered)
     }
 
+    /**
+     * The user chose the rig, the turn fell back, and the writeback was the first the rig heard of the
+     * conversation: it is registered there as the cloud's. A phone that then syncs it has no mark,
+     * and must claim neither a choice nor an answer.
+     */
+    @Test
+    fun aFallbackRegisteredByTheWritebackIsNotCalledAChoiceElsewhere() {
+        val written = RemoteConversation(ref, "t", "cloud", "gpt", 0)
+        sync.applyFromRig(written, "rig-a", listOf(
+            RemoteMessage(1, "user", "Hej", "phone", "cccccccc-0000-4000-8000-000000000001"),
+            RemoteMessage(2, "assistant", "Fra reserven", "phone", reply),
+        ), 2)
+        val c = db.listConversations().single()
+        assertEquals("cloud" to false, c.source to c.cloudAnswered)
+        assertEquals(listOf(null, null), marks(c.id))
+        val said = dk.ternedal.modelrig.ui.chat.ConvRowUi(c.id, c.title, "", "", c.source == "cloud", active = false, cloudAnswered = c.cloudAnswered).origin
+        assertEquals("Registreret som cloud-samtale", said)
+        for (claim in listOf("valgt", "startet", "svaret", "brugt")) assertEquals(claim, false, claim in said.lowercase())
+    }
+
     /** A conversation begun with the cloud chosen, whose turn failed or was then answered by the rig. */
     @Test
     fun choosingTheCloudIsNotAnAnswerFromIt() {
@@ -152,8 +172,8 @@ class CloudMarkPersistenceTest {
         assertEquals(false, db.conversationMeta(id)!!.cloudAnswered)
         fun row(cloud: Boolean, answered: Boolean) =
             dk.ternedal.modelrig.ui.chat.ConvRowUi(1, "t", "", "", cloud, active = false, cloudAnswered = answered).origin
-        assertEquals("Startet på riggen", row(cloud = false, answered = false))
-        assertEquals("Startet med cloud valgt", row(cloud = true, answered = false))
+        assertEquals("Registreret som rig-samtale", row(cloud = false, answered = false))
+        assertEquals("Registreret som cloud-samtale", row(cloud = true, answered = false))
         assertEquals("Cloud har svaret i samtalen", row(cloud = true, answered = true))
     }
 

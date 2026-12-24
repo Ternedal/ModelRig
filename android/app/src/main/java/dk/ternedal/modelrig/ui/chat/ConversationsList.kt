@@ -51,17 +51,18 @@ data class ConvRowUi(
     val active: Boolean,
     // U1-S3c: deleted on the rig, kept here read-only.
     val rigDeleted: Boolean = false,
-    // U5-V6a: a saved answer is marked as the cloud's; [cloud] alone may be only what was chosen.
+    // U5-V6a: a saved answer is marked as the cloud's; [cloud] alone is only how it is registered.
     val cloudAnswered: Boolean = false,
 ) {
     /**
-     * What a screen reader hears for the icon. Without a marked answer it is only what was chosen
-     * at the start: the first turn may have failed, and voice and older answers carry no mark.
+     * What a screen reader hears for the icon. Without a marked answer it says only how the
+     * conversation is registered. That is neither who answered nor what was chosen: a rig turn
+     * that fell back can register it as the cloud's on the rig, and another phone takes that over.
      */
     val origin: String get() = when {
         cloudAnswered -> "Cloud har svaret i samtalen"
-        cloud -> "Startet med cloud valgt"
-        else -> "Startet på riggen"
+        cloud -> "Registreret som cloud-samtale"
+        else -> "Registreret som rig-samtale"
     }
 }
 
