@@ -121,6 +121,30 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         }.getOrDefault(false)
     }
 
+    enum class Deletion { DELETED, NOT_THERE, FAILED }
+
+    /**
+     * Deletes [id] on the rig, for every device. Asking again is harmless. Only the authority's
+     * own answers count: 200 with `deleted: true`, or its own 404 for an id it never had. Anything
+     * else (off, no grant, unreachable, another system's answer) is a failure to try again later.
+     * Never throws.
+     */
+    fun delete(id: String): Deletion {
+        if (!isUuid(id)) return Deletion.FAILED
+        return runCatching {
+            http.newCall(request("$base$PATH/$id").delete().build()).execute().use { resp ->
+                val body = resp.takeIf { it.priorResponse == null && (it.code == 200 || it.code == 404) }
+                    ?.let { runCatching { JSONObject(it.peekBody(4096).string()) }.getOrNull() }
+                when {
+                    body == null -> Deletion.FAILED
+                    resp.code == 200 && body.opt("deleted") == true -> Deletion.DELETED
+                    resp.code == 404 && body.opt("error") == AUTHORITY_UNKNOWN_ERROR -> Deletion.NOT_THERE
+                    else -> Deletion.FAILED
+                }
+            }
+        }.getOrDefault(Deletion.FAILED)
+    }
+
     /** A conversation as the rig lists it (U1-S3b). */
     data class RemoteConversation(val id: String, val title: String, val source: String, val model: String, val lastSeq: Long)
 
@@ -304,6 +328,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
 
         /** The exact body the rig's conversation authority answers a deleted conversation with. */
         const val AUTHORITY_GONE_ERROR = "conversation deleted"
+
+        /** What it answers for an id it never had; a rig without the routes answers no JSON. */
+        const val AUTHORITY_UNKNOWN_ERROR = "unknown conversation"
 
         /**
          * U1-S3c (P2.1 on #2629): whether a 410 is the rig's conversation authority saying the

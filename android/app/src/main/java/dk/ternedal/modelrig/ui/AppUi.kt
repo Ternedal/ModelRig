@@ -3793,9 +3793,9 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     // the rig keeps conversations (O6); a failure leaves the list as it is.
     LaunchedEffect(Unit) {
         val rigToken = store.token
-        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return@LaunchedEffect
-        val rigBase = store.baseUrl ?: return@LaunchedEffect
-        val pulled = withContext(Dispatchers.IO) {
+        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken)
+        val rigBase = store.baseUrl
+        val pulled = if (rigKey == null || rigBase == null) null else withContext(Dispatchers.IO) {
             runCatching {
                 dk.ternedal.modelrig.logic.ConversationSync.pull(
                     dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
@@ -3809,6 +3809,14 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
             convos = db.listConversations()
         }
+        // What the rig said is deleted goes here too, also when it said so earlier or is off now.
+        runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->
+            if (gone.isNotEmpty()) {
+                if (activeConvId in gone) onActiveDeleted()
+                convos = db.listConversations()
+                ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.removed(gone.size)
+            }
+        }.onFailure { ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.NOT_REMOVED }
     }
     var query by remember { mutableStateOf("") }
 
@@ -3962,9 +3970,22 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
             onDelete = {
                 deleting = null
                 runCatching { db.deleteConversation(id) }
-                    .onSuccess {
+                    .onSuccess { removed ->
                         if (id == activeConvId) onActiveDeleted()
                         convos = convos.filterNot { it.id == id }
+                        // At once if the rig answers; otherwise the next sync does it.
+                        if (removed != null) ioScope.launch {
+                            val gone = withContext(Dispatchers.IO) {
+                                val token = store.token
+                                dk.ternedal.modelrig.logic.ConversationSync.deletedNow(
+                                    store.baseUrl?.let { dk.ternedal.modelrig.net.ConversationClient(it, token) }, removed,
+                                    dk.ternedal.modelrig.logic.ConversationSync.rigKey(token),
+                                )
+                            }
+                            if (!gone) {
+                                ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.RIG_LATER
+                            }
+                        }
                     }
                     .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
             },

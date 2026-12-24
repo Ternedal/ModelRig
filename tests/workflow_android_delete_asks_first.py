@@ -21,6 +21,9 @@ SRC = ROOT / "android/app/src"
 NAME = "deleteConversation"
 PAIRS = {"(": ")", "{": "}", "[": "]"}
 CLEAN = "deleteConversationIfEmpty"
+# Anders 24/12: what the rig said is deleted goes without asking, from the list's opening alone.
+GONE = "removeDeletedOnRig"
+GONE_CALL = "runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->"
 CLEAN_CALL = "removeEmptyVoiceConversation(Dispatchers.IO, { db.deleteConversationIfEmpty(made) },"
 # Database access by name: only ChatDb may mention any of these.
 ACCESS = {"writableDatabase", "readableDatabase", "SQLiteDatabase", "SQLiteOpenHelper", "SupportSQLiteDatabase",
@@ -33,6 +36,7 @@ REMOVING_LINES = [
     "st.executeUpdateDelete() > 0",
     "st.executeUpdateDelete() > 0",
     'writableDatabase.delete("conversation", "id=?", arrayOf(convId.toString()))',
+    'db.execSQL("DELETE FROM conversation WHERE rig_deleted_at IS NOT NULL")',
     "fun deletePreset(id: Long) {",
     'writableDatabase.delete("preset", "id=?", arrayOf(id.toString()))',
     "fun deleteRigProfile(id: Long) {",
@@ -86,6 +90,10 @@ def problems(code: dict[str, str]) -> list[str]:
     call = tokens(CLEAN_CALL)
     if clean != {"ChatDb.kt": 1, "AppUi.kt": 1} or not any(app[i:i + len(call)] == call for i in range(len(app))):
         out.append(f"{CLEAN} is the voice turn's clean-up and nothing else's: {clean}")
+    gone = {n: t.count(GONE) for n, t in toks.items() if GONE in t}
+    call = tokens(GONE_CALL)
+    if gone != {"ChatDb.kt": 1, "AppUi.kt": 1} or not any(app[i:i + len(call)] == call for i in range(len(app))):
+        out.append(f"{GONE} belongs to the opening of the list and nothing else: {gone}")
     access = sorted(n for n, t in toks.items() if n != "ChatDb.kt" and ACCESS & set(t))
     if access:
         out.append(f"only ChatDb may reach the database: {access}")
@@ -103,7 +111,7 @@ bad = problems(code)
 app, db = code["AppUi.kt"], code["ChatDb.kt"]
 MENU = "if (body != null) deleting = id to body"
 KEEP = "onKeep = { deleting = null }"
-DECL = "    fun deleteConversation(convId: Long) {"
+DECL = "    fun deleteConversation(convId: Long): dk.ternedal.modelrig.logic.ConversationSync.Removed? = synchronized(persistLock) {"
 
 
 def menu(x: str) -> dict[str, str]:
@@ -129,6 +137,8 @@ mutants = {
     "the variable in the menu": menu('val t = "conversation"; db.writableDatabase.delete(t, "id=$id", null)'),
     "the clean-up in the menu": menu("db.deleteConversationIfEmpty(id)"),
     "the clean-up moved to the menu": {"AppUi.kt": app.replace("db.deleteConversationIfEmpty(made)", "true").replace(MENU, "db.deleteConversationIfEmpty(id)\n" + MENU)},
+    "the rig's deletions in the menu": menu("db.removeDeletedOnRig()"),
+    "the rig's deletions without the rig's mark": {"ChatDb.kt": db.replace('DELETE FROM conversation WHERE rig_deleted_at IS NOT NULL', 'DELETE FROM conversation')},
     "SQL in two pieces": {"ChatDb.kt": db.replace(DECL, '    fun wipe(t: String) = writableDatabase.execSQL("DELETE " + "FROM $t")\n' + DECL)},
     "the table in SQL": {"ChatDb.kt": db.replace(DECL, '    fun drop() = writableDatabase.execSQL("delete  from conversation")\n' + DECL)},
     "Behold deletes": {"AppUi.kt": app.replace(KEEP, "onKeep = { deleting = null; db.deleteConversation(id) }")},

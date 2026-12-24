@@ -102,6 +102,9 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         if (!has("message", "cloud")) db.execSQL("ALTER TABLE message ADD COLUMN cloud TEXT")
         // U1-S3c: set once the rig answers 410 for this conversation; never cleared.
         if (!has("conversation", "rig_deleted_at")) db.execSQL("ALTER TABLE conversation ADD COLUMN rig_deleted_at INTEGER")
+        // What the user removed here (Anders 24/12: "slet" also means on the rig). Only the rig's
+        // id, kept for good: a sync that meets it on a rig deletes it there instead of taking it.
+        db.execSQL("CREATE TABLE IF NOT EXISTS removed_conversation(ref TEXT PRIMARY KEY)")
         // Best effort on an existing file: if it already holds duplicates the index is not
         // made, and the transactional re-check in applyFromRig still holds.
         runCatching {
@@ -191,8 +194,10 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
 
     /** U1-S3b: this database as the phone's side of [dk.ternedal.modelrig.logic.ConversationSync]. */
     fun syncLocal(): dk.ternedal.modelrig.logic.ConversationSync.Local = object : dk.ternedal.modelrig.logic.ConversationSync.Local {
+        override fun removedHere(ref: String): Boolean = isRemovedHere(readableDatabase, ref)
+
         override fun rigSeq(ref: String, rigKey: String): Long? =
-            readableDatabase.rawQuery("SELECT rig_seq, rig_key, rig_deleted_at FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
+            if (removedHere(ref)) null else readableDatabase.rawQuery("SELECT rig_seq, rig_key, rig_deleted_at FROM conversation WHERE ref=?", arrayOf(ref)).use { c ->
                 when {
                     !c.moveToFirst() -> 0L
                     !c.isNull(1) && c.getString(1) != rigKey -> null // another rig's conversation
@@ -226,7 +231,11 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             db.beginTransaction()
             try {
                 val now = System.currentTimeMillis()
-                // Re-read inside the transaction: a local save or another pull may have run.
+                // Re-read inside the transaction: a local save or another pull may have run, or the
+                // user may have removed the conversation while its page was on the way.
+                if (isRemovedHere(db, conv.id)) {
+                    return@synchronized dk.ternedal.modelrig.logic.ConversationSync.Applied(false, false, 0, 0)
+                }
                 var convId: Long? = null
                 db.rawQuery("SELECT id, rig_key, rig_deleted_at FROM conversation WHERE ref=?", arrayOf(conv.id)).use { c ->
                     if (c.moveToFirst()) {
@@ -773,9 +782,52 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         }
     }
 
-    fun deleteConversation(convId: Long) {
-        writableDatabase.delete("conversation", "id=?", arrayOf(convId.toString()))
+    /**
+     * Removes the conversation here and, in the same transaction, remembers it as removed, so no
+     * sync brings it back and the next one deletes it on the rig. Returns it with its rig when
+     * one is known to have it (bound, and not already deleted there), for an attempt at once.
+     */
+    fun deleteConversation(convId: Long): dk.ternedal.modelrig.logic.ConversationSync.Removed? = synchronized(persistLock) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val (ref, onRig) = db.rawQuery("SELECT ref, rig_key, rig_deleted_at FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
+                if (!c.moveToFirst() || c.isNull(0) || c.getString(0).isEmpty()) null to null
+                else c.getString(0) to (if (!c.isNull(1) && c.isNull(2)) c.getString(1) else null)
+            }
+            if (ref != null) db.execSQL("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)", arrayOf<Any>(ref))
+            writableDatabase.delete("conversation", "id=?", arrayOf(convId.toString()))
+            db.setTransactionSuccessful()
+            if (ref != null && onRig != null) dk.ternedal.modelrig.logic.ConversationSync.Removed(ref, onRig) else null
+        } finally {
+            db.endTransaction()
+        }
     }
+
+    /**
+     * Removes every conversation the rig has said is deleted (Anders 24/12: "Slet" also removes the
+     * copy on the other devices), and remembers them like the user's own deletes. Only the rig's
+     * own word made the mark, so nothing is asked again. Returns their ids here.
+     */
+    fun removeDeletedOnRig(): List<Long> = synchronized(persistLock) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val ids = db.rawQuery("SELECT id FROM conversation WHERE rig_deleted_at IS NOT NULL", null)
+                .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+            if (ids.isNotEmpty()) {
+                db.execSQL("INSERT OR IGNORE INTO removed_conversation(ref) SELECT ref FROM conversation WHERE rig_deleted_at IS NOT NULL AND ref <> ''")
+                db.execSQL("DELETE FROM conversation WHERE rig_deleted_at IS NOT NULL")
+            }
+            db.setTransactionSuccessful()
+            ids
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun isRemovedHere(db: SQLiteDatabase, ref: String): Boolean =
+        db.rawQuery("SELECT 1 FROM removed_conversation WHERE ref=?", arrayOf(ref)).use { it.moveToFirst() }
 
     fun renameConversation(convId: Long, newTitle: String) {
         writableDatabase.update(
