@@ -70,6 +70,17 @@ def replaced_versions(conn: sqlite3.Connection, memory_id: str) -> list[str]:
     ]
 
 
+def forget_fingerprints(conn: sqlite3.Connection, memory_ids: list[str]) -> None:
+    """Take forgotten memories out of the encrypted store's exact-match index, if it has one.
+
+    In the same transaction as the erasure: a fingerprint of a forgotten text is a trace of
+    it, and an index holding more than the active memories refuses every later write.
+    """
+    table = "agent_memory_protected_verbatim_lookup"
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        conn.executemany(f"DELETE FROM {table} WHERE memory_id=?", [(i,) for i in memory_ids])
+
+
 def empty_write_ahead_log(conn: sqlite3.Connection) -> None:
     """Best effort after an erasure that is already committed: never turns it into a failure."""
     try:
@@ -87,7 +98,7 @@ class MemoryStore:
     - explicit user memories default to confirmed;
     - inferred/imported/tool-observed memories default to pending;
     - corrections create a new row and supersede the old row atomically;
-    - deletion erases value/source provenance and leaves a tombstone;
+    - deletion erases subject, predicate, value and source, and leaves a tombstone;
     - normal context excludes pending, rejected, expired, deleted and secret rows.
     """
 
@@ -241,8 +252,9 @@ class MemoryStore:
             return replacement
 
     def delete(self, memory_id: str) -> MemoryRecord:
-        """Erase value/source provenance and retain a content-free lifecycle tombstone.
+        """Erase what was remembered and where from; keep a content-free lifecycle tombstone.
 
+        Subject and predicate go too: a model may have put the memory itself in them.
         Forgetting a memory forgets what it was corrected from too (U2-M1c, #2655): every
         version it replaced is erased in the same transaction. The write-ahead log, which
         still holds the old pages, is then emptied, unless another connection is reading;
@@ -253,13 +265,13 @@ class MemoryStore:
         with self._transaction():
             for old_id in replaced_versions(self._conn, memory_id):
                 self._conn.execute(
-                    "UPDATE agent_memories SET value='',source_ref=NULL,review_status='rejected',"
+                    "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,review_status='rejected',"
                     "lifecycle_status='deleted',updated_at=?,deleted_at=? "
                     "WHERE id=? AND lifecycle_status!='deleted'",
                     (now, now, old_id),
                 )
             changed = self._conn.execute(
-                "UPDATE agent_memories SET value='',source_ref=NULL,review_status='rejected',"
+                "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,review_status='rejected',"
                 "lifecycle_status='deleted',updated_at=?,deleted_at=? "
                 "WHERE id=? AND lifecycle_status!='deleted'",
                 (now, now, memory_id),

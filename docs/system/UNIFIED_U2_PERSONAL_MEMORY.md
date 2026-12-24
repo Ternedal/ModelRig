@@ -84,7 +84,11 @@ with a new app on the same file for each restart. It asserts the context the mod
 ### Forget (M1c-1)
 
 - **The whole chain.** Forgetting a memory erases every version it replaced, in one transaction, in the
-  plain and the encrypted store. Erasing an old version alone leaves the current one.
+  plain and the encrypted store: text, source, subject and predicate (a model chooses those, and may put
+  the memory itself in them). Erasing an old version alone leaves the current one. What is left is a
+  tombstone with ids, times, kind and sensitivity.
+- **The encrypted store's exact-match index** loses the forgotten fingerprints in the same transaction.
+  Before, they stayed, and the stale index then refused every later memory until it was repaired.
 - **The files.** Both stores ask SQLite to overwrite erased text, and empty the write-ahead log after
   the erasure. An open reader can delay that last part, never the forget itself.
 - **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
@@ -95,7 +99,8 @@ with a new app on the same file for each restart. It asserts the context the mod
 ## 4. Open
 
 - M1b-2: the grant's administration, with its DC-L16 record.
-- M1c-2: inspect, correct and forget without Agent 3.
+- M1c-2: inspect, correct and forget without Agent 3. A correction made outside the chat does not update
+  the exact-match index yet, which then refuses later writes; that must be closed with it.
 - M1d: Windows and Android on the same rig, then the physical run.
 - **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
   forget still hold the text; what should happen to them is O4.
@@ -117,4 +122,4 @@ Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, 
 
 Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
 erased (nothing is forgotten), a neighbour with its own history, an old version alone, an open reader.
-Mutants: 6 of 6 caught.
+Mutants: 6 of 6 caught, and 8 of 8 for subject, predicate, the exact-match index and the history.

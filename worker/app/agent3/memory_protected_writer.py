@@ -17,6 +17,7 @@ from .memory import (
     MemoryRecord,
     MemoryStoreError,
     empty_write_ahead_log,
+    forget_fingerprints,
     replaced_versions,
 )
 from .memory_protected_reader import ProtectedMemoryReader
@@ -265,7 +266,7 @@ class ProtectedMemoryWriter:
             if float(row["updated_at"]) != expected:
                 raise MemoryConflict("memory changed before protected delete")
             changed = self._execute(
-                "UPDATE agent_memories SET value='',source_ref=NULL,"
+                "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
                 "value_protected=NULL,source_ref_protected=NULL,"
                 "review_status='rejected',lifecycle_status='deleted',"
                 "deleted_at=?,updated_at=?,protection_state='redacted',"
@@ -276,9 +277,11 @@ class ProtectedMemoryWriter:
             if changed != 1:
                 raise MemoryConflict("memory changed while protected delete committed")
             # U2-M1c: the versions it replaced are forgotten with it.
-            for old_id in replaced_versions(self._conn, cleaned_id):
+            replaced = replaced_versions(self._conn, cleaned_id)
+            forget_fingerprints(self._conn, [cleaned_id, *replaced])
+            for old_id in replaced:
                 self._execute(
-                    "UPDATE agent_memories SET value='',source_ref=NULL,"
+                    "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
                     "value_protected=NULL,source_ref_protected=NULL,"
                     "review_status='rejected',lifecycle_status='deleted',"
                     "deleted_at=?,updated_at=?,protection_state='redacted',"
@@ -297,8 +300,8 @@ class ProtectedMemoryWriter:
             empty_write_ahead_log(self._conn)
         return MemoryRecord(
             id=cleaned_id,
-            subject=str(row["subject"]),
-            predicate=str(row["predicate"]),
+            subject="",
+            predicate="",
             value="",
             kind=str(row["kind"]),
             sensitivity=str(row["sensitivity"]),
