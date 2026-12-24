@@ -1164,15 +1164,16 @@ try:
             time.sleep(5)
         return False, reason
 
-    def task_sddl() -> str:
-        _, out = ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
-                    f"$s.GetFolder('\\').GetTask('{task}').GetSecurityDescriptor(5)")
-        return out.strip()
+    def read_task_sddl() -> tuple[bool, str]:
+        return ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                  f"$s.GetFolder('\\').GetTask('{task}').GetSecurityDescriptor(5)")
 
-    def set_task_sddl(sddl: str) -> bool:
-        ok_set, _ = ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
-                       f"$s.GetFolder('\\').GetTask('{task}').SetSecurityDescriptor('{sddl}', 0)")
-        return ok_set
+    def task_sddl() -> str:
+        return read_task_sddl()[1].strip()  # for messages; a decision goes through read_task_sddl
+
+    def set_task_sddl(sddl: str) -> tuple[bool, str]:
+        return ps(f"$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                  f"$s.GetFolder('\\').GetTask('{task}').SetSecurityDescriptor('{sddl}', 0)")
 
     sddl = task_sddl()
     sids = set(re.findall(r"\(A;[^;]*;[^;]*;[^;]*;[^;]*;([^)]+)\)", sddl))
@@ -1200,36 +1201,41 @@ try:
 
     # 3. The task made changeable by Users.
     gone, how = one_pass_refused(lambda: must(
-        set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)"), "the task's DACL could not be changed"))
+        set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")[0], "the task's DACL could not be changed"))
     check(gone, f"a task Users may change: refused on the next pass ({task_sddl()}; {how})")
-    r = until_state_after(lambda: set_task_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"), "locked")
+    good_sddl, users_own_it = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", "O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+
+    def protect_the_task() -> None:
+        must(set_task_sddl(good_sddl)[0], "the task's owner and DACL could not be put back")
+        lease_quiesce.protected(read_task_sddl())
+
+    r = until_state_after(protect_the_task, "locked")
     check(r.get("state") == "locked" and admitted()[0], "task DACL restored -> locked and admitted")
 
     # 3b. An untrusted owner with an otherwise accepted DACL (P1.2): the owner can rewrite it.
     # Not every Windows keeps such an owner. That is found out first, in a pause of its own and
     # put back in it, so that the case itself makes its change as the other four do: with the
     # scheduled task paused, right before the one pass (review 6501464523, P2.1).
-    good_sddl, users_own_it = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", "O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)"
-    owner_kept: list[str] = []
+    # Only a known "no" from Windows skips the case; an attempt that went wrong is a failed check.
+    owner_tried: list[tuple[bool, str]] = []
 
     def try_the_owner() -> None:
-        try:
-            set_task_sddl(users_own_it)
-            owner_kept.append(task_sddl())
-        finally:
-            must(set_task_sddl(good_sddl) and not task_sddl().startswith("O:BU"), "the task's owner could not be put back")
+        owner_tried.append(lease_quiesce.try_users_as_owner(
+            change=lambda: set_task_sddl(users_own_it), read=read_task_sddl, restore=lambda: set_task_sddl(good_sddl)))
 
     def users_own_the_task() -> None:
-        must(set_task_sddl(users_own_it) and task_sddl().startswith("O:BU"), "the task's owner could not be changed")
+        must(set_task_sddl(users_own_it)[0] and lease_quiesce.read_sddl(read_task_sddl())[0] in lease_quiesce.USERS,
+             "the task's owner could not be changed")
 
-    tried = quiesced(try_the_owner) is not None  # a failure here is already a failed check
-    if tried and owner_kept[0].startswith("O:BU"):
-        gone, how = one_pass_refused(users_own_the_task)
-        check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
-    elif tried:
-        print(f"  INFO: Windows kept the task's owner at Administrators when asked for Users ({owner_kept[0]}); "
-              f"an untrusted owner cannot be produced on this runner, so that branch of the owner check is not exercised here")
-    r = until_state_after(lambda: must(set_task_sddl(good_sddl), "the task's owner could not be put back"), "locked")
+    if quiesced(try_the_owner) is not None:  # otherwise already a failed check
+        supported, answer = owner_tried[0]
+        if supported:
+            gone, how = one_pass_refused(users_own_the_task)
+            check(gone, f"a task owned by Users (DACL otherwise SYSTEM/Administrators): refused on the next pass ({task_sddl()}; {how})")
+        else:
+            print(f"  INFO: this Windows does not let Users own the task ({answer}); an untrusted owner cannot be "
+                  f"produced on this runner, so that branch of the owner check is not exercised here")
+    r = until_state_after(protect_the_task, "locked")
     check(r.get("state") == "locked" and admitted()[0], "task owner restored -> locked and admitted")
 
     # 4. The task's arguments changed to ANOTHER valid set: Watch then runs with the changed

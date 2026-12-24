@@ -11,6 +11,7 @@ baseline, and the answer is the first attestation that differs from that baselin
 """
 from __future__ import annotations
 
+import re
 from typing import Callable, TypeVar
 
 T = TypeVar("T")
@@ -254,3 +255,56 @@ def run_isolated_pass(
     if problem:
         raise RuntimeError(problem)
     return got
+
+
+ADMINS = {"BA", "SY", "S-1-5-32-544", "S-1-5-18"}  # Administrators and SYSTEM
+USERS = {"BU", "S-1-5-32-545"}
+INVALID_OWNER = re.compile(r"0x8007051B|\b1307\b|may not be assigned as the owner", re.I)
+
+
+def read_sddl(answer: tuple[bool, str]) -> tuple[str, list[tuple[str, str]]]:
+    """(owner, [(rights, trustee)]) from a task's owner and DACL. Raises when the command failed
+    or the text is anything but an owner and a DACL of plain allow entries: an answer that
+    cannot be read says nothing about the owner."""
+    ok, text = answer
+    found = re.fullmatch(r"O:([A-Z]{2}|S-1(?:-\d+)+)D:[A-Z]*((?:\(A;;\w+;;;[\w-]+\))+)", text.strip()) if ok else None
+    if not found:
+        raise RuntimeError(f"the task's owner and DACL could not be read ({text.strip()[-200:]!r}, command ok: {ok})")
+    return found.group(1), re.findall(r"\(A;;(\w+);;;([\w-]+)\)", found.group(2))
+
+
+def protected(answer: tuple[bool, str]) -> None:
+    """Raises unless the task belongs to Administrators or SYSTEM, both have full access, and
+    nobody else has any."""
+    owner, entries = read_sddl(answer)
+    full = {trustee for rights, trustee in entries if rights == "FA"}
+    if owner not in ADMINS or {t for _, t in entries} - ADMINS or not (full & {"BA", "S-1-5-32-544"} and full & {"SY", "S-1-5-18"}):
+        raise RuntimeError(f"the task is not protected as before ({answer[1].strip()[-200:]})")
+
+
+def try_users_as_owner(
+    *, change: Callable[[], tuple[bool, str]], read: Callable[[], tuple[bool, str]], restore: Callable[[], tuple[bool, str]],
+) -> tuple[bool, str]:
+    """Whether this Windows lets Users own the task, and what it answered. Always put back.
+
+    False only when Windows is KNOWN to say no: it reported success and kept Administrators or
+    SYSTEM, or it refused with "invalid owner" and kept them. Everything else is a failure and
+    raises, so that a broken attempt is never reported as "not supported" (#2717 review
+    6501638297, P2.1b): another error, an owner that cannot be read, a third owner, or a task
+    that is not seen protected again afterwards."""
+    try:
+        ok, detail = change()
+        owner, _ = read_sddl(read())
+        detail = " ".join(detail.split())[-200:]
+        if owner in USERS and ok:
+            answer = True, "Users own it"
+        elif owner in ADMINS and (ok or INVALID_OWNER.search(detail)):
+            answer = False, f"the change {'reported success' if ok else f'was refused: {detail}'}, and the owner is still {owner}"
+        else:
+            raise RuntimeError(f"the attempt failed (command ok: {ok}, owner {owner}): {detail}")
+    finally:
+        back, why = restore()
+        if not back:
+            raise RuntimeError(f"the task's owner and DACL could not be put back: {why.strip()[-200:]}")
+        protected(read())
+    return answer

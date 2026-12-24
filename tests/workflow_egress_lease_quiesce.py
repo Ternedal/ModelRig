@@ -482,7 +482,10 @@ check("return attestation.read_bytes(), attestation.stat().st_mtime_ns" in defin
 def changes_outside_a_pause(source: str) -> list[str]:
     """The task's owner, DACL and arguments may be changed only by a function that is handed to
     a helper which pauses the scheduled task first, and that is called nowhere else (review
-    6501464523, P2.1: the owner was changed before the pause)."""
+    6501464523, P2.1: the owner was changed before the pause).
+
+    A targeted regression rule, not a proof: it reads the syntax, so a change made through an
+    alias, or a function handed over in another argument than the change, is not seen."""
     tree = ast.parse(source)
     pausing = {"quiesced", "until_state_after", "one_pass_after", "one_pass_refused"}
     parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
@@ -495,29 +498,84 @@ def changes_outside_a_pause(source: str) -> list[str]:
         by_argument = call.func.id == "ps" and any(isinstance(a, ast.Name) and a.id == "change_group" for a in call.args)
         if call.func.id != "set_task_sddl" and not by_argument:
             continue
-        node = parent[call]
-        while node in parent and not isinstance(node, (ast.Lambda, ast.FunctionDef)):
+        node, paused = call, False
+        while node in parent and not paused:  # any enclosing function that runs in the pause will do
             node = parent[node]
-        paused = (isinstance(node, ast.Lambda) and id(node) in handed_over) or (
-            isinstance(node, ast.FunctionDef) and node.name in names and node.name not in called)
+            paused = (isinstance(node, ast.Lambda) and id(node) in handed_over) or (
+                isinstance(node, ast.FunctionDef) and node.name in names and node.name not in called)
         if not paused:
             found.append(f"line {call.lineno}: {ast.unparse(call)[:80]}")
     return found
 
 
+print("\n-- only a known 'no' from Windows skips the owner case (review 6501638297, P2.1b)")
+GOOD = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+SEEN = "O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;SY)"  # what the runner answers
+OWNED = "O:BUD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;SY)"
+NO = "This security ID may not be assigned as the owner of this object. (0x8007051B)"
+
+
+def owner_attempt(*, change=(True, ""), during=(True, SEEN), restore=(True, ""), after=(True, SEEN)):
+    """(answer, error, what was done). `during` and `after` are the reads before and after restore."""
+    done = []
+
+    def step(name, result):
+        done.append(name)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    try:
+        got = q.try_users_as_owner(change=lambda: step("change", change), restore=lambda: step("restore", restore),
+                                   read=lambda: step("read", after if "restore" in done else during))
+        return got, None, done
+    except Exception as exc:  # noqa: BLE001 - the contract counts any of them as a failed check
+        return None, str(exc), done
+
+
+ORDER = ["change", "read", "restore", "read"]
+got, err, done = owner_attempt(during=(True, OWNED))
+check(got is not None and got[0] is True and done == ORDER, "Windows lets Users own it: supported, put back and read again")
+got, err, done = owner_attempt()
+check(got is not None and got[0] is False and "still BA" in got[1] and done == ORDER, "success reported, Administrators kept: a known no")
+got, err, done = owner_attempt(change=(False, NO))
+check(got is not None and got[0] is False and "0x8007051B" in got[1], "refused as an invalid owner, Administrators kept: a known no")
+for label, kwargs, want in [
+    ("the change fails with another error", dict(change=(False, "Access is denied. (0x80070005)")), "the attempt failed"),
+    ("the change fails without a word", dict(change=(False, "")), "the attempt failed"),
+    ("the change hangs", dict(change=TimeoutError("pwsh timed out")), "pwsh timed out"),
+    ("the change fails, yet Users own it", dict(change=(False, NO), during=(True, OWNED)), "the attempt failed"),
+    ("the owner cannot be read", dict(during=(False, "Access is denied.")), "could not be read"),
+    ("the read fails but prints a good owner", dict(during=(False, SEEN)), "could not be read"),
+    ("the read is empty", dict(during=(True, "")), "could not be read"),
+    ("the read is something else", dict(during=(True, "O:BAsomething")), "could not be read"),
+    ("a third owner", dict(during=(True, SEEN.replace("O:BA", "O:S-1-5-21-1-2-3-500"))), "the attempt failed"),
+    ("the restore fails", dict(restore=(False, "denied")), "could not be put back"),
+    ("the read after the restore fails", dict(after=(False, "denied")), "could not be read"),
+    ("the read after the restore is empty", dict(after=(True, "")), "could not be read"),
+    ("Users still own it after the restore", dict(during=(True, OWNED), after=(True, OWNED)), "not protected as before"),
+    ("the DACL lets Users in after the restore", dict(after=(True, GOOD + "(A;;FA;;;BU)")), "not protected as before"),
+    ("SYSTEM has lost its access after the restore", dict(after=(True, "O:BAD:P(A;;FA;;;BA)")), "not protected as before"),
+]:
+    got, err, done = owner_attempt(**kwargs)
+    check(got is None and want in (err or "") and "restore" in done, f"{label}: a failure, not 'unsupported', and the restore is tried ({err})")
+
 source_text = contract_path.read_text(encoding="utf-8")
 outside = changes_outside_a_pause(source_text)
 check(outside == [], f"the task's owner, DACL and arguments are changed only while it is paused ({outside})")
 for label, old, new in (
-    ("the owner is changed before the pause", "        gone, how = one_pass_refused(users_own_the_task)\n",
-     "        set_task_sddl(users_own_it)\n        gone, how = one_pass_refused(lambda: None)\n"),
-    ("the change is made by a direct call", "        gone, how = one_pass_refused(users_own_the_task)\n",
-     "        users_own_the_task()\n        gone, how = one_pass_refused(users_own_the_task)\n"),
-    ("the owner is tried outside a pause", "    tried = quiesced(try_the_owner) is not None", "    try_the_owner(); tried = True"),
+    ("the owner is changed before the pause", "            gone, how = one_pass_refused(users_own_the_task)\n",
+     "            set_task_sddl(users_own_it)\n            gone, how = one_pass_refused(lambda: None)\n"),
+    ("the change is made by a direct call", "            gone, how = one_pass_refused(users_own_the_task)\n",
+     "            users_own_the_task()\n            gone, how = one_pass_refused(users_own_the_task)\n"),
+    ("the owner is tried outside a pause", "    if quiesced(try_the_owner) is not None:", "    try_the_owner()\n    if True:"),
     ("the arguments are changed outside a pause", "    gone, how = one_pass_refused(other_arguments)\n",
      "    ps(change_group)\n    gone, how = one_pass_refused(lambda: None)\n"),
 ):
     check(source_text.count(old) == 1 and changes_outside_a_pause(source_text.replace(old, new)) != [], f"caught: {label}")
+check("quiesced(try_the_owner) is not None" in contract and "lease_quiesce.try_users_as_owner(" in contract
+      and contract.count("until_state_after(protect_the_task, ") == 2 and "lease_quiesce.protected(read_task_sddl())" in contract,
+      "the contract decides on that answer, and reads the task as protected after both restores")
 chain_cases = contract[contract.find('print("\\n-- #2584'):contract.find('print("\\n-- #2555')]
 check(contract.count("gone, how = one_pass_refused(") == 5 == chain_cases.count("gone, how = ")
       and "refused()" not in contract and "Start-ScheduledTask" not in chain_cases,
