@@ -3888,7 +3888,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         found = withContext(Dispatchers.IO) {
             runCatching {
                 db.searchMessages(words, stop = { !isActive }).mapValues { (_, text) ->
-                    dk.ternedal.modelrig.logic.ConversationSearch.line(text, words, dk.ternedal.modelrig.ui.chat::previewFromMarkdown)
+                    dk.ternedal.modelrig.logic.ConversationSearch.line(text, words) { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it) }
                 }
             }.fold(
                 { dk.ternedal.modelrig.logic.ConversationSearch.Found(words, it) },
