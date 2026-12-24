@@ -3751,6 +3751,11 @@ private fun ChatScreen(
 }
 
 // ---- conversations list ----
+/** The history search's own reading: a message is searched as the list shows it. */
+private fun ChatDb.searchHistory(words: String, stop: () -> Boolean): Map<Long, String> = searchMessages(stop) { text ->
+    dk.ternedal.modelrig.logic.ConversationSearch.line(text, words) { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it) }
+}
+
 @Composable
 internal fun ConversationsScreen( // internal: its test drives the real screen
     db: ChatDb,
@@ -3760,10 +3765,11 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     onNew: () -> Unit,
     onActiveDeleted: () -> Unit,
     onBack: () -> Unit,
+    searchMessages: (words: String, stop: () -> Boolean) -> Map<Long, String> = { words, stop -> db.searchHistory(words, stop) },
 ) {
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
-    var convos by remember { mutableStateOf(db.listConversations()) }
+    val history = remember { dk.ternedal.modelrig.ui.chat.ConversationHistory(db.listConversations()) }
     var ioStatus by remember { mutableStateOf<String?>(null) }
     // U1-S3b: conversations written on the rig by another device appear here. Only while
     // the rig keeps conversations (O6); a failure leaves the list as it is.
@@ -3783,10 +3789,11 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         }
         if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 ||
                 pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
-            convos = db.listConversations()
+            history.show(db.listConversations())
+        } else if (pulled == null) {
+            history.messagesChanged() // it may have failed after some pages were applied
         }
     }
-    var query by remember { mutableStateOf("") }
 
     // Full backup of all conversations as JSON via SAF -- the user picks where
     // (Downloads, Drive, ...). This is what makes a future keystore rotation or
@@ -3870,7 +3877,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 }
             }
             res.onSuccess { (imp, skip) ->
-                convos = db.listConversations()
+                history.show(db.listConversations())
                 ioStatus = "✓ $imp importeret" + (if (skip > 0) " · $skip dubletter sprunget over" else "")
             }.onFailure { ioStatus = "import fejlede: ${safeErrorText(it, "ukendt fejl")}" }
         }
@@ -3880,32 +3887,15 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     var renameText by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("d/M HH:mm", Locale.getDefault()) }
     // U5-V6c: titles match at once, the messages a moment after the typing stops.
-    var found by remember { mutableStateOf<dk.ternedal.modelrig.logic.ConversationSearch.Found?>(null) }
-    LaunchedEffect(convos, query) {
-        val words = dk.ternedal.modelrig.logic.ConversationSearch.query(query)
-        if (words.isEmpty()) { found = null; return@LaunchedEffect }
-        delay(200)
-        found = withContext(Dispatchers.IO) {
-            runCatching {
-                db.searchMessages(words, stop = { !isActive }).mapValues { (_, text) ->
-                    dk.ternedal.modelrig.logic.ConversationSearch.line(text, words) { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it) }
-                }
-            }.fold(
-                { dk.ternedal.modelrig.logic.ConversationSearch.Found(words, it) },
-                { dk.ternedal.modelrig.logic.ConversationSearch.Found(words, emptyMap(), failed = true) },
-            )
-        }
+    LaunchedEffect(history.generation) {
+        history.search { words -> withContext(Dispatchers.IO) { searchMessages(words) { !isActive } } }
     }
-    val foundLines = dk.ternedal.modelrig.logic.ConversationSearch.lines(found, query)
-    val visible = remember(convos, query, foundLines) {
-        val words = dk.ternedal.modelrig.logic.ConversationSearch.query(query)
-        if (words.isEmpty()) convos else convos.filter { it.title.contains(words, ignoreCase = true) || foundLines?.containsKey(it.id) == true }
-    }
+    val visible = history.visible()
 
     // -- Skaerm 7-hjaelpere: preview pr. samtale + tidsmaerker + grupper -----
     var previews by remember { mutableStateOf(mapOf<Long, String>()) }
-    LaunchedEffect(convos) {
-        val snap = convos
+    LaunchedEffect(history.revision) {
+        val snap = history.convos
         val loaded = withContext(Dispatchers.IO) {
             snap.associate { meta ->
                 val last = runCatching { db.loadMessages(meta.id).lastOrNull()?.second }.getOrNull()
@@ -3931,13 +3921,14 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         dk.ternedal.modelrig.ui.chat.ConvRowUi(
             id = c.id,
             title = c.title,
-            preview = foundLines?.get(c.id) ?: previews[c.id] ?: "",
+            preview = previews[c.id] ?: "",
+            match = history.match(c.id),
             timeLabel = timeLabel(c.updatedAt),
             cloud = c.source == "cloud",
             active = c.id == activeConvId,
             rigDeleted = c.rigDeletedAt != null,
         )
-    val startOfTodayMs = remember(convos) {
+    val startOfTodayMs = remember(history.revision) {
         val cal = java.util.Calendar.getInstance()
         cal.set(java.util.Calendar.HOUR_OF_DAY, 0); cal.set(java.util.Calendar.MINUTE, 0)
         cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
@@ -3958,7 +3949,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 runCatching { db.deleteConversation(id) }
                     .onSuccess {
                         if (id == activeConvId) onActiveDeleted()
-                        convos = convos.filterNot { it.id == id }
+                        history.show(history.convos.filterNot { it.id == id })
                     }
                     .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
             },
@@ -3993,8 +3984,8 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 },
             )
             dk.ternedal.modelrig.ui.chat.ConversationsSearchField(
-                query = query,
-                onQuery = { query = it },
+                query = history.typed,
+                onQuery = history::type,
                 modifier = Modifier.padding(horizontal = 7.dp),
             )
             ioStatus?.let {
@@ -4026,7 +4017,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                         enabled = renameText.isNotBlank(),
                         onClick = {
                             db.renameConversation(rid, renameText.trim())
-                            convos = db.listConversations()
+                            history.show(db.listConversations())
                             renamingId = null
                         },
                     ) { Text("Gem", color = if (renameText.isNotBlank()) KalivTheme.colors.signal else KalivTheme.colors.textMuted) }
@@ -4034,18 +4025,13 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                 }
             }
         }
-        if (foundLines != null && found?.failed == true) {
-            Text(
-                dk.ternedal.modelrig.logic.ConversationSearch.TITLES_ONLY,
-                color = KalivTheme.colors.danger, fontSize = 12.sp, modifier = Modifier.padding(start = 17.dp, top = 6.dp),
-            )
+        history.notice?.let {
+            Text(it, color = KalivTheme.colors.danger, fontSize = 12.sp, modifier = Modifier.padding(start = 17.dp, top = 6.dp))
         }
         if (visible.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (convos.isEmpty()) "Ingen samtaler endnu"
-                    else if (foundLines == null) dk.ternedal.modelrig.logic.ConversationSearch.SEARCHING
-                    else "Ingen match p\u00e5 \"$query\"",
+                    history.emptyText,
                     color = KalivTheme.colors.textMuted, fontSize = 14.sp,
                 )
             }
@@ -4062,7 +4048,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                             text = { Text("\u270e Omd\u00f8b", fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                val c = history.convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
                                 renamingId = id; renameText = c.title
                             },
                         )
@@ -4070,7 +4056,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                             text = { Text("Del", fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                val c = history.convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
                                 val md = buildString {
                                     appendLine("# ${c.title.ifBlank { "Kaliv-samtale" }}")
                                     appendLine()
@@ -4092,12 +4078,12 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
                             text = { Text("Slet", color = KalivTheme.colors.danger, fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                val c = history.convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
                                 runCatching { dk.ternedal.modelrig.logic.DeleteConversationText.body(c.title, db.bindingOf(id)) }
                                     .onSuccess { body ->
                                         if (body != null) deleting = id to body
                                         else {
-                                            convos = convos.filterNot { it.id == id }
+                                            history.show(history.convos.filterNot { it.id == id })
                                             ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.ALREADY_GONE
                                         }
                                     }
