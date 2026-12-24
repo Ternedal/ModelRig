@@ -205,7 +205,8 @@ def main() -> int:
     names = {"public_profile", "_profile_line", "READ_PROFILE", "SAY_PROFILE"}
 
     def switch(on: bool, *, original: str | None = "True", local: str = "True", policy: str | None = None,
-               obeys: bool = True, raises: Exception | None = None, unreadable: bool = False) -> tuple:
+               obeys: bool = True, raises: Exception | None = None, unreadable: bool = False,
+               first: str | None = None) -> tuple:
         """One switch on a machine with a local value and, perhaps, a group policy on top.
         The answer is built only from the stores the command really reads."""
         world, commands = {"local": local}, []
@@ -216,6 +217,8 @@ def main() -> int:
                 raise raises
             if unreadable:
                 return False, "access denied"
+            if first is not None and len(commands) == 1:
+                return True, first
             asked = re.search(r"Set-NetFirewallProfile -Profile Public -Enabled (\w+)", command)
             if asked and obeys:
                 world["local"] = asked.group(1)
@@ -241,6 +244,14 @@ def main() -> int:
     ok, touched, _, commands = switch(False, original=None, unreadable=True)
     check((ok, touched) == (False, False) and not any("Set-Net" in c for c in commands),
           "the value before cannot be read: nothing is changed")
+    for answer, why in [("local= effective=True", "an empty local value"), ("local=Maybe effective=True", "an unknown local value"),
+                        ("local=true effective=True", "a value in another spelling"), ("local=True effective=", "an empty effective value"),
+                        ("local=True effective=False", "the firewall already off"), ("", "no answer at all")]:
+        ok, touched, local, commands = switch(False, original=None, first=answer)
+        check((ok, touched, local) == (False, False, "True") and not any("Set-Net" in c for c in commands),
+              f"the command succeeds with {why}: nothing is changed (review 6496870121)")
+    for value in ("True", "NotConfigured"):
+        check(switch(False, original=None, local=value)[:3] == (True, True, "False"), f"a usable value before ({value}): switched off")
     check(source.count("Set-NetFirewallProfile") == 1 and source.count("profile_touched = False") == 2,
           "every profile change goes through public_profile, and only it clears the flag")
     cleanup = source[source.index("\nfinally:"):]

@@ -143,8 +143,11 @@ def public_profile(on: bool) -> bool:
     global profile_touched, profile_original
     if profile_original is None:
         first = _profile_line(READ_PROFILE + SAY_PROFILE)
-        if first is None:
-            return False  # nothing is changed that could not be put back
+        # Nothing is changed that could not be put back, or not be verified as put back: a
+        # command that succeeds can still answer with an empty value (review 6496870121, P2.3a).
+        if first is None or first[0] not in ("True", "False", "NotConfigured") or first[1] != "True":
+            print(f"  INFO: the Public firewall profile is left alone: no usable value to restore ({first})")
+            return False
         profile_original = first[0]
     local, effective = (profile_original, "True") if on else ("False", "False")
     profile_touched = True
