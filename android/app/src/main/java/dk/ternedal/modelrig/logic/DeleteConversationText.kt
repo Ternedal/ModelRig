@@ -6,8 +6,9 @@ package dk.ternedal.modelrig.logic
  * It removes the conversation here and on the rig (Anders 24/12, #2541). A rig that cannot be
  * reached now gets it at a later sync ([ConversationSync]), and it does not come back meanwhile.
  * Another device that already has it keeps its own copy, marked as deleted (Anders 17/12).
- * An unbound conversation may be bound by a sync while the dialog is open, so it gets the same
- * sentence as a bound one: whatever the binding becomes, the sentence shown stays true.
+ * An unbound conversation may never have been on a rig, or be bound by a sync while the dialog
+ * is open, so both get the same sentence with an "if": whatever the binding is or becomes, it stays
+ * true. After it, only what is known is said: no answer does not mean that the rig did not delete.
  */
 object DeleteConversationText {
     const val TITLE = "Slet samtalen?"
@@ -15,7 +16,7 @@ object DeleteConversationText {
     const val DELETE = "Slet"
     const val FAILED = "Samtalen kunne ikke slettes. Prøv igen."
     const val ALREADY_GONE = "Samtalen var allerede slettet på telefonen."
-    const val RIG_LATER = "Slettet på telefonen. Den er ikke slettet på riggen endnu; telefonen prøver igen, næste gang samtalerne åbnes."
+    const val RIG_LATER = "Slettet på telefonen. Riggen har ikke bekræftet sletningen endnu. Telefonen tjekker igen, næste gang samtalerne åbnes."
 
     /** Null: there is nothing to ask about, the conversation is already gone from the phone. */
     fun body(title: String, binding: RecordedRigTurn.Binding): String? {
@@ -24,8 +25,8 @@ object DeleteConversationText {
             RecordedRigTurn.Binding.Gone -> null
             RecordedRigTurn.Binding.DeletedOnRig -> "“$name” slettes fra telefonen. Det kan ikke fortrydes."
             RecordedRigTurn.Binding.Unbound, is RecordedRigTurn.Binding.Bound ->
-                "“$name” slettes fra telefonen og fra riggen. Er riggen slukket, sker det dér senere. " +
-                    "Har du den på en anden enhed, bliver kopien dér. Det kan ikke fortrydes."
+                "“$name” slettes fra telefonen. Har riggen den også, slettes den dér, når riggen kan nås. " +
+                    "En kopi på en anden enhed bliver liggende. Det kan ikke fortrydes."
         }
     }
 }
