@@ -62,6 +62,13 @@ data class CloudAnswer(
         fun ofTool(turn: ToolTurn, model: String): CloudAnswer? =
             if (turn.origin == "cloud" && !turn.fixedAnswer && turn.answer.isNotBlank()) CloudAnswer(model, fallback = false, onRig = true) else null
 
+        /**
+         * Who wrote a voice turn's answer, from the rig's own closing line ([viaCloud], [model]) and
+         * never from the switch: the switch may be turned while the turn runs.
+         */
+        fun ofVoice(viaCloud: Boolean, model: String?, answer: String): CloudAnswer? =
+            if (viaCloud && !model.isNullOrBlank() && answer.isNotBlank()) CloudAnswer(model, fallback = false) else null
+
         /** The mark under a message. Not on the app's own error text, nor beside no words at all. */
         fun shown(by: CloudAnswer?, error: Boolean, text: String): String? =
             by?.label?.takeIf { !error && text.isNotBlank() }

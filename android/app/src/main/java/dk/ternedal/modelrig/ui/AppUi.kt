@@ -1271,7 +1271,8 @@ private fun ChatScreen(
             }
             val replyBuilder = StringBuilder()
             var usedModel: String? = null
-            var usedCloud = false
+            // The words the rig closed the turn with, and the cloud model it says wrote them.
+            var cloudReply: Pair<String, dk.ternedal.modelrig.logic.CloudAnswer>? = null
             var streamError: Pair<Int, String>? = null
 
             // Player: pull decoded WAVs and play each in order via playWav, which
@@ -1396,8 +1397,9 @@ private fun ChatScreen(
                         },
                         onDone = { reply, m, cloud ->
                             if (playbackStop.get()) return@voiceConverseStream
-                            usedModel = m; usedCloud = cloud
+                            usedModel = m
                             val finalText = stripEmojis(reply.trim().ifEmpty { replyBuilder.toString() })
+                            cloudReply = dk.ternedal.modelrig.logic.CloudAnswer.ofVoice(cloud, m, finalText)?.let { finalText to it }
                             updateOwnReply {
                                 it.copy(
                                     text = finalText,
@@ -1470,10 +1472,14 @@ private fun ChatScreen(
                         )
                         // Kept unless the journal was read to its end and holds neither message.
                         savedTurn = r != dk.ternedal.modelrig.logic.VoiceReceipt.MISSING
+                        // The rig recorded these words for this turn and says the cloud wrote them.
+                        cloudReply?.let { (words, by) ->
+                            db.cloudReplyIsOnRig(turnConv, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(voiceUserId), words, by)
+                        }
                         r
                     } else {
                         // Unrecorded: saved as before, without the turn's ids.
-                        savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply) !=
+                        savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, cloud = cloudReply?.second) !=
                             ChatDb.VoiceSave.NOT_SAVED
                         null
                     }

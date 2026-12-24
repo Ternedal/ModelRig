@@ -608,7 +608,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         NOT_SAVED,
     }
 
-    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String, userMessageId: String? = null): VoiceSave = synchronized(persistLock) {
+    fun addCompletedVoiceTurn(convId: Long, transcript: String, reply: String, userMessageId: String? = null, cloud: dk.ternedal.modelrig.logic.CloudAnswer? = null): VoiceSave = synchronized(persistLock) {
         if (transcript.isBlank() && reply.isBlank()) return VoiceSave.NOT_SAVED
         val db = writableDatabase
         db.beginTransaction()
@@ -638,6 +638,7 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
                     put("content", content)
                     put("created_at", now)
                     if (clientId != null) put("client_id", clientId)
+                    if (role == "assistant" && cloud != null) put("cloud", cloud.storedFor(content))
                 })
                 inserted++
             }
