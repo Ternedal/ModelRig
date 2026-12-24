@@ -51,6 +51,8 @@ data class ConvRowUi(
     val active: Boolean,
     // U1-S3c: deleted on the rig, kept here read-only.
     val rigDeleted: Boolean = false,
+    // U5-V6c: the line that matched a search, instead of [preview] and beside [rigDeleted].
+    val match: String? = null,
 )
 
 @Composable
@@ -208,7 +210,16 @@ private fun ConvRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else if (r.preview.isNotEmpty()) {
+                }
+                if (r.match != null) {
+                    Spacer(Modifier.height(2.dp))
+                    // Never cut: the line is short but for the match itself, which must be seen.
+                    Text(
+                        r.match,
+                        style = TextStyle(fontFamily = KalivType.Inter, fontSize = 14.sp),
+                        color = KalivTheme.colors.textMuted,
+                    )
+                } else if (!r.rigDeleted && r.preview.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         r.preview,
