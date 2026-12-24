@@ -311,7 +311,7 @@ class ConversationSyncPersistenceTest {
         local.applyFromRig(conv, rigA, page, 1)
         val id = idOf(ref)!!
         assertFalse(local.removedHere(ref))
-        assertEquals("a rig has it", ref, chatDb.deleteConversation(id))
+        assertEquals("a rig has it", dk.ternedal.modelrig.logic.ConversationSync.Removed(ref, rigA), chatDb.deleteConversation(id))
         assertNull(idOf(ref))
         assertEquals("no message is left either", 0, chatDb.loadMessages(id).size)
         chatDb.close()
@@ -338,7 +338,7 @@ class ConversationSyncPersistenceTest {
         val shown = said(id)!!
         assertTrue(local.applyFromRig(conv, rigA, page, 1).accepted)
         assertEquals("bound meanwhile", shown, said(id))
-        assertEquals(ref, chatDb.deleteConversation(id))
+        assertEquals(dk.ternedal.modelrig.logic.ConversationSync.Removed(ref, rigA), chatDb.deleteConversation(id))
         assertNull("gone: nothing to ask", said(id))
         // Never on a rig as far as is known: not asked at once, but remembered if one has it.
         val other = "7a1e0000-0000-4000-8000-000000000001"

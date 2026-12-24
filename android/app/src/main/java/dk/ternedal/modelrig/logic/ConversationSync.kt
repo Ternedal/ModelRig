@@ -87,6 +87,60 @@ object ConversationSync {
         maxListPages: Int = 10_000,
     ): Result = synchronized(single) {
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return@synchronized Result(0, 0)
+        val listed = HashSet<String>()
+        val taken = try {
+            take(client, local, rigKey, normalize, maxPages, maxListPages, listed)
+        } catch (e: Exception) {
+            // One conversation that cannot be read must not keep the removed ones on the rig: the
+            // list alone is walked, as far as it goes, and the failure is still the caller's.
+            deleteRemoved(client, local, listed + idsOnly(client, maxListPages))
+            throw e
+        }
+        // After the walk, so it reads one list.
+        taken.copy(deletedOnRig = deleteRemoved(client, local, listed))
+    }
+
+    /** The unreadable ones too: the rig can delete those. */
+    private fun deleteRemoved(client: ConversationClient, local: Local, listed: Set<String>): Int =
+        listed.count { local.removedHere(it) && client.delete(it) == ConversationClient.Deletion.DELETED }
+
+    private fun idsOnly(client: ConversationClient, maxListPages: Int): Set<String> {
+        val ids = HashSet<String>()
+        val seen = HashSet<String>()
+        var cursor: String? = null
+        runCatching {
+            repeat(maxListPages) {
+                val page = client.list(cursor)
+                ids.addAll(page.listedIds)
+                cursor = page.next?.takeIf { page.hasMore && seen.add(it) } ?: return ids
+            }
+        }
+        return ids
+    }
+
+    /**
+     * Whether the rig is done with a conversation just removed here, asked at once. Its "never had
+     * it" only counts from the rig the conversation is bound to: another one's says nothing.
+     */
+    fun deletedNow(client: ConversationClient?, removed: Removed, rigKey: String?): Boolean =
+        when (client?.delete(removed.ref)) {
+            ConversationClient.Deletion.DELETED -> true
+            ConversationClient.Deletion.NOT_THERE -> removed.rigKey == rigKey
+            ConversationClient.Deletion.FAILED, null -> false
+        }
+
+    /** A conversation removed here that the rig [rigKey] names is known to have. */
+    data class Removed(val ref: String, val rigKey: String)
+
+    private fun take(
+        client: ConversationClient,
+        local: Local,
+        rigKey: String,
+        normalize: (String) -> String,
+        maxPages: Int,
+        maxListPages: Int,
+        listed: HashSet<String>,
+    ): Result {
         var created = 0
         var added = 0
         var replaced = 0
@@ -94,7 +148,6 @@ object ConversationSync {
         var cursor: String? = null
         var pages = 0
         val seenCursors = HashSet<String>()
-        val listed = HashSet<String>()
         var walkedToEnd = false
         var inconsistent = false
         do {
@@ -129,9 +182,7 @@ object ConversationSync {
                 if (client.confirmGone(ref) && local.markRigDeleted(ref, rigKey)) marked++
             }
         }
-        // After the walk, so it reads one list. The unreadable ones too: the rig can delete those.
-        val deleted = listed.count { local.removedHere(it) && client.delete(it) == ConversationClient.Deletion.DELETED }
-        Result(created, added, replaced, marked, deleted)
+        return Result(created, added, replaced, marked)
     }
 
     /**

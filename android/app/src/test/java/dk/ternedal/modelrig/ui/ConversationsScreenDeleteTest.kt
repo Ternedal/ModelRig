@@ -116,6 +116,31 @@ class ConversationsScreenDeleteTest {
     @Test
     fun anEmptyConversationIsDeletedOnlyByTheAnswer() = keepThenDelete("Tom", empty, active = false)
 
+    /** Bound to another rig than the one the phone is on: this rig not having it settles nothing. */
+    @Test
+    fun anotherRigsConversationIsSaidToBeLeft() = withRig { rig, asked ->
+        TokenStore(context).baseUrl = rig.url("/").toString()
+        db.writableDatabase.execSQL("UPDATE conversation SET ref='aaaaaaaa-0000-4000-8000-000000000003', rig_key='elsewhere' WHERE id=?", arrayOf<Any>(full))
+        show(null)
+        chooseDelete("Ferie")
+        compose.onNodeWithText("Slet").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText(DeleteConversationText.RIG_LATER).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, asked.size)
+    }
+
+    private fun withRig(test: (okhttp3.mockwebserver.MockWebServer, List<String>) -> Unit) {
+        val rig = okhttp3.mockwebserver.MockWebServer()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        rig.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (request.method == "DELETE") asked.add(request.path.orEmpty())
+                return okhttp3.mockwebserver.MockResponse().setResponseCode(404).setBody("""{"error":"unknown conversation"}""")
+            }
+        }
+        rig.start()
+        try { test(rig, asked) } finally { rig.shutdown() }
+    }
+
     /** Anders 24/12: the answer deletes on the rig too, at once when it answers; if not, it says so. */
     @Test
     fun theAnswerAlsoDeletesOnTheRig() {

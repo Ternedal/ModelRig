@@ -15,7 +15,7 @@ object DeleteConversationText {
     const val DELETE = "Slet"
     const val FAILED = "Samtalen kunne ikke slettes. Prøv igen."
     const val ALREADY_GONE = "Samtalen var allerede slettet på telefonen."
-    const val RIG_LATER = "Slettet på telefonen. Riggen kunne ikke slette den nu; telefonen prøver igen, næste gang samtalerne åbnes."
+    const val RIG_LATER = "Slettet på telefonen. Den er ikke slettet på riggen endnu; telefonen prøver igen, næste gang samtalerne åbnes."
 
     /** Null: there is nothing to ask about, the conversation is already gone from the phone. */
     fun body(title: String, binding: RecordedRigTurn.Binding): String? {

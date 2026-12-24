@@ -737,21 +737,21 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
 
     /**
      * Removes the conversation here and, in the same transaction, remembers it as removed, so no
-     * sync brings it back and the next one deletes it on the rig. Returns its id on the rig when
-     * a rig is known to have it (bound, and not already deleted there), for an attempt at once.
+     * sync brings it back and the next one deletes it on the rig. Returns it with its rig when
+     * one is known to have it (bound, and not already deleted there), for an attempt at once.
      */
-    fun deleteConversation(convId: Long): String? = synchronized(persistLock) {
+    fun deleteConversation(convId: Long): dk.ternedal.modelrig.logic.ConversationSync.Removed? = synchronized(persistLock) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val (ref, onRig) = db.rawQuery("SELECT ref, rig_key, rig_deleted_at FROM conversation WHERE id=?", arrayOf(convId.toString())).use { c ->
-                if (!c.moveToFirst() || c.isNull(0) || c.getString(0).isEmpty()) null to false
-                else c.getString(0) to (!c.isNull(1) && c.isNull(2))
+                if (!c.moveToFirst() || c.isNull(0) || c.getString(0).isEmpty()) null to null
+                else c.getString(0) to (if (!c.isNull(1) && c.isNull(2)) c.getString(1) else null)
             }
             if (ref != null) db.execSQL("INSERT OR IGNORE INTO removed_conversation(ref) VALUES(?)", arrayOf<Any>(ref))
             writableDatabase.delete("conversation", "id=?", arrayOf(convId.toString()))
             db.setTransactionSuccessful()
-            ref.takeIf { onRig }
+            if (ref != null && onRig != null) dk.ternedal.modelrig.logic.ConversationSync.Removed(ref, onRig) else null
         } finally {
             db.endTransaction()
         }
