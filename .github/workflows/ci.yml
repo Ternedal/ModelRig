@@ -447,6 +447,15 @@ jobs:
           # roborazzi.test.verify: screenshot-baselines i src/test/screenshots er en
           # gate — en utilsigtet visuel aendring goer dette trin roedt.
           ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest -Proborazzi.test.verify=true --no-daemon --console=plain
+      - name: TRIAL (#2709) what both release workflows build, without the release signature
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: android
+        run: |
+          ls "$ANDROID_HOME/platforms"
+          ./gradlew :app:assembleDebug :app:compileReleaseKotlin :app:processReleaseResources :app:mergeDexRelease :app:lintVitalRelease --no-daemon --console=plain
+          ls "$ANDROID_HOME/platforms"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk | grep -E "^package|^sdkVersion|^targetSdk"
 
   desktop-compile:
     if: github.event_name != 'pull_request' || github.event.action != 'closed'
