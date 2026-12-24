@@ -1066,3 +1066,80 @@ Rev. 1 (ChatGPT review on `1e0ec6a0` of #2679, NO ACCEPT: P2.1, P2.2):
   to the rig, under its own binding and read-only rules.
 - **P2.2:** every save asks the conversation why it was refused (`takesMessages`), so a failed write
   is never called a deleted conversation. There is no default.
+
+### Android: a reply the phone did not store says so (parity with N13, #2663 P2.2 and #2679)
+
+- **The gap.** The phone ignored what `addReplyAndNote` and `addMessage` answered. A refused save
+  (read-only or gone conversation, failed insert) was silent: the answer was on screen and gone
+  after a reopen. A database exception was not caught where the turn ends: `busy` stayed set and
+  O5 was skipped.
+- **Now.** `logic.LocalSave` runs every save of an assistant line: send, retry, a card's answer and
+  notes, a card's expiry. A failure is a line under the bubble, `[ikke gemt på telefonen: ...]`,
+  after any `[afbrudt]`. As a `note` it is never history. The turn goes on, so O5 still runs.
+  The reason comes from the write itself (rev. 1).
+- **After a switch** only the very message is marked, never an equal row in the reloaded list.
+- **A card's expiry line** was saved in the card's own effect, which ends when the card goes. It is
+  now saved in the screen's scope.
+- **Not covered.** The screen wiring is checked in the source, not through a running window. The
+  user message (`TurnAdmission`) and spoken turns (`VoiceSave`) have their own checks already.
+- Mutants: 8 of 8 caught.
+
+Rev. 1 (ChatGPT review 6484514634 on `bde012d0`, NO ACCEPT: P2.1, P2.2):
+
+- **P2.1: the reason is the write's own.** `addReplyAndNote` and `saveLine` answer `LocalSave.Outcome`
+  (stored, read-only, failed), decided inside the locked write. Nothing is read afterwards, so a
+  deletion that lands after a failed write cannot rename the failure. `takesMessages` is gone.
+- **P2.2: a card's lines have an order and an owner.** `LocalSave.cards` is a queue that lives with
+  the app: an expiry line, a card's answer and its notes are added in the step that shows them, so
+  leaving the screen does not stop them. Send, retry, a spoken turn's save and a reopen wait until it
+  is empty, so the line is never stored after the next question. (The same gap existed for a card's
+  answer: the card went before the answer was stored.) The expiry line is saved to
+  the card's owner, not to the conversation shown.
+- **N1:** send and retry end through one function, `LocalSave.finishTurn`: save, line, O5, release
+  in `finally`. It is tested with a failing database.
+- **N2:** the comments on O5 and on screen changes after a suspension say what happens now.
+- **Not covered.** The queue is in memory: if the process dies before a queued line is written, the
+  line is lost. A card whose screen is left before its time is up still leaves no line, as before.
+- Mutants: 10 of 10 caught, after the leaving test was tightened (a save that starts only when asked
+  for had survived it).
+
+Rev. 2 (ChatGPT review 6485527610 on `26b07632`, NO ACCEPT: P2.2a, P2.3; P2.1 closed):
+
+- **P2.2a: a card's answer and note are one step.** `ToolConfirmationPolicy.Host.persist` gets every
+  line at once, and the screen puts them all in the queue (`Queue.addAll`) before its first
+  suspension. Tested with a UI thread that never gives the card's coroutine a second turn: whoever
+  waits for the queue still sees both lines.
+- **P2.3: no turn starts from a conversation that is not on screen yet.** `ConversationOpen` closes
+  send, retry, the offline queue and voice from the moment the list is cleared until its messages and
+  metadata are published in one step. An opening that was left publishes nothing and does not open
+  the gate for its successor; a failed read does not close it for good.
+- **N3, known:** the queue waits for every conversation's lines, without a time limit. A line that
+  fails lets the next one through; a storage thread that never returns would hold send and reopen,
+  as it would hold every other read and write of the same database.
+- **O5 when the screen is left** during a turn's end is not guaranteed, as before.
+- Mutants: 10 of 10 caught (one by `ToolConfirmationPolicyTest`, the rest by `LocalSaveTest`).
+
+Rev. 3 (ChatGPT review 6486866136 on `035d6818`, NO ACCEPT: P2.3a; P2.2a closed):
+
+- **P2.3a: a conversation that could not be read is not an empty one.** `ConversationOpen` has three
+  states: ready, loading, failed. A failed read is not thrown into the screen's effect any more; the
+  chat stays closed for turns, says "Samtalen kunne ikke hentes på telefonen." and offers "Prøv igen",
+  which reads it again. This replaces rev. 2's rule that a failed read opened the gate.
+- **A -> B -> A:** only the last opening decides, whether the others end with rows, a failure or a
+  cancellation. Tested with held reads in each combination.
+- **N5:** read-only is published with the messages, not by a read of its own. A mark that lands while
+  the rows are read is kept.
+- Mutants: 8 of 8 caught, one only after a test for a cancelled opening was added.
+
+Rev. 4 (ChatGPT review 6487350047 on `9e5ea7a1`, NO ACCEPT: P2.3a missing metadata, P2.3b):
+
+- **P2.3a: a conversation that is not here is a failure.** The read gives null when there is no
+  metadata, and `ConversationOpen` ends as failed. An existing conversation without messages opens
+  as before. The metadata is read last, so one deleted during the read is missing, not empty.
+- **P2.3b: only a READY conversation is left as it is.** "Prøv igen" twice cancelled the first read,
+  and the second was skipped because the id was the same: closed, with nothing under way. The whole
+  step (skip or not, clear, wait, read, publish) is now `ConversationOpen.open`, which the screen's
+  effect only calls; it is tested by cancelling and restarting it on the same id.
+- **N5:** the retry offer uses the read-only state on screen, so a mark that landed during the read
+  removes it too.
+- Mutants: 6 of 6 caught.

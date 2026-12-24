@@ -16,9 +16,9 @@ object TurnAdmission {
         data object NotStored : Result
     }
 
-    /** Whether a new turn may start at all (checked before the draft is touched). */
-    fun mayStart(busy: Boolean, cardOpen: Boolean, readOnlyOnScreen: Boolean): Boolean =
-        !busy && !cardOpen && !readOnlyOnScreen
+    /** Whether a new turn may start at all (checked before the draft is touched). [loading]: ConversationOpen. */
+    fun mayStart(busy: Boolean, cardOpen: Boolean, readOnlyOnScreen: Boolean, loading: Boolean): Boolean =
+        !busy && !cardOpen && !readOnlyOnScreen && !loading
 
     /**
      * What a send takes (rev. 5): a message from the queue takes its own text and no picture,
