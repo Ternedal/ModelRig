@@ -1,9 +1,13 @@
 """U5-V6b: Android deletes a conversation the user chose only from the answer to the delete dialog.
 
+The behaviour is held by ConversationsScreenDeleteTest, which drives the real screen on a real
+database: menu, Behold, back, Slet. This guard closes the ways past it, in the whole app.
+
 Read as Kotlin tokens, so spacing, line breaks and backticks make no difference. The name
 `deleteConversation` may stand in two places in the whole app: its declaration and the
-dialog's `onDelete`. The clean-up of empty conversations (`deleteConversationIfEmpty`) is a
-name of its own and stays allowed; no other statement deletes from the conversation table.
+dialog's `onDelete`. The clean-up of empty conversations (`deleteConversationIfEmpty`) belongs to
+the voice turn alone. SQL is run only in ChatDb, and there every mention of delete or drop is
+one of the lines written out below, so a new one fails whatever it calls its table.
 """
 import re
 import sys
@@ -16,7 +20,24 @@ from support.source_code import code_of  # noqa: E402
 SRC = ROOT / "android/app/src"
 NAME = "deleteConversation"
 PAIRS = {"(": ")", "{": "}", "[": "]"}
-SQL = re.compile(r"delete\s+from\s+[\"'`\[]?conversation\b", re.I)
+CLEAN = "deleteConversationIfEmpty"
+CLEAN_CALL = "removeEmptyVoiceConversation(Dispatchers.IO, { db.deleteConversationIfEmpty(made) },"
+# Database access by name: only ChatDb may mention any of these.
+ACCESS = {"writableDatabase", "readableDatabase", "SQLiteDatabase", "SQLiteOpenHelper", "SupportSQLiteDatabase",
+          "openOrCreateDatabase", "execSQL", "compileStatement", "rawQuery", "getDatabasePath", "deleteDatabase"}
+REMOVES = re.compile(r"delete(?!Conversation\w*\b|d)|\bdrop\b|\btruncate\b|\breplace\s+into\b", re.I)
+REMOVING_LINES = [
+    "conv_id INTEGER NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,",
+    "st.executeUpdateDelete() > 0",
+    '"DELETE FROM conversation WHERE id=? AND NOT EXISTS (SELECT 1 FROM message WHERE conv_id=?)",',
+    "st.executeUpdateDelete() > 0",
+    "st.executeUpdateDelete() > 0",
+    'writableDatabase.delete("conversation", "id=?", arrayOf(convId.toString()))',
+    "fun deletePreset(id: Long) {",
+    'writableDatabase.delete("preset", "id=?", arrayOf(id.toString()))',
+    "fun deleteRigProfile(id: Long) {",
+    'writableDatabase.delete("rig_profile", "id=?", arrayOf(id.toString()))',
+]
 
 
 def tokens(text: str) -> list[str]:
@@ -61,11 +82,16 @@ def problems(code: dict[str, str]) -> list[str]:
         out.append("the only delete must be the first thing the dialog's onDelete does")
     if argument(args, "onKeep") != tokens("deleting = null"):
         out.append("onKeep must only close the dialog")
-    table = tokens('delete("conversation",')
-    direct = {n: sum(t[i:i + len(table)] == table for i in range(len(t))) + 10 * len(SQL.findall(code[n])) for n, t in toks.items()}
-    direct = {n: k for n, k in direct.items() if k}
-    if direct != {"ChatDb.kt": 11}:
-        out.append(f"another statement deletes conversations: {direct}")
+    clean = {n: t.count(CLEAN) for n, t in toks.items() if CLEAN in t}
+    call = tokens(CLEAN_CALL)
+    if clean != {"ChatDb.kt": 1, "AppUi.kt": 1} or not any(app[i:i + len(call)] == call for i in range(len(app))):
+        out.append(f"{CLEAN} is the voice turn's clean-up and nothing else's: {clean}")
+    access = sorted(n for n, t in toks.items() if n != "ChatDb.kt" and ACCESS & set(t))
+    if access:
+        out.append(f"only ChatDb may reach the database: {access}")
+    removing = [" ".join(x.split()) for x in code.get("ChatDb.kt", "").splitlines() if REMOVES.search(x)]
+    if removing != REMOVING_LINES:
+        out.append(f"ChatDb removes rows in a new way: {removing}")
     return out
 
 
@@ -98,7 +124,13 @@ mutants = {
     "another file": {"ui/Other.kt": "fun x(db: ChatDb) = db.deleteConversation (1)"},
     "a wrapper in the database": {"ChatDb.kt": db.replace(DECL, "    fun drop(id: Long) = deleteConversation(id)\n" + DECL)},
     "the table directly": {"ChatDb.kt": db.replace(DECL, '    fun drop(id: Long) = writableDatabase.delete( "conversation", "id=$id", null)\n' + DECL)},
-    "the table in SQL": {"ui/Other.kt": 'val q = "delete  from conversation WHERE id=1"'},
+    "the table's name in a variable": {"ChatDb.kt": db.replace(DECL, '    fun drop(id: Long) { val t = "conversation"; writableDatabase.delete(t, "id=$id", null) }\n' + DECL)},
+    "the variable in another file": {"ui/Other.kt": 'fun x(d: ChatDb, t: String) = d.writableDatabase.delete(t, "id=1", null)'},
+    "the variable in the menu": menu('val t = "conversation"; db.writableDatabase.delete(t, "id=$id", null)'),
+    "the clean-up in the menu": menu("db.deleteConversationIfEmpty(id)"),
+    "the clean-up moved to the menu": {"AppUi.kt": app.replace("db.deleteConversationIfEmpty(made)", "true").replace(MENU, "db.deleteConversationIfEmpty(id)\n" + MENU)},
+    "SQL in two pieces": {"ChatDb.kt": db.replace(DECL, '    fun wipe(t: String) = writableDatabase.execSQL("DELETE " + "FROM $t")\n' + DECL)},
+    "the table in SQL": {"ChatDb.kt": db.replace(DECL, '    fun drop() = writableDatabase.execSQL("delete  from conversation")\n' + DECL)},
     "Behold deletes": {"AppUi.kt": app.replace(KEEP, "onKeep = { deleting = null; db.deleteConversation(id) }")},
     "the answers are swapped": {"AppUi.kt": app.replace(KEEP, "onKeep = { }").replace("onDelete = {", "onOther = {")},
     "delete while drawing": {"AppUi.kt": app.replace("onDelete = {", "onDelete = { }, other = run {")},
@@ -107,8 +139,6 @@ mutants = {
 for name, change in mutants.items():
     if all(code.get(n) == c for n, c in change.items()) or not problems({**code, **change}):
         bad.append(f"not caught: {name}")
-if problems({**code, "ui/Other.kt": "fun x(db: ChatDb) = db.deleteConversationIfEmpty(1)"}):
-    bad.append("the clean-up of empty conversations must stay allowed")
 for b in bad:
     print("FAIL:", b)
 print("OK" if not bad else "NOT OK", len(mutants), "mutations,", len(code), "production files")

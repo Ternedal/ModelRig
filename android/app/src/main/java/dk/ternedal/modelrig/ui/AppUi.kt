@@ -3752,7 +3752,7 @@ private fun ChatScreen(
 
 // ---- conversations list ----
 @Composable
-private fun ConversationsScreen(
+internal fun ConversationsScreen( // internal: its test drives the real screen
     db: ChatDb,
     store: TokenStore,
     activeConvId: Long?,
