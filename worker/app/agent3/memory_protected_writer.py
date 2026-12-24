@@ -16,9 +16,8 @@ from .memory import (
     MemoryNotFound,
     MemoryRecord,
     MemoryStoreError,
-    empty_write_ahead_log,
-    forget_fingerprints,
-    replaced_versions,
+    WriteAheadLog,
+    erase_forgotten,
 )
 from .memory_protected_reader import ProtectedMemoryReader
 from .memory_protection import (
@@ -69,6 +68,7 @@ class ProtectedMemoryWriter:
         self._lock = threading.RLock()
         self._closed = False
         self._conn: sqlite3.Connection | None = None
+        self._wal: WriteAheadLog | None = None
         self._validate_path()
 
         # Reuse the exact read boundary before opening a writable connection.
@@ -91,6 +91,8 @@ class ProtectedMemoryWriter:
                     "protected memory writer requires WAL journal mode"
                 )
             self._validate_migration()
+            self._wal = WriteAheadLog(self._conn, self._lock)
+            self._finish_earlier_forgetting()
         except (sqlite3.Error, MemoryProtectionError, ProtectedMemoryWriteError):
             self._close_connection()
             raise
@@ -102,6 +104,8 @@ class ProtectedMemoryWriter:
 
     def _close_connection(self) -> None:
         connection = self._conn
+        if self._wal is not None:
+            self._wal.close()
         self._conn = None
         if connection is not None:
             connection.close()
@@ -276,28 +280,17 @@ class ProtectedMemoryWriter:
             ).rowcount
             if changed != 1:
                 raise MemoryConflict("memory changed while protected delete committed")
-            # U2-M1c: the versions it replaced are forgotten with it.
-            replaced = replaced_versions(self._conn, cleaned_id)
-            forget_fingerprints(self._conn, [cleaned_id, *replaced])
-            for old_id in replaced:
-                self._execute(
-                    "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
-                    "value_protected=NULL,source_ref_protected=NULL,"
-                    "review_status='rejected',lifecycle_status='deleted',"
-                    "deleted_at=?,updated_at=?,protection_state='redacted',"
-                    "protection_fields='',protection_updated_at=? "
-                    "WHERE id=? AND lifecycle_status!='deleted'",
-                    (now, now, now, old_id),
-                )
-                self._validate_protected_row(self._row_locked(old_id))
+            # U2-M1c: the versions it replaced are forgotten with it. The authority is the one
+            # over the memory named; a public or operational version it replaced is erased as a
+            # part of it, while naming such a memory itself is still refused above.
+            erase_forgotten(self._conn, now, protected=True)
             deleted = self._row_locked(cleaned_id)
             if deleted is None:
                 raise ProtectedMemoryWriteError(
                     "protected delete lost the lifecycle tombstone"
                 )
             self._validate_protected_row(deleted)
-        with self._lock:
-            empty_write_ahead_log(self._conn)
+        self._wal.empty()
         return MemoryRecord(
             id=cleaned_id,
             subject="",
@@ -321,6 +314,19 @@ class ProtectedMemoryWriter:
             deleted_at=now,
             schema_version=int(row["schema_version"]),
         )
+
+    @property
+    def erasure_pending(self) -> bool:
+        """Whether erased text may still be in the write-ahead log."""
+        return self._wal is not None and self._wal.pending
+
+    def _finish_earlier_forgetting(self) -> None:
+        try:
+            with self._transaction():
+                erase_forgotten(self._conn, time.time(), protected=True)
+        except sqlite3.OperationalError:
+            pass  # the store is busy; the next open or forget does it
+        self._wal.empty()
 
     def _insert_locked(
         self,

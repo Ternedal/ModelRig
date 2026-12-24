@@ -78,6 +78,9 @@ Personal memory must not be switched on for real data until each of these is clo
 5. **One writer at a time, and a durable device store.** Shown on the rig: when a worker or a backend is
    restarted, the old process has ended and cannot store anything more before the new one answers. The
    device store, which holds the revocations and the tickets, survives a power cut.
+6. **Stores used before this.** An earlier version could leave erased text in unused parts of the database
+   file, depending on how SQLite was built. Such a store is vacuumed once before use, or not used. And there
+   is a decided way to forget public and operational memories in the encrypted store.
 
 ## 3. The journey today
 
@@ -98,11 +101,20 @@ with a new app on the same file for each restart. It asserts the context the mod
 - **The whole chain.** Forgetting a memory erases every version it replaced, in one transaction, in the
   plain and the encrypted store: text, source, subject and predicate (a model chooses those, and may put
   the memory itself in them). Erasing an old version alone leaves the current one. What is left is a
-  tombstone with ids, times, kind and sensitivity.
+  tombstone with ids, times, kind, sensitivity, source type and confidence.
 - **The encrypted store's exact-match index** loses the forgotten fingerprints in the same transaction.
   Before, they stayed, and the stale index then refused every later memory until it was repaired.
-- **The files.** Both stores ask SQLite to overwrite erased text, and empty the write-ahead log after
-  the erasure. An open reader can delay that last part, never the forget itself.
+- **What an earlier version left.** It kept the labels of what was forgotten and the text of the versions a
+  forgotten one had replaced. Opening a store, and every forget, erases all of that in the whole store.
+- **Mixed sensitivity.** The authority is the one over the memory named. A public or operational version it
+  replaced is erased with it. A public or operational memory named by itself is still refused by the
+  encrypted store's writer (stop 6).
+- **Forgotten is not yet gone from the files.** The forget is done when it is committed: the memory is no
+  longer given to anyone who asks after that. Both stores ask SQLite to overwrite erased text, but the
+  write-ahead log keeps the old pages until it is emptied, and a connection in the middle of a read (which
+  also still sees its old snapshot) prevents that. The store then tries again, after 1 second and up to
+  every minute, for as long as it is open, and once when it is opened. `erasure_pending` says whether text
+  may still be in the log.
 - **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
   completed turn gets its own random `source_ref` and is sent once.
 - **Not covered:** backups made before the forget (O4), the conversation itself (deleted on its own), and
@@ -134,8 +146,12 @@ Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, 
 6494955288 on `9d65fa21` (NO ACCEPT: P2.1b; N5) and 6495639660 on `50f4115c` (NO ACCEPT: P2.1c).
 
 Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
-erased (nothing is forgotten), a neighbour with its own history, an old version alone, an open reader.
-Mutants: 6 of 6 caught, and 8 of 8 for subject, predicate, the exact-match index and the history.
+erased (nothing is forgotten), a neighbour with its own history, an old version alone, a store from an earlier
+version (also one that was busy when opened), a migrated chain of mixed sensitivity, a reader that closes
+while the store stays open, and a log left by a process that ended. The exact-match index has its own test,
+with a rollback of both. Mutants: 17 of 17 caught.
+
+Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2.3).
 
 Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
 real routes; six refusals from both states with their audit reason) and the DC-L16 contract. Mutants: 9 of 9.

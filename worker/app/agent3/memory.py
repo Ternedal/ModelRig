@@ -56,37 +56,105 @@ class MemoryRecord:
         return data
 
 
-def replaced_versions(conn: sqlite3.Connection, memory_id: str) -> list[str]:
-    """Every version [memory_id] replaced, newest first. Both stores share the columns used."""
-    return [
-        str(row[0])
-        for row in conn.execute(
-            "WITH RECURSIVE chain(id) AS ("
-            "SELECT supersedes_id FROM agent_memories WHERE id=? "
-            "UNION SELECT m.supersedes_id FROM agent_memories m JOIN chain ON m.id=chain.id"
-            ") SELECT id FROM chain WHERE id IS NOT NULL",
-            (memory_id,),
-        ).fetchall()
-    ]
+# Every deleted memory, and every version one of those replaced, whatever its state.
+_FORGOTTEN = (
+    "WITH RECURSIVE forgotten(id) AS ("
+    "SELECT id FROM agent_memories WHERE lifecycle_status='deleted' "
+    "UNION SELECT m.supersedes_id FROM agent_memories m JOIN forgotten f ON m.id=f.id "
+    "WHERE m.supersedes_id IS NOT NULL) "
+)
+_FINGERPRINTS = "agent_memory_protected_verbatim_lookup"
 
 
-def forget_fingerprints(conn: sqlite3.Connection, memory_ids: list[str]) -> None:
-    """Take forgotten memories out of the encrypted store's exact-match index, if it has one.
+def erase_forgotten(conn: sqlite3.Connection, now: float, *, protected: bool) -> None:
+    """Make it true that nothing is left of what has been forgotten.
 
-    In the same transaction as the erasure: a fingerprint of a forgotten text is a trace of
-    it, and an index holding more than the active memories refuses every later write.
+    A forgotten memory is a tombstone without subject, predicate, value or source, and so is
+    every version it replaced. An earlier version of this code left the labels, and the text of
+    replaced versions, so this covers the whole store and not only the memory at hand. Runs
+    in the caller's transaction. In the encrypted store ([protected]) a public or operational
+    version is a plain row and stays one: only its content goes.
     """
-    table = "agent_memory_protected_verbatim_lookup"
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-        conn.executemany(f"DELETE FROM {table} WHERE memory_id=?", [(i,) for i in memory_ids])
+    kinds = [("", (), "")]
+    if protected:
+        kinds = [
+            (",value_protected=NULL,source_ref_protected=NULL,protection_state='redacted',"
+             "protection_fields='',protection_updated_at=?", (now,), " AND sensitivity IN ('private','secret')"),
+            ("", (), " AND sensitivity NOT IN ('private','secret')"),
+        ]
+    for columns, values, only in kinds:
+        conn.execute(
+            _FORGOTTEN + "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
+            "review_status='rejected',deleted_at=COALESCE(deleted_at,?),"
+            "updated_at=CASE lifecycle_status WHEN 'deleted' THEN updated_at ELSE ? END,"
+            "lifecycle_status='deleted'" + columns + " WHERE id IN (SELECT id FROM forgotten) "
+            "AND (lifecycle_status<>'deleted' OR subject<>'' OR predicate<>'' OR value<>'' "
+            "OR source_ref IS NOT NULL)" + only,
+            (now, now, *values),
+        )
+    # A fingerprint of a forgotten text is a trace of it, and an index holding more than the
+    # active memories refuses every later write.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_FINGERPRINTS,)).fetchone():
+        conn.execute(
+            f"DELETE FROM {_FINGERPRINTS} WHERE memory_id IN "
+            "(SELECT id FROM agent_memories WHERE lifecycle_status='deleted')"
+        )
 
 
-def empty_write_ahead_log(conn: sqlite3.Connection) -> None:
-    """Best effort after an erasure that is already committed: never turns it into a failure."""
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-    except sqlite3.Error:
-        pass
+class WriteAheadLog:
+    """Empties the write-ahead log after an erasure, which still holds the pages from before it.
+
+    The erasure is committed by then and never depends on this. Another connection in the
+    middle of a read keeps SQLite from emptying the log, and nothing makes it try again by
+    itself while the store stays open. So this does, until it has: [pending] says whether
+    erased text may still be on disk.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, lock: Any, *, retry_seconds: float = 1.0):
+        self._conn = conn
+        self._lock = lock
+        self._first = self._wait = retry_seconds
+        self._timer: threading.Timer | None = None
+        self._closed = False
+        self.pending = False
+
+    def empty(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self.pending = not self._truncate()
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if not self.pending:
+                self._wait = self._first
+                return
+            self._timer = threading.Timer(self._wait, self.empty)
+            self._timer.daemon = True
+            self._timer.start()
+            self._wait = min(2 * self._wait, 60.0)
+
+    def _truncate(self) -> bool:
+        try:
+            patience = int(self._conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            self._conn.execute("PRAGMA busy_timeout=0")  # holding the store's lock: do not wait here
+            try:
+                busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                self._conn.execute(f"PRAGMA busy_timeout={patience}")
+            return int(busy) == 0
+        except sqlite3.Error:
+            return False
+
+    def close(self) -> None:
+        """Before the connection closes: one last try, and no more after it."""
+        with self._lock:
+            if self.pending:
+                self.empty()
+            self._closed = True
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
 
 
 class MemoryStore:
@@ -145,9 +213,12 @@ class MemoryStore:
             "ON agent_memories(updated_at DESC)"
         )
         self._conn.commit()
+        self._wal = WriteAheadLog(self._conn, self._lock)
+        self._finish_earlier_forgetting()
 
     def close(self) -> None:
         with self._lock:
+            self._wal.close()
             self._conn.close()
 
     def create(
@@ -256,36 +327,40 @@ class MemoryStore:
 
         Subject and predicate go too: a model may have put the memory itself in them.
         Forgetting a memory forgets what it was corrected from too (U2-M1c, #2655): every
-        version it replaced is erased in the same transaction. The write-ahead log, which
-        still holds the old pages, is then emptied, unless another connection is reading;
-        in that case SQLite empties it at a later checkpoint.
+        version it replaced is erased in the same transaction. The files follow as soon as
+        no other connection is reading; see [WriteAheadLog].
         """
         memory_id = self._clean_id(memory_id)
         now = time.time()
         with self._transaction():
-            for old_id in replaced_versions(self._conn, memory_id):
-                self._conn.execute(
-                    "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,review_status='rejected',"
-                    "lifecycle_status='deleted',updated_at=?,deleted_at=? "
-                    "WHERE id=? AND lifecycle_status!='deleted'",
-                    (now, now, old_id),
-                )
             changed = self._conn.execute(
-                "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,review_status='rejected',"
-                "lifecycle_status='deleted',updated_at=?,deleted_at=? "
+                "UPDATE agent_memories SET lifecycle_status='deleted',updated_at=?,deleted_at=? "
                 "WHERE id=? AND lifecycle_status!='deleted'",
                 (now, now, memory_id),
             ).rowcount
             if changed != 1:
                 raise MemoryNotFound("memory not found")
+            erase_forgotten(self._conn, now, protected=False)
             deleted = self._record(
                 self._conn.execute(
                     "SELECT * FROM agent_memories WHERE id=?", (memory_id,)
                 ).fetchone()
             )
-        with self._lock:
-            empty_write_ahead_log(self._conn)
+        self._wal.empty()
         return deleted
+
+    @property
+    def erasure_pending(self) -> bool:
+        """Whether erased text may still be in the write-ahead log."""
+        return self._wal.pending
+
+    def _finish_earlier_forgetting(self) -> None:
+        try:
+            with self._transaction():
+                erase_forgotten(self._conn, time.time(), protected=False)
+        except sqlite3.OperationalError:
+            pass  # the store is busy; the next open or forget does it
+        self._wal.empty()
 
     def list(
         self,
