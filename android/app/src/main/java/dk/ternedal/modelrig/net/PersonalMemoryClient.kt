@@ -135,7 +135,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
             resp.code == 503 && reason == "memory_change_unknown" -> MemoryProblem.UNKNOWN
             // Refused before anything was asked of the memory: nothing was done.
             resp.code == 400 && reason == "invalid_request" -> MemoryProblem.UNAVAILABLE
-            resp.code == 401 && said?.opt("error") is String -> MemoryProblem.UNPAIRED
+            resp.code == 401 && said != null && said.length() == 1 && said.opt("error") in NOT_PAIRED -> MemoryProblem.UNPAIRED
             resp.code == 404 && body.trim() == "404 page not found" -> MemoryProblem.OFF
             else -> if (changes) MemoryProblem.UNKNOWN else MemoryProblem.UNAVAILABLE
         }
@@ -155,5 +155,8 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
 
     companion object {
         const val PATH = "/api/v1/memories"
+
+        /** The two answers of the rig's `authMW` (`backend/internal/httpapi/server.go`). */
+        private val NOT_PAIRED = setOf<Any>("missing bearer token", "invalid token")
     }
 }

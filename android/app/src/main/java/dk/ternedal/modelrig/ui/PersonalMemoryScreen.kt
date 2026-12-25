@@ -154,7 +154,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
 
     private suspend fun first() {
         loaded = false
-        stale = items.isNotEmpty()
+        next = "" // the next page belongs to the list that is being replaced, also if that fails
         when (val page = ask { it.page("") }) {
             is MemoryAnswer.Ok -> {
                 items = page.value.items
@@ -165,7 +165,10 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
                 // What is being corrected may no longer be what the rig has.
                 if (editing != null && editing !in items) stopEditing()
             }
-            is MemoryAnswer.No -> failed(page.problem, changing = false)
+            is MemoryAnswer.No -> {
+                stale = items.isNotEmpty()
+                failed(page.problem, changing = false)
+            }
         }
     }
 
@@ -177,6 +180,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
                 val why = error
                 stopEditing()
                 error = null
+                stale = items.isNotEmpty() // already now, while it is being read again
                 first()
                 notice = if (loaded) "$why ${PersonalMemoryText.READ_AGAIN}" else why
             }
@@ -263,7 +267,7 @@ internal fun PersonalMemoryContent(
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
         state.error?.let { Said(it, KalivTheme.colors.danger) }
         state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
-        if (state.stale && !state.busy) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
+        if (state.stale) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
         LazyColumn(Modifier.weight(1f).padding(horizontal = 15.dp)) {
             if (state.loaded && state.items.isEmpty()) {
                 item {

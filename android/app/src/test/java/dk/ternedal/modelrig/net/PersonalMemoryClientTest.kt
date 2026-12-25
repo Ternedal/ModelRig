@@ -51,7 +51,8 @@ class PersonalMemoryClientTest {
         fun reason(r: String) = """{"error":"x","reason":"$r"}"""
         val both = listOf(
             Triple(404, "404 page not found\n", MemoryProblem.OFF),
-            Triple(401, """{"error":"invalid token"}""", MemoryProblem.UNPAIRED),
+            Triple(401, """{"error":"invalid token"}""" + "\n", MemoryProblem.UNPAIRED),
+            Triple(401, """{"error":"missing bearer token"}""", MemoryProblem.UNPAIRED),
             Triple(403, reason("personal_memory_grant_required"), MemoryProblem.NO_GRANT),
             Triple(503, reason("memory_unavailable"), MemoryProblem.UNAVAILABLE),
             Triple(400, reason("invalid_request"), MemoryProblem.UNAVAILABLE),
@@ -68,7 +69,8 @@ class PersonalMemoryClientTest {
             Triple(403, reason("memory_changed_access_ended"), MemoryProblem.DONE_ACCESS_ENDED),
             // Not one of the rig's answers to a change: nobody has said that nothing happened.
             Triple(400, "", MemoryProblem.UNKNOWN), Triple(400, "<html>", MemoryProblem.UNKNOWN), Triple(400, reason("else"), MemoryProblem.UNKNOWN),
-            Triple(401, "", MemoryProblem.UNKNOWN), Triple(401, "<html>", MemoryProblem.UNKNOWN),
+            Triple(401, "", MemoryProblem.UNKNOWN), Triple(401, "<html>", MemoryProblem.UNKNOWN), Triple(401, """{"error":"login required"}""", MemoryProblem.UNKNOWN),
+            Triple(401, """{"error":"invalid token","by":"proxy"}""", MemoryProblem.UNKNOWN), Triple(401, """{"error":null}""", MemoryProblem.UNKNOWN),
             Triple(404, "", MemoryProblem.UNKNOWN), Triple(404, "<html>not found", MemoryProblem.UNKNOWN), Triple(404, reason("else"), MemoryProblem.UNKNOWN),
             Triple(503, "", MemoryProblem.UNKNOWN), Triple(403, "", MemoryProblem.UNKNOWN),
             Triple(500, reason("memory_gone"), MemoryProblem.UNKNOWN), Triple(307, "", MemoryProblem.UNKNOWN),

@@ -344,4 +344,70 @@ class PersonalMemoryScreenTest {
         assertEquals(ask, info.imeOptions and ask)
         text("${PersonalMemoryText.CORRECT_NOTE} ${PersonalMemoryText.KEYBOARD_NOTE}").assertIsDisplayed()
     }
+
+    // The next page of a list that was given up would be shown as if it were the whole one.
+    @Test
+    fun aListThatCouldNotBeReadAgainHasNoNextPage() {
+        for (how in listOf("reload", "last shown forgotten", "unclear change")) {
+            val rig = Rig((1..3).map { item(it, "minde $it") }, pageSize = 1)
+            val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+            kotlinx.coroutines.runBlocking {
+                state.reload()
+                assertEquals("1", state.next)
+                rig.pageProblem = MemoryProblem.UNREACHABLE
+                if (how == "unclear change") rig.changeProblem = MemoryProblem.UNKNOWN
+                state.forgetting = state.items[0]
+                if (how == "reload") state.reload() else state.forget()
+                rig.pageProblem = null
+                val shown = state.items
+                val asked = rig.asked.size
+                assertEquals(how, "", state.next)
+                assertEquals(how, shown.isNotEmpty(), state.stale)
+                assertFalse(how, state.loaded)
+                state.more()
+                assertEquals("$how: nothing was fetched", asked, rig.asked.size)
+                assertEquals(how, shown, state.items)
+                state.reload()
+            }
+            assertTrue(how, state.loaded && !state.stale && state.next == "1" && state.items == rig.kept.take(1))
+        }
+    }
+
+    /** What the rig is asked waits here until [run], so the screen can be looked at meanwhile. */
+    private class Held : kotlinx.coroutines.CoroutineDispatcher() {
+        val waiting = ArrayDeque<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { waiting += block }
+        fun run() = waiting.removeFirst().run()
+    }
+
+    @Test
+    fun theWarningStaysWhileTheRigIsAsked() {
+        val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+        val held = Held()
+        compose.setContent { ModelRigTheme(dark = true) { PersonalMemoryContent(rig, onBack = {}, io = held) } }
+        fun answer() { compose.waitForIdle(); compose.runOnUiThread { held.run() }; compose.waitForIdle() }
+        fun reload() { compose.onNodeWithContentDescription("Mere").performClick(); compose.waitForIdle() }
+        answer()
+        reload()
+        gone(PersonalMemoryText.STALE) // an ordinary reading: nothing says yet that the list is old
+        rig.pageProblem = MemoryProblem.UNREACHABLE
+        answer()
+        text(PersonalMemoryText.STALE).assertIsDisplayed()
+        reload()
+        text(PersonalMemoryText.STALE).assertIsDisplayed()
+        rig.pageProblem = null
+        answer()
+        gone(PersonalMemoryText.STALE)
+        // An unclear change: old from the moment that is known.
+        rig.changeProblem = MemoryProblem.UNKNOWN
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[2].performClick()
+        answer()
+        text("Solsikke").assertIsDisplayed()
+        text(PersonalMemoryText.STALE).assertIsDisplayed()
+        answer()
+        gone(PersonalMemoryText.STALE)
+        text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true) + " " + PersonalMemoryText.READ_AGAIN).assertIsDisplayed()
+    }
 }
