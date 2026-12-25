@@ -830,13 +830,22 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
      * Removes every conversation the rig has said is deleted (Anders 24/12: "Slet" also removes the
      * copy on the other devices), and remembers them like the user's own deletes. Only the rig's
      * own word made the mark, so nothing is asked again. Returns their ids here.
+     *
+     * Run after every pull. With nothing marked it writes nothing, so the open history is not read
+     * and searched again for it; a mark made after that look goes the next time.
      */
-    fun removeDeletedOnRig(): List<Long> = storing {
+    fun removeDeletedOnRig(): List<Long> =
+        if (markedDeletedOnRig(writableDatabase).isEmpty()) emptyList() else storing { removeMarked() }
+
+    private fun markedDeletedOnRig(db: SQLiteDatabase): List<Long> =
+        db.rawQuery("SELECT id FROM conversation WHERE rig_deleted_at IS NOT NULL", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+
+    private fun removeMarked(): List<Long> {
         val db = writableDatabase
         db.beginTransaction()
-        try {
-            val ids = db.rawQuery("SELECT id FROM conversation WHERE rig_deleted_at IS NOT NULL", null)
-                .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+        return try {
+            val ids = markedDeletedOnRig(db)
             if (ids.isNotEmpty()) {
                 db.execSQL("INSERT OR IGNORE INTO removed_conversation(ref) SELECT ref FROM conversation WHERE rig_deleted_at IS NOT NULL AND ref <> ''")
                 db.execSQL("DELETE FROM conversation WHERE rig_deleted_at IS NOT NULL")
