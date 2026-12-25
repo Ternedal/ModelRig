@@ -63,7 +63,7 @@ internal fun desktopNexusCatalogStateText(catalog: NexusCatalog): String = when 
 internal fun desktopNexusCatalogError(raw: String?): String {
     val message = raw.orEmpty()
     return when {
-        message.contains("(401)") -> "Ikke godkendt. Parringen mangler eller er udløbet."
+        message.contains("(401)") -> UNAUTHORIZED_TEXT
         message.contains("(502)") -> "Nexus-kataloget er ikke tilgængeligt fra riggen lige nu."
         message.contains("rejected") -> "Riggen sendte et katalog, der ikke overholder kontrakten. Det vises ikke."
         message.contains("Connection refused", ignoreCase = true) ||

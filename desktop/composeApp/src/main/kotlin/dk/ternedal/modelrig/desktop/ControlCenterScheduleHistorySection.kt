@@ -74,7 +74,7 @@ internal fun desktopControlCenterScheduleHistoryError(raw: String?): String {
     val message = raw.orEmpty()
     return when {
         message.contains("(401)") ->
-            "Ikke godkendt. Parringen mangler eller er udløbet."
+            UNAUTHORIZED_TEXT
         message.contains("(502)") ->
             "Execution-historikken er ikke tilgængelig fra riggen lige nu."
         message.contains("timed out", ignoreCase = true) ||

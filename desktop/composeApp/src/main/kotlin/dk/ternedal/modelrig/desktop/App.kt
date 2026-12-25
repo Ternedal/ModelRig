@@ -1804,7 +1804,7 @@ private fun PresetRow(db: DesktopChatDb, source: String, currentPrompt: String, 
  * is shown only when it is the clients' own bounded vocabulary
  * ([ClientErrorCopy]); arbitrary exception text is never echoed.
  */
-private fun apiErrorHint(raw: String?): String {
+internal fun apiErrorHint(raw: String?): String {
     val msg = raw.orEmpty()
     val known = ClientErrorCopy.safeOrNull(msg)
     if (known != null && known.endsWith(" unavailable")) {
@@ -1815,8 +1815,9 @@ private fun apiErrorHint(raw: String?): String {
         // "Tool layer disabled" masquerading as a timeout cost a whole hunt.
         msg.contains("tool layer is disabled") || msg.contains("(403)") ->
             "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
-        msg.contains("(401)") || msg.contains("401") ->
-            "Ikke godkendt (401). Parringen mangler eller er udløbet — brug \"Par med rig\" under Indstillinger."
+        // The address can be the rig or an Ollama of its own, so the text does not say which refused.
+        msg.contains("(401)") ->
+            "Ikke godkendt (401). Serveren afviste adgangen. Er det riggen, så brug \"Par med rig\" under Indstillinger."
         msg.contains("(404)") ->
             "Ikke fundet (404). Tjek modelnavn og at stien er /api/v1/… mod backenden."
         msg.contains("(502)") || msg.contains("(503)") ->
