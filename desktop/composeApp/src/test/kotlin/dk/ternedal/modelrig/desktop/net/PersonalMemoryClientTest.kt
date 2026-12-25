@@ -276,6 +276,26 @@ class PersonalMemoryClientTest {
         )
     }
 
+    // Both ways Java can come back for the body: by its length first, or for the body itself.
+    @Test
+    fun theBodyIsHandedOverOnce() {
+        val once = PersonalMemoryClient.Once("abc".toByteArray())
+        assertEquals(3, once.contentLength())
+        assertEquals(false, once.handedOver)
+        fun take(): String {
+            val got = StringBuilder()
+            once.subscribe(object : java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer> {
+                override fun onSubscribe(s: java.util.concurrent.Flow.Subscription) = s.request(Long.MAX_VALUE)
+                override fun onNext(part: java.nio.ByteBuffer) { got.append(Charsets.UTF_8.decode(part)) }
+                override fun onError(e: Throwable) { got.append("refused") }
+                override fun onComplete() { got.append(".") }
+            })
+            return got.toString()
+        }
+        assertEquals(listOf("abc.", "refused", "refused"), List(3) { take() })
+        assertTrue(once.handedOver && runCatching { once.contentLength() }.isFailure)
+    }
+
     @Test
     fun aRigThatFallsSilentIsNotWaitedForForGood() {
         val asks = listOf<(PersonalMemoryClient) -> Any>({ it.page("") }, { it.correct(item, "x") }, { it.forget(item) })

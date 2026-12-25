@@ -134,7 +134,7 @@ class PersonalMemoryClient internal constructor(
      * program (`jdk.httpclient.enableAllMethodRetry`), so it is not left to that: a second attempt stops
      * here, before anything of it is written, and the rig never gets a change twice.
      */
-    private class Once(private val body: ByteArray) : HttpRequest.BodyPublisher {
+    internal class Once(private val body: ByteArray) : HttpRequest.BodyPublisher {
         private val taken = AtomicBoolean()
         /** False: the rig cannot have got the request. True: it may have. */
         val handedOver get() = taken.get()

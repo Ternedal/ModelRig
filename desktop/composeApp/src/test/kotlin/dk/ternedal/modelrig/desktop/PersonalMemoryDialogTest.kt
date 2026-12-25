@@ -301,6 +301,23 @@ class PersonalMemoryDialogTest {
         override fun unprotect(envelope: String): String = envelope.removePrefix(dk.ternedal.modelrig.desktop.data.CREDENTIAL_ENVELOPE_PREFIX)
     }
 
+    @Test
+    fun aWindowThatIsOverAsksNothing() {
+        val rig = Rig((1..3).map { item(it, "minde $it") }, pageSize = 1)
+        val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+        runBlocking {
+            state.reload()
+            val first = state.items[0]
+            state.giveUp()
+            state.edit(first)
+            state.draft = "Kornblomst"
+            state.forgetting = first
+            state.reload(); state.more(); state.save(); state.forget()
+        }
+        assertEquals(listOf("page "), rig.asked)
+        assertTrue(state.items.isEmpty() && state.editing == null && state.error == PersonalMemoryText.REBOUND)
+    }
+
     // The whole program: a pairing begun in Indstillinger is finished while the memories are shown.
     @Test
     fun aLatePairingEndsTheOpenWindow() {
