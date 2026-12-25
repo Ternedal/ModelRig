@@ -479,8 +479,33 @@ check("Trigger" not in op_body and contract.count("= one_pass_after(") == 9,
 # older pass could finish (paused, or already inside the window), and one result is not judged.
 check(contract.count(" r = run_task(") == 5 and "run_task(first." not in contract and "run_task(last_run()" not in contract,
       "no pass that follows a change is read as 'the next attestation' of the scheduled task")
-check("must(child_there()," in contract and "check(child_there()," in contract,
-      "the tray app's child is seen before the pass and after Check, so 'locked' is said with it there")
+tray_case = contract[contract.find("def tray_child("):contract.find("-- a stale attestation and removal")]
+check("child.append(one)" in tray_case and "tray_child() == child[0]" in tray_case,
+      "the same child is seen before the pass and after Check, so 'locked' is said with it there")
+check("stop_the_child(*child[0])" in tray_case and "-like" not in tray_case and "Stop-Process" not in tray_case
+      and ".Ticks -ne {ticks}" in tray_case and tray_case.count(".Kill()") == 1,
+      "cleanup stops the process with that number AND start time, never one that only has a similar path (P2.2)")
+crash_case = contract[contract.find("-- #2555: a Pull killed inside"):contract.find("-- #2562 P1.3")]
+check("lease_quiesce.saw_the_live_lease(r, left_behind, crashed_at)" in crash_case and "runs_out + 5 - time.time()" in crash_case,
+      "the crash case judges the pass, and waits, by the expiry in the lease itself (P2.1)")
+
+print("\n-- the pass saw THAT lease while it was valid (review 6503319057, P2.1)")
+LEASE = {"expires_at": "2026-12-25T03:06:00Z"}
+CRASH = q.utc("2026-12-25T03:00:10Z") + 0.7
+PASS = {"state": "maintenance", "checked_at": "2026-12-25T03:01:00Z", "maintenance": {"model": "m", "expires_at": "2026-12-25T03:06:00Z"}}
+check(q.saw_the_live_lease(PASS, LEASE, CRASH) is None, "the same lease, after the crash, before the expiry")
+check(q.saw_the_live_lease({**PASS, "checked_at": "2026-12-25T03:00:10Z"}, LEASE, CRASH) is None, "in the same second as the crash (whole seconds)")
+for label, attested, want in [
+    ("the pass came at the expiry", {**PASS, "checked_at": "2026-12-25T03:06:00Z"}, "too late"),
+    ("the attestation is from before the crash", {**PASS, "checked_at": "2026-12-25T03:00:09Z"}, "before the crash"),
+    ("it saw another lease", {**PASS, "maintenance": {"expires_at": "2026-12-25T03:05:59Z"}}, "not until"),
+    ("it names no lease", {**PASS, "maintenance": None}, "could not be read"),
+    ("it locked", {**PASS, "state": "locked"}, "attested 'locked'"),
+    ("there is no attestation", {}, "could not be read"),
+    ("an unreadable time", {**PASS, "checked_at": "soon"}, "could not be read"),
+]:
+    wrong = q.saw_the_live_lease(attested, LEASE, CRASH)
+    check(want in (wrong or ""), f"{label}: not accepted ({wrong})")
 check("return attestation.read_bytes(), attestation.stat().st_mtime_ns" in defined_as("attestation_snapshot"),
       "untouched means the same bytes AND the same write time: a renewal can write the same words")
 

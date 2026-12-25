@@ -1432,26 +1432,32 @@ try:
         "    time.sleep(0.5)\n")
     os.environ["PYTHONHOME"] = sys.base_prefix
     crashed = subprocess.Popen(["pwsh", "-NoProfile", "-File", str(SCRIPT), "-Mode", "Pull", "-OllamaDir", str(work),
-                                "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "1"],
+                                "-Group", GROUP, *pull_args, "-Model", "qwen3:8b", "-WindowMinutes", "4"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     background.append(crashed)
     for _ in range(240):
         if (work / "pull-started").exists():
             break
         time.sleep(0.5)
-    started = time.time()
     crashed.kill()  # the test's own Pull: a power cut in the middle of the window
     crashed.wait()
+    crashed_at = time.time()
     if saved_home is None:
         os.environ.pop("PYTHONHOME", None)
     else:
         os.environ["PYTHONHOME"] = saved_home
     check((watch_dir / "maintenance.json").exists() and rule_names() == [] and not admitted()[0],
           "after the crash: lease left, rules gone, Kaliv refuses")
+    left_behind = json.loads((watch_dir / "maintenance.json").read_text(encoding="utf-8-sig"))
+    runs_out = lease_quiesce.utc(left_behind.get("expires_at"))
+    check(runs_out - time.time() >= 4 * 60,
+          f"the lease the crash left has time for a slow pass too ({runs_out - time.time():.0f} s; window 4 + 2 min)")
     r = one_pass_after(lambda: None)  # it must begin after the crash; one from before it proves nothing
-    check(r.get("state") == "maintenance" and rule_names() == [],
-          f"a pass before the expiry keeps 'maintenance' and does not re-lock ({r.get('state')})")
-    time.sleep(max(0, started + 3 * 60 + 5 - time.time()))  # WindowMinutes 1 + 2 min grace
+    wrong = lease_quiesce.saw_the_live_lease(r, left_behind, crashed_at)
+    check(wrong is None and rule_names() == [],
+          f"a pass before the expiry sees that lease, keeps 'maintenance' and does not re-lock "
+          f"({wrong or r.get('checked_at', '') + ' < ' + left_behind['expires_at']})")
+    time.sleep(max(0, runs_out + 5 - time.time()))  # the lease's own expiry, not an estimate
     r = until_state("locked")
     log = (watch_dir / "watch.jsonl").read_text(encoding="utf-8-sig").splitlines()
     relock = [json.loads(x) for x in log if '"reapplied"' in x and "lease expired" in x]
@@ -1559,28 +1565,48 @@ try:
              f"'http://127.0.0.1:{port}/slow']); p.wait()")
     trays: list[subprocess.Popen] = []
 
-    def child_there() -> bool:
-        found, count = ps(f"@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={trays[0].pid}\" -ErrorAction Stop | "
-                          "Where-Object { $_.ExecutablePath -like '*\\TrayChild\\msedgewebview2.exe' }).Count") if trays else (False, "")
-        return found and count.strip() == "1"
+    child: list[tuple[int, int]] = []  # (pid, start time in ticks) of the one process this test started
+
+    def tray_child() -> tuple[int, int] | None:
+        """The tray app's child: its number, its start time, and the test's own helper as its image.
+        Windows may name the path in 8.3 form, so both are resolved before they are compared."""
+        if not trays:
+            return None
+        found, line = ps(f"$c = @(Get-CimInstance Win32_Process -Filter \"ParentProcessId={trays[0].pid}\" -ErrorAction Stop | "
+                         "Where-Object Name -eq 'msedgewebview2.exe'); if ($c.Count -ne 1) { throw \"$($c.Count) children\" }; "
+                         "$p = Get-Process -Id $c[0].ProcessId -ErrorAction Stop; "
+                         "\"$($p.Id)|$($p.StartTime.ToUniversalTime().Ticks)|$($c[0].ExecutablePath)\"")
+        parts = line.strip().split("|")
+        if not found or len(parts) != 3 or os.path.realpath(parts[2]).lower() != os.path.realpath(helper).lower():
+            return None
+        return int(parts[0]), int(parts[1])
+
+    def stop_the_child(pid: int, ticks: int) -> bool:
+        """Stops that process and no other: the open handle keeps its number from being reused
+        between the look at its start time and the stop. True when it is known to be gone."""
+        ok, said = ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if (-not $p) {{ 'gone'; exit 0 }}; "
+                      f"$null = $p.Handle; if ($p.StartTime.ToUniversalTime().Ticks -ne {ticks}) {{ 'gone'; exit 0 }}; "
+                      "$p.Kill(); if ($p.WaitForExit(15000)) { 'gone' } else { 'still there' }")
+        return ok and said.strip() == "gone"
 
     def open_the_tray() -> None:
         trays.append(subprocess.Popen([str(tray), "-c", spawn], env=PY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         background.append(trays[0])
         time.sleep(3)
-        must(child_there(), "the tray app has no child to look at")
+        one = tray_child()
+        must(one is not None, "the tray app has no child to look at")
+        child.append(one)
 
     r = one_pass_after(open_the_tray)  # an older pass would say 'locked' without having seen the child
     ok, reason = admitted()
     code, out = lock("Check", work)
-    check(child_there(), "the tray app's child was there for the pass, Kaliv's own probe and Check")
+    check(bool(child) and tray_child() == child[0], "the same child of the tray app was there for the pass, Kaliv's own probe and Check")
     check(r.get("state") == "locked" and ok and code == 0
           and not any("TrayChild" in x for x in out.get("inventory", []) + out.get("uncovered", [])),
           f"a tray process with a child OUTSIDE the installation: locked, admitted, child not inventoried ({r.get('state')}, {reason})")
     for tp in trays:
         stop(tp)
-    ps("Get-CimInstance Win32_Process | Where-Object ExecutablePath -like '*\\TrayChild\\msedgewebview2.exe' | "  # long or 8.3 path
-       "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")  # only the test's own helper
+    check(bool(child) and stop_the_child(*child[0]), f"cleanup: exactly the child this test started is gone ({child})")
 
     print("\n-- a stale attestation and removal")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))

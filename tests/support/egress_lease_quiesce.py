@@ -11,7 +11,9 @@ baseline, and the answer is the first attestation that differs from that baselin
 """
 from __future__ import annotations
 
+import calendar
 import re
+import time
 from typing import Callable, TypeVar
 
 T = TypeVar("T")
@@ -319,3 +321,28 @@ def try_users_as_owner(
             raise RuntimeError(f"the task's owner and DACL could not be put back: {why.strip()[-200:]}")
         protected(read())
     return answer
+
+
+def utc(stamp: object) -> float:
+    """Seconds since 1970 for a stamp like 2026-12-25T03:00:00Z. Raises on anything else."""
+    return calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def saw_the_live_lease(attested: dict, lease: dict, since: float) -> str | None:
+    """None when a pass begun after `since` (seconds) saw exactly this lease while it was valid;
+    otherwise what is wrong. 'maintenance' alone does not say which lease was seen, or that it
+    had not run out (#2723 review 6503319057, P2.1)."""
+    try:
+        seen, expires = utc((attested.get("maintenance") or {}).get("expires_at")), utc(lease.get("expires_at"))
+        checked = utc(attested.get("checked_at"))
+    except ValueError as exc:
+        return f"a time could not be read ({exc})"
+    if attested.get("state") != "maintenance":
+        return f"the pass attested {attested.get('state')!r}"
+    if seen != expires:
+        return f"the pass saw a lease until {attested['maintenance']['expires_at']}, not until {lease['expires_at']}"
+    if checked < int(since):  # stamps have whole seconds
+        return f"the attestation of {attested['checked_at']} is from before the crash"
+    if checked >= expires:
+        return f"the pass came too late: {attested['checked_at']}, and the lease ran out {lease['expires_at']}"
+    return None
