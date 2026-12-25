@@ -682,6 +682,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_stage_b_physical_gate.py`
 - `tests/workflow_stage_b_reboot_proof.py`
 - `tests/workflow_stage_b_verdict.py`
+- `tests/workflow_stage_b_waits_for_ollama.py`
 - `tests/workflow_stage_b_weighted_sharding.py`
 - `tests/workflow_staged_promotion_runbook.py`
 - `tests/workflow_stale_check.py`

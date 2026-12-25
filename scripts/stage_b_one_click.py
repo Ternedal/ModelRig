@@ -69,9 +69,13 @@ RELEASE_REPO = "Ternedal/ModelRig"
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 BACKEND_HEALTH = "http://127.0.0.1:8080/healthz"
 WORKER_HEALTH = "http://127.0.0.1:8099/healthz"
+RIG_HEALTH = "http://127.0.0.1:8099/health/full"
 AGENT3_STATUS = "http://127.0.0.1:8080/api/v1/experimental/agent3/status"
 SUPERVISOR_TASK = "KalivSupervisor"
 READY_TIMEOUT_S = 300.0
+# Ollama was measured to answer 2.4 to 2.8 minutes after boot (rig, 25/12). Below the soak
+# policy's 15-minute gap, so a wait that ends here has not by itself broken the soak.
+RIG_HEALTH_TIMEOUT_S = 600.0
 
 
 class StageBError(RuntimeError):
@@ -385,6 +389,45 @@ def wait_ready(timeout: float = READY_TIMEOUT_S) -> float | None:
             pass
         time.sleep(1.0)
     return None
+
+
+def rig_health() -> tuple[bool, str]:
+    """The worker's verdict on the whole chain, Ollama included, and what is wrong with it."""
+    try:
+        payload = get_json(RIG_HEALTH, timeout=15.0)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return False, f"/health/full svarer ikke ({type(exc).__name__})"
+    if not isinstance(payload, dict):
+        return False, "/health/full gav et ukendt svar"
+    if payload.get("ok") is True:
+        return True, ""
+    faults = payload.get("faults")
+    named = ", ".join(str(item)[:40] for item in faults[:8]) if isinstance(faults, list) else ""
+    return False, f"/health/full melder fejl i: {named or 'ukendt'}"
+
+
+def wait_for_whole_rig(state: dict[str, Any], timeout: float = RIG_HEALTH_TIMEOUT_S) -> None:
+    """After the reboot, hold the supervisor trials until the soak's probe would be green.
+
+    /healthz does not ask Ollama, but the soak probe does, and a red probe is excused only
+    until the last supervisor stamp. With Ollama still starting, that stamp was set too early
+    and the six-hour soak could not pass (#2275, 8047517488). No observation is written here.
+    """
+    if state.get("supervisor_backend_done") and state.get("supervisor_worker_done"):
+        return
+    note("Venter på at hele riggen er klar, også Ollama. Start den ikke i hånden...")
+    deadline = time.monotonic() + timeout
+    while True:
+        healthy, detail = rig_health()
+        if healthy:
+            ok("Hele riggen er klar (/health/full).")
+            return
+        if time.monotonic() >= deadline:
+            raise StageBError(
+                f"Riggen er ikke helt klar efter {timeout:.0f} s: {detail}. Reboot-beviset er "
+                "gemt. Ret fejlen, og kør wizard'en igen, før soakens hul når 15 minutter."
+            )
+        time.sleep(2.0)
 
 
 def listener_pid(port: int) -> int | None:
@@ -960,6 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
     # candidate is what is actually running.
     trial_good_update(observations, state)
     trial_reboot(observations, state)
+    wait_for_whole_rig(state)
     trial_supervisor(observations, state, "backend", 8080)
     trial_supervisor(observations, state, "worker", 8099)
     trial_bad_update(observations, state)
