@@ -2104,7 +2104,7 @@ private fun ChatScreen(
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = dk.ternedal.modelrig.logic.InterruptedReply.failedText(turnStop.stopped, err!!) { friendlyError(it) })
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
@@ -2392,7 +2392,7 @@ private fun ChatScreen(
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = dk.ternedal.modelrig.logic.InterruptedReply.failedText(turnStop.stopped, err!!) { friendlyError(it) })
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
