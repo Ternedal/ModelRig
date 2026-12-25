@@ -628,6 +628,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_ollama_egress_family.py`
 - `tests/workflow_ollama_egress_lock_static.py`
 - `tests/workflow_ollama_egress_refusal_probe.py`
+- `tests/workflow_ollama_egress_second_look.py`
 - `tests/workflow_ollama_inference_benchmark.py`
 - `tests/workflow_ollama_local_perf_probe.py`
 - `tests/workflow_ollama_local_perf_probe_edges.py`

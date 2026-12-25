@@ -182,7 +182,8 @@ def python_look(lists, listeners, generations) -> bool:
 
 
 def function(name: str) -> str:
-    m = re.search(r"^function " + re.escape(name) + r"\b.*?^}", SOURCE, re.S | re.M)
+    head = r"^function " + re.escape(name) + r"\b"
+    m = re.search(head + r"[^\n]*}$", SOURCE, re.M) or re.search(head + r".*?^}", SOURCE, re.S | re.M)
     if not m:
         raise SystemExit(f"FAIL: {name} is not in the script")
     return m.group(0)
@@ -195,13 +196,14 @@ def powershell() -> dict:
     program = "\n".join([
         "$ErrorActionPreference = 'Stop'", "Set-StrictMode -Version Latest",
         "Add-Type -Namespace Kaliv -Name Read -MemberDefinition @'", reader.group(0), "'@",
-        *map(function, ("Get-DaemonFamily", "Get-KnownGenerations", "Get-ListeningKey", "Get-Inventory", "Get-InventoryFrom")),
+        *map(function, ("Get-DaemonFamily", "Get-KnownGenerations", "Get-ListeningKey", "Get-Inventory", "Get-InventoryFrom", "Get-SecondLookProblems")),
         "function Table($pairs) { $h = @{}; foreach ($x in $pairs) { $h[[int]$x.pid] = $(if ($x.g) { ,[long[]]@($x.g) } else { $null }) }; $h }",
         # A scripted Windows for Get-Inventory: each question gets the next answer.
         "function Next($name) { $q = $script:turn[$name]; $n = $script:at[$name]; $script:at[$name] = $n + 1; $q[[Math]::Min($n, $q.Count - 1)] }",
         "function Get-CimInstance($class) { Next 'lists' }",
         "function Get-Listening { Next 'listeners' }",
-        "function Get-Generations($procs) { Next 'generations' }",
+        "function Get-Generations($procs) { Next 'generations' }", function("Get-InstalledExecutables"),
+        "function Get-Generation([int]$id) { ,$script:last[$id] }",
         "function Get-LongPath([string]$path) { $path }",
         "function Find-ReparsePoint([string]$path) { $null }",
         "function Join-Path($a, $b) { 'C:\\Windows\\System32\\' + $b }",
@@ -224,8 +226,10 @@ def powershell() -> dict:
         "  $gens = @(foreach ($t in $l.generations) { Table $t.rows })",
         "  $script:turn = @{ lists = $lists; listeners = $ports; generations = $gens }",
         "  $inv = Get-Inventory",
+        "  if ($inv.second) { $script:last = Next 'generations' }",
+        "  $late = @(Get-SecondLookProblems $inv $null)",
         "  $foreign = @($inv.paths.Values | Where-Object { -not $_.StartsWith('C:\\Ollama\\') })",
-        "  $looks[$l.name] = ($foreign.Count -eq 0 -and @($inv.unknown).Count -eq 0)",
+        "  $looks[$l.name] = ($foreign.Count -eq 0 -and @($inv.unknown).Count -eq 0 -and $late.Count -eq 0)",
         "}",
         "@{ families = $families; numbers = $numbers; looks = $looks } | ConvertTo-Json -Depth 5",
     ])

@@ -282,9 +282,11 @@ function Get-KnownGenerations([hashtable]$before, [hashtable]$after) {
 
 function Get-Generations($procs) {
     $all = @{}
-    foreach ($p in $procs) { $all[[int]$p.ProcessId] = [Kaliv.Path]::Generation([uint32]$p.ProcessId) }
+    foreach ($p in $procs) { $all[[int]$p.ProcessId] = Get-Generation ([int]$p.ProcessId) }
     $all
 }
+function Get-Generation([int]$id) { , [Kaliv.Path]::Generation([uint32]$id) }
+function Get-InstalledExecutables { Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' } }
 
 function Get-Listening { @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port }) }
 function Get-ListeningKey($listen) { @($listen | ForEach-Object { "$([int]$_.OwningProcess)@$($_.LocalAddress)" } | Sort-Object -Unique) -join ',' }
@@ -292,8 +294,9 @@ function Get-ListeningKey($listen) { @($listen | ForEach-Object { "$([int]$_.Own
 # The executables that must be locked: what is installed, plus what actually runs. By the
 # parent numbers alone first. If that finds a process from outside the installation, look
 # again: a new process list and new listeners, between two readings of the generations. The new
-# answer counts only if the same processes, shown to be the same all along, hold the port on
-# the same addresses throughout. Otherwise the first answer stands, with what it found.
+# answer is used only if the same processes, shown to be the same all along, hold the port on the
+# same addresses. It carries what it rests on (.second), and whoever attests from it must ask
+# Get-SecondLookProblems last, when everything else has been read.
 function Get-Inventory {
     $procs = @(Get-CimInstance Win32_Process)
     $listen = @(Get-Listening)
@@ -304,12 +307,39 @@ function Get-Inventory {
     $before = Get-Generations $procs
     $procs = @(Get-CimInstance Win32_Process)
     $listenAgain = @(Get-Listening)
-    $listenLast = @(Get-Listening)
     $known = Get-KnownGenerations $before (Get-Generations $procs)
     $key = Get-ListeningKey $listen
-    if (-not $key -or (Get-ListeningKey $listenAgain) -ne $key -or (Get-ListeningKey $listenLast) -ne $key) { return $first }
+    if (-not $key -or (Get-ListeningKey $listenAgain) -ne $key) { return $first }
     foreach ($c in $listenAgain) { if (-not $known.ContainsKey([int]$c.OwningProcess)) { return $first } }
-    Get-InventoryFrom $procs $listenAgain $known
+    $again = Get-InventoryFrom $procs $listenAgain $known
+    $again.second = @{ key = $key; known = $known }
+    $again
+}
+
+# The last word on an inventory from a second look, asked after everything else that the answer
+# is made of: the port is still held by the same processes on the same addresses, each is still
+# the process whose numbers the second look used, the attested daemon is one of them with the
+# creation time that was read, and no program has been added to the installation. Anything else
+# is a problem, so the refusal that led to the second look stands.
+function Get-SecondLookProblems($inv, $daemon) {
+    if (-not $inv.second) { return @() }
+    $problems = @()
+    foreach ($f in @(Get-InstalledExecutables)) {
+        $long = Get-LongPath $f.FullName
+        if (-not $long -or -not $inv.paths.ContainsKey($long.ToLowerInvariant())) { $problems += "a program was added to the installation: $($f.FullName)" }
+    }
+    $listen = @(Get-Listening)
+    if ((Get-ListeningKey $listen) -ne $inv.second.key) { $problems += "the port changed hands or addresses" }
+    $held = @($listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
+    if ($daemon) {
+        if ($held -notcontains [int]$daemon.pid) { $problems += "the attested daemon (pid $($daemon.pid)) no longer holds the port" }
+        elseif ((Get-ProcessCreated $daemon.pid) -ne $daemon.created) { $problems += "the attested daemon (pid $($daemon.pid)) has been replaced" }
+    }
+    foreach ($id in $held) {
+        $was = $inv.second.known[$id]; $now = Get-Generation $id
+        if (-not $was -or -not $now -or $was[0] -ne $now[0] -or $was[1] -ne $now[1]) { $problems += "pid $id on the port is not shown to be the same process" }
+    }
+    @($problems | ForEach-Object { "during the second look at the processes: $_" })
 }
 
 # One inventory from one process list and its listeners.
@@ -324,8 +354,7 @@ function Get-InventoryFrom($procs, $listen, [hashtable]$generation) {
         if ($hit) { $script:inventoryUnknown += "$label (reparse point: $hit)"; return }
         $paths[$long.ToLowerInvariant()] = $long
     }
-    Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' } |
-        ForEach-Object { & $add $_.FullName $_.FullName }
+    Get-InstalledExecutables | ForEach-Object { & $add $_.FullName $_.FullName }
 
     $byId = @{}
     foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
@@ -355,7 +384,7 @@ function Get-InventoryFrom($procs, $listen, [hashtable]$generation) {
         if ($p.ExecutablePath) { & $add $p.ExecutablePath "pid $id ($($p.Name))" }
         else { $script:inventoryUnknown += "pid $id ($($p.Name)) (path not readable)" }
     }
-    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId; pids = @($wanted.Keys) }
+    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId; pids = @($wanted.Keys); second = $null }
 }
 
 # Runtime: exactly the expected daemon listens on the port, on loopback only.
@@ -468,6 +497,9 @@ function Get-Status([string]$Generation, [switch]$InstallationOnly) {
     $runtime = @(if (-not $InstallationOnly) { Get-RuntimeProblems $inv })
     $installation = $null
     try { $installation = Get-InstallationFingerprint $OllamaDir } catch { $runtime += "installation fingerprint unreadable: $_" }
+    # Last: nothing that the answer rests on may be read after this.
+    $changed = @(Get-SecondLookProblems $inv $script:daemonIdentity)
+    if ($changed.Count -gt 0) { $installOk = $false; $runtime += $changed }
     @{
         daemon = $script:daemonIdentity; installation = $installation
         ok = $installOk -and ($runtime.Count -eq 0)
