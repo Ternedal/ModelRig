@@ -359,11 +359,37 @@ def the_chain_ran_in_full_on_the_pin() -> None:
     exact["run_attempt"] = 2
     refused(github, "HTTP 404", "an attempt GitHub does not know")
     for field, value in (("run_attempt", None), ("run_attempt", 0), ("run_attempt", True), ("run_attempt", "1"), ("run_attempt", -1),
-                         ("id", 0), ("id", -5), ("id", True)):
+                         ("run_attempt", "two"), ("id", 0), ("id", -5), ("id", True), ("id", "x"), ("id", None), ("id", 7.0)):
         github = FakeGitHub()
         exact = exact_run_of(github)
         exact[field] = value
         refused(github, "no usable id and attempt", f"an exact-head run with {field}={value!r}")
+        check(not any("/jobs?" in c for c in github.calls), f"an exact-head run with {field}={value!r}: its jobs are not asked for")
+    # The same holds for every repository: the evidence reference names the run and the attempt.
+    for slot in ("bodyrig", "visionrig", "voicerig"):
+        for field, value in (("id", "x"), ("id", None), ("id", 0), ("run_attempt", None), ("run_attempt", "1"), ("run_attempt", False)):
+            github = FakeGitHub()
+            repository = asm.REPOSITORIES[slot][0]
+            for item in github.runs[(repository, PINS[slot])]:
+                if item["name"] == asm.EXACT_HEAD:
+                    item[field] = value
+            refused(github, f"{repository} @ {PINS[slot][:12]} is not exact-head green: the exact-head run has no usable id and attempt", f"{slot}: an exact-head run with {field}={value!r}")
+    github = FakeGitHub()
+    github.runs[(MODELRIG, PINS["modelrig"])].append({**run(9200, "ci", PINS["modelrig"], created="2026-11-13T10:00:00Z"), "id": "old", "run_attempt": "first"})
+    capture, _ref = modelrig_capture(github)
+    check(capture["judged_runs"]["ci"]["id"] != "old", "an older run with an unreadable id does not stop the assembly, and is not the newest")
+    github = FakeGitHub()
+    twin = dict(exact_run_of(github), id=exact_run_of(github)["id"] + 500)
+    github.runs[(MODELRIG, PINS["modelrig"])].append(twin)
+    github.jobs[(MODELRIG, twin["id"], 1)] = full_run_jobs(PINS["modelrig"], twin["id"])
+    capture, ref = modelrig_capture(github)
+    check(f":exact-head-run:{twin['id']}/1:" in ref, "of two runs created in the same second the higher id is the newer")
+    github = FakeGitHub()
+    again = dict(exact_run_of(github), run_attempt=3)
+    github.runs[(MODELRIG, PINS["modelrig"])].append(again)
+    github.jobs[(MODELRIG, again["id"], 3)] = full_run_jobs(PINS["modelrig"], again["id"], 3)
+    capture, ref = modelrig_capture(github)
+    check(f":exact-head-run:{again['id']}/3:" in ref, "of two listings of one run the higher attempt is the newer")
     github = FakeGitHub()
     exact = exact_run_of(github)
     github.jobs[(MODELRIG, exact["id"], 1)] = {"total_count": 9, "jobs": "nine"}
@@ -483,6 +509,173 @@ def command_line() -> None:
           "no bytecode for the assembler")
 
 
+def paging_has_an_end() -> None:
+    github = FakeGitHub()
+    key = ("Ternedal/ModelRig", PINS["modelrig"])
+    github.checks[key] = [check_run(6000 + i, f"job-{i}", PINS["modelrig"]) for i in range(1000)]
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+        kept = json.loads((Path(tmp) / "out" / "modelrig-github-actions.json").read_bytes())["check_runs"]
+        check(len(kept) == 1000 and len([c for c in github.calls if "check-runs" in c and "ModelRig" in c]) == 10, "a thousand check runs are read over ten pages, to the end")
+    github = FakeGitHub()
+    github.checks[key] = [check_run(6000 + i, f"job-{i}", PINS["modelrig"]) for i in range(1001)]
+    refused(github, "has more than 1000 entries", "more check runs than ten pages hold")
+
+    class ShortPages(FakeGitHub):  # GitHub may answer with fewer than a full page before the end
+        def __call__(self, path: str) -> Any:
+            answer = super().__call__(path)
+            if "check-runs" in path and "ModelRig" in path and "page=1" in path.split("&")[-1:][0]:
+                answer["check_runs"] = answer["check_runs"][:40]
+                answer["total_count"] = 40
+            return answer
+
+    github = ShortPages()
+    github.checks[key] = [check_run(6000 + i, f"job-{i}", PINS["modelrig"]) for i in range(40)]
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+        check(len([c for c in github.calls if "check-runs" in c and "ModelRig" in c]) == 1, "a page shorter than a hundred ends the listing")
+
+    class NoTotal(FakeGitHub):  # the count is a help, not a requirement
+        def __call__(self, path: str) -> Any:
+            answer = super().__call__(path)
+            if isinstance(answer, dict):
+                answer.pop("total_count", None)
+            return answer
+
+    github = NoTotal()
+    github.checks[key] = [check_run(6000 + i, f"job-{i}", PINS["modelrig"]) for i in range(150)]
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+        kept = json.loads((Path(tmp) / "out" / "modelrig-github-actions.json").read_bytes())["check_runs"]
+        check(len(kept) == 150, "without a total the listing is read until a short page")
+
+    class FullLastPage(FakeGitHub):  # exactly one full page: the total ends it without a second read
+        pass
+
+    github = FullLastPage()
+    github.checks[key] = [check_run(6000 + i, f"job-{i}", PINS["modelrig"]) for i in range(100)]
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+        check(len([c for c in github.calls if "check-runs" in c and "ModelRig" in c]) == 1, "a full page that reaches the total is the last one")
+
+
+def the_hint_is_for_visionrig_only() -> None:
+    for slot, name in (("bodyrig", asm.EXACT_HEAD), ("voicerig", asm.EXACT_HEAD), ("modelrig", asm.EXACT_HEAD), ("visionrig", "tests")):
+        github = FakeGitHub()
+        repository = asm.REPOSITORIES[slot][0]
+        github.runs[(repository, PINS[slot])] = [r for r in github.runs[(repository, PINS[slot])] if r["name"] != name]
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+            except asm.AssemblerError as exc:
+                check(f"no {name} run for the pin" in str(exc) and "VisionRig: dispatch" not in str(exc), f"{slot} without {name}: refused without the VisionRig hint")
+            else:
+                check(False, f"{slot} without {name}: was not refused")
+
+
+def the_capture_is_canonical() -> None:
+    github = FakeGitHub()
+    key = ("Ternedal/BodyRig", PINS["bodyrig"])
+    github.checks[key] = [check_run(30, "b", PINS["bodyrig"]), check_run(20, "a", PINS["bodyrig"]), check_run(10, "b", PINS["bodyrig"]), check_run(5, "b", PINS["bodyrig"])]
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+        raw = (Path(tmp) / "out" / "bodyrig-github-actions.json").read_bytes()
+        kept = json.loads(raw)["check_runs"]
+        check([(c["name"], c["id"]) for c in kept] == [("a", 20), ("b", 5), ("b", 10), ("b", 30)], "check runs are kept by name, then by id, whatever order GitHub gave")
+        check(raw.startswith(b'{\n  "check_runs": [\n    {\n      "app": "github-actions",\n') and raw.endswith(b"}\n"), "the capture is written sorted, indented by two, ending in one newline")
+        evidence = (Path(tmp) / "out" / "software-exact-green-evidence.json").read_bytes()
+        check(evidence.startswith(b'{\n  "production_activation": false,\n  "repositories": [\n'), "the evidence file has the same canonical form")
+
+
+def only_qualified_is_written() -> None:
+    for state in ("HELD", "REFUSED", "", None):
+        class Other:
+            def qualify(self, _value: Any, state=state) -> Any:
+                return {"state": state}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            try:
+                asm.assemble(PINS, out, api=FakeGitHub(), qualifier=Other())
+            except asm.AssemblerError as exc:
+                check("did not return QUALIFIED" in str(exc) and not out.exists(), f"a qualifier that answers {state!r} writes nothing")
+            else:
+                check(False, f"a qualifier that answers {state!r} was accepted")
+
+
+def gh_is_asked_and_the_program_answers() -> None:
+    """The one place the tool reaches outside: `gh`, replaced by a program of the same name."""
+    import os
+
+    recorded: dict[str, Any] = {}
+    github = FakeGitHub()
+
+    def recording(path: str) -> Any:
+        recorded[path] = github(path)
+        return copy.deepcopy(recorded[path])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "first", api=recording, qualifier=qualifier)
+        fake = Path(tmp) / "bin"
+        fake.mkdir()
+        (Path(tmp) / "answers.json").write_text(json.dumps(recorded), encoding="utf-8")
+        (fake / "gh").write_text("""#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["FAKE_GH_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")
+mode = os.environ.get("FAKE_GH_MODE", "ok")
+if mode == "fail":
+    sys.stderr.write("HTTP 403: rate limit " + "x" * 400)
+    sys.exit(1)
+if mode == "fail-quiet":
+    sys.stdout.write("gh: not logged in")
+    sys.exit(4)
+if mode == "text":
+    sys.stdout.write("<html>")
+    sys.exit(0)
+answers = json.load(open(os.environ["FAKE_GH_ANSWERS"]))
+if sys.argv[-1] not in answers:
+    sys.stderr.write("HTTP 404: " + sys.argv[-1])
+    sys.exit(1)
+print(json.dumps(answers[sys.argv[-1]]))
+""", encoding="utf-8")
+        (fake / "gh").chmod(0o755)
+        log = Path(tmp) / "gh.log"
+        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ.get('PATH', '')}", "FAKE_GH_LOG": str(log),
+               "FAKE_GH_ANSWERS": str(Path(tmp) / "answers.json"), "FAKE_GH_MODE": "ok"}
+        old = dict(os.environ)
+        os.environ.update(env)
+        try:
+            first = next(iter(recorded))
+            check(asm.gh_api(first) == recorded[first], "gh's JSON is the answer")
+            check(json.loads(log.read_text(encoding="utf-8").splitlines()[-1]) == ["api", "-H", "Accept: application/vnd.github+json", first],
+                  "gh is asked for exactly the path, as a read")
+            for mode, needle in (("fail", "gh api repos/x failed: HTTP 403: rate limit"), ("fail-quiet", "gh api repos/x failed: gh: not logged in"), ("text", "gh api repos/x did not return JSON")):
+                os.environ["FAKE_GH_MODE"] = mode
+                try:
+                    asm.gh_api("repos/x")
+                except asm.AssemblerError as exc:
+                    limit = len("gh api repos/x failed: ") + 300
+                    check(needle in str(exc) and (len(str(exc)) == limit if mode == "fail" else len(str(exc)) < limit), f"gh {mode}: no answer is a refusal that says why ({len(str(exc))})")
+                else:
+                    check(False, f"gh {mode}: an answer was made up")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        args = [sys.executable, str(SCRIPT), *(part for slot in PINS for part in (f"--pin-{slot}", PINS[slot])), "--out", str(Path(tmp) / "cli")]
+        proc = subprocess.run(args, capture_output=True, text=True, cwd=ROOT, timeout=120, env=env)
+        check(proc.returncode == 0 and proc.stdout.startswith('{\n  "') and json.loads(proc.stdout)["state"] == "QUALIFIED" and proc.stderr == "",
+              f"as a program it reads through gh, qualifies and exits 0 ({proc.returncode})")
+        same = all((Path(tmp) / "cli" / f"{slot}-github-actions.json").read_bytes() == (Path(tmp) / "first" / f"{slot}-github-actions.json").read_bytes() for slot in PINS)
+        check(same and (Path(tmp) / "cli" / "software-exact-green-evidence.json").read_bytes() == (Path(tmp) / "first" / "software-exact-green-evidence.json").read_bytes(),
+              "the same answers give byte-identical captures and evidence")
+        proc = subprocess.run([*args[:-1], str(Path(tmp) / "cli2")], capture_output=True, text=True, cwd=ROOT, timeout=120, env={**env, "FAKE_GH_MODE": "fail"})
+        refusal = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        check(proc.returncode == 2 and proc.stdout.startswith('{\n  "state": "REFUSED",\n  "error": "gh api ') and refusal.get("state") == "REFUSED" and refusal.get("production_activation") is False
+              and not (Path(tmp) / "cli2").exists(), f"as a program, no answer from gh is REFUSED, exit 2, nothing written ({proc.returncode})")
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, cwd=ROOT, timeout=60)
+        check("Assemble the software_exact_green evidence (V1 gate 1) from GitHub Actions." in proc.stdout, "--help says what the tool is")
+
+
 def the_runbook_names_the_assembler() -> None:
     sys.path.insert(0, str(ROOT / "tests" / "support"))
     from source_code import code_of  # noqa: E402
@@ -495,6 +688,8 @@ def main() -> None:
                one_bad_check_run_refuses, the_chain_ran_in_full_on_the_pin, the_runbooks_state_the_full_chain_rule,
                paging_reaches_every_check_run, runs_for_another_commit_do_not_count,
                pins_are_exact, the_qualifier_decides_before_writing, an_existing_directory_is_not_reused,
+               paging_has_an_end, the_hint_is_for_visionrig_only, the_capture_is_canonical, only_qualified_is_written,
+               gh_is_asked_and_the_program_answers,
                command_line, the_runbook_names_the_assembler):
         fn()
     if FAILED:

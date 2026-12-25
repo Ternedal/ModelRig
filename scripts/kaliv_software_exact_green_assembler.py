@@ -144,11 +144,16 @@ def _pages(api: Callable[[str], Any], path: str, key: str) -> list[Mapping[str, 
     raise AssemblerError(f"{path} has more than {MAX_PAGES * PER_PAGE} entries")
 
 
+def _number(value: Any) -> int:
+    """A run id or attempt as GitHub gives it; anything else sorts as 0 and is refused later."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _newest(runs: list[Mapping[str, Any]], name: str) -> Mapping[str, Any] | None:
     named = [r for r in runs if r.get("name") == name]
     if not named:
         return None
-    return max(named, key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0), int(r.get("run_attempt") or 0)))
+    return max(named, key=lambda r: (str(r.get("created_at") or ""), _number(r.get("id")), _number(r.get("run_attempt"))))
 
 
 def _run_summary(run: Mapping[str, Any]) -> dict[str, Any]:
@@ -204,8 +209,6 @@ def judge_full_chain(repository: str, pin: str, exact: Mapping[str, Any], api: C
     commit does not make this run a full one.
     """
     run_id, attempt = exact.get("id"), exact.get("run_attempt")
-    if not _positive_int(run_id) or not _positive_int(attempt):
-        return {}, [f"the exact-head run has no usable id and attempt ({run_id!r}/{attempt!r})"]
     jobs = _pages(api, f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
     problems: list[str] = []
     kept: list[dict[str, Any]] = []
@@ -250,6 +253,9 @@ def judge(slot: str, pin: str, api: Callable[[str], Any]) -> tuple[dict[str, Any
         judged[name] = run
         if run.get("status") != "completed" or run.get("conclusion") != "success":
             problems.append(f"newest {name} run {run.get('id')} is {run.get('status')}/{run.get('conclusion')}")
+        elif name == EXACT_HEAD and not (_positive_int(run.get("id")) and _positive_int(run.get("run_attempt"))):
+            # The evidence reference names this run and attempt: it must be nameable.
+            problems.append(f"the exact-head run has no usable id and attempt ({run.get('id')!r}/{run.get('run_attempt')!r})")
     if not checks:
         problems.append("no check runs on the commit")
     for check in checks:
