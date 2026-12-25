@@ -346,8 +346,30 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"
           python3 scripts/stage_b_chain.py verdict-create --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs "$ACTUAL" --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
+      # ADR-SYS-005 D10: the newest full run on main decides. A full run on main
+      # (a push, or a dispatched run) whose prefix passed and whose chain did not,
+      # next to a verdict that is still reusable, records the failure under the
+      # same key prefix. The lookup takes the newest record and the verifier
+      # rejects a failure record, so the reuse ends until main is green again.
+      # Like every step here it cannot fail the job; the daily full run is the
+      # backstop if this record is not written.
+      - name: Record a failed chain run on main
+        id: record_failure
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          needs.stage-b-slices.result == 'failure' &&
+          needs.stage-b-slices.outputs.admission_prefix == 'success' &&
+          steps.shadow.outputs.lookup == 'reusable'
+        continue-on-error: true
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ steps.chain.outputs.environment }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"
+          python3 scripts/stage_b_chain.py verdict-create --record-failure --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs failure --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
       - name: Store the chain verdict
-        if: steps.mint.outcome == 'success'
+        if: steps.mint.outcome == 'success' || steps.record_failure.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
