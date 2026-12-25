@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.google.zxing.BarcodeFormat
@@ -61,6 +63,9 @@ class QrCameraReleaseTest {
         var refuse = false
         val unbound = CountDownLatch(1)
         var closedWhenUnbound = -1
+        var letGoByItself = 0
+        var boundTo: LifecycleOwner? = null
+        var duringBind: (() -> Unit)? = null
 
         override fun analyze(analysis: ImageAnalysis, executor: Executor, analyzer: ImageAnalysis.Analyzer) {
             analyzers[analysis] = executor to analyzer
@@ -74,6 +79,17 @@ class QrCameraReleaseTest {
             if (refuse) throw IllegalArgumentException("no back camera")
             binds++
             bound.addAll(listOf(preview, analysis))
+            boundTo = owner
+            // As CameraX: when the lifecycle ends, what is bound to it is let go.
+            owner.lifecycle.addObserver(
+                LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_DESTROY && analysis in bound) {
+                        letGoByItself++
+                        unbind(preview, analysis)
+                    }
+                },
+            )
+            duringBind?.invoke()
         }
 
         override fun unbind(preview: Preview, analysis: ImageAnalysis) {
@@ -87,6 +103,7 @@ class QrCameraReleaseTest {
     private var answers = mutableListOf<(QrCamera?) -> Unit>()
     private var late = false
     private var stays = false
+    private var backs = 0
     private var open by mutableStateOf(true)
     private val links = mutableListOf<PairingLink>()
     private lateinit var app: ActivityController<MainActivity>
@@ -97,17 +114,22 @@ class QrCameraReleaseTest {
         app = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup()
     }
 
-    @After
-    fun tearDown() {
-        app.pause().stop().destroy()
+    private var ended = false
+
+    private fun end() {
+        if (!ended) app.pause().stop().destroy()
+        ended = true
     }
+
+    @After
+    fun tearDown() = end()
 
     private fun show() {
         app.get().setContent {
             ModelRigTheme(dark = true) {
                 if (open) {
                     QrScanScreen(
-                        onBack = { if (!stays) open = false },
+                        onBack = { backs++; if (!stays) open = false },
                         onLink = { links += it; open = false },
                         camera = { _, ready -> if (late) answers += ready else ready(camera) },
                     )
@@ -225,27 +247,77 @@ class QrCameraReleaseTest {
         assertEquals("a late frame is closed too", 2, framesClosed)
     }
 
-    /** The picture dies with the binding: the camera may only be given back when it has been read. */
-    @Test
-    fun aPictureBeingCopiedWhenBackIsPressedIsFinishedFirst() {
-        show()
-        val reader = reader()
+    /**
+     * The picture dies with the binding: however the camera is given back, a picture that is being
+     * read is finished first. Without [given] the binding itself fails while one is read.
+     */
+    private fun aPictureIsFinishedFirst(given: (() -> Unit)?) {
         val reading = CountDownLatch(1)
         val read = CountDownLatch(1)
         var diedWhileRead = true
-        reader.first.execute {
-            reader.second.analyze(
-                frame { reading.countDown(); diedWhileRead = camera.unbound.await(700, TimeUnit.MILLISECONDS) },
-            )
-            read.countDown()
+        val beginToRead = {
+            val reader = reader()
+            reader.first.execute {
+                reader.second.analyze(
+                    frame { reading.countDown(); diedWhileRead = camera.unbound.await(700, TimeUnit.MILLISECONDS) },
+                )
+                read.countDown()
+            }
+            assertTrue(reading.await(10, TimeUnit.SECONDS))
         }
-        assertTrue(reading.await(10, TimeUnit.SECONDS))
-        back()
+        if (given == null) camera.duringBind = { beginToRead(); throw IllegalStateException("bound, and then not") }
+        show()
+        if (given != null) {
+            beginToRead()
+            given()
+        }
         assertTrue(read.await(10, TimeUnit.SECONDS))
         shadowOf(android.os.Looper.getMainLooper()).idle()
         assertFalse("unbound while the picture was being read", diedWhileRead)
         assertEquals("closed before it was unbound", 1, camera.closedWhenUnbound)
+        assertEquals("only the visit gives the camera back", 0, camera.letGoByItself)
         assertEquals(emptyList<PairingLink>(), links)
+        nothingIsHeld()
+    }
+
+    @Test
+    fun aPictureBeingCopiedWhenBackIsPressedIsFinishedFirst() = aPictureIsFinishedFirst { back() }
+
+    @Test
+    fun aPictureBeingCopiedWhenTheActivityEndsIsFinishedFirst() = aPictureIsFinishedFirst { end() }
+
+    @Test
+    fun aPictureBeingCopiedWhenBindingFailsIsFinishedFirst() = aPictureIsFinishedFirst(null)
+
+    /** Android's own Back, which need not dispose of anything; here the screen never goes. */
+    @Test
+    fun androidsOwnBackCountsFromThePressToo() {
+        stays = true
+        show()
+        val reader = reader()
+        compose.runOnUiThread { app.get().onBackPressedDispatcher.onBackPressed() }
+        nothingIsHeld()
+        reader.second.analyze(frame())
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(emptyList<PairingLink>(), links)
+        assertEquals("the scanner took it, not the app", 1, backs)
+        assertFalse(app.get().isFinishing)
+    }
+
+    /** The camera rests with the app in the background and comes back with it, still the same one. */
+    @Test
+    fun theCameraFollowsTheAppIntoTheBackgroundAndBack() {
+        show()
+        fun state() = camera.boundTo!!.lifecycle.currentState
+        assertEquals(Lifecycle.State.RESUMED, state())
+        app.pause().stop()
+        assertEquals(Lifecycle.State.CREATED, state())
+        assertEquals(2, camera.bound.size)
+        app.restart().start().resume()
+        assertEquals(Lifecycle.State.RESUMED, state())
+        assertEquals(1, camera.binds)
+        back()
+        assertEquals("CameraX can forget the visit", Lifecycle.State.DESTROYED, state())
         nothingIsHeld()
     }
 

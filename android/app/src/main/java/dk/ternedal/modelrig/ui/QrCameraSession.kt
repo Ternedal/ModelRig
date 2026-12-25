@@ -7,7 +7,10 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import dk.ternedal.modelrig.net.PairingLink
 import dk.ternedal.modelrig.net.QrDecoder
 import java.util.concurrent.Executor
@@ -52,6 +55,10 @@ private class CameraXCamera(private val provider: ProcessCameraProvider) : QrCam
  *
  * A frame's picture is only valid while its use case is bound. So [close] first waits for the one
  * picture that may be being copied ([picture]); reading the code happens afterwards, on the copy.
+ *
+ * [close] is the ONLY way the camera is given back. CameraX lets go by itself when the lifecycle it is
+ * bound to ends, so it is bound to the visit's own ([visit]). That follows the activity in and out of
+ * the background, but ends in [close], also when the activity does.
  */
 internal class QrCameraSession(
     private val main: Executor,
@@ -62,6 +69,12 @@ internal class QrCameraSession(
     private val frames = Executors.newSingleThreadExecutor()
     private var release: (() -> Unit)? = null
     private var started = false
+    private var unfollow: (() -> Unit)? = null
+
+    private val visit = object : LifecycleOwner {
+        val registry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = registry
+    }
 
     /** Held while a picture is copied and closed, never while a code is looked for. */
     private val picture = Any()
@@ -72,16 +85,25 @@ internal class QrCameraSession(
     fun start(context: Context, source: QrCameraSource, owner: LifecycleOwner, surface: Preview.SurfaceProvider) {
         if (started || done) return
         started = true
+        follow(owner.lifecycle)
         source(context) { camera ->
             when {
                 done -> Unit
                 camera == null -> onError()
-                else -> bind(camera, owner, surface)
+                else -> bind(camera, surface)
             }
         }
     }
 
-    private fun bind(camera: QrCamera, owner: LifecycleOwner, surface: Preview.SurfaceProvider) {
+    private fun follow(activity: Lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) close() else if (!done) visit.registry.handleLifecycleEvent(event)
+        }
+        unfollow = { activity.removeObserver(observer) }
+        activity.addObserver(observer)
+    }
+
+    private fun bind(camera: QrCamera, surface: Preview.SurfaceProvider) {
         val preview = Preview.Builder().build().also { it.surfaceProvider = surface }
         val analysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -92,9 +114,9 @@ internal class QrCameraSession(
         }
         runCatching {
             camera.analyze(analysis, frames) { image -> read(image)?.let { link -> main.execute { found(link) } } }
-            camera.bind(owner, preview, analysis)
+            camera.bind(visit, preview, analysis)
         }.onFailure {
-            giveBack()
+            close()
             onError()
         }
     }
@@ -109,13 +131,15 @@ internal class QrCameraSession(
     /** No picture is touched after this has the lock, so the camera can be given back. */
     fun close() {
         synchronized(picture) { done = true }
-        giveBack()
-        frames.shutdown()
-    }
-
-    private fun giveBack() {
         release?.invoke()
         release = null
+        unfollow?.invoke()
+        unfollow = null
+        // CameraX forgets the visit when its lifecycle ends; by now there is nothing left bound.
+        if (visit.registry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
+            visit.registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
+        frames.shutdown()
     }
 
     /**

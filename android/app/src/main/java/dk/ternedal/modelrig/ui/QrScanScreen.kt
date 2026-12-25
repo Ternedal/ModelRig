@@ -2,6 +2,7 @@ package dk.ternedal.modelrig.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
@@ -87,6 +88,8 @@ internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, cam
     // Closed at the press itself: until the screen is really gone a frame or a late camera could
     // still get in between.
     val leave = { session.close(); onBack() }
+    // Android's own Back too. From Android 12 it may only put the app away, and nothing is disposed.
+    BackHandler(onBack = leave)
     // Anything else that takes the scanner away.
     DisposableEffect(Unit) { onDispose { session.close() } }
 
