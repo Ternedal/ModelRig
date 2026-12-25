@@ -69,6 +69,7 @@ internal class QrCameraSession(
     private val frames = Executors.newSingleThreadExecutor()
     private var release: (() -> Unit)? = null
     private var started = false
+    private var activity: LifecycleOwner? = null
     private var unfollow: (() -> Unit)? = null
 
     private val visit = object : LifecycleOwner {
@@ -90,7 +91,7 @@ internal class QrCameraSession(
             when {
                 done -> Unit
                 camera == null -> onError()
-                else -> bind(camera, surface)
+                else -> { activity = owner; bind(camera, surface) }
             }
         }
     }
@@ -114,9 +115,10 @@ internal class QrCameraSession(
         }
         runCatching {
             camera.analyze(analysis, frames) { image -> read(image)?.let { link -> main.execute { found(link) } } }
-            camera.bind(visit, preview, analysis)
+            camera.bind(activity!!, preview, analysis)
         }.onFailure {
-            close()
+            release?.invoke()
+            release = null
             onError()
         }
     }

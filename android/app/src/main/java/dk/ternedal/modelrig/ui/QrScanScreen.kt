@@ -89,7 +89,6 @@ internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, cam
     // still get in between.
     val leave = { session.close(); onBack() }
     // Android's own Back too. From Android 12 it may only put the app away, and nothing is disposed.
-    BackHandler(onBack = leave)
     // Anything else that takes the scanner away.
     DisposableEffect(Unit) { onDispose { session.close() } }
 
