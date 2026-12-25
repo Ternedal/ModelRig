@@ -19,7 +19,7 @@ import java.net.UnknownHostException
 /** A lost cloud connection is told as the cloud's, never "check that the rig runs" (#2725). */
 class CloudConnectionExceptionTest {
     private fun failure(base: String, register: ((okhttp3.Call) -> Unit)? = null): Throwable? = runCatching {
-        CloudClient("k", base).chatStream("m", listOf("user" to "hej"), registerCall = register) { }
+        CloudClient("k", base).chatStream("m", listOf("user" to "hej"), registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
     }.exceptionOrNull()
 
     @Test

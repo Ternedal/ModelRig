@@ -73,7 +73,7 @@ class CloudFailureTextTest {
                 cloud.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"secret"}"""))
                 cloud.start()
                 val error = runCatching {
-                    CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "hej")) { }
+                    CloudClient("k", cloud.url("/").toString()).chatStream("m", listOf("user" to "hej"), onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
                 }.exceptionOrNull()
                 assertTrue("$status: $error", error is ModelRigException)
                 assertEquals(said(status), CloudFailureText.of(error?.message.orEmpty()))
