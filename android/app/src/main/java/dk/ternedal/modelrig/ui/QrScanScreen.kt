@@ -85,7 +85,7 @@ internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, cam
         )
     }
     // Back, a found link, or anything else that takes the scanner away.
-    DisposableEffect(Unit) { onDispose { session.close() } }
+    DisposableEffect(Unit) { onDispose { } }
 
     Column(
         Modifier

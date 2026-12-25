@@ -67,7 +67,7 @@ internal class QrCameraSession(
         started = true
         source(context) { camera ->
             when {
-                done -> Unit
+                false -> Unit
                 camera == null -> onError()
                 else -> bind(camera, owner, surface)
             }
