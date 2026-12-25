@@ -83,8 +83,6 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.graphicsLayer
 import dk.ternedal.modelrig.ui.components.kalivScreenInsets
 
-private enum class Screen { Splash, Setup, Chat, Convos, Models, Knowledge, Schedules, Audit, ControlCenter, CloudPicker, VoiceCloudPicker, RigStatus, Devices, QrScan, Onboarding }
-
 @Composable
 fun AppUi(
     pairingLink: dk.ternedal.modelrig.net.PairingLink? = null,
@@ -110,6 +108,19 @@ fun AppUi(
         // bumped when the cloud model is changed elsewhere (picker), so
         // ChatScreen re-reads store.cloudModel when it comes back into view.
         var cloudModelTick by remember { mutableStateOf(0) }
+
+        // The arrow on a picker does the same two things (see the voice picker below).
+        val leavePicker = {
+            if (screen == Screen.VoiceCloudPicker) store.chatMode = "rig"
+            cloudModelTick++
+            screen = Screen.Chat
+        }
+        // Registered before the screens, so what a screen handles itself comes first.
+        val back = backFrom(screen) { store.hasRig || store.hasCloud }
+        androidx.activity.compose.BackHandler(enabled = back != null) {
+            if (screen == Screen.CloudPicker || screen == Screen.VoiceCloudPicker) leavePicker()
+            else back?.let { screen = it }
+        }
 
         Surface(color = KalivTheme.colors.background, modifier = Modifier.fillMaxSize()) {
             when (screen) {
@@ -204,12 +215,12 @@ fun AppUi(
                     // -- lands back on rig, not cloud. Without this it sprang to the
                     // cloud chat, which is not where the user came from.
                     onPicked = { store.chatMode = "rig"; cloudModelTick++; screen = Screen.Chat },
-                    onBack = { store.chatMode = "rig"; cloudModelTick++; screen = Screen.Chat },
+                    onBack = leavePicker,
                 )
                 Screen.CloudPicker -> CloudModelPickerScreen(
                     store,
                     onPicked = { cloudModelTick++; screen = Screen.Chat },
-                    onBack = { cloudModelTick++; screen = Screen.Chat },
+                    onBack = leavePicker,
                 )
             }
         }
