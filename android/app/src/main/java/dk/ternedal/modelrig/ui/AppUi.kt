@@ -69,6 +69,7 @@ import dk.ternedal.modelrig.ui.chat.ChatComposer
 import dk.ternedal.modelrig.ui.chat.ChatContextChip
 import dk.ternedal.modelrig.ui.chat.ChatEmptyState
 import dk.ternedal.modelrig.ui.chat.ChatTopBar
+import dk.ternedal.modelrig.ui.chat.readingColumn
 import dk.ternedal.modelrig.ui.components.ChipRow
 import dk.ternedal.modelrig.ui.theme.KalivType
 import dk.ternedal.modelrig.ui.chat.AssistantMessage
@@ -3151,11 +3152,10 @@ private fun ChatScreen(
                 )
             }
         } else {
-            LazyColumn(
+            dk.ternedal.modelrig.ui.chat.ReadingList(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .graphicsLayer { alpha = if (rigOffline) 0.45f else 1f },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 itemsIndexed(messages) { i, saved ->
                     // Drawn with its line under it; the message itself keeps the two apart.
@@ -3258,6 +3258,7 @@ private fun ChatScreen(
             Column(
                 Modifier.fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .readingColumn()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 // Pending image chip: shows an image is attached to the next
