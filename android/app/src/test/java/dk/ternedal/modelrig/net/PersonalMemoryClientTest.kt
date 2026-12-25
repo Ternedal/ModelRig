@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /** U2-M1c-3: the phone's client for the rig's memory routes, against a real HTTP server. */
-@RunWith(RobolectricTestRunner::class) // Android's own JSON classes, which are looser than the ones on a computer
+@RunWith(RobolectricTestRunner::class) // Android's own JSONObject, not the desktop library's
 @Config(sdk = [36])
 class PersonalMemoryClientTest {
     private lateinit var server: MockWebServer
@@ -142,6 +142,12 @@ class PersonalMemoryClientTest {
         whole.dropLast(1), whole.replaceFirst("\"", "'").replaceFirst("\"", "'"), whole.replaceFirst(":", "="),
         whole.dropLast(1) + ",}", "/* x */$whole", "$whole // x", ")]}'\n$whole", "[$whole]", "\"x\"",
         "{" + whole.drop(1).dropLast(1) + "," + whole.drop(1), // everything twice
+        // What Android's strict JsonReader takes all the same.
+        whole.replaceFirst("null", "NULL").replaceFirst("\"error\"", "\"\\error\""), whole.dropLast(1) + ""","x":True}""",
+        whole.dropLast(1) + ""","x":"\q"}""", whole.dropLast(1) + ""","x":"\'"}""", whole.dropLast(1) + ",\"x\":\"\n\"}",
+        whole.dropLast(1) + ""","x":"\u12G4"}""", whole.dropLast(1) + ""","x":01}""", whole.dropLast(1) + ""","x":1.}""",
+        whole.dropLast(1) + ""","x":+1}""", whole.dropLast(1) + ""","x":NaN}""", whole.dropLast(1) + ""","x":nullx}""",
+        whole.dropLast(1) + ""","x":[1e999]}""", whole.dropLast(1) + ""","x":nULL}""", "\uFEFF$whole", "$whole\u00a0", "$whole\u0000",
     )
 
     @Test
@@ -181,5 +187,42 @@ class PersonalMemoryClientTest {
                 listOf(client().page(""), client().correct(item, "x"), client().forget(item)),
             )
         }
+    }
+
+    // The first part of a long body can be a whole answer by itself.
+    @Test
+    fun aBodyThatIsTooLongIsNotJudgedByItsBeginning() {
+        val unpaired = """{"error":"invalid token"}"""
+        val limit = PersonalMemoryClient.MOST_REFUSAL.toInt()
+        says(401, unpaired.padEnd(limit))
+        assertEquals("as long as may be", no(MemoryProblem.UNPAIRED), client().forget(item))
+        for (body in listOf(unpaired.padEnd(limit) + " ", unpaired.padEnd(limit) + "<html>", unpaired.padEnd(limit * 20) + "x")) {
+            repeat(2) { says(401, body) }
+            assertEquals(listOf(no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNAVAILABLE)), listOf(client().forget(item), client().page("")))
+        }
+        repeat(2) { says(404, "404 page not found".padEnd(limit) + "x") }
+        assertEquals(listOf(no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNAVAILABLE)), listOf(client().forget(item), client().page("")))
+        says(200, """{"memory":null}""".padEnd(PersonalMemoryClient.MOST.toInt() + 1))
+        assertEquals(no(MemoryProblem.UNKNOWN), client().forget(item))
+    }
+
+    @Test
+    fun aBodyThatIsCutOffOrNotTextIsNotAnAnswer() {
+        val cut = MockResponse().setResponseCode(401).setBody("""{"error":"invalid token"}   """)
+            .setHeader("Content-Length", 500).setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+        server.enqueue(cut)
+        assertEquals(no(MemoryProblem.UNKNOWN), client().forget(item))
+        val broken = okio.Buffer().writeUtf8("""{"memories":[],"next_cursor":"""").writeByte(0xff).writeUtf8("\"}")
+        server.enqueue(MockResponse().setBody(broken))
+        assertEquals(no(MemoryProblem.UNAVAILABLE), client().page(""))
+    }
+
+    // Everything the rig may write, as Go writes it, is still read.
+    @Test
+    fun whatTheRigWritesIsRead() {
+        val value = "æøå 😀 <b> & \" \\ / \n\r\t\b\u000c\u0001\u2028"
+        val written = """æøå 😀 \u003cb\u003e \u0026 \" \\ / \n\r\t\b\f\u0001\u2028"""
+        says(200, """{"memories":[${row.replace("Solsikke", written).replace(""""created_at":1766600000.1234567""", """"created_at":1.7e+9""").replace(""""updated_at":1766600000.1234567""", """"updated_at":-0""")}],"next_cursor":""}""")
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item.copy(value = value, createdAt = 1.7e9, updatedAt = -0.0)), "")), client().page(""))
     }
 }

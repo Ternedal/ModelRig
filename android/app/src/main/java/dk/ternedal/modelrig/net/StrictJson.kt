@@ -1,47 +1,146 @@
 package dk.ternedal.modelrig.net
 
-import android.util.JsonReader
-import android.util.JsonToken
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.io.StringReader
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 
 /**
- * The whole of [body] as one JSON object, or an [IllegalStateException]. `JSONObject(String)` stops
- * after the first object and takes loose syntax, so a body with something after it, or that is not
- * JSON, would pass for an answer. A name given twice is refused too: it says two things.
+ * All of [body] as one JSON object, exactly as RFC 8259 writes it, or an [IllegalStateException].
+ *
+ * Android's own readers are looser: `JSONObject(String)` stops after the first object, and a strict
+ * `JsonReader` still takes `NULL` and unknown escapes. A spoiled body would then pass for an
+ * answer, and an answer decides whether a memory is said to be gone. A name given twice is
+ * refused too: it says two things.
  */
-internal fun strictJsonObject(body: String): JSONObject = try {
-    JsonReader(StringReader(body)).use { reader ->
-        reader.isLenient = false
-        val root = reader.value() as? JSONObject
-        check(root != null && reader.peek() == JsonToken.END_DOCUMENT)
-        root
+internal fun strictJsonObject(body: ByteArray): JSONObject {
+    val text = try {
+        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(body)).toString()
+    } catch (e: CharacterCodingException) {
+        error("not UTF-8")
     }
-} catch (e: IOException) { // the reader's word for bad syntax; nothing was wrong with the connection
-    throw IllegalStateException("not one JSON object")
+    return StrictJson(text).root()
 }
 
-/** [room]: levels left. The rig uses three; without a limit a body could use up the stack. */
-private fun JsonReader.value(room: Int = 8): Any = if (room == 0) error("too deep") else when (peek()) {
-    JsonToken.BEGIN_OBJECT -> JSONObject().also { o ->
-        beginObject()
-        while (hasNext()) {
-            val name = nextName()
-            check(!o.has(name))
-            o.put(name, value(room - 1))
+private class StrictJson(private val text: String) {
+    private var at = 0
+
+    fun root(): JSONObject {
+        space()
+        val root = value(LEVELS)
+        space()
+        check(at == text.length && root is JSONObject) { "not one JSON object" }
+        return root
+    }
+
+    /** [room]: levels left; without a limit a body could use up the stack. */
+    private fun value(room: Int): Any {
+        check(room > 0) { "too deep" }
+        return when (peek()) {
+            '{' -> objectAt(room)
+            '[' -> arrayAt(room)
+            '"' -> string()
+            't' -> word("true", true)
+            'f' -> word("false", false)
+            'n' -> word("null", JSONObject.NULL)
+            else -> number()
         }
-        endObject()
     }
-    JsonToken.BEGIN_ARRAY -> JSONArray().also { a ->
-        beginArray()
-        while (hasNext()) a.put(value(room - 1))
-        endArray()
+
+    private fun objectAt(room: Int): JSONObject {
+        val made = JSONObject()
+        list('{', '}') {
+            val name = string()
+            check(!made.has(name)) { "a name twice" }
+            space()
+            take(':')
+            space()
+            made.put(name, value(room - 1))
+        }
+        return made
     }
-    JsonToken.STRING -> nextString()
-    JsonToken.NUMBER -> nextDouble()
-    JsonToken.BOOLEAN -> nextBoolean()
-    JsonToken.NULL -> { nextNull(); JSONObject.NULL }
-    else -> error("not a value")
+
+    private fun arrayAt(room: Int): JSONArray {
+        val made = JSONArray()
+        list('[', ']') { made.put(value(room - 1)) }
+        return made
+    }
+
+    private fun list(open: Char, close: Char, one: () -> Unit) {
+        take(open)
+        space()
+        if (peek() != close) {
+            while (true) {
+                one()
+                space()
+                if (peek() != ',') break
+                at++
+                space()
+            }
+        }
+        take(close)
+    }
+
+    private fun string(): String {
+        take('"')
+        val made = StringBuilder()
+        while (true) {
+            when (val c = next()) {
+                '"' -> return made.toString()
+                '\\' -> made.append(escaped())
+                else -> {
+                    check(c >= ' ') { "a control character" }
+                    made.append(c)
+                }
+            }
+        }
+    }
+
+    private fun escaped(): Char = when (val c = next()) {
+        '"', '\\', '/' -> c
+        'b' -> '\b'
+        'f' -> '\u000c'
+        'n' -> '\n'
+        'r' -> '\r'
+        't' -> '\t'
+        'u' -> {
+            var code = 0
+            repeat(4) {
+                val digit = "0123456789abcdef".indexOf(next().let { if (it in 'A'..'F') it + 32 else it })
+                check(digit >= 0) { "not a \\u escape" }
+                code = code * 16 + digit
+            }
+            code.toChar()
+        }
+        else -> error("unknown escape")
+    }
+
+    private fun number(): Double {
+        val from = at
+        while (at < text.length && (text[at] in '0'..'9' || text[at] in "+-.eE")) at++
+        val written = text.substring(from, at)
+        check(NUMBER.matches(written)) { "not a value" }
+        return written.toDouble().also { check(it.isFinite()) { "too large" } }
+    }
+
+    private fun word(word: String, means: Any): Any {
+        check(text.startsWith(word, at)) { "not a value" }
+        at += word.length // what follows must be a comma, an end or space, and is checked as such
+        return means
+    }
+
+    private fun space() {
+        while (at < text.length && text[at] in " \t\n\r") at++
+    }
+
+    private fun peek(): Char? = text.getOrNull(at)
+    private fun next(): Char = checkNotNull(peek()) { "ended early" }.also { at++ }
+    private fun take(c: Char) = check(next() == c) { "expected $c" }
+
+    private companion object {
+        const val LEVELS = 8 // the rig uses three
+        val NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+    }
 }

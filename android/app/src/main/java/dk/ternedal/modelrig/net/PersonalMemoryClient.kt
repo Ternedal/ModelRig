@@ -102,7 +102,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
         }.getOrNull() ?: return MemoryAnswer.No(MemoryProblem.UNREACHABLE)
         return try {
             http.newCall(request).execute().use { resp ->
-                if (resp.code == 200) MemoryAnswer.Ok(read(strictJsonObject(resp.body.string())))
+                if (resp.code == 200) MemoryAnswer.Ok(read(strictJsonObject(whole(resp, MOST))))
                 else MemoryAnswer.No(problem(resp, changes))
             }
         } catch (e: Exception) {
@@ -117,12 +117,19 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
         }
     }
 
+    /** The whole body, or an exception if it is longer than [most]: a part of it is never judged. */
+    private fun whole(resp: Response, most: Long): ByteArray {
+        val source = resp.body.source()
+        check(!source.request(most + 1)) { "too long" }
+        return source.readByteArray()
+    }
+
     /**
      * From what the rig is known to answer. Anything else, also with a status the rig uses, may
      * come from something between, so it says nothing about whether a change was made.
      */
     private fun problem(resp: Response, changes: Boolean): MemoryProblem {
-        val body = runCatching { resp.peekBody(4096).string() }.getOrDefault("")
+        val body = whole(resp, MOST_REFUSAL)
         val said = runCatching { strictJsonObject(body) }.getOrNull()
         val reason = said?.opt("reason") as? String
         return when {
@@ -136,7 +143,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
             // Refused before anything was asked of the memory: nothing was done.
             resp.code == 400 && reason == "invalid_request" -> MemoryProblem.UNAVAILABLE
             resp.code == 401 && said != null && said.length() == 1 && said.opt("error") in NOT_PAIRED -> MemoryProblem.UNPAIRED
-            resp.code == 404 && body.trim() == "404 page not found" -> MemoryProblem.OFF
+            resp.code == 404 && String(body, Charsets.UTF_8).trim() == "404 page not found" -> MemoryProblem.OFF
             else -> if (changes) MemoryProblem.UNKNOWN else MemoryProblem.UNAVAILABLE
         }
     }
@@ -155,6 +162,10 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
 
     companion object {
         const val PATH = "/api/v1/memories"
+
+        /** 50 memories of 20,000 characters, escaped, are 6 MB; a refusal is one line. */
+        internal const val MOST = 8L shl 20
+        internal const val MOST_REFUSAL = 4096L
 
         /** The two answers of the rig's `authMW` (`backend/internal/httpapi/server.go`). */
         private val NOT_PAIRED = setOf<Any>("missing bearer token", "invalid token")
