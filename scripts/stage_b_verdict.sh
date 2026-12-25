@@ -32,6 +32,9 @@ case "$RESULT" in
         ''|*[!0-9]*) echo "the chain was reported as reused, but no minting run is named" >&2; exit 1 ;;
       esac
       echo "Stage B prefix passed on this exact head; the chain verdict of main run ${CHAIN_VERDICT_RUN} was verified for the same chain inputs"
+      # A notice annotation on this check run, so a reader of the checks (the
+      # landing tool, ADR-SYS-006) can tell a reused verdict from a skipped chain.
+      echo "::notice title=stage-b-chain-verdict-reused::main run ${CHAIN_VERDICT_RUN}"
     else
       echo "Stage B passed on this exact head"
     fi ;;

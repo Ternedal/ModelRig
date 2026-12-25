@@ -61,16 +61,18 @@ check(rc == 1, "a stale draft flag cannot excuse a skipped Stage B in a merge gr
 rc, out = verdict(RESULT="success", EVENT="pull_request", DRAFT="false", CHAIN_REUSED="true", CHAIN_VERDICT_RUN="51553428336")
 check(rc == 0 and "chain verdict of main run 51553428336 was verified" in out and "prefix passed on this exact head" in out,
       "a reused chain verdict passes and names the run that minted it")
+check(out.splitlines().count("::notice title=stage-b-chain-verdict-reused::main run 51553428336") == 1 and out.count("::notice") == 1,
+      "and says so in one notice annotation that names the run")
 rc, out = verdict(RESULT="success", EVENT="push", CHAIN_REUSED="true", CHAIN_VERDICT_RUN="7")
 check(rc == 0, "a push to main may reuse a verdict too")
 rc, out = verdict(RESULT="success", EVENT="workflow_dispatch", CHAIN_REUSED="true", CHAIN_VERDICT_RUN="7")
-check(rc == 1 and "must run the chain in full" in out, "a dispatched run that reused a verdict is refused: that run qualifies a release candidate")
+check(rc == 1 and "must run the chain in full" in out and "::notice" not in out, "a dispatched run that reused a verdict is refused: that run qualifies a release candidate")
 for run in ("", "abc", "7x", "-7", "7 8"):
     rc, out = verdict(RESULT="success", EVENT="pull_request", CHAIN_REUSED="true", CHAIN_VERDICT_RUN=run)
-    check(rc == 1 and "no minting run is named" in out, f"a reuse without a usable minting run ({run!r}) is refused")
+    check(rc == 1 and "no minting run is named" in out and "::notice" not in out, f"a reuse without a usable minting run ({run!r}) is refused")
 for flag in ("false", "", "TRUE", "1", "yes"):
     rc, out = verdict(RESULT="success", EVENT="pull_request", CHAIN_REUSED=flag, CHAIN_VERDICT_RUN="")
-    check(rc == 0 and "Stage B passed on this exact head" in out and "verdict" not in out, f"CHAIN_REUSED={flag!r} is a full run, judged as before")
+    check(rc == 0 and "Stage B passed on this exact head" in out and "verdict" not in out and "::" not in out, f"CHAIN_REUSED={flag!r} is a full run, judged as before")
 for bad_result in ("skipped", "failure", "cancelled"):
     rc, out = verdict(RESULT=bad_result, DOCS_ONLY="false", EVENT="merge_group", CHAIN_REUSED="true", CHAIN_VERDICT_RUN="7")
     check(rc == 1, f"a reused verdict cannot excuse a Stage B that ended {bad_result}")

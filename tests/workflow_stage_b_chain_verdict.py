@@ -751,6 +751,9 @@ check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and
       "the shadow step writes one notice, after its output and before the warning, and a notice that cannot be written does not end the step")
 check(chain.SHADOW_NOTICE_TITLE == "stage-b-chain-shadow" and chain.SHADOW_OUTCOMES == ("agree", "disagree", "would-miss", "not-comparable")
       and chain.SHADOW_LOOKUPS == ("reusable", "not-reusable", "none", "unreadable"), "the notice's title and words are pinned")
+reuse_titles = re.findall(r"::notice title=([a-z-]+)::", code_of(ROOT / "scripts" / "stage_b_verdict.sh"))
+check(reuse_titles == ["stage-b-chain-verdict-reused"] and chain.SHADOW_NOTICE_TITLE not in reuse_titles,
+      "the shadow notice and the reuse notice have titles of their own")
 
 # --- 11. D8: the daily full run on main -----------------------------------------------
 daily = code_of(ROOT / ".github" / "workflows" / "stage-b-chain-daily.yml")

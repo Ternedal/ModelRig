@@ -274,7 +274,7 @@ Hører til trin 1 og 2 og ligger som fjerde commit på grenen `prep/stage-b-chai
 
 ## 12. Trin 3 og 4 som kode, 25/12 (stakket lokal gren, ikke pushet)
 
-Grenen `prep/stage-b-chain-verdict-reuse-step3` ligger oven på grenen i afsnit 10, på `main` @ `123d5ba5`. Tre commits: trin 3 (genbrug), D7 (gate 1) og D8 med D10 (døgnkørsel og fejlpost). Skyggeperiodens optælling ligger på trin 1-grenen (afsnit 11a). Intet er kørt i GitHub Actions, og intet er slået til.
+Grenen `prep/stage-b-chain-verdict-reuse-step3` ligger oven på grenen i afsnit 10, på `main` @ `123d5ba5`. Fire commits: trin 3 (genbrug), D7 (gate 1), D8 med D10 (døgnkørsel og fejlpost) og notitsen til landingsværktøjet. Skyggeperiodens optælling ligger på trin 1-grenen (afsnit 11a). Intet er kørt i GitHub Actions, og intet er slået til.
 
 **Hvad der findes**
 
@@ -284,9 +284,9 @@ Grenen `prep/stage-b-chain-verdict-reuse-step3` ligger oven på grenen i afsnit 
 
 **Verificeret lokalt**
 
-- `tests/workflow_stage_b_chain_verdict.py` 579 tjek (377 efter afsnit 11a), `tests/workflow_stage_b_verdict.py` 37 (21 før), `tests/workflow_software_exact_green_assembler.py` 323 (72 før), alle grønne.
+- `tests/workflow_stage_b_chain_verdict.py` 580 tjek (377 efter afsnit 11a), `tests/workflow_stage_b_verdict.py` 38 (21 før), `tests/workflow_software_exact_green_assembler.py` 323 (72 før), alle grønne.
 - **Workflowets egne shell-trin er kørt**, taget direkte fra filerne, mod et kasseret repo: beslutningstrinnet i ni scenarier (frisk verdikt giver `reuse=true`; ingen fil, andet kæde-input, andet miljø, ulæselig, udløbet, fra fremtiden, udstedt uden for `main` og en fejlpost giver alle `reuse=false` med exit 0), identitetstrinnet, og døgnkørslens post-trin (grøn, rød kæde, rødt shard, og syv tilfælde, der ikke må gemme noget).
-- **Mutationer:** 75 håndvalgte ændringer af de tre workflows, verdikt-scriptet, kvitteringstjekket og mønstret for konklusioner, alle fanget, efter at én linje, der viste sig overflødig, er fjernet. Sweep over de nye linjer i `stage_b_chain.py`: 79 mutanter, 77 fanget, de to øvrige er JSON-indrykning på en ældre linje. Sweep over de nye linjer i assembleren: 41 af 41 fanget.
+- **Mutationer:** 80 håndvalgte ændringer af de tre workflows, verdikt-scriptet, kvitteringstjekket og mønstret for konklusioner, alle fanget, efter at én linje, der viste sig overflødig, er fjernet. Sweep over de nye linjer i `stage_b_chain.py`: 79 mutanter, 77 fanget, de to øvrige er JSON-indrykning på en ældre linje. Sweep over de nye linjer i assembleren: 41 af 41 fanget.
 - **Repoets egne gates:** alle `tests/workflow_*.py` undtagen dispatcheren. De eneste røde er de tre, der kræver `pwsh`, og som også er røde på uændret `main` i samme miljø. `workflow_exact_head_concurrency` blev rød af den nye kalder og er udvidet: listen over kaldere har døgnkørslen med, og hvert workflow skal have sit eget navn, fordi admission-banen ender på `github.workflow`.
 
 **Verificeret mod GitHub 25/12 (kun læsning)**
@@ -308,7 +308,7 @@ Grenen `prep/stage-b-chain-verdict-reuse-step3` ligger oven på grenen i afsnit 
 
 **Kendte svagheder**
 
-- `scripts/landing_go.py` på grenen `prep/landing-go-before-green` læser en kørsel, der genbrugte, som "Stage B kørte ikke" og svarer WAIT. De to grene skal forliges, før begge er slået til: admission grøn, shards sprunget over og `stage-b-verdict` grøn er netop en kørsel, der genbrugte.
+- `scripts/landing_go.py` på grenen `prep/landing-go-before-green` læste en kørsel, der genbrugte, som "Stage B kørte ikke". Forliget 25/12 på begge grene: `scripts/stage_b_verdict.sh` skriver her én notits (`::notice title=stage-b-chain-verdict-reused::main run N`) på `stage-b-verdict`, og `landing_go.py` godtager dér formen grøn admission med oversprungne shards, når netop den notits findes. Hver gren har en test, der låser sin halvdel; ingen af dem afhænger af den anden for at være grøn. At notitsen får den titel i GitHub, er ikke prøvet.
 - En release-kandidat, hvis push-kørsel genbrugte, skal have en dispatchet kørsel, mens pinnen er `main`s head. Uden den afviser gate 1.
 - Døgnkørslens check-runs ligger på `main`s head. Samles gate 1, mens den kører, eller efter at den er endt rød, afviser assembleren, til den er grøn. Det er meningen ved drift, men en tidsgrænse på en langsom runner giver samme udfald.
 - En rød dispatchet exact-head-kørsel på `main` gemmer ingen fejlpost. Kun døgnkørslen gør.
