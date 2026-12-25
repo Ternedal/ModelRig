@@ -215,6 +215,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
         var pendingCardError by remember { mutableStateOf<String?>(null) }
         var showAudit by remember { mutableStateOf(false) }
         var showControlCenter by remember { mutableStateOf(false) }
+        // The address and the token as they were when the window was opened; it ends when they change.
+        var memories by remember { mutableStateOf<Pair<String, String>?>(null) }
         var pairStatus by remember(localUrl) { mutableStateOf<String?>(null) }
         var pairing by remember { mutableStateOf(false) }
         var settingsError by remember { mutableStateOf<String?>(null) }
@@ -804,6 +806,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
             KalivNavRail(
                 page, chatRouteStatus, ::navigate, conversationBrowserPresentation.contextMutationEnabled,
                 onNew = ::newConversation,
+                onMemories = { memories = localUrl to deviceToken },
                 onAudit = { showAudit = true },
                 onControl = { showControlCenter = true },
                 onTheme = {
@@ -1260,6 +1263,11 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     }
                 },
             )
+        }
+
+        memories?.let { opened ->
+            val api = remember(opened) { dk.ternedal.modelrig.desktop.net.PersonalMemoryClient(opened.first, opened.second.ifBlank { null }) }
+            PersonalMemoryDialog(api, onDismiss = { memories = null }, current = { opened == localUrl to deviceToken })
         }
 
         if (showControlCenter) {

@@ -104,7 +104,7 @@ internal fun DesktopExperienceTheme(dark: Boolean, content: @Composable () -> Un
 }
 
 internal enum class StudioIcon {
-    Chat, History, Agent, Documents, Models, Log, Control, Settings, Moon, Sun, Arrow, Plus, Shield, Tools, Down
+    Chat, History, Agent, Documents, Models, Memory, Log, Control, Settings, Moon, Sun, Arrow, Plus, Shield, Tools, Down
 }
 
 /** One stroke weight in device-independent units. Labels live on the controls. */
@@ -144,6 +144,7 @@ internal fun LineIcon(icon: StudioIcon, tint: Color, modifier: Modifier = Modifi
                 StudioIcon.Models -> {
                     line(2,8,12,3,22,8,12,13,2,8); line(2,12,12,17,22,12); line(2,16,12,21,22,16)
                 }
+                StudioIcon.Memory -> line(6,3,18,3,18,21,12,16,6,21,6,3)
                 StudioIcon.Log -> { line(2,12,7,12,10,4,14,20,17,12,22,12) }
                 StudioIcon.Control -> { for (x in listOf(3f,14f)) for (y in listOf(3f,14f)) rect(x,y,7f,7f) }
                 StudioIcon.Settings -> {
