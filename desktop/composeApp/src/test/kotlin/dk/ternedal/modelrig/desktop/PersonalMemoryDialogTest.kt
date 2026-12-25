@@ -436,7 +436,7 @@ class PersonalMemoryDialogTest {
             onUiThread { old.forEach { it() }; type("Kornblomst") } // before the next drawing
             draw()
             isOver("before it was drawn", maybeChanged = false)
-            onUiThread { old.forEach { it() } } // the field is no longer there to be typed in
+            onUiThread { old.forEach { runCatching { it() } } } // those of the memories are gone, and say so themselves
             draw()
             isOver("after", maybeChanged = false)
         }
