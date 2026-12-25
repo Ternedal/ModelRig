@@ -45,6 +45,7 @@ import dk.ternedal.modelrig.R
 import dk.ternedal.modelrig.data.TokenStore
 import dk.ternedal.modelrig.logic.PersonalMemoryText
 import dk.ternedal.modelrig.net.MemoryAnswer
+import dk.ternedal.modelrig.net.MemoryPage
 import dk.ternedal.modelrig.net.MemoryProblem
 import dk.ternedal.modelrig.net.PersonalMemoryApi
 import dk.ternedal.modelrig.net.PersonalMemoryClient
@@ -62,19 +63,24 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /** Hukommelse (U2-M1c-3): what Kaliv remembers on the rig, and correcting or forgetting it. */
 @Composable
 fun PersonalMemoryScreen(store: TokenStore, onBack: () -> Unit) {
     // One rig for as long as the screen is open: a change goes to the rig the memory was read from.
-    val api = remember { store.baseUrl?.takeIf { it.isNotEmpty() }?.let { PersonalMemoryClient(it, store.token) } }
-    PersonalMemoryContent(api, onBack)
+    val base = remember { store.baseUrl.orEmpty() }
+    val token = remember { store.token.orEmpty() }
+    val api = remember { if (base.isEmpty()) null else PersonalMemoryClient(base, token) }
+    PersonalMemoryContent(api, onBack, changes = remember { PersonalMemoryChanges.at(base) }, by = token)
 }
 
 /** What the screen holds. In memory only: nothing here is saved on the phone. */
-internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private val io: CoroutineDispatcher) {
+internal class PersonalMemoryState(
+    private val api: PersonalMemoryApi?,
+    private val io: CoroutineDispatcher,
+    private val changes: PersonalMemoryChanges = PersonalMemoryChanges(),
+    private val by: String = "",
+) {
     var items by mutableStateOf<List<RememberedItem>>(emptyList())
         private set
     var next by mutableStateOf("")
@@ -87,6 +93,11 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
         private set
     var busy by mutableStateOf(false)
         private set
+    /** A change is at the rig, perhaps from before the screen was opened, and this waits for it. */
+    var waiting by mutableStateOf(false)
+        private set
+    /** What is shown can be from before a change that nobody knows the end of. */
+    val unsettled get() = changes.unsettled && items.isNotEmpty()
     var notice by mutableStateOf<String?>(null)
         private set
     var error by mutableStateOf<String?>(null)
@@ -130,14 +141,23 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
     suspend fun reload() = alone {
         notice = null
         first()
+        // The screen was left with a change, and this is the first to hear what came of it.
+        changes.untold(by)?.let {
+            notice = PersonalMemoryText.LAST + when {
+                it is MemoryAnswer.No -> PersonalMemoryText.of(it.problem, changing = true)
+                (it as MemoryAnswer.Ok).value is RememberedItem -> PersonalMemoryText.CORRECTED
+                else -> PersonalMemoryText.FORGOTTEN
+            }
+        }
     }
 
     suspend fun more() = alone {
-        if (next.isNotEmpty()) when (val page = ask { it.page(next) }) {
+        if (next.isNotEmpty()) when (val page = read(next)) {
             is MemoryAnswer.Ok -> {
                 items = (items + page.value.items).distinctBy { it.id }
                 next = page.value.nextCursor
                 error = null
+                if (loaded && next.isEmpty()) changes.seen(items)
             }
             is MemoryAnswer.No -> failed(page.problem, changing = false)
         }
@@ -147,7 +167,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
         val item = editing ?: return@alone
         val text = draft.trim()
         if (!PersonalMemoryText.canSave(item.value, text)) return@alone
-        when (val done = ask { it.correct(item, text) }) {
+        when (val done = change(item) { it.correct(item, text) }) {
             is MemoryAnswer.Ok -> {
                 items = listOf(done.value) + items.filter { it.id != item.id && it.id != done.value.id }
                 stopEditing()
@@ -159,7 +179,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
 
     suspend fun forget() = alone {
         val item = forgetting ?: return@alone
-        val done = ask { it.forget(item) }
+        val done = change(item) { it.forget(item) }
         forgetting = null
         when (done) {
             is MemoryAnswer.Ok -> {
@@ -178,11 +198,12 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
     private suspend fun first() {
         loaded = false
         next = "" // the next page belongs to the list that is being replaced, also if that fails
-        when (val page = ask { it.page("") }) {
+        when (val page = read("")) {
             is MemoryAnswer.Ok -> {
                 items = page.value.items
                 next = page.value.nextCursor
                 loaded = true
+                if (next.isEmpty()) changes.seen(items)
                 stale = false
                 error = null
                 // What is being corrected may no longer be what the rig has.
@@ -233,14 +254,14 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
         notice = text
     }
 
-    /**
-     * The screen can be left while a change is at the rig, and nothing stops the change then. Opened
-     * again, the list waits for it: otherwise it could be from before the change and look like the answer.
-     */
-    private suspend fun <T> ask(what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
-        withContext(io) { AT_THE_RIG.withLock { what(api!!) } }
+    /** Not before a change that is at the rig is over: the list could be from before it. */
+    private suspend fun read(cursor: String): MemoryAnswer<MemoryPage> {
+        try { changes.free { waiting = true } } finally { waiting = false }
+        return withContext(io) { api!!.page(cursor) }
+    }
 
-    private companion object { val AT_THE_RIG = ReentrantLock(true) } // shared by every opening of the screen, first come first served
+    private suspend fun <T> change(item: RememberedItem, what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
+        try { changes.make(item, by, io, { waiting = true }) { what(api!!) } } finally { waiting = false }
 
     /** One thing at a time, so an answer never lands on a list that another one has replaced. */
     private suspend fun alone(what: suspend () -> Unit) {
@@ -263,9 +284,11 @@ internal fun PersonalMemoryContent(
     api: PersonalMemoryApi?,
     onBack: () -> Unit,
     io: CoroutineDispatcher = Dispatchers.IO,
+    changes: PersonalMemoryChanges = remember { PersonalMemoryChanges() },
+    by: String = "",
 ) {
     val scope = rememberCoroutineScope()
-    val state = remember { PersonalMemoryState(api, io) }
+    val state = remember { PersonalMemoryState(api, io, changes, by) }
     LaunchedEffect(Unit) { state.reload() }
     KeepOutOfScreenshots()
 
@@ -296,7 +319,10 @@ internal fun PersonalMemoryContent(
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
         state.error?.let { Said(it, KalivTheme.colors.danger) }
         state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
+        if (state.waiting) Said(PersonalMemoryText.WAITING, KalivTheme.colors.textSoft)
+        else if (state.busy && !state.loaded) Said(PersonalMemoryText.LOADING, KalivTheme.colors.textSoft)
         if (state.stale) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
+        else if (state.unsettled) Said(PersonalMemoryText.UNSETTLED, KalivTheme.colors.textSoft)
         LazyColumn(Modifier.weight(1f).padding(horizontal = 15.dp)) {
             if (state.loaded && state.items.isEmpty()) {
                 item {

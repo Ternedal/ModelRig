@@ -20,7 +20,6 @@ import dk.ternedal.modelrig.net.PersonalMemoryApi
 import dk.ternedal.modelrig.net.RememberedItem
 import dk.ternedal.modelrig.ui.theme.ModelRigTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -46,6 +45,7 @@ class PersonalMemoryScreenTest {
         val asked = mutableListOf<String>()
         var pageProblem: MemoryProblem? = null
         var changeProblem: MemoryProblem? = null
+        var beforeChange: () -> Unit = {}
         override fun page(cursor: String): MemoryAnswer<MemoryPage> {
             asked += "page $cursor"
             pageProblem?.let { return MemoryAnswer.No(it) }
@@ -55,6 +55,7 @@ class PersonalMemoryScreenTest {
         }
         override fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem> {
             asked += "correct ${item.id} ${item.version} $value"
+            beforeChange()
             changeProblem?.let { return MemoryAnswer.No(it) }
             val now = item.copy(id = item.id + "b", version = "9.0", value = value)
             kept = listOf(now) + (kept - item)
@@ -62,6 +63,7 @@ class PersonalMemoryScreenTest {
         }
         override fun forget(item: RememberedItem): MemoryAnswer<Unit> {
             asked += "forget ${item.id} ${item.version}"
+            beforeChange()
             changeProblem?.let { return MemoryAnswer.No(it) }
             kept = kept - item
             return MemoryAnswer.Ok(Unit)
@@ -245,38 +247,6 @@ class PersonalMemoryScreenTest {
         show(null)
         text(PersonalMemoryText.NO_RIG).assertIsDisplayed()
         gone(PersonalMemoryText.EMPTY)
-    }
-
-    // Left while the rig is changing a memory, and opened again: the list is not from before the change.
-    @Test
-    fun openedAgainItWaitsForTheChangeItWasLeftWith() {
-        for (change in listOf("save", "forget")) {
-            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
-            val at = java.util.concurrent.CountDownLatch(1)
-            val go = java.util.concurrent.CountDownLatch(1)
-            val slow = object : PersonalMemoryApi {
-                override fun page(cursor: String) = synchronized(rig) { rig.page(cursor) }
-                override fun correct(item: RememberedItem, value: String) = hold { rig.correct(item, value) }
-                override fun forget(item: RememberedItem) = hold { rig.forget(item) }
-                private fun <T> hold(what: () -> T): T { at.countDown(); go.await(20, java.util.concurrent.TimeUnit.SECONDS); return synchronized(rig) { what() } }
-            }
-            kotlinx.coroutines.runBlocking {
-                val left = PersonalMemoryState(slow, Dispatchers.IO)
-                left.reload()
-                if (change == "save") { left.edit(left.items[0]); left.write("Kornblomst") } else left.askToForget(left.items[0])
-                val leaving = launch(Dispatchers.Default) { if (change == "save") left.save() else left.forget() }
-                assertTrue(at.await(20, java.util.concurrent.TimeUnit.SECONDS))
-                leaving.cancel()
-                val again = PersonalMemoryState(slow, Dispatchers.IO)
-                val opening = launch(Dispatchers.Default) { again.reload() }
-                kotlinx.coroutines.delay(300)
-                assertTrue("$change: not shown before it is known", again.busy && !again.loaded && again.items.isEmpty())
-                go.countDown()
-                opening.join()
-                assertEquals(if (change == "save") listOf("Kornblomst", "Misser") else listOf("Misser"), again.items.map { it.value })
-                assertTrue(again.loaded)
-            }
-        }
     }
 
     // Taps from before the access was lost.
@@ -468,5 +438,44 @@ class PersonalMemoryScreenTest {
         answer()
         gone(PersonalMemoryText.STALE)
         text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true) + " " + PersonalMemoryText.READ_AGAIN).assertIsDisplayed()
+    }
+
+    // Opened while a change from an earlier opening is at the rig, and nobody hears the end of it.
+    @Test
+    fun theScreenSaysThatItWaitsAndThatTheListMayBeFromBefore() {
+        val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+        val changes = PersonalMemoryChanges()
+        val held = Held()
+        rig.changeProblem = MemoryProblem.UNKNOWN
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent { ModelRigTheme(dark = true) { if (open.value) PersonalMemoryContent(rig, onBack = {}, io = held, changes = changes) } }
+        fun answer() { compose.waitForIdle(); compose.runOnUiThread { held.run() }; compose.waitForIdle() }
+        text(PersonalMemoryText.LOADING).assertIsDisplayed()
+        answer()
+        gone(PersonalMemoryText.LOADING)
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[2].performClick()
+        compose.waitForIdle()
+        val atTheRig = java.util.concurrent.CountDownLatch(1)
+        val go = java.util.concurrent.CountDownLatch(1)
+        rig.beforeChange = { atTheRig.countDown(); go.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        val worker = kotlin.concurrent.thread { held.run() }
+        assertTrue(atTheRig.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        open.value = false
+        compose.waitForIdle()
+        open.value = true
+        compose.waitForIdle()
+        text(PersonalMemoryText.WAITING).assertIsDisplayed()
+        gone("Solsikke")
+        assertTrue("and the list is not asked for yet", held.waiting.isEmpty())
+        go.countDown()
+        worker.join()
+        compose.waitUntil("the list is asked for", 10_000) { held.waiting.isNotEmpty() }
+        answer()
+        gone(PersonalMemoryText.WAITING)
+        text("Solsikke").assertIsDisplayed()
+        text(PersonalMemoryText.LAST + PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed()
+        text(PersonalMemoryText.UNSETTLED).assertIsDisplayed()
     }
 }

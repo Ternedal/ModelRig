@@ -64,7 +64,7 @@ interface PersonalMemoryApi {
  * (`docs/system/UNIFIED_U2_PERSONAL_MEMORY.md`). Only the rig is asked, and nothing it answers
  * is stored on the phone or put into an error text.
  */
-class PersonalMemoryClient(baseUrl: String, private val token: String?) : PersonalMemoryApi {
+class PersonalMemoryClient(baseUrl: String, private val token: String?, mostMs: Long = 60_000) : PersonalMemoryApi {
     private val base = baseUrl.trimEnd('/')
     private val jsonType = "application/json".toMediaType()
 
@@ -73,6 +73,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
     private val http = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS) // the rig may wait 15 s for its worker, twice
+        .callTimeout(mostMs, TimeUnit.MILLISECONDS) // and all of it, however slowly the answer comes
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)

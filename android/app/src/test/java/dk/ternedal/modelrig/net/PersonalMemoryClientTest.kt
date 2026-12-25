@@ -141,6 +141,19 @@ class PersonalMemoryClientTest {
         assertEquals("each sent once", 3, server.requestCount)
     }
 
+    // Each part comes in time, but there is no end to it: a change is then unclear, not undone.
+    @Test
+    fun anAnswerThatKeepsComingIsNotWaitedForForever() {
+        repeat(3) { server.enqueue(MockResponse().setBody("{" + " ".repeat(4000)).throttleBody(10, 50, java.util.concurrent.TimeUnit.MILLISECONDS)) }
+        val hurried = PersonalMemoryClient(server.url("/").toString(), "token", mostMs = 500)
+        val from = System.nanoTime()
+        assertEquals(no(MemoryProblem.UNKNOWN), hurried.correct(item, "x"))
+        assertEquals(no(MemoryProblem.UNKNOWN), hurried.forget(item))
+        assertEquals(no(MemoryProblem.UNREACHABLE), hurried.page(""))
+        assertTrue("three times half a second, not 20", (System.nanoTime() - from) / 1e9 < 10)
+        assertEquals("each sent once", 3, server.requestCount)
+    }
+
     @Test
     fun aRigThatIsAwayGotNothing() {
         val gone = client()
