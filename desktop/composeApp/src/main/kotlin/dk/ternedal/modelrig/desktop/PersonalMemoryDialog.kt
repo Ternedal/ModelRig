@@ -266,8 +266,8 @@ internal class PersonalMemoryState(
         val answer = withContext(io) { if (gate.enter(change)) what(api) else null }
         if (answer == null || !bound()) giveUp()
         if (answer == null || over) throw GivenUp
-        // Said so, and nothing was changed: only an unclear or a good answer can have changed something.
-        if (change && answer is MemoryAnswer.No && answer.problem != MemoryProblem.UNKNOWN) gate.cleared()
+        // Done or not done, it is known: only an unclear answer leaves a change that may have been made.
+        if (change && answer != MemoryAnswer.No(MemoryProblem.UNKNOWN)) gate.cleared()
         return answer
     }
 

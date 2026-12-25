@@ -62,6 +62,8 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** Hukommelse (U2-M1c-3): what Kaliv remembers on the rig, and correcting or forgetting it. */
 @Composable
@@ -92,15 +94,35 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
     var editing by mutableStateOf<RememberedItem?>(null)
         private set
     var draft by mutableStateOf("")
+        private set
     var forgetting by mutableStateOf<RememberedItem?>(null)
+        private set
 
+    // Asked in every way in, not only shown on the buttons: a tap can have been on its way since
+    // before the list was cleared, and must not bring a memory back.
     fun edit(item: RememberedItem) {
-        if (busy) return
+        if (busy || item !in items || !item.canCorrect) return
         editing = item
         draft = item.value
     }
 
-    fun stopEditing() {
+    fun write(text: String) {
+        if (!busy && editing != null) draft = text
+    }
+
+    fun askToForget(item: RememberedItem) {
+        if (!busy && item in items && item.canForget) forgetting = item
+    }
+
+    fun keep() {
+        if (!busy) forgetting = null
+    }
+
+    fun cancelEditing() {
+        if (!busy) stopEditing()
+    }
+
+    private fun stopEditing() {
         editing = null
         draft = ""
     }
@@ -123,8 +145,9 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
 
     suspend fun save() = alone {
         val item = editing ?: return@alone
-        if (!PersonalMemoryText.canSave(item.value, draft)) return@alone
-        when (val done = ask { it.correct(item, draft.trim()) }) {
+        val text = draft.trim()
+        if (!PersonalMemoryText.canSave(item.value, text)) return@alone
+        when (val done = ask { it.correct(item, text) }) {
             is MemoryAnswer.Ok -> {
                 items = listOf(done.value) + items.filter { it.id != item.id && it.id != done.value.id }
                 stopEditing()
@@ -210,8 +233,14 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
         notice = text
     }
 
+    /**
+     * The screen can be left while a change is at the rig, and nothing stops the change then. Opened
+     * again, the list waits for it: otherwise it could be from before the change and look like the answer.
+     */
     private suspend fun <T> ask(what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
-        withContext(io) { what(api!!) }
+        withContext(io) { AT_THE_RIG.withLock { what(api!!) } }
+
+    private companion object { val AT_THE_RIG = ReentrantLock() } // shared by every opening of the screen
 
     /** One thing at a time, so an answer never lands on a list that another one has replaced. */
     private suspend fun alone(what: suspend () -> Unit) {
@@ -242,7 +271,7 @@ internal fun PersonalMemoryContent(
 
     state.forgetting?.let { item ->
         AlertDialog(
-            onDismissRequest = { if (!state.busy) state.forgetting = null },
+            onDismissRequest = { state.keep() },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn), // a window of its own
             title = { Text(PersonalMemoryText.FORGET_TITLE) },
             text = { Text("“${item.value.take(200)}${if (item.value.length > 200) "…" else ""}”\n\n${PersonalMemoryText.FORGET_BODY}") },
@@ -252,7 +281,7 @@ internal fun PersonalMemoryContent(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !state.busy, onClick = { state.forgetting = null }) { Text(PersonalMemoryText.KEEP) }
+                TextButton(enabled = !state.busy, onClick = { state.keep() }) { Text(PersonalMemoryText.KEEP) }
             },
         )
     }
@@ -319,7 +348,7 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             AskKeyboardNotToLearn {
                 OutlinedTextField(
                     value = state.draft,
-                    onValueChange = { state.draft = it },
+                    onValueChange = { state.write(it) },
                     enabled = !state.busy,
                     isError = length > PersonalMemoryText.MAX,
                     label = { Text("Ny tekst") },
@@ -331,7 +360,7 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             }
             Text("${PersonalMemoryText.CORRECT_NOTE} ${PersonalMemoryText.KEYBOARD_NOTE}", style = small, color = KalivTheme.colors.textMuted, modifier = Modifier.padding(top = 6.dp))
             Row {
-                TextButton(enabled = !state.busy, onClick = { state.stopEditing() }) { Text(PersonalMemoryText.CANCEL) }
+                TextButton(enabled = !state.busy, onClick = { state.cancelEditing() }) { Text(PersonalMemoryText.CANCEL) }
                 TextButton(enabled = !state.busy && PersonalMemoryText.canSave(item.value, state.draft), onClick = onSave) {
                     Text(PersonalMemoryText.SAVE)
                 }
@@ -354,7 +383,7 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             Row {
                 if (item.canCorrect) TextButton(enabled = !state.busy, onClick = { state.edit(item) }) { Text(PersonalMemoryText.CORRECT) }
                 if (item.canForget) {
-                    TextButton(enabled = !state.busy, onClick = { state.forgetting = item }) {
+                    TextButton(enabled = !state.busy, onClick = { state.askToForget(item) }) {
                         Text(PersonalMemoryText.FORGET, color = KalivTheme.colors.danger)
                     }
                 }

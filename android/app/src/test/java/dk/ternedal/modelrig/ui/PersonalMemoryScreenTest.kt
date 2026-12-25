@@ -20,6 +20,7 @@ import dk.ternedal.modelrig.net.PersonalMemoryApi
 import dk.ternedal.modelrig.net.RememberedItem
 import dk.ternedal.modelrig.ui.theme.ModelRigTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -143,7 +144,7 @@ class PersonalMemoryScreenTest {
             kotlinx.coroutines.runBlocking {
                 state.reload()
                 state.edit(state.items[0])
-                state.draft = "Kornblomst"
+                state.write("Kornblomst")
                 rig.changeProblem = problem
                 rig.kept = listOf(item(7, "Rosenbusk"))
                 state.save()
@@ -178,8 +179,8 @@ class PersonalMemoryScreenTest {
             kotlinx.coroutines.runBlocking {
                 state.reload()
                 state.edit(state.items[0])
-                state.draft = "Kornblomst"
-                state.forgetting = state.items[0]
+                state.write("Kornblomst")
+                state.askToForget(state.items[0])
                 rig.pageProblem = problem
                 rig.changeProblem = problem
                 when (during) { "reload" -> state.reload(); "more" -> state.more(); "save" -> state.save(); else -> state.forget() }
@@ -204,7 +205,7 @@ class PersonalMemoryScreenTest {
         val state = PersonalMemoryState(alone, Dispatchers.Unconfined)
         kotlinx.coroutines.runBlocking {
             state.reload()
-            state.forgetting = state.items[0]
+            state.askToForget(state.items[0])
             state.forget()
         }
         assertEquals("not empty while the rig has more", listOf("minde 2"), state.items.map { it.value })
@@ -244,6 +245,56 @@ class PersonalMemoryScreenTest {
         show(null)
         text(PersonalMemoryText.NO_RIG).assertIsDisplayed()
         gone(PersonalMemoryText.EMPTY)
+    }
+
+    // Left while the rig is changing a memory, and opened again: the list is not from before the change.
+    @Test
+    fun openedAgainItWaitsForTheChangeItWasLeftWith() {
+        for (change in listOf("save", "forget")) {
+            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+            val at = java.util.concurrent.CountDownLatch(1)
+            val go = java.util.concurrent.CountDownLatch(1)
+            val slow = object : PersonalMemoryApi {
+                override fun page(cursor: String) = synchronized(rig) { rig.page(cursor) }
+                override fun correct(item: RememberedItem, value: String) = hold { rig.correct(item, value) }
+                override fun forget(item: RememberedItem) = hold { rig.forget(item) }
+                private fun <T> hold(what: () -> T): T { at.countDown(); go.await(20, java.util.concurrent.TimeUnit.SECONDS); return synchronized(rig) { what() } }
+            }
+            kotlinx.coroutines.runBlocking {
+                val left = PersonalMemoryState(slow, Dispatchers.IO)
+                left.reload()
+                if (change == "save") { left.edit(left.items[0]); left.write("Kornblomst") } else left.askToForget(left.items[0])
+                val leaving = launch(Dispatchers.Default) { if (change == "save") left.save() else left.forget() }
+                assertTrue(at.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                leaving.cancel()
+                val again = PersonalMemoryState(slow, Dispatchers.IO)
+                val opening = launch(Dispatchers.Default) { again.reload() }
+                kotlinx.coroutines.delay(300)
+                assertTrue("$change: not shown before it is known", again.busy && !again.loaded && again.items.isEmpty())
+                go.countDown()
+                opening.join()
+                assertEquals(if (change == "save") listOf("Kornblomst", "Misser") else listOf("Misser"), again.items.map { it.value })
+                assertTrue(again.loaded)
+            }
+        }
+    }
+
+    // Taps from before the access was lost.
+    @Test
+    fun oldTapsBringNothingBack() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+        kotlinx.coroutines.runBlocking {
+            state.reload()
+            val old = state.items[0]
+            state.edit(old)
+            rig.pageProblem = MemoryProblem.NO_GRANT
+            state.reload()
+            state.write("Kornblomst"); state.edit(old); state.askToForget(old)
+            state.save(); state.forget()
+        }
+        assertTrue(state.items.isEmpty() && state.editing == null && state.draft.isEmpty() && state.forgetting == null)
+        assertEquals(listOf("page ", "page "), rig.asked)
     }
 
     // The rig's routes work also where chat neither reads nor writes memory: a correction is no promise about chat.
@@ -364,7 +415,7 @@ class PersonalMemoryScreenTest {
                 assertEquals("1", state.next)
                 rig.pageProblem = MemoryProblem.UNREACHABLE
                 if (how == "unclear change") rig.changeProblem = MemoryProblem.UNKNOWN
-                state.forgetting = state.items[0]
+                state.askToForget(state.items[0])
                 if (how == "reload") state.reload() else state.forget()
                 rig.pageProblem = null
                 val shown = state.items

@@ -405,6 +405,27 @@ class PersonalMemoryDialogTest {
         }
     }
 
+    // The last one shown is forgotten, and the list is being read again: that it was forgotten is known.
+    @Test
+    fun aChangeThatIsKnownToBeMadeIsNotCalledUnclear() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        val held = Held()
+        val current = mutableStateOf(true)
+        window(rig, io = held, current = { current.value }) {
+            held.run(); draw()
+            click(PersonalMemoryText.FORGET)
+            click(PersonalMemoryText.FORGET, 1)
+            held.run(); draw()
+            assertTrue(held.waiting.isNotEmpty() && !enabled(PersonalMemoryText.CLOSE), "it is being read again, and the window stays")
+            onUiThread { current.value = false }
+            draw()
+            isOver("forgotten", maybeChanged = false)
+            held.run(); draw()
+            assertTrue(enabled(PersonalMemoryText.CLOSE))
+            assertEquals(listOf("page ", "forget m1 1.0"), rig.asked)
+        }
+    }
+
     // A click that was on its way while "Luk" was still on.
     @Test
     fun aCloseFromBeforeTheChangeDoesNotCloseTheWindow() {
