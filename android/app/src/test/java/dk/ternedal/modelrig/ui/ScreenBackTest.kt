@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
 
 /** U5-V6d: Android's own Back goes where the arrow on the screen goes, and not out of the app. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi")
 class ScreenBackTest {
     @get:Rule
     val compose = createEmptyComposeRule()
@@ -67,7 +67,7 @@ class ScreenBackTest {
 
     private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
-    private fun until(text: String) = compose.waitUntil(10_000) { shown(text) }
+    private fun until(text: String) = compose.waitUntil("\"$text\" is shown", 10_000) { shown(text) }
 
     private fun back() {
         compose.runOnUiThread { app.get().onBackPressedDispatcher.onBackPressed() }
@@ -92,7 +92,7 @@ class ScreenBackTest {
         assertTrue("from the chat Back leaves the app", backLeavesTheApp())
         compose.onNodeWithContentDescription("Mere").performClick()
         until("Indstillinger")
-        compose.onNodeWithText("Indstillinger").performClick()
+        compose.onNodeWithText("Indstillinger").performScrollTo().performClick()
         until("Ollama Cloud")
         assertTrue(shown(TO_CHAT))
         assertFalse(backLeavesTheApp())
