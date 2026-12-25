@@ -566,6 +566,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_android_delete_asks_first.py`
 - `tests/workflow_android_media_entry.py`
 - `tests/workflow_android_palette_divergence.py`
+- `tests/workflow_android_reading_column.py`
 - `tests/workflow_android_scheduler_picker.py`
 - `tests/workflow_android_signing_audit.py`
 - `tests/workflow_android_turn_route_fixed.py`

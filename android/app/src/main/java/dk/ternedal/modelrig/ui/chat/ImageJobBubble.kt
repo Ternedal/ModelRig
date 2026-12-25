@@ -281,7 +281,7 @@ fun ImageJobBubbleContent(
     modality: MediaModality = MediaModality.IMAGE,
     onRetry: (() -> Unit)? = null,
 ) {
-    val maxWidth = (LocalConfiguration.current.screenWidthDp * 0.78f).dp
+    val maxWidth = ReadingColumn.bubble(LocalConfiguration.current.screenWidthDp)
     Column(
         modifier = modifier.widthIn(max = maxWidth).padding(top = 8.dp).testTag("image-job-bubble"),
         horizontalAlignment = Alignment.Start,
