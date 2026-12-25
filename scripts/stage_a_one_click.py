@@ -86,4 +86,9 @@ VERSION = "2.0.23"
 # -SkipReadinessRegeneration
 
 if _name == "__main__":
+    import os as _os
+
+    from powershell51_environment import drop_powershell7_modules
+
+    drop_powershell7_modules(_os.environ)
     raise SystemExit(main())
