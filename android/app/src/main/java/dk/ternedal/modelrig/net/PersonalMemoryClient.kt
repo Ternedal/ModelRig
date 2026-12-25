@@ -134,21 +134,12 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
     private fun problem(resp: Response, changes: Boolean): MemoryProblem {
         val body = whole(resp, MOST_REFUSAL)
         val said = runCatching { strictJsonObject(body) }.getOrNull()
-        val reason = if (said?.opt("error") is String) said.opt("reason") as? String else null
+        val reason = if ((said?.opt("error") as? String).isNullOrBlank()) null else said?.opt("reason") as? String
         return when {
-            resp.code == 403 && reason == "personal_memory_grant_required" -> MemoryProblem.NO_GRANT
-            resp.code == 403 && reason == "memory_changed_access_ended" -> MemoryProblem.DONE_ACCESS_ENDED
-            resp.code == 404 && reason == "memory_gone" -> MemoryProblem.GONE
-            resp.code == 409 && reason == "memory_changed" -> MemoryProblem.CHANGED
-            resp.code == 422 && reason == "memory_not_changeable" -> MemoryProblem.NOT_CHANGEABLE
-            resp.code == 503 && reason == "memory_unavailable" -> MemoryProblem.UNAVAILABLE
-            resp.code == 503 && reason == "memory_change_unknown" -> MemoryProblem.UNKNOWN
-            // Refused before anything was asked of the memory: nothing was done.
-            resp.code == 400 && reason == "invalid_request" -> MemoryProblem.UNAVAILABLE
             resp.code == 401 && said != null && said.length() == 1 && said.opt("error") in NOT_PAIRED -> MemoryProblem.UNPAIRED
             resp.code == 404 && String(body, Charsets.UTF_8).trim() == "404 page not found" -> MemoryProblem.OFF
-            else -> if (changes) MemoryProblem.UNKNOWN else MemoryProblem.UNAVAILABLE
-        }
+            else -> REFUSALS[resp.code to reason] ?: if (changes) CHANGE_REFUSALS[resp.code to reason] else null
+        } ?: if (changes) MemoryProblem.UNKNOWN else MemoryProblem.UNAVAILABLE
     }
 
     /**
@@ -177,5 +168,21 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
 
         /** The two answers of the rig's `authMW` (`backend/internal/httpapi/server.go`). */
         private val NOT_PAIRED = setOf<Any>("missing bearer token", "invalid token")
+
+        /** What `personal_memory_api.go` answers to anything, before something was done. */
+        private val REFUSALS = mapOf(
+            (400 to "invalid_request") to MemoryProblem.UNAVAILABLE,
+            (403 to "personal_memory_grant_required") to MemoryProblem.NO_GRANT,
+            (503 to "memory_unavailable") to MemoryProblem.UNAVAILABLE,
+        )
+
+        /** What it answers only to a correction or a forgetting. */
+        private val CHANGE_REFUSALS = mapOf(
+            (403 to "memory_changed_access_ended") to MemoryProblem.DONE_ACCESS_ENDED,
+            (404 to "memory_gone") to MemoryProblem.GONE,
+            (409 to "memory_changed") to MemoryProblem.CHANGED,
+            (422 to "memory_not_changeable") to MemoryProblem.NOT_CHANGEABLE,
+            (503 to "memory_change_unknown") to MemoryProblem.UNKNOWN,
+        )
     }
 }

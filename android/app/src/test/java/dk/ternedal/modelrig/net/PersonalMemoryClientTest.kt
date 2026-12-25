@@ -264,4 +264,32 @@ class PersonalMemoryClientTest {
             assertEquals("5.0:m50", read.nextCursor)
         }
     }
+
+    // Every status with every reason, for reading and for changing: one place each, and nowhere else.
+    @Test
+    fun aRefusalCountsOnlyWhereTheRigCanGiveIt() {
+        val always = mapOf(
+            (400 to "invalid_request") to MemoryProblem.UNAVAILABLE,
+            (403 to "personal_memory_grant_required") to MemoryProblem.NO_GRANT,
+            (503 to "memory_unavailable") to MemoryProblem.UNAVAILABLE,
+        )
+        val changing = mapOf(
+            (403 to "memory_changed_access_ended") to MemoryProblem.DONE_ACCESS_ENDED,
+            (404 to "memory_gone") to MemoryProblem.GONE,
+            (409 to "memory_changed") to MemoryProblem.CHANGED,
+            (422 to "memory_not_changeable") to MemoryProblem.NOT_CHANGEABLE,
+            (503 to "memory_change_unknown") to MemoryProblem.UNKNOWN,
+        )
+        val known = (always + changing).keys
+        for (code in known.map { it.first }.toSet() + listOf(201, 401, 500, 502)) for (reason in known.map { it.second } + "else") {
+            for (error in listOf("\"x\"", "\"\"", "\" \"", "null", "5", null)) {
+                val body = """{${if (error == null) "" else "\"error\":$error,"}"reason":"$reason"}"""
+                val rigs = error == "\"x\""
+                val reading = always[code to reason].takeIf { rigs } ?: MemoryProblem.UNAVAILABLE
+                val change = (always + changing)[code to reason].takeIf { rigs } ?: MemoryProblem.UNKNOWN
+                repeat(3) { says(code, body) }
+                assertEquals("$code $body", listOf(no(reading), no(change), no(change)), listOf(client().page(""), client().correct(item, "x"), client().forget(item)))
+            }
+        }
+    }
 }
