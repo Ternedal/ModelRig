@@ -92,9 +92,11 @@ def check(cond, name):
     passed += bool(cond); failed += (not cond)
 
 
-def wait_health(url, timeout=10):
+def wait_health(url, proc, timeout=60):
+    """True when `url` answers. False when `proc` has ended, or after `timeout`. Ten
+    seconds were once not enough on a CI runner, and nothing said why (job 160066356528)."""
     end = time.time() + timeout
-    while time.time() < end:
+    while time.time() < end and proc.poll() is None:
         try:
             with urllib.request.urlopen(url + "/healthz", timeout=1) as r:
                 if r.status == 200:
@@ -133,8 +135,15 @@ def main():
         stdout=open("/tmp/e2e-backend.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
 
     try:
-        check(wait_health(f"http://127.0.0.1:{WORKER_PORT}"), "worker healthy")
-        check(wait_health(BACKEND), "backend healthy")
+        for name, url, proc in (("worker", f"http://127.0.0.1:{WORKER_PORT}", worker), ("backend", BACKEND, backend)):
+            began = time.time()
+            healthy = wait_health(url, proc)
+            check(healthy, f"{name} healthy ({time.time() - began:.1f} s)")
+            if not healthy:
+                # Everything below needs it, and its own log is the only thing that says why.
+                print(f"--- {name}: exit code {proc.poll()}, end of its log:")
+                print(open(f"/tmp/e2e-{name}.log", errors="replace").read()[-4000:])
+                raise SystemExit(1)
 
         # mint a pairing code directly, then pair via the CLI
         with urllib.request.urlopen(urllib.request.Request(
