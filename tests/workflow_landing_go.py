@@ -395,6 +395,8 @@ for label, annotations in (
     ("more text after the run", [{**NOTICE, "message": "main run 7 and more"}]),
     ("text before the run", [{**NOTICE, "message": "not main run 7"}]),
     ("a second line", [{**NOTICE, "message": "main run 7\nmain run 8"}]),
+    ("a line break after the run", [{**NOTICE, "message": "main run 7\n"}]),
+    ("a space after the run", [{**NOTICE, "message": "main run 7 "}]),
     ("no message", [{k: v for k, v in NOTICE.items() if k != "message"}]),
     ("two reuse notices", [NOTICE, {**NOTICE, "message": "main run 7"}]),
     ("the same notice twice", [NOTICE, dict(NOTICE)]),

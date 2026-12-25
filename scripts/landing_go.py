@@ -281,7 +281,7 @@ def reused_verdict_run(annotations: Sequence[object]) -> int | None:
              if isinstance(item, dict) and item.get("annotation_level") == "notice" and item.get("title") == REUSE_NOTICE_TITLE]
     if len(found) != 1:
         return None
-    match = _REUSE_MESSAGE.match(str(found[0].get("message")))
+    match = _REUSE_MESSAGE.fullmatch(str(found[0].get("message")))
     return int(match.group(1)) if match else None
 
 
