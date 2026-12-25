@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.desktop
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -80,8 +81,11 @@ class PersonalMemoryDialogTest {
         }
     }
 
-    private fun window(rig: PersonalMemoryApi, onDismiss: () -> Unit = {}, io: CoroutineDispatcher = UiThreadDispatcher, check: Window.() -> Unit) {
-        val scene = UiThreadScene(900, 760) { DesktopExperienceTheme(true) { PersonalMemoryDialog(rig, onDismiss, io) } }
+    private fun window(
+        rig: PersonalMemoryApi, onDismiss: () -> Unit = {}, io: CoroutineDispatcher = UiThreadDispatcher,
+        current: () -> Boolean = { true }, check: Window.() -> Unit,
+    ) {
+        val scene = UiThreadScene(900, 760) { DesktopExperienceTheme(true) { PersonalMemoryDialog(rig, onDismiss, current(), io) } }
         try { Window(scene).apply { draw(); check() } } finally { scene.close() }
     }
 
@@ -226,6 +230,138 @@ class PersonalMemoryDialogTest {
             assertTrue(shows("låst") && shows(PersonalMemoryText.LOCKED))
             assertEquals(listOf(1, 2, 0), listOf(PersonalMemoryText.CORRECT, PersonalMemoryText.FORGET, PersonalMemoryText.MORE).map(::count))
         }
+    }
+
+    // Opened again, the window would show the list from before the change as if it were new.
+    @Test
+    fun theWindowStaysUntilAChangeIsClearedUp() {
+        for (unclear in listOf(false, true)) {
+            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+            val held = Held()
+            var closed = 0
+            window(rig, onDismiss = { closed++ }, io = held) {
+                fun answer() { held.run(); draw() }
+                assertTrue(enabled(PersonalMemoryText.CLOSE), "a reading may be left")
+                answer()
+                click(PersonalMemoryText.CORRECT)
+                write("Kornblomst")
+                if (unclear) rig.changeProblem = MemoryProblem.UNKNOWN
+                click(PersonalMemoryText.SAVE)
+                fun mayNotClose() = assertTrue(!enabled(PersonalMemoryText.CLOSE) && shows(PersonalMemoryText.WAITING), "unclear=$unclear")
+                mayNotClose()
+                answer()
+                if (unclear) { // and while it is being found out what came of it
+                    mayNotClose()
+                    answer()
+                }
+                assertFalse(shows(PersonalMemoryText.WAITING))
+                click(PersonalMemoryText.CLOSE)
+                assertEquals(1, closed)
+            }
+        }
+    }
+
+    @Test
+    fun anotherPairingEndsTheWindow() {
+        for (during in listOf("nothing", "reading", "change")) {
+            val rig = Rig(listOf(item(1, "Solsikke")))
+            val held = Held()
+            val current = mutableStateOf(true)
+            window(rig, io = held, current = { current.value }) {
+                fun answer() { held.run(); draw() }
+                answer()
+                click(PersonalMemoryText.CORRECT)
+                write("Kornblomst")
+                if (during == "change") click(PersonalMemoryText.SAVE)
+                if (during == "reading") click(PersonalMemoryText.RELOAD)
+                onUiThread { current.value = false }
+                draw()
+                val asked = rig.asked.size
+                fun over() {
+                    assertTrue(shows(PersonalMemoryText.REBOUND), during)
+                    assertTrue(texts().none { "Solsikke" in it || "Kornblomst" in it } && !shows(PersonalMemoryText.EMPTY), "$during: ${texts()}")
+                    assertFalse(enabled(PersonalMemoryText.RELOAD), during)
+                    assertEquals(during == "change", shows(PersonalMemoryText.MAYBE_CHANGED), during)
+                }
+                over()
+                assertEquals(during != "change", enabled(PersonalMemoryText.CLOSE), "a change already sent is still waited for")
+                if (during != "nothing") answer() // the late answer
+                over()
+                assertTrue(held.waiting.isEmpty() && enabled(PersonalMemoryText.CLOSE), during)
+                assertEquals(asked + if (during == "nothing") 0 else 1, rig.asked.size, "$during: only what was already on its way")
+                onUiThread { current.value = true } // the old pairing again: the window is still over
+                draw()
+                over()
+            }
+        }
+    }
+
+    private object TestProtector : dk.ternedal.modelrig.desktop.data.CredentialProtector {
+        override fun protect(plaintext: String): String = dk.ternedal.modelrig.desktop.data.CREDENTIAL_ENVELOPE_PREFIX + plaintext
+        override fun unprotect(envelope: String): String = envelope.removePrefix(dk.ternedal.modelrig.desktop.data.CREDENTIAL_ENVELOPE_PREFIX)
+    }
+
+    // The whole program: a pairing begun in Indstillinger is finished while the memories are shown.
+    @Test
+    fun aLatePairingEndsTheOpenWindow() {
+        val go = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = java.util.concurrent.Executors.newCachedThreadPool()
+            createContext("/") { x ->
+                val body = when (x.requestURI.path) {
+                    "/api/v1/pair/start" -> """{"code":"123456"}"""
+                    "/api/v1/pair/claim" -> { go.await(20, java.util.concurrent.TimeUnit.SECONDS); """{"token":"new"}""" }
+                    "/api/v1/memories/list" -> {
+                        asked += x.requestHeaders.getFirst("Authorization")
+                        """{"memories":[{"id":"m1","version":"5.0","subject":"user","predicate":"p","value":"Solsikke","kind":"note","review_status":"confirmed","source_type":"user_explicit","created_at":5.0,"updated_at":5.0,"expires_at":null,"can_correct":true,"can_forget":true}],"next_cursor":""}"""
+                    }
+                    else -> ""
+                }.toByteArray()
+                x.sendResponseHeaders(if (body.isEmpty()) 404 else 200, body.size.toLong().takeIf { it > 0 } ?: -1)
+                x.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            DesktopChatDb(":memory:", TestProtector).use { db ->
+                db.putSetting("localUrl", "http://127.0.0.1:${server.address.port}")
+                db.putSetting("localPath", "/api/v1/chat")
+                db.putSetting("deviceToken", "old")
+                val scene = UiThreadScene(1240, 820) { DesktopWorkspace(db) { null } }
+                try {
+                    Window(scene).apply {
+                        fun until(what: String, seen: () -> Boolean) {
+                            val end = System.nanoTime() + 20_000_000_000
+                            while (!seen()) { assertTrue(System.nanoTime() < end, "$what: ${texts()}"); Thread.sleep(20); draw() }
+                        }
+                        draw()
+                        click("Indstillinger")
+                        click("Par med rig (udvikler)")
+                        click(PersonalMemoryText.TITLE)
+                        until("the memories") { shows("Solsikke") }
+                        go.countDown()
+                        until("the end of the window") { shows(PersonalMemoryText.REBOUND) }
+                        assertFalse(shows("Solsikke"))
+                        click(PersonalMemoryText.CLOSE)
+                        click(PersonalMemoryText.TITLE)
+                        until("the memories again") { shows("Solsikke") }
+                        assertEquals(listOf("Bearer old", "Bearer new"), asked.toList())
+                    }
+                } finally { scene.close() }
+            }
+        } finally {
+            go.countDown()
+            server.stop(0)
+        }
+    }
+
+    // The rig's routes work also where chat neither reads nor writes memory: a correction is no promise about chat.
+    @Test
+    fun theTextsPromiseNothingAboutWhatTheModelUses() {
+        val said = listOf(PersonalMemoryText.CORRECT_NOTE, PersonalMemoryText.CORRECTED, PersonalMemoryText.INTRO, PersonalMemoryText.FORGET_BODY)
+        assertTrue(said.none { it.contains("bruge", ignoreCase = true) || "fra nu af" in it }, said.toString())
+        assertTrue("på riggen" in PersonalMemoryText.CORRECT_NOTE && "gamle tekst" in PersonalMemoryText.CORRECT_NOTE)
     }
 
     @Test

@@ -17,9 +17,12 @@ internal object PersonalMemoryText {
     const val FORGET_TITLE = "Skal Kaliv glemme det?"
     const val FORGET_BODY = "Mindet og dets tidligere udgaver slettes på riggen. " +
         "Samtaler og sikkerhedskopier, hvor det også står, ændres ikke. Det kan ikke fortrydes."
-    const val CORRECT_NOTE = "Kaliv bruger den nye tekst fra nu af. Den gamle ligger på riggen, til du beder Kaliv glemme mindet."
+    const val CORRECT_NOTE = "Mindet bliver rettet på riggen. Den gamle tekst ligger der også, til du beder Kaliv glemme mindet."
     const val RELOAD = "Hent igen"
     const val CLOSE = "Luk"
+    const val WAITING = "Venter på svar fra riggen. Vinduet kan lukkes bagefter."
+    const val REBOUND = "Adressen eller parringen er ændret. Luk vinduet, og åbn det igen."
+    const val MAYBE_CHANGED = "Din seneste ændring kan være gennemført på riggen."
     const val LOADING = "Henter …"
     const val STALE = "Listen herunder er fra før og kan være forældet."
     const val READ_AGAIN = "Listen er hentet igen."

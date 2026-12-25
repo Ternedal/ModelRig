@@ -3,10 +3,10 @@ package dk.ternedal.modelrig.desktop.net
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
-import java.net.ConnectException
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.net.URI
 import java.net.http.HttpClient
-import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.ByteBuffer
@@ -16,6 +16,7 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** One thing Kaliv remembers, as the rig shows it. [version] names it as it was seen here. */
 data class RememberedItem(
@@ -70,7 +71,15 @@ interface PersonalMemoryApi {
  * Android's `PersonalMemoryClient` (#2722). Only the rig is asked, and nothing it answers is stored
  * on this pc or put into an error text.
  */
-class PersonalMemoryClient(baseUrl: String, private val token: String?) : PersonalMemoryApi {
+class PersonalMemoryClient internal constructor(
+    baseUrl: String,
+    private val token: String?,
+    private val answerWithin: Duration, // until the answer begins
+    private val doneWithin: Duration, // until it has been read
+) : PersonalMemoryApi {
+    /** The rig may wait 15 s for its worker, twice. */
+    constructor(baseUrl: String, token: String?) : this(baseUrl, token, Duration.ofSeconds(45), Duration.ofSeconds(60))
+
     private val base = baseUrl.trimEnd('/')
 
     override fun page(cursor: String): MemoryAnswer<MemoryPage> =
@@ -92,12 +101,13 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
         }
 
     private fun <T> ask(action: String, body: Map<String, String>, changes: Boolean, read: (Map<String, Any?>) -> T): MemoryAnswer<T> {
+        val once = Once(buildJsonObject { body.forEach { (k, v) -> put(k, v) } }.toString().toByteArray())
         val request = runCatching {
             HttpRequest.newBuilder(URI.create("$base$PATH/$action"))
                 .header("Content-Type", "application/json")
                 .apply { token?.let { header("Authorization", "Bearer $it") } }
-                .timeout(Duration.ofSeconds(45)) // the rig may wait 15 s for its worker, twice
-                .POST(HttpRequest.BodyPublishers.ofString(buildJsonObject { body.forEach { (k, v) -> put(k, v) } }.toString()))
+                .timeout(answerWithin)
+                .POST(once)
                 .build()
         }.getOrNull() ?: return MemoryAnswer.No(MemoryProblem.UNREACHABLE)
         return try {
@@ -109,9 +119,10 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
             val why = if (e is ExecutionException) e.cause else e
             MemoryAnswer.No(
                 when {
-                    why is ConnectException || why is HttpConnectTimeoutException -> MemoryProblem.UNREACHABLE // nothing was sent
+                    // Not from the kind of error: a connection refused can be a second attempt's.
+                    !once.handedOver -> MemoryProblem.UNREACHABLE
                     changes -> MemoryProblem.UNKNOWN
-                    why is java.io.IOException || why is java.util.concurrent.TimeoutException -> MemoryProblem.UNREACHABLE
+                    why is IOException || why is java.util.concurrent.TimeoutException -> MemoryProblem.UNREACHABLE
                     else -> MemoryProblem.UNAVAILABLE
                 },
             )
@@ -119,17 +130,38 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
     }
 
     /**
-     * A change is sent once: no redirect, and a connection of its own, because one kept from earlier
-     * may be dead, and then nobody could say whether it was made. The JDK sends a POST again only if it
-     * never got a connection. The wait has an end also while the body is read, which the request's own
-     * timeout does not cover.
+     * A body that can be handed over once. Whether the JDK sends a POST again is a setting of the whole
+     * program (`jdk.httpclient.enableAllMethodRetry`), so it is not left to that: a second attempt stops
+     * here, before anything of it is written, and the rig never gets a change twice.
+     */
+    private class Once(private val body: ByteArray) : HttpRequest.BodyPublisher {
+        private val taken = AtomicBoolean()
+        /** False: the rig cannot have got the request. True: it may have. */
+        val handedOver get() = taken.get()
+
+        override fun contentLength(): Long = if (handedOver) throw UncheckedIOException(IOException(AGAIN)) else body.size.toLong()
+        override fun subscribe(subscriber: Flow.Subscriber<in ByteBuffer>) {
+            if (taken.compareAndSet(false, true)) HttpRequest.BodyPublishers.ofByteArray(body).subscribe(subscriber)
+            else HttpRequest.BodyPublishers.fromPublisher { it.onSubscribe(None); it.onError(IOException(AGAIN)) }.subscribe(subscriber)
+        }
+        private object None : Flow.Subscription {
+            override fun request(n: Long) = Unit
+            override fun cancel() = Unit
+        }
+        private companion object { const val AGAIN = "a request is sent once" }
+    }
+
+    /**
+     * No redirect, and a connection of its own: one kept from earlier may be dead, and then nobody
+     * could say whether a change was made. The wait has an end also while the body is read, which the
+     * request's own timeout does not cover.
      */
     private fun send(request: HttpRequest): HttpResponse<ByteArray?> {
         val http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build()
         try {
             return http.sendAsync(request) { info -> Whole(if (info.statusCode() == 200) MOST else MOST_REFUSAL) }
-                .get(60, TimeUnit.SECONDS)
+                .get(doneWithin.toMillis(), TimeUnit.MILLISECONDS)
         } finally {
             http.shutdownNow()
         }

@@ -22,6 +22,7 @@ class PersonalMemoryClientTest {
     /** Gives each request the next answer, byte for byte, and closes; an empty one is a lost connection. */
     private class Rig : AutoCloseable {
         val answers = LinkedBlockingQueue<ByteArray>()
+        @Volatile var hold = false // the connection stays open after what was written
         val asked = java.util.Collections.synchronizedList(mutableListOf<Asked>())
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val url get() = "http://127.0.0.1:${socket.localPort}/"
@@ -35,7 +36,7 @@ class PersonalMemoryClientTest {
                     val headers = generateSequence { line().ifEmpty { null } }.toList()
                     val size = headers.first { it.startsWith("Content-Length", true) }.substringAfter(":").trim().toInt()
                     asked += Asked(first, headers, String(from.readNBytes(size), Charsets.UTF_8))
-                    runCatching { c.getOutputStream().apply { write(answers.take()); flush() } }
+                    runCatching { c.getOutputStream().apply { write(answers.take()); flush() }; if (hold) Thread.sleep(3_000) }
                 }
             }
         }
@@ -255,6 +256,49 @@ class PersonalMemoryClientTest {
         assertEquals(3, rig.asked.size, "each sent once")
     }
 
+    // Whether Java sends a POST again is a setting of the whole program, read once: so in one of its own.
+    @Test
+    fun aChangeIsSentOnceAlsoWhereJavaMaySendAgain() {
+        val run = ProcessBuilder(
+            System.getProperty("java.home") + "/bin/java", "-Djdk.httpclient.enableAllMethodRetry=true",
+            "-cp", System.getProperty("java.class.path"), "dk.ternedal.modelrig.desktop.net.PersonalMemorySendAgain",
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val said = run.inputStream.bufferedReader().readLines()
+        assertEquals(0, run.waitFor())
+        assertEquals(
+            listOf(
+                "plain POST, answer lost: bodies=2", // the setting does what it says: without [Once] a change is sent twice
+                "answer lost: bodies=1 No(problem=UNKNOWN) No(problem=UNKNOWN)",
+                "answer lost and the rig gone: bodies=1 No(problem=UNKNOWN)",
+                "the rig gone from the start: bodies=0 No(problem=UNREACHABLE)",
+            ),
+            said.filter { "bodies=" in it },
+        )
+    }
+
+    @Test
+    fun aRigThatFallsSilentIsNotWaitedForForGood() {
+        val asks = listOf<(PersonalMemoryClient) -> Any>({ it.page("") }, { it.correct(item, "x") }, { it.forget(item) })
+        val problems = listOf(MemoryProblem.UNREACHABLE, MemoryProblem.UNKNOWN, MemoryProblem.UNKNOWN)
+        for ((ask, problem) in asks zip problems) Rig().use { slow ->
+            slow.hold = true
+            // The answer has begun, and what has come is whole by itself, but the body never ends.
+            slow.answers += "HTTP/1.1 200 X\r\nContent-Length: 500\r\n\r\n{\"memory\":null}".toByteArray()
+            val from = System.nanoTime()
+            assertEquals<Any>(no(problem), ask(PersonalMemoryClient(slow.url, "token", java.time.Duration.ofMillis(400), java.time.Duration.ofMillis(900))))
+            assertTrue(System.nanoTime() - from in 800_000_000..2_900_000_000, "the wait ends by itself")
+        }
+    }
+
+    @Test
+    fun aRigThatNeverAnswersIsNotWaitedForForGood() {
+        val hasty = PersonalMemoryClient(rig.url, "token", java.time.Duration.ofMillis(400), java.time.Duration.ofSeconds(20))
+        val from = System.nanoTime()
+        assertEquals(no(MemoryProblem.UNKNOWN), hasty.forget(item))
+        assertTrue(System.nanoTime() - from < 9_000_000_000, "it was waited for")
+        lost()
+    }
+
     // The device's token and the text would otherwise go wherever the answer points.
     @Test
     fun aRedirectIsNotFollowed() {
@@ -272,5 +316,53 @@ class PersonalMemoryClientTest {
         assertEquals(List(3) { no(MemoryProblem.UNREACHABLE) }, listOf(gone.page(""), gone.correct(item, "x"), gone.forget(item)))
         assertEquals(no(MemoryProblem.UNREACHABLE), PersonalMemoryClient("not an address", "t").forget(item))
         assertEquals(no(MemoryProblem.UNREACHABLE), PersonalMemoryClient("http://127.0.0.1:1", "bad\ntoken").page(""))
+    }
+}
+
+/** Run by [PersonalMemoryClientTest.aChangeIsSentOnceAlsoWhereJavaMaySendAgain], in a Java that may repeat a POST. */
+internal object PersonalMemorySendAgain {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val item = RememberedItem("m1", "5.0", "user", "p", "Solsikke", "confirmed", "user_explicit", 5.0, 5.0, null, true, true)
+
+        /** Takes whole requests and never answers; [thenGone]: after the first one nobody listens. */
+        fun rig(thenGone: Boolean, ask: (String) -> String): String {
+            val bodies = java.util.concurrent.atomic.AtomicInteger()
+            val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+            thread(isDaemon = true) {
+                runCatching {
+                    while (true) {
+                        val c = socket.accept()
+                        val from = c.getInputStream().buffered()
+                        fun line() = buildString { while (true) { val b = from.read(); if (b < 0 || b == 10) break; if (b != 13) append(b.toChar()) } }
+                        var size = -1
+                        while (true) { val l = line(); if (l.isEmpty()) break; if (l.startsWith("Content-Length", true)) size = l.substringAfter(":").trim().toInt() }
+                        if (size >= 0 && from.readNBytes(size).size == size) bodies.incrementAndGet()
+                        if (thenGone) socket.close()
+                        c.close()
+                    }
+                }
+            }
+            val said = ask("http://127.0.0.1:${socket.localPort}")
+            socket.close()
+            return "bodies=$bodies $said".trim()
+        }
+        println("plain POST, answer lost: " + rig(false) { url ->
+            runCatching {
+                java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build().send(
+                    java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).POST(java.net.http.HttpRequest.BodyPublishers.ofString("{}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString(),
+                )
+            }
+            ""
+        })
+        val first = rig(false) { PersonalMemoryClient(it, "t").forget(item).toString() }
+        val second = rig(false) { PersonalMemoryClient(it, "t").correct(item, "x").toString() }
+        println("answer lost: $first ${if (second.startsWith("bodies=1 ")) second.removePrefix("bodies=1 ") else second}")
+        println("answer lost and the rig gone: " + rig(true) { PersonalMemoryClient(it, "t").forget(item).toString() })
+        val port = ServerSocket(0).use { it.localPort }
+        println("the rig gone from the start: bodies=0 " + PersonalMemoryClient("http://127.0.0.1:$port", "t").forget(item))
+        System.out.flush()
+        kotlin.system.exitProcess(0)
     }
 }

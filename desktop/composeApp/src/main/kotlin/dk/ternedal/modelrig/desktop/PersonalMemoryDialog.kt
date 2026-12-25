@@ -57,6 +57,12 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
         private set
     var busy by mutableStateOf(false)
         private set
+    /** A change is under way, or it is being found out what came of it: the window may not be closed. */
+    var changing by mutableStateOf(false)
+        private set
+    /** The pc has another address or pairing now: nothing more is shown, asked or taken in here. */
+    var over by mutableStateOf(false)
+        private set
     var notice by mutableStateOf<String?>(null)
         private set
     var error by mutableStateOf<String?>(null)
@@ -66,8 +72,18 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
     var draft by mutableStateOf("")
     var forgetting by mutableStateOf<RememberedItem?>(null)
 
+    /** For good, also if the old address or pairing comes back. A change already sent is still waited for. */
+    fun giveUp() {
+        if (over) return
+        over = true
+        clear()
+        notice = null
+        error = PersonalMemoryText.REBOUND
+        if (changing) notice = PersonalMemoryText.MAYBE_CHANGED // its answer is not taken in
+    }
+
     fun edit(item: RememberedItem) {
-        if (busy) return
+        if (busy || over) return
         editing = item
         draft = item.value
     }
@@ -93,7 +109,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
         }
     }
 
-    suspend fun save() = alone {
+    suspend fun save() = alone(change = true) {
         val item = editing ?: return@alone
         if (!PersonalMemoryText.canSave(item.value, draft)) return@alone
         when (val done = ask { it.correct(item, draft.trim()) }) {
@@ -106,7 +122,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
         }
     }
 
-    suspend fun forget() = alone {
+    suspend fun forget() = alone(change = true) {
         val item = forgetting ?: return@alone
         val done = ask { it.forget(item) }
         forgetting = null
@@ -166,15 +182,19 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
         when (problem) {
             // No longer this pc's to see.
             MemoryProblem.OFF, MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.DONE_ACCESS_ENDED -> {
-                items = emptyList()
-                next = ""
-                loaded = false
-                stale = false
-                forgetting = null
-                stopEditing()
+                clear()
             }
             else -> Unit
         }
+    }
+
+    private fun clear() {
+        items = emptyList()
+        next = ""
+        loaded = false
+        stale = false
+        forgetting = null
+        stopEditing()
     }
 
     private fun succeeded(text: String) {
@@ -182,33 +202,43 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
         notice = text
     }
 
+    private object GivenUp : RuntimeException() { private fun readResolve(): Any = GivenUp }
+
+    /** An answer that comes after [giveUp] is nobody's: it goes no further than here. */
     private suspend fun <T> ask(what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
-        withContext(io) { what(api) }
+        withContext(io) { what(api) }.also { if (over) throw GivenUp }
 
     /** One thing at a time, so an answer never lands on a list that another one has replaced. */
-    private suspend fun alone(what: suspend () -> Unit) {
-        if (busy) return
+    private suspend fun alone(change: Boolean = false, what: suspend () -> Unit) {
+        if (busy || over) return
         busy = true
+        changing = change
         try {
             what()
+        } catch (_: GivenUp) {
+            // The window is over, and says so.
         } finally {
             busy = false
+            changing = false
         }
     }
 }
 
 /**
  * Hukommelse (U2-M1c-4): what Kaliv remembers on the rig, and correcting or forgetting it. [api] is
- * one rig for as long as the window is open: a change goes to the rig the memory was read from.
+ * one rig for as long as the window is open: a change goes to the rig the memory was read from. When
+ * the program has another address or pairing than that, [current] is false, and the window is over.
  */
 @Composable
 internal fun PersonalMemoryDialog(
     api: PersonalMemoryApi,
     onDismiss: () -> Unit,
+    current: Boolean = true,
     io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val scope = rememberCoroutineScope()
     val state = remember { PersonalMemoryState(api, io) }
+    remember(current) { if (!current) state.giveUp() } // before anything is drawn, not after
     LaunchedEffect(Unit) { state.reload() }
 
     AlertDialog(
@@ -222,7 +252,8 @@ internal fun PersonalMemoryDialog(
                 state.error?.let { Said(it, KalivTheme.colors.Danger) }
                 state.notice?.let { Said(it, KalivTheme.colors.TextHigh) }
                 if (state.stale) Said(PersonalMemoryText.STALE, KalivTheme.colors.TextHigh)
-                if (state.busy && state.items.isEmpty()) Said(PersonalMemoryText.LOADING, KalivTheme.colors.TextMuted)
+                if (state.changing) Said(PersonalMemoryText.WAITING, KalivTheme.colors.TextMuted)
+                else if (state.busy && state.items.isEmpty()) Said(PersonalMemoryText.LOADING, KalivTheme.colors.TextMuted)
                 if (state.loaded && state.items.isEmpty()) Said(PersonalMemoryText.EMPTY, KalivTheme.colors.TextMuted)
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(state.items, key = { it.id }) { item ->
@@ -239,9 +270,9 @@ internal fun PersonalMemoryDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(PersonalMemoryText.CLOSE) } },
+        confirmButton = { TextButton(enabled = !state.changing, onClick = onDismiss) { Text(PersonalMemoryText.CLOSE) } },
         dismissButton = {
-            TextButton(enabled = !state.busy, onClick = { scope.launch { state.reload() } }) { Text(PersonalMemoryText.RELOAD) }
+            TextButton(enabled = !state.busy && !state.over, onClick = { scope.launch { state.reload() } }) { Text(PersonalMemoryText.RELOAD) }
         },
     )
 
