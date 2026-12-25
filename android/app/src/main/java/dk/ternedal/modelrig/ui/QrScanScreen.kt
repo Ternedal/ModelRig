@@ -86,7 +86,7 @@ internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, cam
     }
     // Closed at the press itself: until the screen is really gone a frame or a late camera could
     // still get in between.
-    val leave = { session.close(); onBack() }
+    val leave = { onBack() }
     // Anything else that takes the scanner away.
     DisposableEffect(Unit) { onDispose { session.close() } }
 

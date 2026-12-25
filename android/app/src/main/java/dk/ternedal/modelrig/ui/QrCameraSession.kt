@@ -108,7 +108,7 @@ internal class QrCameraSession(
 
     /** No picture is touched after this has the lock, so the camera can be given back. */
     fun close() {
-        synchronized(picture) { done = true }
+        done = true
         giveBack()
         frames.shutdown()
     }
