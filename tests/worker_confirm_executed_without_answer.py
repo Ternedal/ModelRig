@@ -120,6 +120,46 @@ d = executed_without_answer(r, "model_unavailable", "notat-nede", cid, "model un
 check("refusal" not in d, "model unavailable: no refusal field")
 check("connection refused" not in str(d), "model unavailable: no exception text on the wire")
 
+print("== a cloud turn whose app sends no cloud key with the decision (U5-V5b) ==")
+_seen: list = []
+
+
+async def _cloud_then_real(messages, tools, model=None, base_url=None, api_key=None):
+    _seen.append((base_url, bool(api_key)))
+    if base_url:
+        return await _fake_chat_tools(messages, tools, model, base_url, api_key)
+    return await _REAL_CHAT_TOOLS(messages, tools, model=model, base_url=base_url, api_key=api_key)
+
+
+def approve_cloud(text: str, **confirm):
+    _seen.clear()
+    _script[:] = [call("note_append", {"text": text}), oc.OllamaError("cloud down")]
+    _n["i"] = 0
+    parked = client.post("/tools/chat", json={
+        "message": "gem en note", "rag": False, "model": "gpt-oss:120b-cloud",
+        "cloud_base_url": "https://ollama.com", "cloud_key": "k"}).json()
+    check(parked.get("origin") == "cloud", "cloud turn: parked with origin cloud")
+    return client.post("/tools/confirm/chat", json={
+        "confirmation_id": parked["confirmation_id"], "decision": "approve", **confirm}).json()
+
+
+STAYED = ("Noten er gemt. Resultatet blev på riggen og blev ikke sendt til cloudmodellen, "
+          "så der er intet svar fra den.")
+_validate = oc._validate_cloud_url
+oc._validate_cloud_url = lambda url: None   # no DNS in the test; the cloud call itself is scripted
+main.oc.chat_tools = _cloud_then_real
+try:
+    d = approve_cloud("notat-sky")
+    check(d.get("status") == "executed" and d.get("answer") == STAYED, f"cloud turn: says the result stayed ({d.get('answer')!r})")
+    check(_seen == [("https://ollama.com", True), (None, False)], f"cloud turn: nothing goes to the cloud after the decision ({_seen})")
+    check(notes_text().count("notat-sky") == 1, "cloud turn: the note was written once")
+    d = approve_cloud("notat-sky-med-noegle", cloud_base_url="https://ollama.com", cloud_key="k")
+    check(d.get("answer") == "Noten er gemt. Modellens svar mangler.",
+          f"cloud turn with a key that then fails: does not claim the result stayed ({d.get('answer')!r})")
+finally:
+    main.oc.chat_tools = _fake_chat_tools
+    oc._validate_cloud_url = _validate
+
 print("== the egress lock refuses the follow-up ==")
 refusal = oc.EgressLockUnverifiedError(lock.EgressLockUnverified("stale"), "qwen3:14b")
 cid, r = approve_after([refusal], "notat-laast")

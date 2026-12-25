@@ -561,11 +561,15 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_agent4_storage_boundary.py`
 - `tests/workflow_android_answer_status.py`
 - `tests/workflow_android_apk_certificate.py`
+- `tests/workflow_android_cloud_answer.py`
 - `tests/workflow_android_credential_commit.py`
+- `tests/workflow_android_delete_asks_first.py`
 - `tests/workflow_android_media_entry.py`
 - `tests/workflow_android_palette_divergence.py`
+- `tests/workflow_android_reading_column.py`
 - `tests/workflow_android_scheduler_picker.py`
 - `tests/workflow_android_signing_audit.py`
+- `tests/workflow_android_system_back.py`
 - `tests/workflow_android_turn_route_fixed.py`
 - `tests/workflow_app_backend_route_contract.py`
 - `tests/workflow_appliance_lifecycle_updater_chain.py`
