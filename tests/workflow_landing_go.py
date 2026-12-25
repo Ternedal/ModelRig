@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""ADR-SYS-006 (draft): a go given before green lands only when all six conditions hold.
+
+scripts/landing_go.py tells a lead whether a landing go that Anders gave
+before the run was green may be used now. A wrong LAND merges something
+nobody looked at, so every condition is driven here against a fake GitHub:
+
+1. LAND needs all six: the head is the commit of the go, the go is on record,
+   unstopped and at most 24 hours old, the newest verdict on that commit is
+   ACCEPT, every check is green and Stage B ran, the pull request merges
+   cleanly and contains main, and no freeze or stand-still is in force.
+2. What can never come back for this commit is VOID; what is only missing so
+   far is WAIT. VOID wins over WAIT.
+3. Lines written by another account than the repository owner's count for
+   nothing, in either direction.
+4. Only the newest run of each workflow on the commit is judged.
+5. When GitHub gives no usable answer there is no verdict at all.
+6. The tool only reads.
+
+Run: python3 tests/workflow_landing_go.py
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+import landing_go as landing  # noqa: E402
+from support.source_code import code_of  # noqa: E402
+
+passed = failed = 0
+
+
+def check(ok: bool, label: str) -> None:
+    global passed, failed
+    if ok:
+        passed += 1
+    else:
+        failed += 1
+        print(f"FAIL: {label}")
+
+
+SHA = "a" * 40
+OTHER = "b" * 40
+TIP = "c" * 40
+PR = 2700
+NOW = datetime(2026, 12, 28, 2, 0, 0, tzinfo=timezone.utc)
+REQUIRED = ["test / test", "exact-head-core", "android-compile", "legacy-merge-tree-equivalence"]
+SLICES = ["stage-b-slices / stage-b-admission"] + [f"stage-b-slices / stage-b-midchain-{n}" for n in (1, 2)]
+
+
+def at(hours: float) -> str:
+    return (NOW - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+
+
+def run(name: str, suite: int, conclusion: str | None = "success", status: str = "completed") -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}}
+
+
+def world() -> dict:
+    """A pull request for which every condition holds."""
+    return {
+        "pull": {"state": "open", "merged": False, "draft": False, "mergeable": True,
+                 "base": {"ref": "main"}, "head": {"sha": SHA}},
+        "comments": [
+            {"id": 10, "author_association": "OWNER", "created_at": at(3), "body": "Ready for review."},
+            {"id": 11, "author_association": "OWNER", "created_at": at(2), "body": f"Anders, 27/12 kl. 23:58.\n\nLANDING-GO {SHA}\n"},
+        ],
+        "reviews": [
+            {"id": 21, "author_association": "OWNER", "commit_id": SHA, "state": "COMMENTED", "submitted_at": at(1),
+             "body": f"## ACCEPT (content)\n\nLANDING-VERDICT ACCEPT {SHA}\n"},
+        ],
+        "branch": {"commit": {"sha": TIP}, "protection": {"required_status_checks": {"contexts": list(REQUIRED)}}},
+        "check_runs": (
+            [run(name, 100) for name in ("exact-head-core", "legacy-merge-tree-equivalence", "stage-b-verdict", *SLICES)]
+            + [run("test / test", 101), run("android-compile", 101), run("test / stage-b-slices", 101, "skipped")]
+            + [run("freeze-guard", 102), run("CodeQL", 900)]
+        ),
+        "workflow_runs": [
+            {"id": 1, "workflow_id": 1, "check_suite_id": 100, "status": "completed", "run_started_at": at(4)},
+            {"id": 2, "workflow_id": 2, "check_suite_id": 101, "status": "completed", "run_started_at": at(4)},
+            {"id": 3, "workflow_id": 3, "check_suite_id": 102, "status": "completed", "run_started_at": at(4)},
+        ],
+        "status": {"state": "pending", "total_count": 0},
+        "compare": {"behind_by": 0},
+        "issue": {"labels": []},
+    }
+
+
+class FakeGitHub:
+    """Answers the tool's reads from one world; remembers every path asked for."""
+
+    def __init__(self, state: dict, endless: bool = False) -> None:
+        self.state, self.endless, self.seen = state, endless, []
+
+    def _page(self, items, query: dict):
+        if not isinstance(items, list):
+            return items
+        if self.endless:
+            return (items * 100)[:100]
+        page = int(query.get("page", ["1"])[0])
+        return items[(page - 1) * 100: page * 100]
+
+    def __call__(self, url: str):
+        split = urllib.parse.urlsplit(url)
+        query = urllib.parse.parse_qs(split.query)
+        path = split.path.replace("/repos/Ternedal/ModelRig", "")
+        self.seen.append(path)
+        s = self.state
+        if path == f"/pulls/{PR}":
+            return s["pull"]
+        if path == f"/issues/{PR}/comments":
+            return self._page(s["comments"], query)
+        if path == f"/pulls/{PR}/reviews":
+            return self._page(s["reviews"], query)
+        if path == "/branches/main":
+            return s["branch"]
+        if path == f"/commits/{SHA}/check-runs":
+            if s["check_runs"] == "bare":
+                return [run("exact-head-core", 100)]
+            return {"check_runs": self._page(s["check_runs"], query)} if query.get("filter") == ["latest"] else {}
+        if path == "/actions/runs":
+            return {"workflow_runs": self._page(s["workflow_runs"], query)} if query.get("head_sha") == [SHA] else {}
+        if path == f"/commits/{SHA}/status":
+            return s["status"]
+        if path == f"/compare/{TIP}...{SHA}":
+            return s["compare"]
+        if path == f"/issues/{landing.COORDINATION_ISSUE}":
+            return s["issue"]
+        raise landing.GitHubError(f"unexpected read: {path}")
+
+
+def judge(change=None, *, no_standstill: bool = True, now: datetime = NOW, endless: bool = False):
+    state = world()
+    if change:
+        change(state)
+    try:
+        return landing.check(PR, SHA, no_standstill=no_standstill, fetch=FakeGitHub(state, endless), now=now)
+    except landing.GitHubError as exc:
+        return {"verdict": "ERROR", "error": str(exc), "conditions": []}
+
+
+def state_of(report: dict, number: int) -> str:
+    for condition in report["conditions"]:
+        if condition["condition"].startswith(f"{number} "):
+            return condition["state"]
+    return "-"
+
+
+def expect(label: str, change, verdict: str, number: int | None = None, state: str | None = None, **kwargs) -> dict:
+    report = judge(change, **kwargs)
+    ok = report["verdict"] == verdict
+    if number is not None:
+        ok = ok and state_of(report, number) == (state or verdict)
+        # the change must touch that one condition and leave the others as they were
+        ok = ok and all(c["state"] == landing.OK for c in report["conditions"] if not c["condition"].startswith(f"{number} "))
+    check(ok, f"{label}: {report['verdict']} {[c['state'] for c in report['conditions']]} {report.get('error', '')}")
+    return report
+
+
+def edit(key: str, **changes):
+    return lambda s: s[key].update(changes)
+
+
+def comment(hours: float, body: str, owner: bool = True, comment_id: int = 99) -> dict:
+    return {"id": comment_id, "author_association": "OWNER" if owner else "CONTRIBUTOR", "created_at": at(hours), "body": body}
+
+
+def review(hours: float, body: str, *, commit: str = SHA, owner: bool = True, state: str = "COMMENTED", review_id: int = 98) -> dict:
+    return {"id": review_id, "author_association": "OWNER" if owner else "NONE", "commit_id": commit, "state": state,
+            "submitted_at": at(hours), "body": body}
+
+
+# --- 1. everything holds ------------------------------------------------------------------
+report = judge()
+check(report["verdict"] == landing.LAND and [c["state"] for c in report["conditions"]] == [landing.OK] * 6,
+      f"every condition holds: LAND with six ok ({report})")
+check([c["condition"] for c in report["conditions"]] == ["1 head", "2 go", "3 verdict", "4 checks", "5 mergeable", "6 standstill"],
+      "the report lists the six conditions of D3 in order")
+check(report["go_comment_id"] == 11 and report["review_id"] == 21 and report["review_verdict"] == "ACCEPT"
+      and report["verdict_at"].startswith("2026-12-28T01:00"),
+      "the report names the go comment and the accepting review")
+check(report["checks"] == {"success": 10, "skipped": 1, "failed": 0, "pending": 0} and report["stage_b_jobs"] == 3
+      and report["required_contexts"] == 4, f"the report counts the checks it judged ({report.get('checks')})")
+check(report["sha"] == SHA and report["base_tip"] == TIP and report["pull_request"] == PR and report["tool_merged"] is False
+      and report["schema"] == "kaliv-landing-go/v1", "the report is bound to the commit, main's tip and the pull request")
+text = landing.render(report)
+check(text.startswith(f"LAND  pull request #{PR}  {SHA}") and "This tool does not merge." in text, "LAND is rendered with the commit and the reminder")
+check(landing.EXIT == {"LAND": 0, "WAIT": 10, "VOID": 20}, "exit codes: 0 LAND, 10 WAIT, 20 VOID")
+
+# --- 2. condition 1: the head --------------------------------------------------------------
+expect("head moved", lambda s: s["pull"]["head"].update(sha=OTHER), landing.VOID, 1)
+expect("pull request closed", edit("pull", state="closed"), landing.VOID, 1)
+expect("pull request merged", edit("pull", merged=True), landing.VOID, 1)
+
+# --- 3. condition 2: the go ----------------------------------------------------------------
+expect("no go at all", lambda s: s["comments"].pop(), landing.VOID, 2)
+expect("a go for another commit", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {OTHER}")), landing.VOID, 2)
+expect("a go from another account", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA}", owner=False)), landing.VOID, 2)
+expect("a go inside a sentence", lambda s: s["comments"].__setitem__(1, comment(2, f"I think LANDING-GO {SHA} is near")), landing.VOID, 2)
+expect("a go with a short commit id", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA[:12]}")), landing.VOID, 2)
+expect("a go with an upper-case commit id", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA.upper()}")), landing.VOID, 2)
+expect("a go exactly 24 h old", lambda s: s["comments"].__setitem__(1, comment(24, f"LANDING-GO {SHA}")), landing.LAND)
+expect("a go one second over 24 h", lambda s: s["comments"].__setitem__(1, comment(24 + 1 / 3600, f"LANDING-GO {SHA}")), landing.VOID, 2)
+expect("a stop after the go", lambda s: s["comments"].append(comment(1, "LANDING-STOP")), landing.VOID, 2)
+expect("a stop before the go", lambda s: s["comments"].insert(0, comment(5, "LANDING-STOP")), landing.LAND)
+expect("a stop from another account", lambda s: s["comments"].append(comment(1, "LANDING-STOP", owner=False)), landing.LAND)
+expect("a stop inside a sentence", lambda s: s["comments"].append(comment(1, "no LANDING-STOP here")), landing.LAND)
+expect("a new go after a stop", lambda s: s["comments"].extend([comment(1.5, "LANDING-STOP"), comment(1, f"LANDING-GO {SHA}", comment_id=12)]), landing.LAND)
+expect("go and stop in one comment", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA}\nLANDING-STOP")), landing.VOID, 2)
+expect("comments out of order in the listing", lambda s: s["comments"].reverse(), landing.LAND)
+report = judge(lambda s: s["comments"].extend([comment(1.5, "LANDING-STOP"), comment(1, f"LANDING-GO {SHA}", comment_id=12)]))
+check(report["go_comment_id"] == 12, "the newest go is the one reported")
+expect("a go one minute ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-1 / 60, f"LANDING-GO {SHA}")), landing.LAND)
+report = judge(lambda s: s["comments"].__setitem__(1, comment(-1 / 60, f"LANDING-GO {SHA}")))
+check("0.0 h old" in report["conditions"][1]["detail"], "a go slightly ahead of the clock counts as given now")
+check("2.0 h old" in judge()["conditions"][1]["detail"], "the age of the go is reported in hours")
+report = judge(lambda s: s["comments"].__setitem__(1, comment(30, f"LANDING-GO {SHA}")))
+check("is 30.0 h old; the limit is 24 h" in report["conditions"][1]["detail"], "an expired go says how old it is")
+expect("a go exactly five minutes ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-5 / 60, f"LANDING-GO {SHA}")), landing.LAND)
+expect("a go five minutes and a second ahead", lambda s: s["comments"].__setitem__(1, comment(-301 / 3600, f"LANDING-GO {SHA}")), "ERROR")
+expect("a comment without a timestamp", lambda s: s["comments"][0].pop("created_at"), "ERROR")
+expect("a go ten minutes ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-1 / 6, f"LANDING-GO {SHA}")), "ERROR")
+expect("the go on the second page of comments", lambda s: s["comments"].__setitem__(slice(0, 1), [comment(9, "x")] * 150), landing.LAND)
+expect("twenty pages of comments, the last one short", lambda s: s["comments"].__setitem__(slice(0, 1), [comment(9, "x")] * 1998), landing.LAND)
+expect("twenty full pages of comments", lambda s: s["comments"].__setitem__(slice(0, 1), [comment(9, "x")] * 1999), "ERROR")
+expect("the stop on the third page of comments", lambda s: s["comments"].extend([comment(1.5, "x")] * 230 + [comment(1, "LANDING-STOP")]), landing.VOID, 2)
+
+# --- 4. condition 3: the verdict -----------------------------------------------------------
+ACCEPT, NO = f"LANDING-VERDICT ACCEPT {SHA}", f"LANDING-VERDICT NO-ACCEPT {SHA}"
+expect("no verdict", lambda s: s["reviews"].clear(), landing.WAIT, 3)
+expect("NO-ACCEPT", lambda s: s["reviews"].__setitem__(0, review(1, NO)), landing.WAIT, 3)
+expect("ACCEPT, then NO-ACCEPT", lambda s: s["reviews"].append(review(0.5, NO)), landing.WAIT, 3)
+expect("NO-ACCEPT, then ACCEPT", lambda s: s["reviews"].__setitem__(slice(0, 1), [review(2, NO), review(1, ACCEPT)]), landing.LAND)
+expect("the newer verdict listed first", lambda s: s["reviews"].insert(0, review(0.5, NO)), landing.WAIT, 3)
+expect("ACCEPT and NO-ACCEPT at the same instant", lambda s: s["reviews"].append(review(1, NO)), landing.WAIT, 3)
+expect("NO-ACCEPT and ACCEPT at the same instant", lambda s: s["reviews"].insert(0, review(1, NO)), landing.WAIT, 3)
+expect("both words in one review", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT + "\n" + NO)), landing.WAIT, 3)
+expect("ACCEPT in a review of another commit", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT, commit=OTHER)), landing.WAIT, 3)
+expect("ACCEPT naming another commit", lambda s: s["reviews"].__setitem__(0, review(1, f"LANDING-VERDICT ACCEPT {OTHER}")), landing.WAIT, 3)
+expect("ACCEPT from another account", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT, owner=False)), landing.WAIT, 3)
+expect("ACCEPT in a dismissed review", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT, state="DISMISSED")), landing.WAIT, 3)
+expect("ACCEPT as prose only", lambda s: s["reviews"].__setitem__(0, review(1, "## ACCEPT - samlet kvalifikation")), landing.WAIT, 3)
+expect("NO-ACCEPT from another account does not block", lambda s: s["reviews"].append(review(0.5, NO, owner=False)), landing.LAND)
+expect("NO-ACCEPT on another commit does not block", lambda s: s["reviews"].append(review(0.5, NO, commit=OTHER)), landing.LAND)
+
+
+# --- 5. condition 4: the checks ------------------------------------------------------------
+def set_run(name: str, **changes):
+    def change(s):
+        hit = [r for r in s["check_runs"] if r["name"] == name]
+        assert hit, name
+        for r in hit:
+            r.update(changes)
+    return change
+
+
+def drop_run(prefix: str):
+    return lambda s: s.__setitem__("check_runs", [r for r in s["check_runs"] if not r["name"].startswith(prefix)])
+
+
+report = expect("a required check still running", set_run("android-compile", status="in_progress", conclusion=None), landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "1 check-runs have not finished" and report["checks"]["pending"] == 1
+      and report["checks"]["failed"] == 0, f"a running check is counted as pending, not as red ({report['conditions'][3]['detail']})")
+report = expect("a required check red", set_run("exact-head-core", conclusion="failure"), landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "red checks: exact-head-core" and report["checks"]["failed"] == 1
+      and report["checks"]["success"] == 9, f"a red check is named and counted once ({report['conditions'][3]['detail']})")
+
+
+def many_red(s):
+    s["check_runs"] += [run(f"extra-{n}", 101, "failure") for n in range(7)]
+
+
+def many_missing(s):
+    s["branch"]["protection"]["required_status_checks"]["contexts"] += [f"needed-{n}" for n in range(7)]
+
+
+report = expect("seven red checks", many_red, landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "red checks: " + ", ".join(f"extra-{n}" for n in range(6)), "at most six red checks are named")
+report = expect("seven required checks missing", many_missing, landing.WAIT, 4)
+check(report["conditions"][3]["detail"].endswith(": " + ", ".join(f"needed-{n}" for n in range(6))), "at most six missing checks are named")
+expect("a required check skipped", set_run("android-compile", conclusion="skipped"), landing.WAIT, 4)
+expect("a required check missing", drop_run("legacy-merge-tree-equivalence"), landing.WAIT, 4)
+expect("a check outside the required list red", set_run("CodeQL", conclusion="failure"), landing.WAIT, 4)
+expect("a check cancelled", set_run("CodeQL", conclusion="cancelled"), landing.WAIT, 4)
+expect("a check timed out", set_run("CodeQL", conclusion="timed_out"), landing.WAIT, 4)
+expect("a check neutral", set_run("CodeQL", conclusion="neutral"), landing.LAND)
+expect("stage-b-verdict missing", drop_run("stage-b-verdict"), landing.WAIT, 4)
+report = expect("Stage B skipped", drop_run("stage-b-slices / "), landing.WAIT, 4)
+check("did not run" in report["conditions"][3]["detail"] and "ordinary rule" in report["conditions"][3]["detail"],
+      "a skipped Stage B is said to be outside the ADR")
+expect("one Stage B job red", set_run(SLICES[1], conclusion="failure"), landing.WAIT, 4)
+expect("one Stage B job skipped", set_run(SLICES[2], conclusion="skipped"), landing.WAIT, 4)
+expect("admission and one more job", lambda s: s.__setitem__("check_runs", [r for r in s["check_runs"] if "midchain-2" not in r["name"]]), landing.LAND)
+expect("only the admission job", lambda s: s.__setitem__("check_runs", [r for r in s["check_runs"] if "midchain" not in r["name"]]), landing.WAIT, 4)
+expect("Stage B without the admission job", drop_run("stage-b-slices / stage-b-admission"), landing.WAIT, 4)
+expect("a workflow run not finished", lambda s: s["workflow_runs"][1].update(status="in_progress"), landing.WAIT, 4)
+expect("a commit status red", edit("status", state="failure", total_count=1), landing.WAIT, 4)
+expect("a commit status green", edit("status", state="success", total_count=1), landing.LAND)
+expect("no required checks listed", lambda s: s["branch"]["protection"]["required_status_checks"].update(contexts=[]), "ERROR")
+expect("no protection in the answer", lambda s: s["branch"].pop("protection"), "ERROR")
+expect("the base branch answer is not an object", lambda s: s.__setitem__("branch", ["main"]), "ERROR")
+expect("the base branch has no usable tip", lambda s: s["branch"]["commit"].update(sha="main"), "ERROR")
+expect("check-runs answered as a bare list", lambda s: s.__setitem__("check_runs", "bare"), "ERROR")
+
+
+def older_red_generation(s):  # the draft run failed; the run after "ready for review" is green
+    s["workflow_runs"].append({"id": 0, "workflow_id": 1, "check_suite_id": 90, "status": "completed", "run_started_at": at(8)})
+    s["check_runs"] += [run("exact-head-core", 90, "failure"), run("stage-b-verdict", 90, "failure")]
+
+
+def newer_skipped_generation(s):  # every job skipped in a later run of the same workflows
+    s["workflow_runs"] += [{"id": 9, "workflow_id": 1, "check_suite_id": 190, "status": "completed", "run_started_at": at(0.2)},
+                           {"id": 10, "workflow_id": 2, "check_suite_id": 191, "status": "completed", "run_started_at": at(0.2)}]
+    s["check_runs"] += [run(name, 190, "skipped") for name in ("exact-head-core", "legacy-merge-tree-equivalence", "stage-b-verdict")]
+    s["check_runs"] += [run(name, 191, "skipped") for name in ("test / test", "android-compile")]
+
+
+def newer_run_without_jobs_yet(s):  # just triggered: no check-runs exist for it yet
+    s["workflow_runs"].append({"id": 9, "workflow_id": 1, "check_suite_id": 190, "status": "queued", "run_started_at": at(0.01)})
+
+
+expect("an older red run of the same workflow", older_red_generation, landing.LAND)
+expect("a newer run where everything was skipped", newer_skipped_generation, landing.WAIT, 4)
+expect("a newer run that has no jobs yet", newer_run_without_jobs_yet, landing.WAIT, 4)
+expect("same start time: the higher run id is the newer",
+       lambda s: (s["workflow_runs"].append({"id": 7, "workflow_id": 1, "check_suite_id": 190, "status": "completed", "run_started_at": at(4)}),
+                  s["check_runs"].append(run("exact-head-core", 190, "failure"))), landing.WAIT, 4)
+kept, unfinished = landing.current_runs(
+    [run("a", 1), run("a", 2), run("scan", 77)],
+    [{"id": 1, "workflow_id": 5, "check_suite_id": 1, "status": "completed", "run_started_at": at(3)},
+     {"id": 2, "workflow_id": 5, "check_suite_id": 2, "status": "in_progress", "run_started_at": at(1)}])
+check([r["check_suite"]["id"] for r in kept] == [2, 77] and unfinished == 1,
+      "only the newest run of a workflow counts; a check from outside the workflows is kept")
+
+# --- 6. condition 5: mergeable ------------------------------------------------------------
+expect("a draft", edit("pull", draft=True), landing.WAIT, 5)
+expect("draft flag missing", lambda s: s["pull"].pop("draft"), landing.WAIT, 5)
+expect("mergeable not worked out yet", edit("pull", mergeable=None), landing.WAIT, 5)
+expect("conflicts with main", edit("pull", mergeable=False), landing.VOID, 5)
+expect("behind main", edit("compare", behind_by=2), landing.VOID, 5)
+report = expect("another base branch", lambda s: s["pull"]["base"].update(ref="release"), landing.VOID, 5)
+check(report["conditions"][4]["detail"] == "the pull request targets 'release', not main", "the wrong base is named")
+expect("no usable comparison", edit("compare", behind_by=None), "ERROR")
+expect("a comparison that says true", edit("compare", behind_by=True), "ERROR")
+
+# --- 7. condition 6: freeze and stand-still ------------------------------------------------
+expect("freeze-guard red", set_run("freeze-guard", conclusion="failure"), landing.WAIT)
+check(state_of(judge(set_run("freeze-guard", conclusion="failure")), 6) == landing.WAIT, "a red freeze-guard is a stand-still condition too")
+report = judge(drop_run("freeze-guard"))
+check(report["verdict"] == landing.WAIT and state_of(report, 6) == landing.WAIT and state_of(report, 4) == landing.OK,
+      "freeze-guard missing on the commit: WAIT on condition 6")
+expect("freeze-guard skipped", set_run("freeze-guard", conclusion="skipped"), landing.WAIT, 6)
+expect("the stand-still label", lambda s: s["issue"]["labels"].append({"name": landing.STANDSTILL_LABEL}), landing.WAIT, 6)
+expect("the stand-still label as a bare name", lambda s: s["issue"]["labels"].append(landing.STANDSTILL_LABEL), landing.WAIT, 6)
+expect("another label", lambda s: s["issue"]["labels"].append({"name": "coordination"}), landing.LAND)
+expect("the lead has not confirmed", None, landing.WAIT, 6, no_standstill=False)
+expect("no labels in the answer", lambda s: s["issue"].pop("labels"), "ERROR")
+
+# --- 8. VOID wins over WAIT; nothing is concluded without GitHub ---------------------------
+report = judge(lambda s: (s["pull"]["head"].update(sha=OTHER), s["reviews"].clear()))
+check(report["verdict"] == landing.VOID and state_of(report, 1) == landing.VOID and state_of(report, 3) == landing.WAIT, "VOID wins over WAIT")
+check("a new one is needed" in landing.render(report) and "look again later" in landing.render(judge(lambda s: s["reviews"].clear())),
+      "VOID and WAIT say what to do next")
+expect("a listing that never ends", None, "ERROR", endless=True)
+expect("an unexpected pull request answer", lambda s: s.__setitem__("pull", []), "ERROR")
+expect("a timestamp without a zone", lambda s: s["comments"][1].update(created_at="2026-12-27T23:58:00"), "ERROR")
+expect("an unreadable timestamp", lambda s: s["reviews"][0].update(submitted_at="yesterday"), "ERROR")
+expect("check-runs in an unexpected shape", lambda s: s.__setitem__("check_runs", {"x": 1}), "ERROR")
+
+# --- 9. the command line -------------------------------------------------------------------
+def cli(args, state=None):
+    old, out, err = landing.http_fetch, io.StringIO(), io.StringIO()
+    landing.http_fetch = FakeGitHub(state if state is not None else world())
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = landing.main(args)
+    finally:
+        landing.http_fetch = old
+    return code, out.getvalue(), err.getvalue()
+
+
+RealNow = landing.datetime
+
+
+class FrozenNow(RealNow):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW
+
+
+landing.datetime = FrozenNow
+base = ["check", "--pr", str(PR), "--sha", SHA]
+code, out, _ = cli(base + ["--no-standstill"])
+check(code == 0 and out.startswith("LAND "), f"command line: LAND is exit 0 ({code})")
+code, out, _ = cli(base)
+check(code == 10 and out.startswith("WAIT ") and "--no-standstill" in out, f"command line: without the confirmation it is WAIT, exit 10 ({code})")
+moved = world()
+moved["pull"]["head"]["sha"] = OTHER
+code, out, _ = cli(base + ["--no-standstill"], moved)
+check(code == 20 and out.startswith("VOID "), f"command line: VOID is exit 20 ({code})")
+code, out, _ = cli(base + ["--no-standstill", "--json"])
+check(code == 0 and json.loads(out)["verdict"] == "LAND" and json.loads(out)["tool_merged"] is False, "command line: --json prints the report")
+broken = world()
+broken["pull"] = "nonsense"
+code, out, err = cli(base + ["--no-standstill"], broken)
+check(code == 1 and out == "" and err.startswith("no verdict:"), f"command line: no usable answer is exit 1 and no verdict ({code})")
+for bad in (["check", "--pr", "0", "--sha", SHA], ["check", "--pr", str(PR), "--sha", SHA[:12]], ["check", "--pr", str(PR), "--sha", SHA.upper()]):
+    code, out, err = cli(bad)
+    check(code == 2 and out == "" and "unusable arguments" in err, f"command line: {bad[2:]} is refused before GitHub is asked ({code})")
+code, out, err = cli(["check", "--pr", "1", "--sha", SHA])
+check(code == 1 and "unusable arguments" not in err, f"command line: pull request 1 is a usable number ({code})")
+landing.datetime = RealNow
+proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "landing_go.py"), "check", "--pr", "0", "--sha", SHA],
+                      capture_output=True, text=True, timeout=60)
+check(proc.returncode == 2 and proc.stdout == "" and "unusable arguments" in proc.stderr, f"run as a program, it returns its exit code ({proc.returncode})")
+
+# --- 9b. the one real request: a token only raises the limit, and no answer is no verdict --
+TOKEN = "t0ken-that-must-never-be-printed"
+seen_headers: list[dict] = []
+
+
+class Loopback(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        seen_headers.append({k.lower(): v for k, v in self.headers.items()})
+        if self.path == "/missing":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = b"not json" if self.path == "/garbage" else json.dumps({"path": self.path}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Loopback)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base_url = f"http://127.0.0.1:{server.server_address[1]}"
+saved = {name: os.environ.pop(name, None) for name in ("GITHUB_TOKEN", "GH_TOKEN")}
+try:
+    check(landing.http_fetch(base_url + "/x") == {"path": "/x"} and "authorization" not in seen_headers[-1], "without a token the request carries none")
+    check(seen_headers[-1].get("accept") == "application/vnd.github+json", "the request asks for GitHub's JSON")
+    os.environ["GH_TOKEN"] = " " + TOKEN + "\n"
+    landing.http_fetch(base_url + "/x")
+    check(seen_headers[-1].get("authorization") == "Bearer " + TOKEN, "GH_TOKEN is used when it is there")
+    os.environ["GITHUB_TOKEN"] = "the-other-one"
+    landing.http_fetch(base_url + "/x")
+    check(seen_headers[-1].get("authorization") == "Bearer the-other-one", "GITHUB_TOKEN comes first")
+    for path, word in (("/missing", "404"), ("/garbage", "could not be read")):
+        try:
+            landing.http_fetch(base_url + path)
+            check(False, f"{path} must not give an answer")
+        except landing.GitHubError as exc:
+            check(word in str(exc) and TOKEN not in str(exc) and "the-other-one" not in str(exc), f"{path}: no usable answer, and no token in the message ({exc})")
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    dead = f"http://127.0.0.1:{closed.getsockname()[1]}/x"
+    closed.close()
+    try:
+        landing.http_fetch(dead)
+        check(False, "a closed port must not give an answer")
+    except landing.GitHubError as exc:
+        check("could not be read" in str(exc), f"a closed port is no usable answer ({exc})")
+finally:
+    server.shutdown()
+    for name, value in saved.items():
+        os.environ.pop(name, None)
+        if value is not None:
+            os.environ[name] = value
+
+# --- 10. it only reads, and it asks for the repository's own names -------------------------
+fake = FakeGitHub(world())
+landing.check(PR, SHA, no_standstill=True, fetch=fake, now=NOW)
+check(sorted(set(fake.seen)) == sorted(["/actions/runs", "/branches/main", f"/commits/{SHA}/check-runs", f"/commits/{SHA}/status",
+                                        f"/compare/{TIP}...{SHA}", f"/issues/{PR}/comments", f"/issues/{landing.COORDINATION_ISSUE}",
+                                        f"/pulls/{PR}", f"/pulls/{PR}/reviews"]), f"the nine reads and nothing else ({sorted(set(fake.seen))})")
+source = code_of(ROOT / "scripts" / "landing_go.py")
+check(source.count("urllib.request.Request(") == 1 and "urllib.request.Request(url, headers=headers)" in source
+      and "data=" not in source and "method=" not in source, "the one request the tool makes has no body and no method: it only reads")
+check("subprocess" not in source and "os.system" not in source, "the tool starts no other program")
+qualification = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
+check(f"\n  {landing.STAGE_B_VERDICT}:\n" in qualification and "\n  stage-b-slices:\n" in qualification,
+      "the Stage B names are jobs of the qualification workflow")
+check("\n  stage-b-admission:\n" in code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+      and landing.STAGE_B_ADMISSION == "stage-b-slices / stage-b-admission", "the admission job is a job of the Stage B slices")
+check(f"\n  {landing.FREEZE_GUARD}:\n" in code_of(ROOT / ".github" / "workflows" / "freeze-guard.yml"), "freeze-guard is the freeze workflow's job")
+check(landing.MAX_GO_AGE == timedelta(hours=24) and landing.BASE_BRANCH == "main" and landing.REPOSITORY == "Ternedal/ModelRig"
+      and landing.OWNER_ASSOCIATION == "OWNER" and landing.STANDSTILL_LABEL == "main-standstill" and landing.COORDINATION_ISSUE == 2275
+      and landing.CLOCK_SKEW == timedelta(minutes=5) and landing.MAX_PAGES == 20 and landing.HTTP_TIMEOUT_SECONDS == 20,
+      "the limits and names are the ADR's")
+
+print(f"{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
