@@ -24,6 +24,7 @@ import dk.ternedal.modelrig.net.PairingLink
 import dk.ternedal.modelrig.ui.theme.ModelRigTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -53,11 +54,13 @@ class QrCameraReleaseTest {
     @get:Rule
     val compose = createEmptyComposeRule()
 
-    private class FakeCamera : QrCamera {
+    private inner class FakeCamera : QrCamera {
         val bound = mutableListOf<Any>()
         val analyzers = mutableMapOf<ImageAnalysis, Pair<Executor, ImageAnalysis.Analyzer>>()
         var binds = 0
         var refuse = false
+        val unbound = CountDownLatch(1)
+        var closedWhenUnbound = -1
 
         override fun analyze(analysis: ImageAnalysis, executor: Executor, analyzer: ImageAnalysis.Analyzer) {
             analyzers[analysis] = executor to analyzer
@@ -74,6 +77,8 @@ class QrCameraReleaseTest {
         }
 
         override fun unbind(preview: Preview, analysis: ImageAnalysis) {
+            closedWhenUnbound = framesClosed
+            unbound.countDown()
             bound.removeAll(setOf(preview, analysis))
         }
     }
@@ -81,6 +86,7 @@ class QrCameraReleaseTest {
     private val camera = FakeCamera()
     private var answers = mutableListOf<(QrCamera?) -> Unit>()
     private var late = false
+    private var stays = false
     private var open by mutableStateOf(true)
     private val links = mutableListOf<PairingLink>()
     private lateinit var app: ActivityController<MainActivity>
@@ -101,7 +107,7 @@ class QrCameraReleaseTest {
             ModelRigTheme(dark = true) {
                 if (open) {
                     QrScanScreen(
-                        onBack = { open = false },
+                        onBack = { if (!stays) open = false },
                         onLink = { links += it; open = false },
                         camera = { _, ready -> if (late) answers += ready else ready(camera) },
                     )
@@ -137,13 +143,15 @@ class QrCameraReleaseTest {
         assertTrue("still reading frames", camera.analyzers.isEmpty())
     }
 
+    @Volatile
     private var framesClosed = 0
+    private var picturesRead = 0
 
     /** One frame of a code the rig could show, as the camera gives it. */
     private fun frame(beforeRead: () -> Unit = {}): ImageProxy {
         val size = 240
         val matrix = QRCodeWriter().encode(
-            "kaliv://pair?url=http%3A%2F%2F192.168.1.27%3A8080&code=A7K2-M9QX", BarcodeFormat.QR_CODE, size, size,
+            LINK, BarcodeFormat.QR_CODE, size, size,
         )
         val bytes = ByteArray(size * size) { if (matrix.get(it % size, it / size)) 0 else 255.toByte() }
         val loader = javaClass.classLoader
@@ -152,7 +160,7 @@ class QrCameraReleaseTest {
         } as ImageProxy.PlaneProxy
         return Proxy.newProxyInstance(loader, arrayOf(ImageProxy::class.java)) { _, m, _ ->
             when (m.name) {
-                "getPlanes" -> { beforeRead(); arrayOf(plane) }
+                "getPlanes" -> { picturesRead++; beforeRead(); arrayOf(plane) }
                 "getWidth", "getHeight" -> size
                 "close" -> { framesClosed++; null }
                 else -> error(m.name)
@@ -217,24 +225,79 @@ class QrCameraReleaseTest {
         assertEquals("a late frame is closed too", 2, framesClosed)
     }
 
+    /** The picture dies with the binding: the camera may only be given back when it has been read. */
     @Test
-    fun aFrameBeingReadWhenBackIsPressedOpensNothing() {
+    fun aPictureBeingCopiedWhenBackIsPressedIsFinishedFirst() {
         show()
         val reader = reader()
         val reading = CountDownLatch(1)
-        val left = CountDownLatch(1)
         val read = CountDownLatch(1)
+        var diedWhileRead = true
         reader.first.execute {
-            reader.second.analyze(frame { reading.countDown(); left.await(10, TimeUnit.SECONDS) })
+            reader.second.analyze(
+                frame { reading.countDown(); diedWhileRead = camera.unbound.await(700, TimeUnit.MILLISECONDS) },
+            )
             read.countDown()
         }
         assertTrue(reading.await(10, TimeUnit.SECONDS))
         back()
-        left.countDown()
         assertTrue(read.await(10, TimeUnit.SECONDS))
         shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse("unbound while the picture was being read", diedWhileRead)
+        assertEquals("closed before it was unbound", 1, camera.closedWhenUnbound)
         assertEquals(emptyList<PairingLink>(), links)
         nothingIsHeld()
+    }
+
+    /** Between the press and the moment the screen is gone; here it never goes. */
+    @Test
+    fun backCountsFromThePressAndNotFromWhenTheScreenIsGone() {
+        stays = true
+        show()
+        val reader = reader()
+        back()
+        nothingIsHeld()
+        reader.second.analyze(frame())
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(emptyList<PairingLink>(), links)
+        assertEquals("and its picture is not read", 0, picturesRead)
+        assertEquals(1, framesClosed)
+    }
+
+    @Test
+    fun aCameraThatAnswersRightAfterThePressIsNeverBound() {
+        stays = true
+        late = true
+        show()
+        back()
+        compose.runOnUiThread { answers.single()(camera) }
+        assertEquals(0, camera.binds)
+        nothingIsHeld()
+    }
+
+    /** Looking for a code can take long. The main thread does not wait for it. */
+    @Test
+    fun leavingDoesNotWaitForTheCodeToBeRead() {
+        val looking = CountDownLatch(1)
+        val left = CountDownLatch(1)
+        val read = CountDownLatch(1)
+        val session = QrCameraSession(
+            main = { it.run() },
+            onLink = { links += it },
+            onError = { error("no camera") },
+            decode = { _, _, _ -> looking.countDown(); left.await(10, TimeUnit.SECONDS); LINK },
+        )
+        compose.runOnUiThread { session.start(app.get(), { _, ready -> ready(camera) }, app.get()) { } }
+        val reader = reader()
+        reader.first.execute { reader.second.analyze(frame()); read.countDown() }
+        assertTrue(looking.await(10, TimeUnit.SECONDS))
+        assertEquals("the picture is let go before the code is looked for", 1, framesClosed)
+        compose.runOnUiThread { session.close() }
+        assertEquals("still looking when the scanner was left", 1L, left.count)
+        nothingIsHeld()
+        left.countDown()
+        assertTrue(read.await(10, TimeUnit.SECONDS))
+        assertEquals(emptyList<PairingLink>(), links)
     }
 
     @Test
@@ -255,5 +318,9 @@ class QrCameraReleaseTest {
         show()
         nothingIsHeld()
         assertNotNull(compose.onNode(androidx.compose.ui.test.hasText("Kameraet kunne ikke startes.")).fetchSemanticsNode())
+    }
+
+    private companion object {
+        const val LINK = "kaliv://pair?url=http%3A%2F%2F192.168.1.27%3A8080&code=A7K2-M9QX"
     }
 }

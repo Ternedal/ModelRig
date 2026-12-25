@@ -49,15 +49,22 @@ private class CameraXCamera(private val provider: ProcessCameraProvider) : QrCam
  * when the scanner is left, also when the screen is turned. So the visit itself gives the camera
  * back in [close]. After that nothing is bound, however late the camera answers, and a frame that was
  * being read finds nothing. Everything but reading a frame happens on the main thread.
+ *
+ * A frame's picture is only valid while its use case is bound. So [close] first waits for the one
+ * picture that may be being copied ([picture]); reading the code happens afterwards, on the copy.
  */
 internal class QrCameraSession(
     private val main: Executor,
     private val onLink: (PairingLink) -> Unit,
     private val onError: () -> Unit,
+    private val decode: (ByteArray, Int, Int) -> String? = QrDecoder::decodeLuminance,
 ) {
     private val frames = Executors.newSingleThreadExecutor()
     private var release: (() -> Unit)? = null
     private var started = false
+
+    /** Held while a picture is copied and closed, never while a code is looked for. */
+    private val picture = Any()
 
     @Volatile
     private var done = false
@@ -99,8 +106,9 @@ internal class QrCameraSession(
         onLink(link)
     }
 
+    /** No picture is touched after this has the lock, so the camera can be given back. */
     fun close() {
-        done = true
+        synchronized(picture) { done = true }
         giveBack()
         frames.shutdown()
     }
@@ -115,11 +123,15 @@ internal class QrCameraSession(
      * som et parringslink. En fremmed QR (en billet, et wifi-netværk) er ikke
      * en fejl — den ignoreres, og skanneren kører videre.
      */
-    private fun read(image: ImageProxy): PairingLink? = image.use {
-        if (done) return null
+    private fun read(image: ImageProxy): PairingLink? {
+        val frame = synchronized(picture) { image.use { if (done) null else copy(it) } } ?: return null
+        return decode(frame.bytes, frame.width, frame.height)?.let(PairingLink::parse)
+    }
+
+    private class Frame(val bytes: ByteArray, val width: Int, val height: Int)
+
+    private fun copy(image: ImageProxy): Frame? {
         val buffer = image.planes.firstOrNull()?.buffer ?: return null
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        QrDecoder.decodeLuminance(bytes, image.width, image.height)?.let(PairingLink::parse)
+        return Frame(ByteArray(buffer.remaining()).also(buffer::get), image.width, image.height)
     }
 }

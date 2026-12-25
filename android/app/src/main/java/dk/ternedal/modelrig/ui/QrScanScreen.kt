@@ -84,7 +84,10 @@ internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, cam
             onError = { error = "Kameraet kunne ikke startes." },
         )
     }
-    // Back, a found link, or anything else that takes the scanner away.
+    // Closed at the press itself: until the screen is really gone a frame or a late camera could
+    // still get in between.
+    val leave = { session.close(); onBack() }
+    // Anything else that takes the scanner away.
     DisposableEffect(Unit) { onDispose { session.close() } }
 
     Column(
@@ -93,7 +96,7 @@ internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, cam
             .background(KalivTheme.colors.background)
             .kalivScreenInsets(),
     ) {
-        ConversationsTopBar(title = "Skan QR", onBack = onBack)
+        ConversationsTopBar(title = "Skan QR", onBack = leave)
         Box(
             Modifier
                 .fillMaxWidth()
