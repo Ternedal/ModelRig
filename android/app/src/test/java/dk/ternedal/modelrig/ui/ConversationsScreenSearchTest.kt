@@ -214,7 +214,8 @@ class ConversationsScreenSearchTest {
         compose.onNodeWithText("Ny").assertIsDisplayed()
         next.release()
         assertTrue(ended.await(10, TimeUnit.SECONDS))
-        compose.waitForIdle()
+        // The clean-up after a pull counts as a change, also with nothing to remove, so it is searched again.
+        waitFor("eller toget")
         compose.onNodeWithText("eller toget").assertIsDisplayed()
         search("")
         waitFor("tag bussen") // the preview too
