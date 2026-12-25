@@ -633,11 +633,14 @@ try:
     from app import ollama_egress_lock as egress, ollama_egress_probe_windows as live
     first, second = (subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2))
     order = [live.process_generation(p) for p in (os.getpid(), first.pid, second.pid)]
-    check(None not in order and order[0] < order[1] < order[2] and order[1] == live.process_generation(first.pid),
+    check(None not in order and all(a[0] < b[0] and a[1] < b[1] for a, b in zip(order, order[1:])) and order[1] == live.process_generation(first.pid),
           f"Windows counts every new process up, and keeps the number it gave ({order})")
     _, asked = ps(f"$t = [regex]::Match((Get-Content -Raw -LiteralPath '{SCRIPT}'), \"(?s)Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'\\r?\\n(.*?)\\r?\\n'@\").Groups[1].Value; "
-                  f"Add-Type -Namespace Kaliv -Name Path -MemberDefinition $t; [Kaliv.Path]::Generation({first.pid})")
-    check(asked == str(order[1]), f"and the watchdog's own reading is the same number ({asked})")
+                  f"Add-Type -Namespace Kaliv -Name Path -MemberDefinition $t; [Kaliv.Path]::Generation({first.pid}) -join ','")
+    check(asked == "{},{}".format(*(order[1] or (0, 0))), f"and the watchdog's own reading is the same ({asked})")
+    every = sorted(pair for pair in map(live.process_generation, (row[0] for row in live.processes())) if pair)
+    check(len(every) > 50 and all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(every, every[1:])),
+          f"and both numbers put all {len(every)} processes in the same order")
     stop(first)
     stop(second)
     check(live.process_generation(0) is None, "no number for a process that cannot be asked")
@@ -656,8 +659,9 @@ try:
         before = numbers(table)
         table = live.processes()
         known = egress.known_generations(before, numbers(table))
-        check(known.get(orphan, 0) < known.get(d.pid, 0) and orphan in egress.daemon_family(table, d.pid, {}),
-              f"the older process has the lower number, and the parent numbers alone would have counted it in ({known.get(orphan)}, {known.get(d.pid)})")
+        young, old = known.get(d.pid, (0, 0)), known.get(orphan, (0, 0))
+        check(0 < old[0] < young[0] and 0 < old[1] < young[1] and orphan in egress.daemon_family(table, d.pid, {}),
+              f"the older process has the lower number, and the parent numbers alone would have counted it in ({old}, {young})")
         family = egress.daemon_family(table, d.pid, known)
         check(d.pid in family and orphan not in family, f"and Kaliv's own probe agrees ({sorted(family)})")
         stop(d)

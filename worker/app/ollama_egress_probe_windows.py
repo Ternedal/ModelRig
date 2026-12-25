@@ -6,9 +6,10 @@
 * ``process_created(pid)``: the creation FILETIME (GetProcessTimes), so a reused PID
   or a restarted daemon is not the attested one.
 * ``processes()``: (pid, parent pid, image name) of every process (Toolhelp snapshot).
-* ``process_generation(pid)``: the number Windows counts up for every process it creates and
-  does not give out again before a restart (NtQueryInformationProcess,
-  ProcessTelemetryIdInformation); None unless Windows gives it and it checks out.
+* ``process_generation(pid)``: two numbers that Windows only counts up until a restart: the
+  process's sequence number, and the interrupt time at which it was made, which does not follow
+  the wall clock (NtQueryInformationProcess, ProcessTelemetryIdInformation). None unless Windows
+  gives both and the answer checks out.
 * ``image_path(pid)``: the full long Win32 image path (QueryFullProcessImageNameW +
   GetLongPathNameW), or None when either fails (a deleted or renamed image included).
 
@@ -118,20 +119,22 @@ def process_created(pid: int) -> int | None:
         k.CloseHandle(handle)
 
 
-def read_generation(data: bytes, returned: int, pid: int) -> int | None:
-    """The generation in one answer from Windows, or None unless every part of it agrees: it is
-    long enough, it is about ``pid``, and the start key carries the same number."""
+def read_generation(data: bytes, returned: int, pid: int) -> tuple[int, int] | None:
+    """(sequence number, interrupt time) in one answer from Windows, or None unless every part of
+    it agrees: long enough, about ``pid``, both given, and the start key carries the same number."""
     head = ctypes.sizeof(_TELEMETRY_ID)
     if not head <= returned <= len(data):
         return None
     info = _TELEMETRY_ID.from_buffer_copy(data)
-    number = int(info.ProcessSequenceNumber)
-    if not head <= info.HeaderSize <= returned or info.ProcessId != pid or number <= 0:
+    number, made = int(info.ProcessSequenceNumber), int(info.CreateInterruptTime)
+    if not head <= info.HeaderSize <= returned or info.ProcessId != pid:
         return None
-    return number if int(info.ProcessStartKey) & 0xFFFFFFFFFFFF == number else None
+    if not 0 < number < 1 << 48 or not 0 < made < 1 << 63 or int(info.ProcessStartKey) & 0xFFFFFFFFFFFF != number:
+        return None
+    return number, made
 
 
-def process_generation(pid: int) -> int | None:
+def process_generation(pid: int) -> tuple[int, int] | None:
     k = _kernel32()
     handle = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not handle:

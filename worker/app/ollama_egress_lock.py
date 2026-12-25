@@ -269,35 +269,35 @@ def _key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path)).lower()
 
 
-def daemon_family(table, daemon: int, generation: dict[int, int]) -> set[int]:
+def daemon_family(table, daemon: int, generation: dict[int, tuple[int, int]]) -> set[int]:
     """The daemon and its descendants by parent number, in one list of (pid, ppid, name).
 
     Windows keeps a process's parent number after the parent has ended, and gives the number
     out again: a daemon that got a dead parent's number would inherit that parent's whole tree
-    (seen in CI 24/12: lsass.exe and svchost.exe). ``generation`` holds the number Windows counts
-    up for every process it creates and never gives out again before a restart. A parent exists
-    before its child, so a process with a LOWER generation than the one that now holds its
-    parent's number is not its child. That is the only ground for leaving one out: no clock, no
-    path, no name. A process whose generation is not in the list is counted in.
+    (seen in CI 24/12: lsass.exe and svchost.exe). ``generation`` holds two numbers per process
+    that Windows only counts up until a restart: which process it was, and when it was made by a
+    clock nobody can set. Whatever the daemon started, directly or through others that have ended,
+    was made after it. So a process that BOTH numbers put before the daemon itself is no
+    descendant of it. That is the only ground for leaving one out: no wall clock, no path, no
+    name, and no guess about who held a number in between. All others under the daemon count in.
     Same rule as Get-DaemonFamily in scripts/ollama-egress-lock.ps1."""
+    first = generation.get(daemon)
+    older = {p for p, g in generation.items() if first and g[0] < first[0] and g[1] < first[1]}
     family = {daemon}
     grew = True
     while grew:
         grew = False
         for p, parent, _name in table:
-            if p in family or parent not in family:
-                continue
-            if p in generation and parent in generation and generation[p] < generation[parent]:
-                continue
-            family.add(p)
-            grew = True
+            if parent in family and p not in family and p not in older:
+                family.add(p)
+                grew = True
     return family
 
 
-def known_generations(before: dict[int, int | None], after: dict[int, int | None]) -> dict[int, int]:
+def known_generations(before: dict, after: dict) -> dict[int, tuple[int, int]]:
     """The generations that hold for a process list taken between the two readings: a number
     whose generation is the same before and after belonged to one process all along."""
-    return {p: g for p, g in before.items() if type(g) is int and g > 0 and after.get(p) == g}
+    return {p: g for p, g in before.items() if g is not None and after.get(p) == g}
 
 
 def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
@@ -317,9 +317,10 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
       ollama* process and every descendant of the daemon runs an image that is IN
       the attestation's ``covered`` list -- the executables the verified rules
       cover -- whatever its extension (not mere containment in the directory).
-      ``generation(pid)`` is asked only when that would refuse: it can show that a
+      ``generation(pid)`` is asked only when that would refuse. It can show that a
       process is older than the daemon and only carries its reused number
-      (daemon_family). What it cannot show stays refused.
+      (daemon_family). The refusal is then lifted only by a complete new look: every
+      check above, before and after a new process list. What is not shown stays refused.
 
     Threat model: the barrier stops Ollama's own cloud forwarding. A local program
     running with the user's rights can read Kaliv's conversations directly and is
@@ -372,22 +373,25 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
         return "no live probes on this platform"
     console_host = _key(console_host_path) if console_host_path else None
     try:
-        live = list(listeners(port))
-        if not any(address == "127.0.0.1" for _owner, address in live):
-            return f"nothing listens on 127.0.0.1:{port} (Kaliv's endpoint is IPv4)"
-        for owner, address in live:
-            if owner != pid:
-                return f"pid {owner} listens on port {port}, not the attested daemon {pid}"
-            if address not in LOOPBACK_ADDRESSES:
-                return f"the daemon listens on {address}, not on loopback only"
-        if created(pid) != born:
-            return "the attested daemon has been replaced (PID reused or restarted)"
-        if tuple(fingerprint(directory)) != (digest, count):
-            return "the Ollama installation changed since the attestation (new or updated executable)"
-        table = list(processes())
-        # The daemon's descendants (runners) and every ollama* process. Not the tray
-        # app's children: it may open a browser, which never talks to Ollama Cloud.
-        def uncovered(table, known: dict[int, int]) -> str | None:
+        def changed() -> str | None:
+            """The attested daemon, alone on the port, on loopback only, from the attested installation."""
+            live = list(listeners(port))
+            if not any(address == "127.0.0.1" for _owner, address in live):
+                return f"nothing listens on 127.0.0.1:{port} (Kaliv's endpoint is IPv4)"
+            for owner, address in live:
+                if owner != pid:
+                    return f"pid {owner} listens on port {port}, not the attested daemon {pid}"
+                if address not in LOOPBACK_ADDRESSES:
+                    return f"the daemon listens on {address}, not on loopback only"
+            if created(pid) != born:
+                return "the attested daemon has been replaced (PID reused or restarted)"
+            if tuple(fingerprint(directory)) != (digest, count):
+                return "the Ollama installation changed since the attestation (new or updated executable)"
+            return None
+
+        def uncovered(table, known: dict[int, tuple[int, int]]) -> str | None:
+            # The daemon's descendants (runners) and every ollama* process. Not the tray
+            # app's children: it may open a browser, which never talks to Ollama Cloud.
             family = daemon_family(table, pid, known)
             named = {p for p, _parent, name in table if str(name).lower().startswith("ollama")}
             for p in sorted(family | named):
@@ -400,16 +404,19 @@ def assess(raw: bytes | None, ollama_url: str, now: datetime, *,
                     return f"process {p} runs {path}, which no attested firewall rule covers"
             return None
 
+        problem = changed()
+        if problem is not None:
+            return problem
+        table = list(processes())
         problem = uncovered(table, {})
         if problem is not None and generation is not None:
-            # Refused by the numbers alone. Look again, at a new list taken between two readings
-            # of the generations, and only if the daemon is still the attested one afterwards.
             before = {row[0]: generation(row[0]) for row in table}
+            problem = changed()
+            if problem is not None:
+                return problem
             table = list(processes())
-            after = {p: generation(p) for p in before}
-            if created(pid) != born:
-                return "the attested daemon has been replaced (PID reused or restarted)"
-            problem = uncovered(table, known_generations(before, after))
+            known = known_generations(before, {p: generation(p) for p in before})
+            problem = uncovered(table, known) or changed()
         if problem is not None:
             return problem
     except Exception as exc:  # any probe failure refuses

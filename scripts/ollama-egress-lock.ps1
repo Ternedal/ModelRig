@@ -155,25 +155,28 @@ public static extern bool GetProcessTimes(System.IntPtr h, out long created, out
 public static extern bool CloseHandle(System.IntPtr h);
 [DllImport("ntdll.dll")]
 public static extern int NtQueryInformationProcess(System.IntPtr h, int kind, byte[] data, int size, out int returned);
-// PROCESS_TELEMETRY_ID_INFORMATION (kind 64): the number Windows counts up for every process it
-// creates and does not give out again before a restart. 0 unless every part of the answer agrees:
-// long enough, about this process, and the start key carries the same number.
+// PROCESS_TELEMETRY_ID_INFORMATION (kind 64): two numbers that Windows only counts up until a
+// restart: the process's sequence number, and the interrupt time at which it was made, which does
+// not follow the wall clock. null unless both are given and every part of the answer agrees: long
+// enough, about this process, and the start key carries the same number.
 // Same reading as read_generation in worker/app/ollama_egress_probe_windows.py.
-public static long ReadGeneration(byte[] data, int returned, uint pid) {
+public static long[] ReadGeneration(byte[] data, int returned, uint pid) {
     const int head = 64;
-    if (returned < head || returned > data.Length) return 0;
+    if (returned < head || returned > data.Length) return null;
     uint headerSize = System.BitConverter.ToUInt32(data, 0);
-    long number = System.BitConverter.ToInt64(data, 40);
-    if (headerSize < head || headerSize > returned || System.BitConverter.ToUInt32(data, 4) != pid || number <= 0) return 0;
-    return (System.BitConverter.ToInt64(data, 8) & 0xFFFFFFFFFFFFL) == number ? number : 0;
+    if (headerSize < head || headerSize > returned || System.BitConverter.ToUInt32(data, 4) != pid) return null;
+    long number = System.BitConverter.ToInt64(data, 40), made = System.BitConverter.ToInt64(data, 24);
+    if (number <= 0 || number >= (1L << 48) || made <= 0) return null;
+    if ((System.BitConverter.ToInt64(data, 8) & 0xFFFFFFFFFFFFL) != number) return null;
+    return new long[] { number, made };
 }
-public static long Generation(uint pid) {
+public static long[] Generation(uint pid) {
     System.IntPtr h = OpenProcess(0x1000, false, pid);
-    if (h == System.IntPtr.Zero) return 0;
+    if (h == System.IntPtr.Zero) return null;
     try {
         byte[] data = new byte[1 << 17];
         int returned;
-        if (NtQueryInformationProcess(h, 64, data, data.Length, out returned) != 0) return 0;
+        if (NtQueryInformationProcess(h, 64, data, data.Length, out returned) != 0) return null;
         return ReadGeneration(data, returned, pid);
     } finally { CloseHandle(h); }
 }
@@ -239,21 +242,28 @@ function Get-InstallDirProblem {
 # The processes in $roots and their descendants by parent number, as @{ pid = $true }.
 # Windows keeps ParentProcessId after the parent has ended, and gives the number out again: a
 # daemon that got a dead parent's number would inherit that parent's whole tree (seen in CI
-# 24/12: lsass.exe and svchost.exe). $generation (@{ pid = number }) holds the number Windows
-# counts up for every process it creates. A parent exists before its child, so a process with a
-# LOWER generation than the one that now holds its parent's number is not its child. That is the
-# only ground for leaving one out: no clock, no path, no name. A process whose generation is not
-# in the list is counted in. Same rule as daemon_family in worker/app/ollama_egress_lock.py.
+# 24/12: lsass.exe and svchost.exe). $generation (@{ pid = @(number, made) }) holds two numbers
+# per process that Windows only counts up until a restart. Whatever the daemon started, directly
+# or through others that have ended, was made after it. So a process that BOTH numbers put
+# before the daemon itself (every one in $roots) is no descendant of it. That is the only ground
+# for leaving one out: no wall clock, no path, no name, and no guess about who held a number in
+# between. Same rule as daemon_family in worker/app/ollama_egress_lock.py.
 function Get-DaemonFamily($procs, [int[]]$roots, [hashtable]$generation) {
+    $older = @{}
+    foreach ($id in $generation.Keys) {
+        $before = @($roots | Where-Object {
+            $generation.ContainsKey($_) -and $generation[$id][0] -lt $generation[$_][0] -and $generation[$id][1] -lt $generation[$_][1] })
+        if ($before.Count -gt 0 -and $before.Count -eq @($roots).Count) { $older[$id] = $true }
+    }
     $family = @{}
     foreach ($id in $roots) { $family[$id] = $true }
     do {
         $added = $false
         foreach ($p in $procs) {
-            $id = [int]$p.ProcessId; $parent = [int]$p.ParentProcessId
-            if ($family.ContainsKey($id) -or -not $family.ContainsKey($parent)) { continue }
-            if ($generation.ContainsKey($id) -and $generation.ContainsKey($parent) -and $generation[$id] -lt $generation[$parent]) { continue }
-            $family[$id] = $true; $added = $true
+            $id = [int]$p.ProcessId
+            if ($family.ContainsKey([int]$p.ParentProcessId) -and -not $family.ContainsKey($id) -and -not $older.ContainsKey($id)) {
+                $family[$id] = $true; $added = $true
+            }
         }
     } while ($added)
     $family
@@ -263,7 +273,10 @@ function Get-DaemonFamily($procs, [int[]]$roots, [hashtable]$generation) {
 # generation is the same before and after belonged to one process all along.
 function Get-KnownGenerations([hashtable]$before, [hashtable]$after) {
     $known = @{}
-    foreach ($id in $before.Keys) { if ($before[$id] -gt 0 -and $after[$id] -eq $before[$id]) { $known[$id] = $before[$id] } }
+    foreach ($id in $before.Keys) {
+        $a = $before[$id]; $b = $after[$id]
+        if ($a -and $b -and $a[0] -eq $b[0] -and $a[1] -eq $b[1]) { $known[$id] = $a }
+    }
     $known
 }
 
@@ -273,27 +286,34 @@ function Get-Generations($procs) {
     $all
 }
 
+function Get-Listening { @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port }) }
+function Get-ListeningKey($listen) { @($listen | ForEach-Object { "$([int]$_.OwningProcess)@$($_.LocalAddress)" } | Sort-Object -Unique) -join ',' }
+
 # The executables that must be locked: what is installed, plus what actually runs. By the
 # parent numbers alone first. If that finds a process from outside the installation, look
-# again at a new list taken between two readings of the generations: only a process that is
-# shown to be older than the daemon is then left out.
+# again: a new process list and new listeners, between two readings of the generations. The new
+# answer counts only if the same processes, shown to be the same all along, hold the port on
+# the same addresses throughout. Otherwise the first answer stands, with what it found.
 function Get-Inventory {
     $procs = @(Get-CimInstance Win32_Process)
-    $inv = Get-InventoryFrom $procs @{}
+    $listen = @(Get-Listening)
+    $first = Get-InventoryFrom $procs $listen @{}
     $root = ((Get-LongPath $OllamaDir) + '').TrimEnd('\') + '\'
-    $foreign = @($inv.paths.Values | Where-Object { -not $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
-    if ($foreign.Count -eq 0 -and $inv.unknown.Count -eq 0) { return $inv }
+    $foreign = @($first.paths.Values | Where-Object { -not $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    if ($foreign.Count -eq 0 -and @($first.unknown).Count -eq 0) { return $first }
     $before = Get-Generations $procs
-    $listening = @($inv.listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique) -join ','
     $procs = @(Get-CimInstance Win32_Process)
-    $again = Get-InventoryFrom $procs $null $before
-    # Another process took the port meanwhile: the first answer stands, and the next pass looks anew.
-    if ((@($again.listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique) -join ',') -ne $listening) { return $inv }
-    $again
+    $listenAgain = @(Get-Listening)
+    $listenLast = @(Get-Listening)
+    $known = Get-KnownGenerations $before (Get-Generations $procs)
+    $key = Get-ListeningKey $listen
+    if (-not $key -or (Get-ListeningKey $listenAgain) -ne $key -or (Get-ListeningKey $listenLast) -ne $key) { return $first }
+    foreach ($c in $listenAgain) { if (-not $known.ContainsKey([int]$c.OwningProcess)) { return $first } }
+    Get-InventoryFrom $procs $listenAgain $known
 }
 
-# One inventory from one process list. -before: read the generations again after the list.
-function Get-InventoryFrom($procs, $generation, [hashtable]$before) {
+# One inventory from one process list and its listeners.
+function Get-InventoryFrom($procs, $listen, [hashtable]$generation) {
     $paths = @{}
     $script:inventoryUnknown = @()
     $add = {
@@ -317,8 +337,6 @@ function Get-InventoryFrom($procs, $generation, [hashtable]$before) {
     # not a network client either. Same rule as worker/app/ollama_egress_lock.py.
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
-    $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port })
-    if ($before) { $generation = Get-KnownGenerations $before (Get-Generations $procs) }
     $roots = @()
     foreach ($c in $listen) {
         $id = [int]$c.OwningProcess

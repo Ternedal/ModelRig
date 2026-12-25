@@ -133,7 +133,8 @@ rig = {**IMAGES, 30: CONHOST, 31: "/edge/msedgewebview2.exe", 32: "/edge/msedgew
 print("  (a dead parent's number given to the daemon, CI 24/12)")
 STRANGERS = {700: "/windows/services.exe", 701: "/windows/svchost.exe", 702: INSTALL + "/runner.bin", 703: "/elsewhere/new.exe"}
 image_of = lambda p: STRANGERS.get(p) or IMAGES.get(p)
-OLD = {PID: 100, 5: 90, 1: 20, 700: 7, 701: 8, 702: 150, 703: 160}
+made = lambda n: (n, n * 1000)
+OLD = {p: made(n) for p, n in {PID: 100, 5: 90, 1: 20, 700: 7, 701: 8, 702: 150, 703: 160}.items()}
 
 
 def inherited(*more, generations=OLD, then=None, **probes):
@@ -151,19 +152,24 @@ def inherited(*more, generations=OLD, then=None, **probes):
 check(inherited() is None, "processes shown to be older than the daemon -> admitted")
 check(judge(doc(), processes=lambda: LIVE["processes"]() + [(700, PID, "services.exe")], image=image_of) is not None,
       "without generations -> refused, as before")
-for label, change in {"one that is newer than the daemon": {700: 101}, "one without a generation": {700: None},
+for label, change in {"one that is newer than the daemon": {700: made(101)}, "one without a generation": {700: None},
                       "a daemon without a generation": {PID: None}}.items():
     check(inherited(generations={**OLD, **change}) is not None, f"{label} -> refused")
-check(inherited(then={**OLD, 700: 170}) is not None, "a number that changed hands during the look -> refused")
-check(inherited(then={**OLD, PID: 171}) is not None, "a daemon number that changed hands during the look -> refused")
+check(inherited(then={**OLD, 700: made(170)}) is not None, "a number that changed hands during the look -> refused")
+check(inherited(then={**OLD, PID: made(171)}) is not None, "a daemon number that changed hands during the look -> refused")
 check(inherited((703, PID, "new.exe")) is not None, "a real foreign child beside them -> still refused")
 check(inherited((702, PID, "runner.bin")) is not None, "an uncovered runner beside them -> still refused")
 check(inherited((702, PID, "runner.bin"), generations={**OLD, 702: None}, image=lambda p: None if p == 702 else image_of(p)) is not None,
       "a child whose image and generation cannot be read -> still refused")
-check(inherited((704, 1, "ollama-x.exe"), generations={**OLD, 704: 2}, image=lambda p: image_of(p) or "/elsewhere/ollama-x.exe") is not None,
+check(inherited((704, 1, "ollama-x.exe"), generations={**OLD, 704: made(2)}, image=lambda p: image_of(p) or "/elsewhere/ollama-x.exe") is not None,
       "an old ollama* process outside the installation -> still refused")
-restarted = iter([BORN, BORN + 1])
-check("replaced" in (inherited(created=lambda p: next(restarted)) or ""), "a daemon replaced during the look -> refused")
+for turn, when in ((1, "before the second list"), (2, "after it")):
+    births = iter([BORN] * turn + [BORN + 1] * 3)
+    check("replaced" in (inherited(created=lambda p: next(births)) or ""), f"a daemon replaced {when} -> refused")
+    prints = iter([FP] * turn + [("cd" * 32, 4)] * 3)
+    check("installation changed" in (inherited(fingerprint=lambda d: next(prints)) or ""), f"an installation changed {when} -> refused")
+    ports = iter([[(PID, "127.0.0.1")]] * turn + [[(PID, "127.0.0.1"), (PID, "0.0.0.0")]] * 3)
+    check("not on loopback only" in (inherited(listeners=lambda port: next(ports)) or ""), f"a daemon that opens beyond loopback {when} -> refused")
 
 
 def broken(p):
