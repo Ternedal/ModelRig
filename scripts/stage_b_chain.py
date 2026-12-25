@@ -26,6 +26,9 @@ reused for another commit.
 * **``shadow``** is the same decision made next to a full run that happened
   anyway. It reports whether reuse would have agreed with the run. It gates
   nothing; it is how the shadow period collects its evidence.
+* **``shadow-notice``** prints that report as one notice annotation, so the
+  shadow period can be counted from the check runs
+  (``scripts/stage_b_shadow_report.py``) instead of from job logs.
 
 Usage::
 
@@ -112,6 +115,13 @@ VERDICT_KEYS: tuple[str, ...] = (
 
 # What GitHub reports for a job or a called workflow that has finished.
 ACTUAL_RESULTS: tuple[str, ...] = ("success", "failure", "cancelled", "skipped")
+SHADOW_NOTICE_TITLE = "stage-b-chain-shadow"
+SHADOW_OUTCOMES: tuple[str, ...] = ("agree", "disagree", "would-miss", "not-comparable")
+SHADOW_LOOKUPS: tuple[str, ...] = ("reusable", "not-reusable", "none", "unreadable")
+_SHADOW_NOTICE = re.compile(
+    r"^(agree|disagree|would-miss|not-comparable) lookup=(reusable|not-reusable|none|unreadable) "
+    r"rule=(-|[a-z-]{1,40}) actual=(success|failure|cancelled|skipped)$"
+)
 SHADOW_DISAGREE_EXIT = 3
 
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
@@ -511,6 +521,39 @@ def shadow(
     return report
 
 
+def _shadow_outcome(lookup: str, actual: str) -> str:
+    if lookup != "reusable":
+        return "would-miss"
+    return {"success": "agree", "failure": "disagree"}.get(actual, "not-comparable")
+
+
+def shadow_notice(report: object) -> str:
+    """A shadow report as one line: ``<outcome> lookup=<lookup> rule=<rule or -> actual=<actual>``.
+
+    Refuses a report that does not hang together, so a line that is read back
+    later was a report this tool could have made.
+    """
+    if not isinstance(report, dict):
+        raise ChainError("the shadow report is not a JSON object")
+    stated = {key: report.get(key) for key in ("outcome", "lookup", "rule", "actual")}
+    message = f"{stated['outcome']} lookup={stated['lookup']} rule={stated['rule'] or '-'} actual={stated['actual']}"
+    # The reader decides: what it reads back must be exactly what was stated.
+    if parse_shadow_notice(message) != stated:
+        raise ChainError("the shadow report does not hang together and is not written as a notice")
+    return message
+
+
+def parse_shadow_notice(message: object) -> dict | None:
+    """Read a line written by ``shadow_notice``; None for anything else."""
+    match = _SHADOW_NOTICE.fullmatch(message) if isinstance(message, str) else None
+    if match is None:
+        return None
+    outcome, lookup, rule, actual = match.groups()
+    if outcome != _shadow_outcome(lookup, actual) or (lookup == "not-reusable") != (rule != "-"):
+        return None
+    return {"outcome": outcome, "lookup": lookup, "rule": None if rule == "-" else rule, "actual": actual}
+
+
 # -------------------------------------------------------------------- cli ---
 def _jobs_from_args(pairs: Iterable[str]) -> dict[str, str]:
     jobs: dict[str, str] = {}
@@ -564,6 +607,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     p.add_argument("--actual", required=True)
     p.add_argument("--max-age-days", type=int, default=DEFAULT_MAX_AGE_DAYS)
     p.add_argument("--now")
+    p = sub.add_parser("shadow-notice")
+    p.add_argument("--report", required=True)
     args = parser.parse_args(list(argv) if argv is not None else None)
     repo_root = Path(args.repository_root).resolve()
     try:
@@ -589,6 +634,13 @@ def main(argv: Iterable[str] | None = None) -> int:
             )
             print(json.dumps(report, indent=2, sort_keys=True))
             return SHADOW_DISAGREE_EXIT if report["outcome"] == "disagree" else 0
+        if args.command == "shadow-notice":
+            try:
+                report = json.loads(Path(args.report).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ChainError(f"shadow report cannot be read as JSON: {exc}") from exc
+            print(f"::notice title={SHADOW_NOTICE_TITLE}::{shadow_notice(report)}")
+            return 0
         if args.command == "verdict-create":
             if args.all_jobs is not None and args.job:
                 raise ChainError("--all-jobs and --job cannot be combined")

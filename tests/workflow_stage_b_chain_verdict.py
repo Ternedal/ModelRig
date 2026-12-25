@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess
 import sys
@@ -367,6 +368,114 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     proc = subprocess.run([*create[:-1], str(mixed), "--all-jobs", "success", "--job", "stage-b-admission=success"], capture_output=True, text=True)
     check(proc.returncode == 2 and not mixed.exists() and "cannot be combined" in proc.stdout, "CLI --all-jobs and --job cannot be combined")
 
+    # --- 7. the workflow's own shell steps, run the way the runner runs them -------------
+    # The tool takes its repository from its own location, so the real tool is laid
+    # over the fixture's placeholder files. That dirties the tree, which the
+    # fingerprint ignores: it reads Git objects.
+    for name in ("stage_b_chain.py", "release_fingerprint.py"):
+        (repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+
+    def step_script(name: str, text: str | None = None) -> str:
+        block = (slices_text if text is None else text).split(f"      - name: {name}\n", 1)[1].split("        run: |\n", 1)[1]
+        lines = []
+        for line in block.split("\n"):
+            if line.strip() and not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        return "\n".join(lines) + "\n"
+
+    slices_text = code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+
+    def run_step(script: Path, case: str, *, sha: str, environment: str = ENV, verdict_file: Path | None = None, extra: dict | None = None) -> tuple[int, dict, str]:
+        runner_temp = Path(tmp) / f"runner-{case}"
+        (runner_temp / "stage-b-chain-verdict").mkdir(parents=True)
+        if verdict_file is not None:
+            (runner_temp / "stage-b-chain-verdict" / "verdict.json").write_bytes(verdict_file.read_bytes())
+        output, summary = runner_temp / "output.txt", runner_temp / "summary.md"
+        env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+               "EXPECTED_SHA": sha, "ENVIRONMENT": environment, "ImageOS": "ubuntu24", **(extra or {})}
+        proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=str(repo), env=env, capture_output=True, text=True)
+        outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()) if output.is_file() else {}
+        run_step.stdout = proc.stdout
+        return proc.returncode, outputs, summary.read_text(encoding="utf-8") if summary.is_file() else ""
+
+    # --- 8. the shadow outcome as one notice line, written and read by the tool ------------
+    combos = [(lookup, actual, rule) for lookup in chain.SHADOW_LOOKUPS for actual in chain.ACTUAL_RESULTS
+              for rule in ((("fingerprint", "jobs", "inputs-list", "age") if lookup == "not-reusable" else (None,)))]
+    round_trips = 0
+    for lookup, actual, rule in combos:
+        outcome = "would-miss" if lookup != "reusable" else {"success": "agree", "failure": "disagree"}.get(actual, "not-comparable")
+        line = chain.shadow_notice({"outcome": outcome, "lookup": lookup, "actual": actual, "rule": rule, "ok": True, "source": None})
+        round_trips += line == f"{outcome} lookup={lookup} rule={rule or '-'} actual={actual}" and chain.parse_shadow_notice(line) == {"outcome": outcome, "lookup": lookup, "rule": rule, "actual": actual}
+    check(round_trips == len(combos) == 28, f"every shadow report the tool can make is written as one line and read back the same ({round_trips} of {len(combos)})")
+    good = {"outcome": "agree", "lookup": "reusable", "actual": "success", "rule": None}
+    for label, bad in (
+        ("not an object", [good]),
+        ("an outcome that does not follow from lookup and actual", {**good, "outcome": "would-miss"}),
+        ("agree next to a failed run", {**good, "actual": "failure"}),
+        ("disagree next to a green run", {**good, "outcome": "disagree"}),
+        ("agree without a reusable verdict", {**good, "lookup": "none"}),
+        ("an unknown lookup", {**good, "lookup": "maybe", "outcome": "would-miss"}),
+        ("an unknown result", {**good, "actual": "neutral", "outcome": "not-comparable"}),
+        ("no outcome", {k: v for k, v in good.items() if k != "outcome"}),
+        ("a rule next to a reusable verdict", {**good, "rule": "age"}),
+        ("a rejected verdict without a rule", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": None}),
+        ("a rule that is not text", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": 7}),
+        ("a rule with a space", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": "age actual=failure"}),
+        ("a rule in capitals", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": "Age"}),
+        ("a rule of two words", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": "my rule"}),
+        ("an empty rule", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": ""}),
+        ("a rule of 41 characters", {"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": "a" * 41}),
+        ("an empty rule next to nothing stored", {"outcome": "would-miss", "lookup": "none", "actual": "success", "rule": ""}),
+        ("a zero for a rule", {**good, "rule": 0}),
+        ("a false for a rule", {**good, "rule": False}),
+        ("a dash for a rule", {**good, "rule": "-"}),
+    ):
+        check(refuses(lambda bad=bad: chain.shadow_notice(bad), "shadow report"), f"shadow notice: {label} is not written")
+    check(chain.shadow_notice({"outcome": "would-miss", "lookup": "not-reusable", "actual": "success", "rule": "a" * 40}).count("a" * 40) == 1, "shadow notice: a rule of 40 characters is written")
+    for label, bad in (
+        ("not text", 7), ("nothing", ""), ("a trailing newline", "agree lookup=reusable rule=- actual=success\n"),
+        ("text before", "x agree lookup=reusable rule=- actual=success"), ("text after", "agree lookup=reusable rule=- actual=success x"),
+        ("another order", "agree rule=- lookup=reusable actual=success"), ("an unknown outcome", "fine lookup=reusable rule=- actual=success"),
+        ("agree without a reusable verdict", "agree lookup=none rule=- actual=success"),
+        ("would-miss with a reusable verdict", "would-miss lookup=reusable rule=- actual=success"),
+        ("disagree next to a green run", "disagree lookup=reusable rule=- actual=success"),
+        ("a rule next to a reusable verdict", "agree lookup=reusable rule=age actual=success"),
+        ("a rejected verdict without a rule", "would-miss lookup=not-reusable rule=- actual=success"),
+        ("a rule next to nothing stored", "would-miss lookup=none rule=age actual=success"),
+        ("two lines", "agree lookup=reusable rule=- actual=success\nagree lookup=reusable rule=- actual=success"),
+        ("a rule of two words", "would-miss lookup=not-reusable rule=my rule actual=success"),
+    ):
+        check(chain.parse_shadow_notice(bad) is None, f"shadow notice: {label} is not read as a report")
+
+    caller_text = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
+    shadow_script = Path(tmp) / "shadow.sh"
+    shadow_script.write_text(step_script("Shadow comparison", caller_text), encoding="utf-8")
+    for case, kwargs, actual, expected, lookup in (
+        ("agree", dict(sha=same_inputs, verdict_file=fresh), "success", "agree lookup=reusable rule=- actual=success", "reusable"),
+        ("disagree", dict(sha=same_inputs, verdict_file=fresh), "failure", "disagree lookup=reusable rule=- actual=failure", "reusable"),
+        ("nothing-stored", dict(sha=same_inputs), "success", "would-miss lookup=none rule=- actual=success", "none"),
+        ("other-inputs", dict(sha=other_inputs, verdict_file=fresh), "success", "would-miss lookup=not-reusable rule=fingerprint actual=success", "not-reusable"),
+        ("run-not-finished", dict(sha=same_inputs, verdict_file=fresh), "skipped", "not-comparable lookup=reusable rule=- actual=skipped", "reusable"),
+        ("unreadable", dict(sha=same_inputs, verdict_file=garbage), "failure", "would-miss lookup=unreadable rule=- actual=failure", "unreadable"),
+    ):
+        code, outputs, summary = run_step(shadow_script, f"shadow-{case}", extra={"ACTUAL": actual}, **kwargs)
+        notices = [line for line in run_step.stdout.splitlines() if line.startswith("::notice")]
+        check(code == 0 and outputs == {"lookup": lookup} and notices == [f"::notice title={chain.SHADOW_NOTICE_TITLE}::{expected}"],
+              f"shadow step, {case}: one notice states the outcome, and the step is not red ({code}, {notices})")
+        check(("::warning title=Stage B chain shadow::" in run_step.stdout) == (case == "disagree"), f"shadow step, {case}: the warning is for a disagreement only")
+        check(chain.parse_shadow_notice(notices[0].split("::", 2)[2]) is not None if notices else False, f"shadow step, {case}: the notice is a line the tool reads back")
+    report_file = Path(tmp) / "runner-shadow-agree" / "stage-b-chain-shadow.json"
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(report_file)], capture_output=True, text=True)
+    check(proc.returncode == 0 and proc.stdout == "::notice title=stage-b-chain-shadow::agree lookup=reusable rule=- actual=success\n", "CLI: shadow-notice prints the workflow command and nothing else")
+    for label, content in (("a missing file", None), ("an empty file", ""), ("a report that does not hang together", json.dumps({"outcome": "agree", "lookup": "none", "actual": "success", "rule": None}))):
+        target = Path(tmp) / "bad-shadow-report.json"
+        target.unlink(missing_ok=True)
+        if content is not None:
+            target.write_text(content, encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(target)], capture_output=True, text=True)
+        check(proc.returncode == 2 and "::" not in proc.stdout, f"CLI: shadow-notice for {label} exits 2 and writes no notice")
+
 # --- the required jobs are the workflow's jobs ----------------------------------------
 # Read as code: a commented-out line must not satisfy a pin.
 workflow = code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
@@ -426,6 +535,15 @@ check(workflow.count(materialize_line) == 2 and workflow.count(thin_dir) == 2, "
 check(thin_dir in chain_step and thin_dir in shard_step and "working-directory" not in prefix_step, "the chain step and the shard step run in the materialized directory; the prefix runs in the checkout")
 check(workflow.index(materialize_line) < workflow.index("Run Stage-B admission chain") and workflow.rindex(materialize_line) < workflow.index("Run bounded Stage-B shard"), "the inputs are materialized before the chain starts")
 check(workflow.count("          EXPECTED_SHA: ${{ inputs.head_sha }}\n") >= 4, "the materialized commit is the qualified head")
+
+# --- 9. the shadow job states its outcome where it can be counted ---------------------
+shadow_step = shadow_job.split("      - name: Shadow comparison\n", 1)[1].split("      - name: Mint a chain verdict\n", 1)[0]
+notice_call = '          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true\n'
+check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and caller.count("shadow-notice") == 1
+      and shadow_step.index('echo "lookup=$lookup" >> "$GITHUB_OUTPUT"') < shadow_step.index("shadow-notice") < shadow_step.index('if [ "$status" = "3" ]; then'),
+      "the shadow step writes one notice, after its output and before the warning, and a notice that cannot be written does not end the step")
+check(chain.SHADOW_NOTICE_TITLE == "stage-b-chain-shadow" and chain.SHADOW_OUTCOMES == ("agree", "disagree", "would-miss", "not-comparable")
+      and chain.SHADOW_LOOKUPS == ("reusable", "not-reusable", "none", "unreadable"), "the notice's title and words are pinned")
 
 print(f"{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

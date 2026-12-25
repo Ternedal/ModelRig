@@ -316,6 +316,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           lookup="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("lookup", ""))' "$RUNNER_TEMP/stage-b-chain-shadow.json")"
           echo "lookup=$lookup" >> "$GITHUB_OUTPUT"
+          # One notice on this check run, so the shadow period can be counted
+          # from the check runs (scripts/stage_b_shadow_report.py).
+          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true
           if [ "$status" = "3" ]; then
             echo "::warning title=Stage B chain shadow::A reusable verdict exists for these chain inputs, but this full run did not succeed."
           fi
