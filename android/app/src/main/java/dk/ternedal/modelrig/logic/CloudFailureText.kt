@@ -19,8 +19,9 @@ object CloudFailureText {
             401 -> "Ollama Cloud afviste cloud-nøglen. Tjek den under Indstillinger."
             // The status does not say which: the key's rights, the account or the model.
             403 -> "Ollama Cloud gav ikke adgang. Tjek cloud-nøglen under Indstillinger, og om din konto må bruge modellen."
-            404 -> "Ollama Cloud kender ikke modellen. Vælg en anden cloud-model."
-            429 -> "Ollama Cloud tager ikke imod flere beskeder lige nu (for mange eller brugt kvote). Vent lidt, eller vælg din rig."
+            // Usually an unknown model, but the status does not prove it (review 6506479342, P2.1).
+            404 -> "Ollama Cloud svarede \"ikke fundet\" (404). Tjek cloud-modellen, eller prøv igen senere."
+            429 -> "Ollama Cloud begrænser forespørgsler lige nu. Vent lidt, eller vælg din rig."
             in 500..599 -> "Ollama Cloud svarer ikke lige nu. Prøv igen om lidt, eller vælg din rig."
             else -> "Ollama Cloud afviste beskeden (fejl $status)."
         }

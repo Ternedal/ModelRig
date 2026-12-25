@@ -39,6 +39,12 @@ class CloudFailureTextTest {
         assertTrue(said(418), said(418).contains("418"))
     }
 
+    /** A 404 can also be an endpoint or something the account may not see. */
+    @Test
+    fun `a 404 says what the cloud answered and does not claim why`() {
+        assertEquals("Ollama Cloud svarede \"ikke fundet\" (404). Tjek cloud-modellen, eller prøv igen senere.", said(404))
+    }
+
     @Test
     fun `a failure from the rig keeps its own explanation`() {
         for (other in listOf("models failed (401)", "chat failed (503)", "voice failed (401)", "", "x cloud chat failed (401)",
@@ -62,7 +68,7 @@ class CloudFailureTextTest {
     /** Through the real client, so a new wording there cannot quietly bring the old advice back. */
     @Test
     fun `a refusal from the cloud reaches the user as the cloud's`() {
-        for (status in listOf(401, 403, 429, 503)) {
+        for (status in listOf(401, 403, 404, 429, 503)) {
             MockWebServer().use { cloud ->
                 cloud.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"secret"}"""))
                 cloud.start()
