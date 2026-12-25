@@ -109,6 +109,48 @@ class PersonalMemoryChangesTest {
         }
     }
 
+    // The rig is done before the screen that was left has got to hear that it was left.
+    @Test
+    fun theNextOpeningIsToldAlsoWhenTheRigIsFirst() = runBlocking {
+        for (change in both) {
+            val turns = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+            val main = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) { turns += block }
+            }
+            val rig = Rig()
+            val state = screen(rig)
+            state.reload()
+            state.choose(change)
+            val leaving = launch(main) { state.go(change) }
+            turns.take().run()
+            assertTrue(rig.at.await(20, TimeUnit.SECONDS))
+            leaving.cancel()
+            rig.go.countDown()
+            val again = screen(rig)
+            again.reload()
+            assertEquals(PersonalMemoryText.LAST + if (change == "save") PersonalMemoryText.CORRECTED else PersonalMemoryText.FORGOTTEN, again.notice)
+            while (!leaving.isCompleted) turns.poll(20, TimeUnit.MILLISECONDS)?.run()
+            again.reload()
+            assertNull("told once", again.notice)
+        }
+    }
+
+    // One that hears it itself: nobody else is told.
+    @Test
+    fun aScreenThatStaysIsToldAndNoOther() = runBlocking {
+        for (change in both) {
+            val rig = Rig(held = false)
+            val state = screen(rig)
+            state.reload()
+            state.choose(change)
+            state.go(change)
+            assertEquals(if (change == "save") PersonalMemoryText.CORRECTED else PersonalMemoryText.FORGOTTEN, state.notice)
+            val next = screen(rig)
+            next.reload()
+            assertNull(next.notice)
+        }
+    }
+
     // Those who wait are gone when the change is over: neither a reading nor a change of theirs is sent.
     @Test
     fun whatWasLeftWhileItWaitedIsNeverAsked() = runBlocking {

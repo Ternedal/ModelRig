@@ -27,12 +27,13 @@ internal class PersonalMemoryChanges(private val patience: Long = PATIENCE_MS) {
         var begun = false
         var left = false
         var late = false
-        var answer: MemoryAnswer<Any?>? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob())
     private var running: Change? = null
-    private var untold: Pair<String, MemoryAnswer<Any?>>? = null
+
+    /** What came of a change, from the moment it is known until a screen has it: its own, or the next one. */
+    private var untold: Pair<Change, MemoryAnswer<Any?>>? = null
 
     /** The memories, as they were seen, that a change may still come to: nobody knows whether it was made. */
     private var unknown = emptySet<Pair<String, String>>()
@@ -72,7 +73,10 @@ internal class PersonalMemoryChanges(private val patience: Long = PATIENCE_MS) {
             })
         var told = false
         try {
-            return (change.job.await() as MemoryAnswer<T>).also { told = true }
+            val answer = change.job.await() as MemoryAnswer<T>
+            told = true
+            synchronized(this) { if (untold?.first === change) untold = null }
+            return answer
         } finally {
             if (!told) leave(change)
         }
@@ -85,15 +89,13 @@ internal class PersonalMemoryChanges(private val patience: Long = PATIENCE_MS) {
         return answer
     }
 
-    /** The screen is gone: what has not begun never does, and what has is told to the next one. */
+    /** The screen is gone: what has not begun never does. */
     private fun leave(change: Change) = synchronized(this) {
         change.left = true
         if (!change.begun) {
             if (running === change) running = null
             change.job.cancel()
         }
-        change.answer?.let { untold = change.by to it }
-        Unit
     }
 
     private fun over(change: Change, answer: MemoryAnswer<Any?>) = synchronized(this) {
@@ -107,8 +109,7 @@ internal class PersonalMemoryChanges(private val patience: Long = PATIENCE_MS) {
                 }
             else -> Unit // this one was not made, which says nothing about an earlier one
         }
-        change.answer = answer
-        if (change.left) untold = change.by to answer
+        untold = change to answer
         running = null
         tell()
     }
@@ -121,7 +122,7 @@ internal class PersonalMemoryChanges(private val patience: Long = PATIENCE_MS) {
 
     /** What came of the change a screen was left with, once. */
     fun untold(by: String): MemoryAnswer<Any?>? = synchronized(this) {
-        untold?.takeIf { it.first == by }?.second.also { untold = null }
+        untold?.takeIf { it.first.by == by }?.second.also { untold = null }
     }
 
     private fun tell() { unsettled = unknown.isNotEmpty() || running?.late == true }
