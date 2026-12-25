@@ -6,6 +6,10 @@
 * ``process_created(pid)``: the creation FILETIME (GetProcessTimes), so a reused PID
   or a restarted daemon is not the attested one.
 * ``processes()``: (pid, parent pid, image name) of every process (Toolhelp snapshot).
+* ``process_generation(pid)``: two numbers that Windows only counts up until a restart: the
+  process's sequence number, and the interrupt time at which it was made, which does not follow
+  the wall clock (NtQueryInformationProcess, ProcessTelemetryIdInformation). None unless Windows
+  gives both and the answer checks out.
 * ``image_path(pid)``: the full long Win32 image path (QueryFullProcessImageNameW +
   GetLongPathNameW), or None when either fails (a deleted or renamed image included).
 
@@ -23,6 +27,7 @@ ERROR_INSUFFICIENT_BUFFER = 122
 NO_ERROR = 0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_NO_MORE_FILES = 18
+PROCESS_TELEMETRY_ID_INFORMATION = 64
 TH32CS_SNAPPROCESS = 0x2
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
@@ -45,6 +50,15 @@ class _PROCESSENTRY32W(ctypes.Structure):
                 ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
                 ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
                 ("szExeFile", wintypes.WCHAR * 260)]
+
+
+class _TELEMETRY_ID(ctypes.Structure):
+    """The fixed start of PROCESS_TELEMETRY_ID_INFORMATION; names and paths follow it."""
+    _fields_ = [("HeaderSize", ctypes.c_uint32), ("ProcessId", ctypes.c_uint32),
+                ("ProcessStartKey", ctypes.c_uint64), ("CreateTime", ctypes.c_uint64),
+                ("CreateInterruptTime", ctypes.c_uint64), ("CreateUnbiasedInterruptTime", ctypes.c_uint64),
+                ("ProcessSequenceNumber", ctypes.c_uint64), ("SessionCreateTime", ctypes.c_uint64),
+                ("SessionId", ctypes.c_uint32), ("BootId", ctypes.c_uint32)]
 
 
 def _port(raw: int) -> int:
@@ -101,6 +115,39 @@ def process_created(pid: int) -> int | None:
                                  ctypes.byref(kernel), ctypes.byref(user)):
             raise OSError(f"GetProcessTimes failed ({ctypes.get_last_error()})")
         return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+    finally:
+        k.CloseHandle(handle)
+
+
+def read_generation(data: bytes, returned: int, pid: int) -> tuple[int, int] | None:
+    """(sequence number, interrupt time) in one answer from Windows, or None unless every part of
+    it agrees: long enough, about ``pid``, both given, and the start key carries the same number."""
+    head = ctypes.sizeof(_TELEMETRY_ID)
+    if not head <= returned <= len(data):
+        return None
+    info = _TELEMETRY_ID.from_buffer_copy(data)
+    number, made = int(info.ProcessSequenceNumber), int(info.CreateInterruptTime)
+    if not head <= info.HeaderSize <= returned or info.ProcessId != pid:
+        return None
+    if not 0 < number < 1 << 48 or not 0 < made < 1 << 63 or int(info.ProcessStartKey) & 0xFFFFFFFFFFFF != number:
+        return None
+    return number, made
+
+
+def process_generation(pid: int) -> tuple[int, int] | None:
+    k = _kernel32()
+    handle = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        query = ctypes.WinDLL("ntdll.dll").NtQueryInformationProcess
+        query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+        query.restype = ctypes.c_int32
+        buffer = ctypes.create_string_buffer(1 << 17)
+        returned = wintypes.ULONG(0)
+        if query(handle, PROCESS_TELEMETRY_ID_INFORMATION, buffer, len(buffer), ctypes.byref(returned)) != 0:
+            return None
+        return read_generation(buffer.raw, int(returned.value), int(pid))
     finally:
         k.CloseHandle(handle)
 

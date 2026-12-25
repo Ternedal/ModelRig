@@ -353,6 +353,39 @@ def stop(p: subprocess.Popen) -> None:
     p.wait()
 
 
+def daemon_with_reused_number(dport: int, orphans: int = 40, seconds: int = 90) -> tuple[subprocess.Popen | None, int, list[int]]:
+    """(the daemon, an older process whose dead parent had the daemon's number, all such processes).
+
+    Windows chooses the numbers, so this makes many processes whose parents have ended and then
+    starts daemons until one is given a dead parent's number. (None, 0, ...) if none was."""
+    sleeper = "import time; time.sleep(1800)"
+    launch = ("import subprocess, sys; "
+              f"print(subprocess.Popen([sys.executable, '-c', {sleeper!r}], stdin=subprocess.DEVNULL, "
+              "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)")
+    child_of: dict[int, int] = {}
+    for _ in range(orphans):
+        parent = subprocess.Popen([sys.executable, "-c", launch], stdout=subprocess.PIPE, text=True)
+        child_of[parent.pid] = int(parent.communicate(timeout=60)[0])
+        del parent  # the last handle: Windows may give the number out again
+    code = DAEMON.replace("HOST", repr("127.0.0.1")).replace("PORT", str(dport))
+    until = time.time() + seconds
+    while time.time() < until:
+        d = subprocess.Popen([str(daemon_exe), "-c", code], env=PY_ENV, cwd=str(base),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if d.pid in child_of:
+            background.append(d)
+            for _ in range(80):
+                try:
+                    socket.create_connection(("127.0.0.1", dport), timeout=0.5).close()
+                    break
+                except OSError:
+                    time.sleep(0.25)
+            return d, child_of[d.pid], list(child_of.values())
+        stop(d)
+        del d
+    return None, 0, list(child_of.values())
+
+
 def process_snapshot() -> tuple[dict[int, int], set[int], dict[int, int]] | None:
     """({pid: parent pid} of every process, {pids whose image is the frozen exe},
     {pid: creation time in ticks}), asked of Windows itself -- not of the worker's own probe.
@@ -593,6 +626,62 @@ try:
     check(code == 0 and out.get("runtime_problems") == [], f"the expected daemon on loopback -> ok ({out})")
     check(reach(CURL, f"http://127.0.0.1:{dport}/"), "and it serves on loopback while locked")
     stop(d)
+
+    # Windows gives a dead parent's number out again. A daemon that gets it must not inherit the
+    # processes that parent left behind (job 159722480231: lsass.exe and svchost.exe).
+    sys.path.insert(0, str(ROOT / "worker"))
+    from app import ollama_egress_lock as egress, ollama_egress_probe_windows as live
+    first, second = (subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2))
+    order = [live.process_generation(p) for p in (os.getpid(), first.pid, second.pid)]
+    check(None not in order and all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(order, order[1:])) and order[1] == live.process_generation(first.pid),
+          f"Windows counts every new process up, and keeps the number it gave ({order})")
+    _, asked = ps(f"$t = [regex]::Match((Get-Content -Raw -LiteralPath '{SCRIPT}'), \"(?s)Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'\\r?\\n(.*?)\\r?\\n'@\").Groups[1].Value; "
+                  f"Add-Type -Namespace Kaliv -Name Path -MemberDefinition $t; [Kaliv.Path]::Generation({first.pid}) -join ','")
+    check(asked == "{},{}".format(*(order[1] or (0, 0))), f"and the watchdog's own reading is the same ({asked})")
+    # Do the two numbers tell the same story on this Windows? The time moves in ticks, so
+    # processes made side by side can share one. System (4) is made before the clock is ready
+    # and gets a later time than its own first children, Registry and Secure System (seen 25/12);
+    # it is never the daemon. For every other process and the holder of its parent's number the
+    # two must agree, since that is what the rule rests on.
+    rows = live.processes()
+    pairs = {row[0]: live.process_generation(row[0]) for row in rows}
+    names = {row[0]: row[2] for row in rows}
+    every = sorted((pair, p) for p, pair in pairs.items() if pair and p != 4)
+    swapped = [(names[p], a, names[q], b) for n, (a, p) in enumerate(every) for b, q in every[n + 1:] if b[1] < a[1]]
+    print(f"  INFO: {len(every)} processes, {len(swapped)} pairs swapped: "
+          f"{[(p, q, f'{(a[1] - b[1]) / 1e4:.1f} ms') for p, a, q, b in swapped[:12]]}")
+    check(len(every) > 50 and all(a[1] - b[1] < 10_000_000 for _p, a, _q, b in swapped),
+          f"both numbers put all {len(every)} processes in the same order, but for some made within a second of each other")
+    edges = [(row[0], row[1]) for row in rows if row[1] != 4 and pairs.get(row[0]) and pairs.get(row[1])]
+    odd = [(names[c], names[p]) for c, p in edges if (pairs[c][0] < pairs[p][0] and pairs[c][1] > pairs[p][1]) or (pairs[c][0] > pairs[p][0] and pairs[c][1] < pairs[p][1])]
+    check(len(edges) > 20 and not odd, f"and never disagree about a process and the holder of its parent's number ({len(edges)}, {odd})")
+    stop(first)
+    stop(second)
+    check(live.process_generation(0) is None, "no number for a process that cannot be asked")
+    d, orphan, orphans = daemon_with_reused_number(dport)
+    if d is None:
+        print(f"  INFO: Windows did not give a daemon the number of a dead parent ({len(orphans)} candidates); "
+              "the rule itself is tested in workflow_ollama_egress_family.py")
+    else:
+        _, parent_now = ps(f"(Get-CimInstance Win32_Process -Filter 'ProcessId={orphan}').ParentProcessId")
+        check(parent_now == str(d.pid), f"Windows names the new daemon {d.pid} as the parent of the older process {orphan}")
+        code, out = lock("Check", work, port=dport, offline=False)
+        check(code == 0 and out.get("uncovered") == [] and orphan not in out.get("pids", []),
+              f"a daemon with a reused number does not inherit older processes -> ok ({out.get('uncovered')}, {out.get('unknown_processes')})")
+        numbers = lambda rows: {row[0]: live.process_generation(row[0]) for row in rows}
+        table = live.processes()
+        before = numbers(table)
+        table = live.processes()
+        known = egress.known_generations(before, numbers(table))
+        young, old = known.get(d.pid, (0, 0)), known.get(orphan, (0, 0))
+        check(0 < old[0] < young[0] and 0 < old[1] < young[1] and orphan in egress.daemon_family(table, d.pid, {}),
+              f"the older process has the lower number, and the parent numbers alone would have counted it in ({old}, {young})")
+        family = egress.daemon_family(table, d.pid, known)
+        check(d.pid in family and orphan not in family, f"and Kaliv's own probe agrees ({sorted(family)})")
+        stop(d)
+    for pid in orphans:
+        subprocess.run(["taskkill.exe", "/PID", str(pid), "/F"], capture_output=True)
+
     d = start_daemon("0.0.0.0", dport)
     code, out = lock("Check", work, port=dport, offline=False)
     check(code == 1 and any("non-loopback" in p for p in out.get("runtime_problems", [])),
