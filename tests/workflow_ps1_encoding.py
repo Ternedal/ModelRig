@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,19 +53,27 @@ def main() -> int:
         if any(b > 0x7F for b in raw):
             check(raw.startswith(BOM), f"{rel}: non-ASCII content carries the UTF-8 BOM (5.1 reads ANSI without it)")
 
-    listing = ROOT / "validation" / ".ps1-gate-files.txt"
-    listing.parent.mkdir(exist_ok=True)
-    listing.write_text("\n".join(str(p) for p in files), encoding="utf-8")
-    script = (
-        f"$bad=0; foreach ($p in (Get-Content '{listing}')) {{ $e=$null; "
-        "[System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$null,[ref]$e) > $null; "
-        "if ($e) { $bad++; Write-Output ($p + '|' + $e[0].Message) } }; exit $bad"
-    )
-    proc = subprocess.run(
-        ["pwsh", "-NoProfile", "-Command", script],
-        capture_output=True, text=True,
-    )
-    listing.unlink(missing_ok=True)
+    # The list of files for the parser is scratch: it holds this machine's
+    # absolute paths. It used to be written into the repository, at a path that
+    # had been committed, so every run of this gate left the checkout dirty and
+    # the file came back in landings with a sandbox's paths in it.
+    with tempfile.TemporaryDirectory(prefix="ps1-gate-") as scratch:
+        listing = Path(scratch) / "ps1-gate-files.txt"
+        listing.write_text("\n".join(str(p) for p in files), encoding="utf-8")
+        script = (
+            f"$bad=0; foreach ($p in (Get-Content '{listing}')) {{ $e=$null; "
+            "[System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$null,[ref]$e) > $null; "
+            "if ($e) { $bad++; Write-Output ($p + '|' + $e[0].Message) } }; exit $bad"
+        )
+        try:
+            proc = subprocess.run(
+                ["pwsh", "-NoProfile", "-Command", script],
+                capture_output=True, text=True,
+            )
+        except FileNotFoundError:
+            # Fail closed, and say why: without pwsh nothing was parsed.
+            print("  FAIL: pwsh is not installed here; no ps1 file was parsed")
+            return 1
     for line in proc.stdout.splitlines():
         if "|" in line:
             print(f"  FAIL: parse: {line.split('|',1)[0]}: {line.split('|',1)[1][:100]}")
