@@ -13,6 +13,7 @@ import dk.ternedal.modelrig.desktop.net.PersonalMemoryApi
 import dk.ternedal.modelrig.desktop.net.RememberedItem
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
@@ -74,6 +75,10 @@ class PersonalMemoryDialogTest {
             onUiThread { button.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke() }
             draw()
         }
+        /** The button's own action as it is now, to be used later, whatever the button looks like then. */
+        fun action(label: String, n: Int = 0): () -> Unit = buttons(label)[n].config.getOrNull(SemanticsActions.OnClick)!!.action!!.let { { it() } }
+        fun typing(): (String) -> Unit =
+            scene.nodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }.config.getOrNull(SemanticsActions.SetText)!!.action!!.let { { text -> it(AnnotatedString(text)) } }
         fun write(text: String) {
             val field = scene.nodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
             onUiThread { field.config.getOrNull(SemanticsActions.SetText)!!.action!!.invoke(AnnotatedString(text)) }
@@ -85,7 +90,7 @@ class PersonalMemoryDialogTest {
         rig: PersonalMemoryApi, onDismiss: () -> Unit = {}, io: CoroutineDispatcher = UiThreadDispatcher,
         current: () -> Boolean = { true }, check: Window.() -> Unit,
     ) {
-        val scene = UiThreadScene(900, 760) { DesktopExperienceTheme(true) { PersonalMemoryDialog(rig, onDismiss, current(), io) } }
+        val scene = UiThreadScene(900, 760) { DesktopExperienceTheme(true) { PersonalMemoryDialog(rig, onDismiss, current, io) } }
         try { Window(scene).apply { draw(); check() } } finally { scene.close() }
     }
 
@@ -180,7 +185,7 @@ class PersonalMemoryDialogTest {
                 assertEquals("1", state.next)
                 rig.pageProblem = MemoryProblem.UNREACHABLE
                 if (how == "unclear change") rig.changeProblem = MemoryProblem.UNKNOWN
-                state.forgetting = state.items[0]
+                state.askToForget(state.items[0])
                 if (how == "reload") state.reload() else state.forget()
                 rig.pageProblem = null
                 val shown = state.items
@@ -204,8 +209,8 @@ class PersonalMemoryDialogTest {
             runBlocking {
                 state.reload()
                 state.edit(state.items[0])
-                state.draft = "Kornblomst"
-                state.forgetting = state.items[0]
+                state.write("Kornblomst")
+                state.askToForget(state.items[0])
                 rig.pageProblem = problem
                 rig.changeProblem = problem
                 when (during) { "reload" -> state.reload(); "more" -> state.more(); "save" -> state.save(); else -> state.forget() }
@@ -261,38 +266,128 @@ class PersonalMemoryDialogTest {
         }
     }
 
+    /** Asserts that nothing of the memories is left, in what is shown and in what is held. */
+    private fun Window.isOver(what: String, maybeChanged: Boolean) {
+        assertTrue(shows(PersonalMemoryText.REBOUND), what)
+        assertTrue(texts().none { "Solsikke" in it || "Kornblomst" in it || it == PersonalMemoryText.FORGET_TITLE } && !shows(PersonalMemoryText.EMPTY), "$what: ${texts()}")
+        assertFalse(enabled(PersonalMemoryText.RELOAD), what)
+        assertEquals(maybeChanged, shows(PersonalMemoryText.MAYBE_CHANGED), what)
+    }
+
+    // Still waiting for a thread when the pairing changes: the old rig is never asked.
     @Test
-    fun anotherPairingEndsTheWindow() {
-        for (during in listOf("nothing", "reading", "change")) {
-            val rig = Rig(listOf(item(1, "Solsikke")))
+    fun whatHasNotBegunIsNotAskedOfTheOldRig() {
+        for (queued in listOf("nothing", "reload", "more", "save", "forget")) for (drawn in listOf(true, false)) {
+            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")), pageSize = 1)
             val held = Held()
             val current = mutableStateOf(true)
             window(rig, io = held, current = { current.value }) {
                 fun answer() { held.run(); draw() }
                 answer()
-                click(PersonalMemoryText.CORRECT)
-                write("Kornblomst")
-                if (during == "change") click(PersonalMemoryText.SAVE)
-                if (during == "reading") click(PersonalMemoryText.RELOAD)
-                onUiThread { current.value = false }
-                draw()
-                val asked = rig.asked.size
-                fun over() {
-                    assertTrue(shows(PersonalMemoryText.REBOUND), during)
-                    assertTrue(texts().none { "Solsikke" in it || "Kornblomst" in it } && !shows(PersonalMemoryText.EMPTY), "$during: ${texts()}")
-                    assertFalse(enabled(PersonalMemoryText.RELOAD), during)
-                    assertEquals(during == "change", shows(PersonalMemoryText.MAYBE_CHANGED), during)
+                when (queued) {
+                    "reload" -> click(PersonalMemoryText.RELOAD)
+                    "more" -> click(PersonalMemoryText.MORE)
+                    "save" -> { click(PersonalMemoryText.CORRECT); write("Kornblomst"); click(PersonalMemoryText.SAVE) }
+                    "forget" -> { click(PersonalMemoryText.FORGET); click(PersonalMemoryText.FORGET, 1) }
                 }
-                over()
-                assertEquals(during != "change", enabled(PersonalMemoryText.CLOSE), "a change already sent is still waited for")
-                if (during != "nothing") answer() // the late answer
-                over()
-                assertTrue(held.waiting.isEmpty() && enabled(PersonalMemoryText.CLOSE), during)
-                assertEquals(asked + if (during == "nothing") 0 else 1, rig.asked.size, "$during: only what was already on its way")
+                onUiThread { current.value = false }
+                if (drawn) { draw(); isOver(queued, maybeChanged = false) } // else the thread comes before the next drawing
+                if (queued != "nothing") answer() else draw()
+                assertEquals(listOf("page "), rig.asked, "$queued, drawn=$drawn")
+                isOver(queued, maybeChanged = false)
+                assertTrue(held.waiting.isEmpty() && enabled(PersonalMemoryText.CLOSE), queued)
                 onUiThread { current.value = true } // the old pairing again: the window is still over
                 draw()
-                over()
+                isOver(queued, maybeChanged = false)
             }
+        }
+    }
+
+    // Already at the rig when the pairing changes: waited for, and its answer is nobody's.
+    @Test
+    fun whatHasBegunIsWaitedForAndNotShown() {
+        for (begun in listOf("reload", "save", "forget", "unclear")) {
+            val rig = Rig(listOf(item(1, "Solsikke")))
+            val at = java.util.concurrent.CountDownLatch(1)
+            val go = java.util.concurrent.CountDownLatch(1)
+            val slow = object : PersonalMemoryApi {
+                private fun <T> hold(what: () -> T): T { at.countDown(); go.await(20, java.util.concurrent.TimeUnit.SECONDS); return what() }
+                override fun page(cursor: String) = if (begun == "reload" && rig.asked.isNotEmpty()) hold { rig.page(cursor) } else rig.page(cursor)
+                override fun correct(item: RememberedItem, value: String) = hold { rig.correct(item, value) }
+                override fun forget(item: RememberedItem) = hold { rig.forget(item) }
+            }
+            if (begun == "unclear") rig.changeProblem = MemoryProblem.UNKNOWN
+            val threads = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val current = mutableStateOf(true)
+            var closed = 0
+            try {
+                window(slow, onDismiss = { closed++ }, io = threads.asCoroutineDispatcher(), current = { current.value }) {
+                    fun until(seen: () -> Boolean) {
+                        val end = System.nanoTime() + 20_000_000_000
+                        while (!seen()) { assertTrue(System.nanoTime() < end, "$begun: ${texts()}"); Thread.sleep(10); draw() }
+                    }
+                    until { shows("Solsikke") && enabled(PersonalMemoryText.RELOAD) }
+                    when (begun) {
+                        "reload" -> click(PersonalMemoryText.RELOAD)
+                        "save" -> { click(PersonalMemoryText.CORRECT); write("Kornblomst"); click(PersonalMemoryText.SAVE) }
+                        else -> { click(PersonalMemoryText.FORGET); click(PersonalMemoryText.FORGET, 1) }
+                    }
+                    assertTrue(at.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    onUiThread { current.value = false }
+                    draw()
+                    val change = begun != "reload"
+                    isOver(begun, change)
+                    assertEquals(!change, enabled(PersonalMemoryText.CLOSE), begun)
+                    go.countDown()
+                    until { enabled(PersonalMemoryText.CLOSE) }
+                    Thread.sleep(50)
+                    draw()
+                    isOver(begun, change)
+                    assertEquals(listOf("page ", when (begun) { "reload" -> "page "; "save" -> "correct m1 1.0 Kornblomst"; else -> "forget m1 1.0" }), rig.asked, "and the old rig is not asked again")
+                    click(PersonalMemoryText.CLOSE)
+                    assertEquals(1, closed)
+                }
+            } finally { go.countDown(); threads.shutdownNow() }
+        }
+    }
+
+    // A click that was on its way while "Luk" was still on.
+    @Test
+    fun aCloseFromBeforeTheChangeDoesNotCloseTheWindow() {
+        for (change in listOf("save", "forget")) {
+            val held = Held()
+            var closed = 0
+            window(Rig(listOf(item(1, "Solsikke"), item(2, "Misser"))), onDismiss = { closed++ }, io = held) {
+                held.run(); draw()
+                if (change == "save") { click(PersonalMemoryText.CORRECT); write("Kornblomst") } else click(PersonalMemoryText.FORGET)
+                val close = action(PersonalMemoryText.CLOSE)
+                val go = if (change == "save") action(PersonalMemoryText.SAVE) else action(PersonalMemoryText.FORGET, 2)
+                onUiThread { go() }
+                onUiThread { } // the change has started, and nothing has been drawn since
+                onUiThread { close() }
+                draw()
+                assertEquals(0, closed, change)
+                held.run(); draw()
+                onUiThread { close() }
+                assertEquals(1, closed, "$change: cleared up, and it closes")
+            }
+        }
+    }
+
+    // The text is the one that was there when "Gem" was pressed.
+    @Test
+    fun aCorrectionIsWhatWasWrittenWhenItWasSaved() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        val held = Held()
+        window(rig, io = held) {
+            held.run(); draw()
+            click(PersonalMemoryText.CORRECT)
+            write("Kornblomst")
+            val type = typing()
+            click(PersonalMemoryText.SAVE)
+            onUiThread { type("Rosenbusk") } // on its way since before
+            held.run(); draw()
+            assertEquals("correct m1 1.0 Kornblomst", rig.asked.last())
         }
     }
 
@@ -301,21 +396,50 @@ class PersonalMemoryDialogTest {
         override fun unprotect(envelope: String): String = envelope.removePrefix(dk.ternedal.modelrig.desktop.data.CREDENTIAL_ENVELOPE_PREFIX)
     }
 
+    // Every way in, from before the window was over: nothing comes back, and nothing is asked.
     @Test
-    fun aWindowThatIsOverAsksNothing() {
-        val rig = Rig((1..3).map { item(it, "minde $it") }, pageSize = 1)
-        val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
-        runBlocking {
-            state.reload()
-            val first = state.items[0]
-            state.giveUp()
-            state.edit(first)
-            state.draft = "Kornblomst"
-            state.forgetting = first
-            state.reload(); state.more(); state.save(); state.forget()
+    fun aWindowThatIsOverAsksNothingAndTakesNothingIn() {
+        for (backAgain in listOf(false, true)) {
+            var bound = true
+            val rig = Rig((1..3).map { item(it, "minde $it") }, pageSize = 1)
+            val state = PersonalMemoryState(rig, Dispatchers.Unconfined) { bound }
+            fun empty() = assertTrue(
+                state.over && state.items.isEmpty() && state.next.isEmpty() && state.editing == null && state.draft.isEmpty() &&
+                    state.forgetting == null && state.error == PersonalMemoryText.REBOUND && state.notice == null && !state.loaded,
+            )
+            runBlocking {
+                state.reload()
+                val first = state.items[0]
+                state.edit(first)
+                state.write("Kornblomst")
+                bound = false
+                if (backAgain) { state.giveUp(); bound = true }
+                state.write("Kornblomst")
+                empty()
+                state.edit(first); empty()
+                state.askToForget(first); empty()
+                state.reload(); state.more(); state.save(); state.forget(); empty()
+            }
+            assertEquals(listOf("page "), rig.asked)
         }
-        assertEquals(listOf("page "), rig.asked)
-        assertTrue(state.items.isEmpty() && state.editing == null && state.error == PersonalMemoryText.REBOUND)
+    }
+
+    // The same clicks through the window itself.
+    @Test
+    fun oldClicksBringNothingBack() {
+        val current = mutableStateOf(true)
+        window(Rig(listOf(item(1, "Solsikke"), item(2, "Misser"))), current = { current.value }) {
+            click(PersonalMemoryText.CORRECT)
+            val old = listOf(action(PersonalMemoryText.FORGET), action(PersonalMemoryText.CORRECT), action(PersonalMemoryText.RELOAD))
+            val type = typing()
+            onUiThread { current.value = false }
+            onUiThread { old.forEach { it() }; type("Kornblomst") } // before the next drawing
+            draw()
+            isOver("before it was drawn", maybeChanged = false)
+            onUiThread { old.forEach { it() } } // the field is no longer there to be typed in
+            draw()
+            isOver("after", maybeChanged = false)
+        }
     }
 
     // The whole program: a pairing begun in Indstillinger is finished while the memories are shown.

@@ -16,7 +16,7 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** One thing Kaliv remembers, as the rig shows it. [version] names it as it was seen here. */
 data class RememberedItem(
@@ -120,7 +120,8 @@ class PersonalMemoryClient internal constructor(
             MemoryAnswer.No(
                 when {
                     // Not from the kind of error: a connection refused can be a second attempt's.
-                    !once.handedOver -> MemoryProblem.UNREACHABLE
+                    // Asked by closing it, so the answer still holds if the JDK comes for the body later.
+                    once.close() -> MemoryProblem.UNREACHABLE
                     changes -> MemoryProblem.UNKNOWN
                     why is IOException || why is java.util.concurrent.TimeoutException -> MemoryProblem.UNREACHABLE
                     else -> MemoryProblem.UNAVAILABLE
@@ -135,13 +136,18 @@ class PersonalMemoryClient internal constructor(
      * here, before anything of it is written, and the rig never gets a change twice.
      */
     internal class Once(private val body: ByteArray) : HttpRequest.BodyPublisher {
-        private val taken = AtomicBoolean()
-        /** False: the rig cannot have got the request. True: it may have. */
-        val handedOver get() = taken.get()
+        private enum class Is { WAITING, HANDED_OVER, CLOSED }
+        private val state = AtomicReference(Is.WAITING)
 
-        override fun contentLength(): Long = if (handedOver) throw UncheckedIOException(IOException(AGAIN)) else body.size.toLong()
+        /**
+         * True: the body was not handed over and never will be, so the rig cannot have got the request.
+         * False: it may have. Giving up the wait does not stop the JDK at once, so this has to.
+         */
+        fun close(): Boolean = state.compareAndSet(Is.WAITING, Is.CLOSED) || state.get() == Is.CLOSED
+
+        override fun contentLength(): Long = if (state.get() != Is.WAITING) throw UncheckedIOException(IOException(AGAIN)) else body.size.toLong()
         override fun subscribe(subscriber: Flow.Subscriber<in ByteBuffer>) {
-            if (taken.compareAndSet(false, true)) HttpRequest.BodyPublishers.ofByteArray(body).subscribe(subscriber)
+            if (state.compareAndSet(Is.WAITING, Is.HANDED_OVER)) HttpRequest.BodyPublishers.ofByteArray(body).subscribe(subscriber)
             else HttpRequest.BodyPublishers.fromPublisher { it.onSubscribe(None); it.onError(IOException(AGAIN)) }.subscribe(subscriber)
         }
         private object None : Flow.Subscription {

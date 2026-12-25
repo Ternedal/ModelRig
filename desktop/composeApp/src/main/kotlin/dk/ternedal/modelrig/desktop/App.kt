@@ -1267,7 +1267,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
 
         memories?.let { opened ->
             val api = remember(opened) { dk.ternedal.modelrig.desktop.net.PersonalMemoryClient(opened.first, opened.second.ifBlank { null }) }
-            PersonalMemoryDialog(api, onDismiss = { memories = null }, current = opened == localUrl to deviceToken)
+            PersonalMemoryDialog(api, onDismiss = { memories = null }, current = { opened == localUrl to deviceToken })
         }
 
         if (showControlCenter) {

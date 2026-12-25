@@ -44,7 +44,11 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** What the screen holds. In memory only: nothing here is saved on this pc. */
-internal class PersonalMemoryState(private val api: PersonalMemoryApi, private val io: CoroutineDispatcher) {
+internal class PersonalMemoryState(
+    private val api: PersonalMemoryApi,
+    private val io: CoroutineDispatcher,
+    private val bound: () -> Boolean = { true },
+) {
     var items by mutableStateOf<List<RememberedItem>>(emptyList())
         private set
     var next by mutableStateOf("")
@@ -70,25 +74,76 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
     var editing by mutableStateOf<RememberedItem?>(null)
         private set
     var draft by mutableStateOf("")
+        private set
     var forgetting by mutableStateOf<RememberedItem?>(null)
+        private set
 
-    /** For good, also if the old address or pairing comes back. A change already sent is still waited for. */
+    /**
+     * What may still begin. A question to the rig waits for a thread first, and the address or pairing can
+     * change meanwhile: it either passes here before that, and is waited for, or it is never asked.
+     */
+    private inner class Gate {
+        private var closed = false
+        private var changeBegun = false
+
+        @Synchronized fun enter(change: Boolean): Boolean {
+            if (closed || !bound()) return false
+            if (change) changeBegun = true
+            return true
+        }
+        /** No more may begin. True: a change has, and nobody will take in what came of it. */
+        @Synchronized fun close(): Boolean {
+            closed = true
+            return changeBegun
+        }
+        @Synchronized fun cleared() { changeBegun = false }
+    }
+    private val gate = Gate()
+
+    /** For good, also if the old address or pairing comes back. A change already begun is still waited for. */
     fun giveUp() {
         if (over) return
         over = true
+        val begun = gate.close()
         clear()
-        notice = null
         error = PersonalMemoryText.REBOUND
-        if (changing) notice = PersonalMemoryText.MAYBE_CHANGED // its answer is not taken in
+        notice = if (begun) PersonalMemoryText.MAYBE_CHANGED else null
     }
 
+    /**
+     * Whether something may be done in the window now. Asked in every way in, not only shown on the
+     * buttons: a click can have been on its way since before the window changed.
+     */
+    private fun free(): Boolean {
+        if (!bound()) giveUp()
+        return !busy && !over
+    }
+
+    fun mayClose(): Boolean = !changing
+
     fun edit(item: RememberedItem) {
-        if (busy || over) return
+        if (!free() || item !in items || !item.canCorrect) return
         editing = item
         draft = item.value
     }
 
-    fun stopEditing() {
+    fun write(text: String) {
+        if (free() && editing != null) draft = text
+    }
+
+    fun askToForget(item: RememberedItem) {
+        if (free() && item in items && item.canForget) forgetting = item
+    }
+
+    fun keep() {
+        if (free()) forgetting = null
+    }
+
+    fun cancelEditing() {
+        if (free()) stopEditing()
+    }
+
+    private fun stopEditing() {
         editing = null
         draft = ""
     }
@@ -99,7 +154,8 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
     }
 
     suspend fun more() = alone {
-        if (next.isNotEmpty()) when (val page = ask { it.page(next) }) {
+        val cursor = next
+        if (cursor.isNotEmpty()) when (val page = ask { it.page(cursor) }) {
             is MemoryAnswer.Ok -> {
                 items = (items + page.value.items).distinctBy { it.id }
                 next = page.value.nextCursor
@@ -111,8 +167,9 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
 
     suspend fun save() = alone(change = true) {
         val item = editing ?: return@alone
-        if (!PersonalMemoryText.canSave(item.value, draft)) return@alone
-        when (val done = ask { it.correct(item, draft.trim()) }) {
+        val text = draft.trim() // as it is now, not as it is when a thread is free
+        if (!PersonalMemoryText.canSave(item.value, text)) return@alone
+        when (val done = ask(change = true) { it.correct(item, text) }) {
             is MemoryAnswer.Ok -> {
                 items = listOf(done.value) + items.filter { it.id != item.id && it.id != done.value.id }
                 stopEditing()
@@ -124,7 +181,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
 
     suspend fun forget() = alone(change = true) {
         val item = forgetting ?: return@alone
-        val done = ask { it.forget(item) }
+        val done = ask(change = true) { it.forget(item) }
         forgetting = null
         when (done) {
             is MemoryAnswer.Ok -> {
@@ -204,13 +261,19 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
 
     private object GivenUp : RuntimeException() { private fun readResolve(): Any = GivenUp }
 
-    /** An answer that comes after [giveUp] is nobody's: it goes no further than here. */
-    private suspend fun <T> ask(what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
-        withContext(io) { what(api) }.also { if (over) throw GivenUp }
+    /** An answer that comes after the window is over is nobody's: it goes no further than here. */
+    private suspend fun <T> ask(change: Boolean = false, what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> {
+        val answer = withContext(io) { if (gate.enter(change)) what(api) else null }
+        if (answer == null || !bound()) giveUp()
+        if (answer == null || over) throw GivenUp
+        // Said so, and nothing was changed: only an unclear or a good answer can have changed something.
+        if (change && answer is MemoryAnswer.No && answer.problem != MemoryProblem.UNKNOWN) gate.cleared()
+        return answer
+    }
 
     /** One thing at a time, so an answer never lands on a list that another one has replaced. */
     private suspend fun alone(change: Boolean = false, what: suspend () -> Unit) {
-        if (busy || over) return
+        if (!free()) return
         busy = true
         changing = change
         try {
@@ -220,6 +283,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
         } finally {
             busy = false
             changing = false
+            gate.cleared()
         }
     }
 }
@@ -227,23 +291,25 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi, private v
 /**
  * Hukommelse (U2-M1c-4): what Kaliv remembers on the rig, and correcting or forgetting it. [api] is
  * one rig for as long as the window is open: a change goes to the rig the memory was read from. When
- * the program has another address or pairing than that, [current] is false, and the window is over.
+ * the program has another address or pairing than that, [current] says no, and the window is over. It is
+ * also asked from the thread that is about to ask the rig.
  */
 @Composable
 internal fun PersonalMemoryDialog(
     api: PersonalMemoryApi,
     onDismiss: () -> Unit,
-    current: Boolean = true,
+    current: () -> Boolean = { true },
     io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val scope = rememberCoroutineScope()
-    val state = remember { PersonalMemoryState(api, io) }
-    remember(current) { if (!current) state.giveUp() } // before anything is drawn, not after
+    val state = remember { PersonalMemoryState(api, io, current) }
+    val bound = current()
+    remember(bound) { if (!bound) state.giveUp() } // before anything is drawn, not after
     LaunchedEffect(Unit) { state.reload() }
 
     AlertDialog(
         // A click beside the window never throws away what is being written; "Luk" does.
-        onDismissRequest = { if (state.editing == null && !state.busy) onDismiss() },
+        onDismissRequest = { if (state.editing == null && !state.busy && state.mayClose()) onDismiss() },
         title = { Text(PersonalMemoryText.TITLE, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(Modifier.fillMaxWidth()) {
@@ -270,7 +336,7 @@ internal fun PersonalMemoryDialog(
                 }
             }
         },
-        confirmButton = { TextButton(enabled = !state.changing, onClick = onDismiss) { Text(PersonalMemoryText.CLOSE) } },
+        confirmButton = { TextButton(enabled = state.mayClose(), onClick = { if (state.mayClose()) onDismiss() }) { Text(PersonalMemoryText.CLOSE) } },
         dismissButton = {
             TextButton(enabled = !state.busy && !state.over, onClick = { scope.launch { state.reload() } }) { Text(PersonalMemoryText.RELOAD) }
         },
@@ -278,7 +344,7 @@ internal fun PersonalMemoryDialog(
 
     state.forgetting?.let { item ->
         AlertDialog(
-            onDismissRequest = { if (!state.busy) state.forgetting = null },
+            onDismissRequest = { state.keep() },
             title = { Text(PersonalMemoryText.FORGET_TITLE) },
             text = { Text("“${item.value.take(200)}${if (item.value.length > 200) "…" else ""}”\n\n${PersonalMemoryText.FORGET_BODY}") },
             confirmButton = {
@@ -287,7 +353,7 @@ internal fun PersonalMemoryDialog(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !state.busy, onClick = { state.forgetting = null }) { Text(PersonalMemoryText.KEEP) }
+                TextButton(enabled = !state.busy, onClick = { state.keep() }) { Text(PersonalMemoryText.KEEP) }
             },
         )
     }
@@ -312,7 +378,7 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             val length = PersonalMemoryText.length(state.draft)
             OutlinedTextField(
                 value = state.draft,
-                onValueChange = { state.draft = it },
+                onValueChange = { state.write(it) },
                 enabled = !state.busy,
                 isError = length > PersonalMemoryText.MAX,
                 label = { Text("Ny tekst") },
@@ -321,7 +387,7 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             if (length > PersonalMemoryText.MAX) Text("$length af ${PersonalMemoryText.MAX} tegn", fontSize = 12.sp, color = c.Danger)
             Text(PersonalMemoryText.CORRECT_NOTE, fontSize = 12.sp, color = c.TextMuted, modifier = Modifier.padding(top = 5.dp))
             Row {
-                TextButton(enabled = !state.busy, onClick = { state.stopEditing() }) { Text(PersonalMemoryText.CANCEL) }
+                TextButton(enabled = !state.busy, onClick = { state.cancelEditing() }) { Text(PersonalMemoryText.CANCEL) }
                 TextButton(enabled = !state.busy && PersonalMemoryText.canSave(item.value, state.draft), onClick = onSave) {
                     Text(PersonalMemoryText.SAVE)
                 }
@@ -338,7 +404,7 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             Row {
                 if (item.canCorrect) TextButton(enabled = !state.busy, onClick = { state.edit(item) }) { Text(PersonalMemoryText.CORRECT) }
                 if (item.canForget) {
-                    TextButton(enabled = !state.busy, onClick = { state.forgetting = item }) {
+                    TextButton(enabled = !state.busy, onClick = { state.askToForget(item) }) {
                         Text(PersonalMemoryText.FORGET, color = c.Danger)
                     }
                 }

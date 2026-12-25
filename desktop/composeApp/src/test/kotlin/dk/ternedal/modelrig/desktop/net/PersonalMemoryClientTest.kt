@@ -263,8 +263,10 @@ class PersonalMemoryClientTest {
             System.getProperty("java.home") + "/bin/java", "-Djdk.httpclient.enableAllMethodRetry=true",
             "-cp", System.getProperty("java.class.path"), "dk.ternedal.modelrig.desktop.net.PersonalMemorySendAgain",
         ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val stop = thread(isDaemon = true) { if (!run.waitFor(90, java.util.concurrent.TimeUnit.SECONDS)) run.destroyForcibly() }
         val said = run.inputStream.bufferedReader().readLines()
-        assertEquals(0, run.waitFor())
+        stop.join()
+        assertEquals(0, run.exitValue())
         assertEquals(
             listOf(
                 "plain POST, answer lost: begun=2 bodies=2", // the setting does what it says: without [Once] a change is sent twice
@@ -279,10 +281,7 @@ class PersonalMemoryClientTest {
     // Both ways Java can come back for the body: by its length first, or for the body itself.
     @Test
     fun theBodyIsHandedOverOnce() {
-        val once = PersonalMemoryClient.Once("abc".toByteArray())
-        assertEquals(3, once.contentLength())
-        assertEquals(false, once.handedOver)
-        fun take(): String {
+        fun take(once: PersonalMemoryClient.Once): String {
             val got = StringBuilder()
             once.subscribe(object : java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer> {
                 override fun onSubscribe(s: java.util.concurrent.Flow.Subscription) = s.request(Long.MAX_VALUE)
@@ -292,8 +291,42 @@ class PersonalMemoryClientTest {
             })
             return got.toString()
         }
-        assertEquals(listOf("abc.", "refused", "refused"), List(3) { take() })
-        assertTrue(once.handedOver && runCatching { once.contentLength() }.isFailure)
+        val once = PersonalMemoryClient.Once("abc".toByteArray())
+        assertEquals(3, once.contentLength())
+        assertEquals(listOf("abc.", "refused", "refused"), List(3) { take(once) })
+        assertTrue(!once.close() && !once.close() && runCatching { once.contentLength() }.isFailure, "the rig may have it")
+        // Given up first: whoever comes for it later gets nothing, so "not sent" stays true.
+        val late = PersonalMemoryClient.Once("abc".toByteArray())
+        assertTrue(late.close())
+        assertEquals("refused", take(late))
+        assertTrue(late.close() && runCatching { late.contentLength() }.isFailure)
+        // At the same moment: one of them wins, and both know which.
+        repeat(2_000) {
+            val both = PersonalMemoryClient.Once("abc".toByteArray())
+            val start = java.util.concurrent.CyclicBarrier(2)
+            var got = ""
+            val taker = thread { start.await(); got = take(both) }
+            start.await()
+            val unsent = both.close()
+            taker.join()
+            assertEquals(if (unsent) "refused" else "abc.", got)
+        }
+    }
+
+    // The wait is given up before the connection is there: the change is not sent afterwards either.
+    @Test
+    fun aChangeGivenUpBeforeItIsSentStaysUnsent() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { full ->
+            // Nobody accepts: with the queue full, the next connection waits for a place.
+            val waiting = List(3) { java.net.Socket().apply { runCatching { connect(full.localSocketAddress, 200) } } }
+            val hasty = PersonalMemoryClient("http://127.0.0.1:${full.localPort}", "t", java.time.Duration.ofSeconds(9), java.time.Duration.ofMillis(500))
+            assertEquals(no(MemoryProblem.UNREACHABLE), hasty.forget(item))
+            waiting.forEach { it.close() }
+            full.soTimeout = 1_500
+            var sent = 0
+            runCatching { while (true) full.accept().use { it.soTimeout = 300; sent += runCatching { it.getInputStream().readNBytes(1).size }.getOrDefault(0) } }
+            assertEquals(0, sent)
+        }
     }
 
     @Test
