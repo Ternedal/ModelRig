@@ -128,8 +128,9 @@ class PersonalMemoryChangesTest {
             rig.go.countDown()
             val again = screen(rig)
             again.reload()
-            assertEquals(PersonalMemoryText.LAST + if (change == "save") PersonalMemoryText.CORRECTED else PersonalMemoryText.FORGOTTEN, again.notice)
+            val told = again.notice
             while (!leaving.isCompleted) turns.poll(20, TimeUnit.MILLISECONDS)?.run()
+            assertEquals(PersonalMemoryText.LAST + if (change == "save") PersonalMemoryText.CORRECTED else PersonalMemoryText.FORGOTTEN, told)
             again.reload()
             assertNull("told once", again.notice)
         }
