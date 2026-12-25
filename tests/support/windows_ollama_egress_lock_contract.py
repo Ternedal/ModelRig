@@ -638,9 +638,21 @@ try:
     _, asked = ps(f"$t = [regex]::Match((Get-Content -Raw -LiteralPath '{SCRIPT}'), \"(?s)Add-Type -Namespace Kaliv -Name Path -MemberDefinition @'\\r?\\n(.*?)\\r?\\n'@\").Groups[1].Value; "
                   f"Add-Type -Namespace Kaliv -Name Path -MemberDefinition $t; [Kaliv.Path]::Generation({first.pid}) -join ','")
     check(asked == "{},{}".format(*(order[1] or (0, 0))), f"and the watchdog's own reading is the same ({asked})")
-    every = sorted(pair for pair in map(live.process_generation, (row[0] for row in live.processes())) if pair)
-    check(len(every) > 50 and all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(every, every[1:])),
-          f"and both numbers put all {len(every)} processes in the same order")
+    # The two numbers may swap processes that were made side by side; that says nothing about a
+    # parent and its child, where the parent was finished first. So: how far apart are swapped
+    # processes, and is any process swapped with the one that holds its parent's number?
+    rows = live.processes()
+    pairs = {row[0]: live.process_generation(row[0]) for row in rows}
+    names = {row[0]: row[2] for row in rows}
+    every = sorted((pair, p) for p, pair in pairs.items() if pair)
+    swapped = [(names[p], a, names[q], b) for n, (a, p) in enumerate(every) for b, q in every[n + 1:] if b[1] < a[1]]
+    print(f"  INFO: {len(every)} processes, {len(swapped)} pairs swapped: "
+          f"{[(p, q, f'{(a[1] - b[1]) / 1e4:.1f} ms') for p, a, q, b in swapped[:12]]}")
+    check(len(every) > 50 and all(a[1] - b[1] < 10_000_000 for _p, a, _q, b in swapped),
+          f"both numbers put all {len(every)} processes in the same order, but for some made within a second of each other")
+    edges = [(row[0], row[1]) for row in rows if pairs.get(row[0]) and pairs.get(row[1])]
+    odd = [(names[c], names[p]) for c, p in edges if (pairs[c][0] < pairs[p][0]) != (pairs[c][1] < pairs[p][1])]
+    check(len(edges) > 20 and not odd, f"and never disagree about a process and the holder of its parent's number ({len(edges)}, {odd})")
     stop(first)
     stop(second)
     check(live.process_generation(0) is None, "no number for a process that cannot be asked")
