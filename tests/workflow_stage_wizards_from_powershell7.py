@@ -125,13 +125,14 @@ if os.name == "nt":
              f"$h = (Get-FileHash -Algorithm SHA256 -LiteralPath '{VERSION}' -ErrorAction Stop).Hash; "
              "$PSVersionTable.PSEdition; (Get-Command Get-FileHash).Module.ModuleBase; $h"],
             env=environ, text=True, capture_output=True, check=False, timeout=120)
-        print(f"        exit {done.returncode}: {(done.stdout or done.stderr).split()[:12]}")
+        print(f"        exit {done.returncode}: {done.stdout.splitlines()} {done.stderr.strip()[:110]}")
         return done.stdout.splitlines() if done.returncode == 0 else []
 
     def right(answer: list[str]) -> bool:
         return (len(answer) == 3 and answer[0] == "Desktop" and answer[2] == EXPECTED
-                and answer[1].lower().startswith(str(SYSTEM51).lower()))
+                and answer[1].lower() == str(SYSTEM51.parent).lower())  # 5.1 reports v1.0 itself as the base
 
+    print(f"        the file's SHA-256 by Python: {EXPECTED}")
     base = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     for label, home in (("installed", pshome), ("in another folder", portable)):
         broken = {**base, "PSModulePath": f"{home}\\Modules;{PROGRAM51};{SYSTEM51}"}
