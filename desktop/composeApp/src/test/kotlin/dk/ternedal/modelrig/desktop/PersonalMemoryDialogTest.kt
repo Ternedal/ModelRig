@@ -351,6 +351,60 @@ class PersonalMemoryDialogTest {
         }
     }
 
+    // The old pairing is back before the thread is free: what was given up is not asked after all.
+    @Test
+    fun whatWasGivenUpStaysGivenUp() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        val held = Held()
+        val current = mutableStateOf(true)
+        window(rig, io = held, current = { current.value }) {
+            held.run(); draw()
+            click(PersonalMemoryText.FORGET)
+            click(PersonalMemoryText.FORGET, 1)
+            onUiThread { current.value = false }
+            draw()
+            onUiThread { current.value = true }
+            held.run(); draw()
+            assertEquals(listOf("page "), rig.asked)
+            isOver("back again", maybeChanged = false)
+        }
+    }
+
+    // The pairing changes while the rig answers, and nothing is drawn before the answer is there.
+    @Test
+    fun anAnswerFromTheOldRigIsNotTakenIn() {
+        var bound = true
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        val state = PersonalMemoryState(object : PersonalMemoryApi by rig {
+            override fun page(cursor: String) = rig.page(cursor).also { bound = false }
+        }, Dispatchers.Unconfined) { bound }
+        runBlocking { state.reload() }
+        assertTrue(state.over && state.items.isEmpty() && !state.loaded && state.error == PersonalMemoryText.REBOUND)
+    }
+
+    // "Din seneste ændring kan være gennemført" is said when nobody knows, and only then.
+    @Test
+    fun anEndedWindowSaysWhetherAChangeMayHaveBeenMade() {
+        for ((problem, maybe) in listOf(null to false, MemoryProblem.CHANGED to false, MemoryProblem.UNREACHABLE to false, MemoryProblem.UNKNOWN to true)) {
+            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+            val held = Held()
+            val current = mutableStateOf(true)
+            window(rig, io = held, current = { current.value }) {
+                held.run(); draw()
+                rig.changeProblem = problem
+                click(PersonalMemoryText.FORGET)
+                click(PersonalMemoryText.FORGET, 2)
+                held.run(); draw() // the rig has answered; after some answers the list is about to be read again
+                onUiThread { current.value = false }
+                draw()
+                isOver("$problem", maybe)
+                while (held.waiting.isNotEmpty()) { held.run(); draw() }
+                isOver("$problem", maybe)
+                assertEquals(listOf("page ", "forget m1 1.0"), rig.asked, "$problem")
+            }
+        }
+    }
+
     // A click that was on its way while "Luk" was still on.
     @Test
     fun aCloseFromBeforeTheChangeDoesNotCloseTheWindow() {
