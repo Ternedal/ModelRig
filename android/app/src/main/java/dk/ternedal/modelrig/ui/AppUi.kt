@@ -116,7 +116,13 @@ fun AppUi(
             screen = Screen.Chat
         }
         // Registered before the screens, so what a screen handles itself comes first.
-        val back = backFrom(screen) { store.hasRig || store.hasCloud }
+        // What is stored is not state, so whoever changes it says so (P2.1 on #2734). Only Setup
+        // asks: reading it decrypts the keys.
+        var accessChanged by remember { mutableStateOf(0) }
+        val access = remember(screen == Screen.Setup, accessChanged) {
+            if (screen == Screen.Setup) SourceAccess(rig = store.hasRig, cloud = store.hasCloud) else SourceAccess()
+        }
+        val back = backFrom(screen, hasSource = access.any)
         androidx.activity.compose.BackHandler(enabled = back != null) {
             if (screen == Screen.CloudPicker || screen == Screen.VoiceCloudPicker) leavePicker()
             else back?.let { screen = it }
@@ -154,6 +160,8 @@ fun AppUi(
                 Screen.Setup -> SetupScreen(
                     store,
                     db,
+                    access = access,
+                    onAccessChanged = { accessChanged++ },
                     pairingLink = scannedLink ?: pairingLink,
                     onScanQr = { screen = Screen.QrScan },
                     onDone = { screen = Screen.Chat },
@@ -232,14 +240,13 @@ fun AppUi(
 private fun SetupScreen(
     store: TokenStore,
     db: ChatDb,
+    access: SourceAccess,
+    onAccessChanged: () -> Unit,
     onDone: () -> Unit,
     onOpenControlCenter: () -> Unit,
     pairingLink: dk.ternedal.modelrig.net.PairingLink? = null,
     onScanQr: (() -> Unit)? = null,
 ) {
-    var refresh by remember { mutableStateOf(0) }
-    val canChat = remember(refresh) { store.hasRig || store.hasCloud }
-
     Column(
         Modifier
             .fillMaxSize()
@@ -252,13 +259,13 @@ private fun SetupScreen(
                 subtitle = "Vælg mindst én kilde for at starte",
                 modifier = Modifier.weight(1f),
             )
-            if (canChat) TextButton(onClick = onDone) { Text("Til chat →", color = KalivTheme.colors.signal) }
+            if (access.any) TextButton(onClick = onDone) { Text("Til chat →", color = KalivTheme.colors.signal) }
         }
         Spacer(Modifier.height(22.dp))
-        RigCard(store, db, onConnected = { refresh++; onDone() }, pairingLink = pairingLink, onScanQr = onScanQr)
+        RigCard(store, db, onConnected = { onAccessChanged(); onDone() }, onAccessChanged = onAccessChanged, pairingLink = pairingLink, onScanQr = onScanQr)
         Spacer(Modifier.height(13.dp))
-        CloudCard(store, db) { refresh++; onDone() }
-        if (store.hasRig) {
+        CloudCard(store, db, onAccessChanged) { onAccessChanged(); onDone() }
+        if (access.rig) {
             Spacer(Modifier.height(13.dp))
             dk.ternedal.modelrig.ui.chat.KalivOutlineActionCard("Åbn Control Center", onOpenControlCenter)
             Text(
@@ -273,7 +280,7 @@ private fun SetupScreen(
 }
 
 @Composable
-private fun CloudCard(store: TokenStore, db: ChatDb, onSaved: () -> Unit) {
+private fun CloudCard(store: TokenStore, db: ChatDb, onAccessChanged: () -> Unit, onSaved: () -> Unit) {
     var key by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(store.cloudModel) }
     var system by remember { mutableStateOf(store.cloudSystem) }
@@ -357,6 +364,7 @@ private fun CloudCard(store: TokenStore, db: ChatDb, onSaved: () -> Unit) {
                     TextButton(
                         onClick = {
                             if (store.clearCloud()) {
+                                onAccessChanged()
                                 configured = false
                                 key = ""
                                 msg = null
@@ -378,6 +386,7 @@ private fun RigCard(
     store: TokenStore,
     db: ChatDb,
     onConnected: () -> Unit,
+    onAccessChanged: () -> Unit,
     pairingLink: dk.ternedal.modelrig.net.PairingLink? = null,
     onScanQr: (() -> Unit)? = null,
 ) {
@@ -533,6 +542,7 @@ private fun RigCard(
                     TextButton(
                         onClick = {
                             if (store.clearRig()) {
+                                onAccessChanged()
                                 connected = false
                                 reachable = null
                                 msg = null
