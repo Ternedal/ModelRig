@@ -826,6 +826,8 @@ private fun friendlyError(err: Throwable): String {
  * Modelstyring showed a bare 401 until refreshed).
  */
 private fun friendlyError(msg: String): String {
+    // A direct cloud turn never passed the rig, so nothing below about the rig is its cause.
+    dk.ternedal.modelrig.logic.CloudFailureText.of(msg)?.let { return it }
     return when {
         msg.contains("ingen cloud-nøgle") ->
             "Ingen cloud-nøgle gemt. Tilføj en under Indstillinger."
