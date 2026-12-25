@@ -40,7 +40,7 @@ internal enum class WorkspacePage(val title: String, val icon: StudioIcon) {
 internal fun KalivNavRail(
     page: WorkspacePage, status: KalivSidebarStatus,
     onSelect: (WorkspacePage) -> Unit, canStart: Boolean, onNew: () -> Unit,
-    onAudit: () -> Unit, onControl: () -> Unit, onTheme: () -> Unit,
+    onMemories: () -> Unit, onAudit: () -> Unit, onControl: () -> Unit, onTheme: () -> Unit,
     presence: KalivPresence, motion: Boolean,
 ) {
     val c = KalivTheme.colors
@@ -63,6 +63,7 @@ internal fun KalivNavRail(
             StudioAction(target.title, target.icon, wide, active = target == page) { onSelect(target) }
         }
         Spacer(Modifier.weight(1f).heightIn(min = 16.dp))
+        StudioAction(PersonalMemoryText.TITLE, StudioIcon.Memory, wide, onClick = onMemories)
         StudioAction("Handlingslog", StudioIcon.Log, wide, onClick = onAudit)
         StudioAction("Kontrolcenter", StudioIcon.Control, wide, onClick = onControl)
         StudioAction("Indstillinger", StudioIcon.Settings, wide, active = page == WorkspacePage.Settings) {

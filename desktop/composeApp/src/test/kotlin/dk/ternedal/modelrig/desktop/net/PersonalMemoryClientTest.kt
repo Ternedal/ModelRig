@@ -1,0 +1,276 @@
+package dk.ternedal.modelrig.desktop.net
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.concurrent.thread
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** U2-M1c-4: the desktop's client for the rig's memory routes, over a real socket. The cases are Android's (#2722). */
+class PersonalMemoryClientTest {
+    private class Asked(val line: String, val headers: List<String>, val body: String)
+
+    /** Gives each request the next answer, byte for byte, and closes; an empty one is a lost connection. */
+    private class Rig : AutoCloseable {
+        val answers = LinkedBlockingQueue<ByteArray>()
+        val asked = java.util.Collections.synchronizedList(mutableListOf<Asked>())
+        private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val url get() = "http://127.0.0.1:${socket.localPort}/"
+        private val serving = thread(isDaemon = true) {
+            runCatching {
+                while (true) socket.accept().use { c ->
+                    val from = c.getInputStream().buffered()
+                    fun line() = buildString { while (true) { val b = from.read(); if (b < 0 || b == 10) break; if (b != 13) append(b.toChar()) } }
+                    val first = line()
+                    if (first.isEmpty()) return@use
+                    val headers = generateSequence { line().ifEmpty { null } }.toList()
+                    val size = headers.first { it.startsWith("Content-Length", true) }.substringAfter(":").trim().toInt()
+                    asked += Asked(first, headers, String(from.readNBytes(size), Charsets.UTF_8))
+                    runCatching { c.getOutputStream().apply { write(answers.take()); flush() } }
+                }
+            }
+        }
+        override fun close() { socket.close(); serving.join(2_000) }
+    }
+
+    private val rig = Rig()
+    @AfterTest fun close() = rig.close()
+
+    // As backend/internal/httpapi/personal_memory_api_test.go pins it.
+    private val row = """{"id":"memory-7f3a","version":"1766600000.1234567","subject":"user","predicate":"statement","value":"Solsikke","kind":"note","review_status":"confirmed","source_type":"user_explicit","created_at":1766600000.1234567,"updated_at":1766600000.1234567,"expires_at":null,"can_correct":true,"can_forget":true}"""
+    private val item = RememberedItem(
+        "memory-7f3a", "1766600000.1234567", "user", "statement", "Solsikke", "confirmed", "user_explicit",
+        1766600000.1234567, 1766600000.1234567, null, canCorrect = true, canForget = true,
+    )
+    /** The rig's answer to correcting [item] to "x". */
+    private val corrected = row.replace("memory-7f3a", "memory-8b4c").replace("Solsikke", "x")
+
+    private fun client() = PersonalMemoryClient(rig.url, "token")
+    private fun no(problem: MemoryProblem) = MemoryAnswer.No(problem)
+    private fun says(code: Int, body: ByteArray, length: Int = body.size, more: String = "") {
+        rig.answers += "HTTP/1.1 $code X\r\nContent-Length: $length\r\n${more}Connection: close\r\n\r\n".toByteArray() + body
+    }
+    private fun says(code: Int, body: String = "") = says(code, body.toByteArray())
+    private fun lost() { rig.answers += ByteArray(0) }
+    private fun all() = listOf(client().page(""), client().correct(item, "x"), client().forget(item))
+
+    @Test
+    fun seesCorrectsAndForgets() {
+        says(200, """{"memories":[$row],"next_cursor":"5.0:x"}""")
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item), "5.0:x")), client().page("9.0:y"))
+        says(200, """{"memory":${corrected.replace("\"expires_at\":null", "\"expires_at\":2.5").replace("\"x\"", "\"Kornblomst æ\\\"\"")}}""")
+        assertEquals(MemoryAnswer.Ok(item.copy(id = "memory-8b4c", value = "Kornblomst æ\"", expiresAt = 2.5)), client().correct(item, "Kornblomst æ\"\n"))
+        says(200, """{"memory":null}""")
+        assertEquals(MemoryAnswer.Ok(Unit), client().forget(item))
+        assertEquals(listOf("list", "correct", "forget").map { "POST /api/v1/memories/$it HTTP/1.1" }, rig.asked.map { it.line })
+        assertTrue(rig.asked.all { "Authorization: Bearer token" in it.headers })
+        // The version goes back exactly as it came: a rounded one would never match.
+        assertEquals(
+            listOf(
+                mapOf("cursor" to "9.0:y"), mapOf("id" to "memory-7f3a", "version" to "1766600000.1234567", "value" to "Kornblomst æ\"\n"),
+                mapOf("id" to "memory-7f3a", "version" to "1766600000.1234567"),
+            ),
+            rig.asked.map { r -> Json.parseToJsonElement(r.body).jsonObject.mapValues { (it.value as JsonPrimitive).content } },
+        )
+    }
+
+    // Every status with every reason, for reading and for changing: one place each, and nowhere else.
+    @Test
+    fun aRefusalCountsOnlyWhereTheRigCanGiveIt() {
+        val always = mapOf(
+            (400 to "invalid_request") to MemoryProblem.UNAVAILABLE,
+            (403 to "personal_memory_grant_required") to MemoryProblem.NO_GRANT,
+            (503 to "memory_unavailable") to MemoryProblem.UNAVAILABLE,
+        )
+        val changing = mapOf(
+            (403 to "memory_changed_access_ended") to MemoryProblem.DONE_ACCESS_ENDED,
+            (404 to "memory_gone") to MemoryProblem.GONE,
+            (409 to "memory_changed") to MemoryProblem.CHANGED,
+            (422 to "memory_not_changeable") to MemoryProblem.NOT_CHANGEABLE,
+            (503 to "memory_change_unknown") to MemoryProblem.UNKNOWN,
+        )
+        val known = (always + changing).keys
+        for (code in known.map { it.first }.toSet() + listOf(201, 401, 500, 502)) for (reason in known.map { it.second } + "else") {
+            for (error in listOf("\"x\"", "\"\"", "\" \"", "null", "5", null)) {
+                val body = """{${if (error == null) "" else "\"error\":$error,"}"reason":"$reason"}"""
+                val rigs = error == "\"x\""
+                val reading = always[code to reason].takeIf { rigs } ?: MemoryProblem.UNAVAILABLE
+                val change = (always + changing)[code to reason].takeIf { rigs } ?: MemoryProblem.UNKNOWN
+                repeat(3) { says(code, body) }
+                assertEquals(listOf(no(reading), no(change), no(change)), all(), "$code $body")
+            }
+        }
+    }
+
+    @Test
+    fun unpairedAndOffAreTheRigsOwnWordsOnly() {
+        for ((code, body, problem) in listOf(
+            Triple(401, "{\"error\":\"invalid token\"}\n", MemoryProblem.UNPAIRED), Triple(401, """{"error":"missing bearer token"}""", MemoryProblem.UNPAIRED),
+            Triple(404, "404 page not found\n", MemoryProblem.OFF),
+        )) {
+            repeat(3) { says(code, body) }
+            assertEquals(List(3) { no(problem) }, all(), body)
+        }
+        for ((code, body) in listOf(
+            401 to "", 401 to "<html>", 401 to """{"error":"login required"}""", 401 to """{"error":"invalid token","by":"proxy"}""",
+            404 to "", 404 to "<html>not found", 500 to "404 page not found", 407 to """{"error":"invalid token"}""",
+        )) {
+            repeat(3) { says(code, body) }
+            assertEquals(listOf(no(MemoryProblem.UNAVAILABLE), no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNKNOWN)), all(), "$code $body")
+        }
+    }
+
+    @Test
+    fun anAnswerThatIsNotWholeIsNotShown() {
+        val fields = Json.parseToJsonElement(row).jsonObject.keys
+        assertEquals(13, fields.size)
+        fun with(whole: String, key: String, value: JsonElement?) =
+            JsonObject(Json.parseToJsonElement(whole).jsonObject.toMutableMap().apply { if (value == null) remove(key) else put(key, value) }).toString()
+        for (key in fields) {
+            val wrong = mutableListOf<JsonElement?>(null, JsonObject(emptyMap()), if (key == "expires_at") JsonPrimitive("2.5") else JsonNull)
+            wrong += if (key.endsWith("_at")) listOf(JsonPrimitive("1.5"), JsonPrimitive(true))
+                else if (key.startsWith("can_")) listOf(JsonPrimitive("true"), JsonPrimitive(1)) else listOf(JsonPrimitive(""), JsonPrimitive(5))
+            for (value in wrong) {
+                says(200, """{"memories":[$row,${with(corrected, key, value)}],"next_cursor":""}""")
+                says(200, """{"memory":${with(corrected, key, value)}}""")
+                assertEquals(no(MemoryProblem.UNAVAILABLE), client().page(""), "$key $value")
+                assertEquals(no(MemoryProblem.UNKNOWN), client().correct(item, "x"), "$key $value")
+            }
+        }
+        for (bad in listOf(
+            """{"memories":[$row,$row],"next_cursor":""}""", """{"memories":[],"next_cursor":"5.0:x"}""", "", "[]", "{}",
+            """{"memories":[]}""", """{"memories":null,"next_cursor":""}""", """{"memories":[],"next_cursor":null}""",
+        )) {
+            says(200, bad)
+            assertEquals(no(MemoryProblem.UNAVAILABLE), client().page(""), bad)
+        }
+        // Not a correction of this memory to this text.
+        for (bad in listOf(row, row.replace("Solsikke", "x"), corrected.replace("\"x\"", "\"y\""), "null")) {
+            says(200, """{"memory":$bad}""")
+            assertEquals(no(MemoryProblem.UNKNOWN), client().correct(item, "x"), bad)
+        }
+        for (bad in listOf("", "{}", """{"memory":$row}""")) {
+            says(200, bad)
+            assertEquals(no(MemoryProblem.UNKNOWN), client().forget(item), bad)
+        }
+        // A newer rig may say more.
+        says(200, """{"memories":[${with(row, "new", JsonPrimitive("x"))}],"next_cursor":"","new":1}""")
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item), "")), client().page(""))
+    }
+
+    /** Bodies that begin with, or nearly are, [whole]. */
+    private fun spoiled(whole: String): List<String> {
+        val open = whole.dropLast(1)
+        return listOf(
+            "$whole x", "$whole$whole", "$whole}", "$whole,", "$whole<html>", "$whole null", open, "$open,}", "/* x */$whole",
+            "$whole // x", ")]}'\n$whole", "[$whole]", "\"x\"", whole.replaceFirst("\"", "'").replaceFirst("\"", "'"), whole.replaceFirst(":", "="),
+            "$open," + whole.drop(1), // everything twice
+            "$open,\"x\":True}", "$open,\"x\":NULL}", "$open,\"x\":nULL}", "$open,\"x\":nullx}", "$open,\"x\":\"\\q\"}", "$open,\"x\":\"\\'\"}",
+            "$open,\"x\":\"\n\"}", "$open,\"x\":\"\\u12G4\"}", "$open,\"x\":01}", "$open,\"x\":1.}", "$open,\"x\":+1}", "$open,\"x\":NaN}",
+            "$open,\"x\":[1e999]}", "$open,\"x\":${"[".repeat(50_000)}${"]".repeat(50_000)}}", "\uFEFF$whole", "$whole\u00a0", "$whole\u0000",
+        )
+    }
+
+    @Test
+    fun anAnswerIsReadToItsEnd() {
+        says(200, " \n{\"memories\":[$row],\"next_cursor\":\"\"} \n")
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item), "")), client().page(""))
+        for (bad in spoiled("""{"memories":[$row],"next_cursor":""}""")) {
+            says(200, bad)
+            assertEquals(no(MemoryProblem.UNAVAILABLE), client().page(""), bad.take(600))
+        }
+        for (bad in spoiled("""{"memory":$corrected}""")) {
+            says(200, bad)
+            assertEquals(no(MemoryProblem.UNKNOWN), client().correct(item, "x"), bad.take(600))
+        }
+        for (bad in spoiled("""{"memory":null}""")) {
+            says(200, bad)
+            assertEquals(no(MemoryProblem.UNKNOWN), client().forget(item), bad.take(600))
+        }
+        for ((code, whole) in listOf(401 to """{"error":"invalid token"}""", 403 to """{"error":"x","reason":"personal_memory_grant_required"}""", 409 to """{"error":"x","reason":"memory_changed"}""")) {
+            for (bad in spoiled(whole)) {
+                repeat(3) { says(code, bad) }
+                assertEquals(listOf(no(MemoryProblem.UNAVAILABLE), no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNKNOWN)), all(), "$code ${bad.take(300)}")
+            }
+        }
+    }
+
+    @Test
+    fun aBodyThatIsTooLongIsNotJudgedByItsBeginning() {
+        val unpaired = """{"error":"invalid token"}"""
+        val limit = PersonalMemoryClient.MOST_REFUSAL
+        says(401, unpaired.padEnd(limit))
+        assertEquals(no(MemoryProblem.UNPAIRED), client().forget(item), "as long as may be")
+        for (body in listOf(unpaired.padEnd(limit) + " ", unpaired.padEnd(limit * 20) + "x")) {
+            repeat(3) { says(401, body) }
+            assertEquals(listOf(no(MemoryProblem.UNAVAILABLE), no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNKNOWN)), all())
+        }
+        says(200, """{"memory":null}""".padEnd(PersonalMemoryClient.MOST + 1))
+        assertEquals(no(MemoryProblem.UNKNOWN), client().forget(item))
+    }
+
+    // The largest page the rig can have: 50 memories as long as its store takes, each sign written as six.
+    @Test
+    fun theLargestPageIsRead() {
+        val rows = (1..50).map { row.replace("memory-7f3a", "m$it").replace("Solsikke", "\\u003c".repeat(20_000)) }
+        val page = """{"memories":[${rows.joinToString(",")}],"next_cursor":"5.0:m50"}"""
+        assertTrue(page.length > 6_000_000 && page.length < PersonalMemoryClient.MOST)
+        for (body in listOf(page, page.padEnd(PersonalMemoryClient.MOST))) {
+            says(200, body)
+            val read = (client().page("") as MemoryAnswer.Ok).value
+            assertEquals((1..50).map { "m$it" }, read.items.map { it.id })
+            assertEquals(setOf("<".repeat(20_000)), read.items.map { it.value }.toSet())
+        }
+    }
+
+    @Test
+    fun whatTheRigWritesIsRead() {
+        val value = "æøå 😀 <b> & \" \\ / \n\r\t\b\u000c\u0001\u2028"
+        val written = """æøå 😀 \u003cb\u003e \u0026 \" \\ / \n\r\t\b\f\u0001\u2028"""
+        says(200, """{"memories":[${row.replace("Solsikke", written).replace(""""created_at":1766600000.1234567""", """"created_at":1.7e+9""")}],"next_cursor":""}""")
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item.copy(value = value, createdAt = 1.7e9)), "")), client().page(""))
+    }
+
+    @Test
+    fun aBodyThatIsCutOffOrNotTextIsNotAnAnswer() {
+        says(401, """{"error":"invalid token"}""".toByteArray(), length = 500)
+        assertEquals(no(MemoryProblem.UNKNOWN), client().forget(item))
+        says(200, """{"memories":[],"next_cursor":"""".toByteArray() + byteArrayOf(-1) + "\"}".toByteArray())
+        assertEquals(no(MemoryProblem.UNAVAILABLE), client().page(""))
+    }
+
+    @Test
+    fun aLostAnswerToAChangeIsUnknownAndIsNotAskedAgain() {
+        repeat(3) { lost() }
+        assertEquals(listOf(no(MemoryProblem.UNREACHABLE), no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNKNOWN)), all())
+        assertEquals(3, rig.asked.size, "each sent once")
+    }
+
+    // The device's token and the text would otherwise go wherever the answer points.
+    @Test
+    fun aRedirectIsNotFollowed() {
+        for (code in listOf(302, 303, 307, 308)) {
+            says(code, ByteArray(0), more = "Location: ${rig.url}elsewhere\r\n")
+            assertEquals(no(MemoryProblem.UNKNOWN), client().correct(item, "x"))
+        }
+        assertEquals(4, rig.asked.size)
+    }
+
+    @Test
+    fun aRigThatIsAwayGotNothing() {
+        val gone = client()
+        rig.close()
+        assertEquals(List(3) { no(MemoryProblem.UNREACHABLE) }, listOf(gone.page(""), gone.correct(item, "x"), gone.forget(item)))
+        assertEquals(no(MemoryProblem.UNREACHABLE), PersonalMemoryClient("not an address", "t").forget(item))
+        assertEquals(no(MemoryProblem.UNREACHABLE), PersonalMemoryClient("http://127.0.0.1:1", "bad\ntoken").page(""))
+    }
+}
