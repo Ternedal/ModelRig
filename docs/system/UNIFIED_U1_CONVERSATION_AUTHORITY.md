@@ -319,7 +319,7 @@ Evidence: `TestALateSettlementNeverOverfillsTheChains`, `TestAFailedBindTakesBac
 
 ## 16. Slice 3c-1: a conversation deleted on the rig (Android)
 
-**Owner decision.** Anders, 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked as deleted and kept locally**. It stays readable on the phone and cannot be written to; the user deletes it here when they no longer need it.
+**Owner decision.** _Since 24/12 the copy is also removed; see section 26. What marks a conversation, and that it is read-only until then, still stands._ Anders, 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked as deleted and kept locally**. It stays readable on the phone and cannot be written to; the user deletes it here when they no longer need it.
 
 **When the phone marks it.** Only the rig's own `410 Gone` for that conversation, from the rig the conversation is bound to (`conversation.rig_key`), marks it; the time is stored in `conversation.rig_deleted_at` (added in place, no version bump; never cleared). The 410 can arrive in three ways:
 - during a pull, reading the messages of a listed conversation;
@@ -381,7 +381,7 @@ Evidence: `TurnAdmissionDraftTest` (queue send keeps draft A and its picture on 
 
 ## 17. Slice 3c-2: the Windows desktop, deletions from the rig
 
-The desktop follows the rules section 16 sets for Android (#2629, after its review rounds 6405718969 to 6411038416), as Anders chose 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked, kept locally, read-only**.
+The desktop follows the rules section 16 sets for Android (#2629, after its review rounds 6405718969 to 6411038416), as Anders chose 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked, kept locally, read-only** (since 24/12 until the list is opened; see section 26).
 
 **What marks it.** Only the rig's conversation authority's own word: a 410 that was the first answer (no redirect is followed; one that was is not the authority's) with the body exactly `{"error":"conversation deleted"}` (`ConversationClient.isAuthorityGone`), confirmed by the authority's read of that conversation (`confirmGone`: `GET /api/v1/conversations/{id}`; 404, an error or no answer is false). Any other 410 is not a deletion: a create, append or read fails as before, a recorded turn is refused (`conversation_refused`), never treated as deleted. Three paths mark:
 - **A sync walked to the end.** The list is read strictly (an object; a `conversations` array of objects; a lowercase-UUID `id`, named once per page; boolean `has_more`; a string `next_cursor`, always present, non-empty exactly when there is more, `""` on the last page; an available item's integer `last_seq` >= 0; `unavailable` a boolean and the text fields strings, each of them absent or of its type, never `null`). This matches what the rig sends (`next_cursor` always, `unavailable` always). Anything else ends the pull. Only a walk that reached the last page, with no repeated cursor, under the guard, and with no conversation named again on a later page, asks for the conversations bound to this rig that the list no longer names (an unavailable one is still named). Each is marked only on `confirmGone`.
@@ -1143,3 +1143,66 @@ Rev. 4 (ChatGPT review 6487350047 on `9e5ea7a1`, NO ACCEPT: P2.3a missing metada
 - **N5:** the retry offer uses the read-only state on screen, so a mark that landed during the read
   removes it too.
 - Mutants: 6 of 6 caught.
+
+## 25. Slice 5: "Slet" on the phone also deletes on the rig
+
+Owner decision (Anders 24/12, #2541): "Slet" also deletes on the rig. His decision of 17/12 stands beside
+it: another device that already has the conversation keeps its own copy, marked as deleted.
+
+- **One rule.** A conversation removed on the phone is remembered by its rig id (`removed_conversation`), in
+  the same transaction as the removal and for good. A sync never takes it again, and when the rig's list
+  holds it, the sync deletes it there. So a rig that was off, an error, a lost grant or a new pairing needs
+  no queue: the next time the conversations are opened settles it.
+- **At once when it can.** After the answer in the dialog, the phone also asks the rig right away if the
+  conversation is bound to one. Without its confirmation the screen says just that, and that the phone looks
+  again at the next sync: the rig may have deleted it and the answer been lost.
+  That includes a conversation bound to another rig than the one the phone is on: that this one never had it
+  says nothing about the other.
+- **A sync that fails** on one conversation still deletes the removed ones it can find on the rig's list.
+  The caller gets the sync's own failure; one more on the way out goes along with it.
+- **The limits.** The rig marks it deleted at once and removes its file then or at its next start. If the
+  app's data is cleared before the rig has answered, the pending deletion is forgotten with it.
+- **What counts as deleted.** Only the authority's own answers: 200 with `deleted: true`, or its 404 for an
+  id it never had. Anything else is tried again.
+- **Both or neither.** If the removal cannot be remembered, nothing is removed.
+- **The dialog** says the same for a bound and an unbound conversation, since a sync may bind it while the
+  dialog is open: deleted from the phone; if the rig has it, deleted there when it can be reached; a copy on
+  another device stays; and it cannot be undone.
+- **Not here:** whether other devices should drop their copy too (open
+  owner question). Only the id is kept on the phone, no title or text.
+- **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
+  `ConversationsScreenDeleteTest` (the real screen, database and client against a fake rig).
+  Mutants: 15 of 16 caught; the last (the check for a redirect) is equivalent, since the client never
+  follows one.
+- **The Windows desktop** follows the same rule (`DesktopChatDb.deleteConversation`, `ConversationSync.pull`,
+  `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already
+  deleted on the rig, it says that. Evidence: `DesktopConversationSyncDbTest`, `ConversationRigDeletionTest`;
+  the panel's wiring is held by a source check, not driven. Mutants: 15 of 15 caught.
+
+Changed after ChatGPT review 6498626783 on `40e8739c` (NO ACCEPT: P2.1, P2.2, both about the words). And 6499141664 on
+`80906718` (NO ACCEPT: P2.1, the first failure could be replaced; mended on both).
+
+## 26. Slice 5b: "Slet" also removes the copy on the other devices
+
+Owner decision (Anders 24/12, #2541 comment 8042764103): "Slet" also removes the copy on his other devices.
+Accepted: a conversation deleted by mistake cannot be saved from another device. This replaces the decision of
+17/12 that another device keeps a read-only copy.
+
+- **What removes it.** The mark from sections 16 and 17, which only the rig's own confirmed 410 makes. Nothing
+  else: a conversation missing from the list, a 404 or an error removes nothing.
+- **When.** When the conversations are opened, after the sync, also if the rig is off and the mark was made
+  earlier. Until then the conversation is read-only, as before, so nothing disappears under a turn or while it
+  is read. The desktop waits for the next opening if a turn is running.
+- **How.** All of them in one transaction, remembered as removed, so no sync brings them back. If one of them
+  was on screen, the view is cleared. The list says how many went.
+- **If it fails,** nothing is removed, the list says so, and the next opening tries again.
+- **The dialog** says that the other devices remove their copy when they hear it from the rig, and that a copy may
+  stay on a device with an older app or one that has been paired anew.
+- **The limits.** An app from before this keeps its copy. So does a device that has been paired anew since it
+  took the conversation: the rig is only believed about conversations bound to the present pairing.
+- **Evidence.** `whatTheRigDeletedIsRemovedHereToo` (both databases), `openingTheListRemovesWhatWasDeletedElsewhere`
+  (the real Android screen), `onlyAConfirmedDeletionEndsInARemoval` (the real client and database), `aRemovalThatFailsIsSaidAndTriedAgain`
+  (both), `openingThePanelRemovesWhatTheRigDeleted` (a source check of the desktop panel), and
+  `workflow_android_delete_asks_first.py`, which holds the one place that may remove without asking. Mutants: 11 of 11 caught.
+
+Changed after ChatGPT review 6500206683 on `37b1f05d` (NO ACCEPT: P2.1 the words, P2.2 a removal that failed was not said).
