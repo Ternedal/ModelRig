@@ -1,0 +1,154 @@
+package dk.ternedal.modelrig.net
+
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.ConnectException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+
+/** One thing Kaliv remembers, as the rig shows it. [version] names it as it was seen here. */
+data class RememberedItem(
+    val id: String,
+    val version: String,
+    val subject: String,
+    val predicate: String,
+    val value: String,
+    val reviewStatus: String,
+    val sourceType: String,
+    val createdAt: Double,
+    val updatedAt: Double,
+    val expiresAt: Double?,
+    val canCorrect: Boolean,
+    val canForget: Boolean,
+)
+
+/** Why the rig did not do it, or why it is not known whether it did. */
+enum class MemoryProblem {
+    /** The rig has no such routes: its switch is off, or it is older. */
+    OFF,
+    NO_GRANT,
+    UNPAIRED,
+    UNAVAILABLE,
+    UNREACHABLE,
+    GONE,
+    CHANGED,
+    NOT_CHANGEABLE,
+    /** A change was asked for, and nothing says what came of it. */
+    UNKNOWN,
+    /** The change was made, and then the device's access ended. */
+    DONE_ACCESS_ENDED,
+}
+
+sealed interface MemoryAnswer<out T> {
+    data class Ok<T>(val value: T) : MemoryAnswer<T>
+    data class No(val problem: MemoryProblem) : MemoryAnswer<Nothing>
+}
+
+data class MemoryPage(val items: List<RememberedItem>, val nextCursor: String)
+
+/** What the screen needs from the rig. Blocking; never throws. */
+interface PersonalMemoryApi {
+    fun page(cursor: String): MemoryAnswer<MemoryPage>
+    fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem>
+    fun forget(item: RememberedItem): MemoryAnswer<Unit>
+}
+
+/**
+ * U2-M1c-3 (#2655): see, correct and forget what Kaliv remembers, on the rig
+ * (`docs/system/UNIFIED_U2_PERSONAL_MEMORY.md`). Only the rig is asked, and nothing it answers
+ * is stored on the phone or put into an error text.
+ */
+class PersonalMemoryClient(baseUrl: String, private val token: String?) : PersonalMemoryApi {
+    private val base = baseUrl.trimEnd('/')
+    private val jsonType = "application/json".toMediaType()
+
+    // A change is sent once: no redirect, no retry, and no connection kept from earlier that
+    // may be dead, because then nobody could say whether it was made.
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS) // the rig may wait 15 s for its worker, twice
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .build()
+
+    override fun page(cursor: String): MemoryAnswer<MemoryPage> =
+        ask("list", JSONObject().put("cursor", cursor), changes = false) { root ->
+            val rows = root.get("memories") as JSONArray
+            MemoryPage(List(rows.length()) { item(rows.get(it) as JSONObject) }, root.get("next_cursor") as String)
+        }
+
+    override fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem> =
+        ask("correct", JSONObject().put("id", item.id).put("version", item.version).put("value", value), changes = true) { root ->
+            item(root.get("memory") as JSONObject)
+        }
+
+    override fun forget(item: RememberedItem): MemoryAnswer<Unit> =
+        ask("forget", JSONObject().put("id", item.id).put("version", item.version), changes = true) { root ->
+            check(root.has("memory") && root.isNull("memory"))
+        }
+
+    private fun <T> ask(action: String, body: JSONObject, changes: Boolean, read: (JSONObject) -> T): MemoryAnswer<T> {
+        val request = runCatching {
+            Request.Builder().url("$base$PATH/$action").post(body.toString().toRequestBody(jsonType))
+                .apply { token?.let { header("Authorization", "Bearer $it") } }.build()
+        }.getOrNull() ?: return MemoryAnswer.No(MemoryProblem.UNREACHABLE)
+        return try {
+            http.newCall(request).execute().use { resp ->
+                if (resp.code == 200) MemoryAnswer.Ok(read(JSONObject(resp.body.string())))
+                else MemoryAnswer.No(problem(resp, changes))
+            }
+        } catch (e: Exception) {
+            MemoryAnswer.No(
+                when {
+                    e is ConnectException || e is UnknownHostException -> MemoryProblem.UNREACHABLE // nothing was sent
+                    changes -> MemoryProblem.UNKNOWN
+                    e is java.io.IOException -> MemoryProblem.UNREACHABLE
+                    else -> MemoryProblem.UNAVAILABLE
+                },
+            )
+        }
+    }
+
+    /** From the rig's own reason codes; its words are not read. */
+    private fun problem(resp: Response, changes: Boolean): MemoryProblem {
+        val reason = runCatching { JSONObject(resp.peekBody(4096).string()).opt("reason") as? String }.getOrNull()
+        return when {
+            resp.code == 403 && reason == "personal_memory_grant_required" -> MemoryProblem.NO_GRANT
+            resp.code == 403 && reason == "memory_changed_access_ended" -> MemoryProblem.DONE_ACCESS_ENDED
+            resp.code == 404 && reason == "memory_gone" -> MemoryProblem.GONE
+            resp.code == 409 && reason == "memory_changed" -> MemoryProblem.CHANGED
+            resp.code == 422 && reason == "memory_not_changeable" -> MemoryProblem.NOT_CHANGEABLE
+            resp.code == 503 && reason == "memory_unavailable" -> MemoryProblem.UNAVAILABLE
+            resp.code == 503 && reason == "memory_change_unknown" -> MemoryProblem.UNKNOWN
+            // The rig's front door, before any of the above: nothing was done.
+            resp.code == 401 -> MemoryProblem.UNPAIRED
+            resp.code == 404 && reason == null -> MemoryProblem.OFF
+            resp.code == 400 -> MemoryProblem.UNAVAILABLE
+            else -> if (changes) MemoryProblem.UNKNOWN else MemoryProblem.UNAVAILABLE
+        }
+    }
+
+    private fun item(o: JSONObject): RememberedItem {
+        fun text(key: String) = (o.get(key) as String).also { check(it.isNotEmpty()) }
+        fun time(key: String) = (o.get(key) as Number).toDouble()
+        return RememberedItem(
+            id = text("id"), version = text("version"), subject = text("subject"), predicate = text("predicate"),
+            value = text("value"), reviewStatus = text("review_status"), sourceType = text("source_type"),
+            createdAt = time("created_at"), updatedAt = time("updated_at"),
+            expiresAt = if (o.get("expires_at") == JSONObject.NULL) null else time("expires_at"),
+            canCorrect = o.get("can_correct") as Boolean, canForget = o.get("can_forget") as Boolean,
+        )
+    }
+
+    companion object {
+        const val PATH = "/api/v1/memories"
+    }
+}

@@ -1,0 +1,337 @@
+package dk.ternedal.modelrig.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dk.ternedal.modelrig.R
+import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.logic.PersonalMemoryText
+import dk.ternedal.modelrig.net.MemoryAnswer
+import dk.ternedal.modelrig.net.MemoryProblem
+import dk.ternedal.modelrig.net.PersonalMemoryApi
+import dk.ternedal.modelrig.net.PersonalMemoryClient
+import dk.ternedal.modelrig.net.RememberedItem
+import dk.ternedal.modelrig.ui.chat.ConversationsTopBar
+import dk.ternedal.modelrig.ui.chat.KnowledgeIntroNote
+import dk.ternedal.modelrig.ui.components.kalivScreenInsets
+import dk.ternedal.modelrig.ui.theme.KalivTheme
+import dk.ternedal.modelrig.ui.theme.KalivTokens
+import dk.ternedal.modelrig.ui.theme.KalivType
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Hukommelse (U2-M1c-3): what Kaliv remembers on the rig, and correcting or forgetting it. */
+@Composable
+fun PersonalMemoryScreen(store: TokenStore, onBack: () -> Unit) {
+    // One rig for as long as the screen is open: a change goes to the rig the memory was read from.
+    val api = remember { store.baseUrl?.takeIf { it.isNotEmpty() }?.let { PersonalMemoryClient(it, store.token) } }
+    PersonalMemoryContent(api, onBack)
+}
+
+/** What the screen holds. In memory only: nothing here is saved on the phone. */
+internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private val io: CoroutineDispatcher) {
+    var items by mutableStateOf<List<RememberedItem>>(emptyList())
+        private set
+    var next by mutableStateOf("")
+        private set
+    var loaded by mutableStateOf(false)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    var editing by mutableStateOf<RememberedItem?>(null)
+        private set
+    var draft by mutableStateOf("")
+    var forgetting by mutableStateOf<RememberedItem?>(null)
+
+    fun edit(item: RememberedItem) {
+        if (busy) return
+        editing = item
+        draft = item.value
+    }
+
+    fun stopEditing() {
+        editing = null
+        draft = ""
+    }
+
+    suspend fun reload() = alone {
+        notice = null
+        first()
+    }
+
+    suspend fun more() = alone {
+        if (next.isNotEmpty()) when (val page = ask { it.page(next) }) {
+            is MemoryAnswer.Ok -> {
+                items = (items + page.value.items).distinctBy { it.id }
+                next = page.value.nextCursor
+                error = null
+            }
+            is MemoryAnswer.No -> failed(page.problem, changing = false)
+        }
+    }
+
+    suspend fun save() = alone {
+        val item = editing ?: return@alone
+        if (!PersonalMemoryText.canSave(item.value, draft)) return@alone
+        when (val done = ask { it.correct(item, draft.trim()) }) {
+            is MemoryAnswer.Ok -> {
+                items = listOf(done.value) + items.filter { it.id != item.id && it.id != done.value.id }
+                stopEditing()
+                succeeded(PersonalMemoryText.CORRECTED)
+            }
+            is MemoryAnswer.No -> changeFailed(done.problem)
+        }
+    }
+
+    suspend fun forget() = alone {
+        val item = forgetting ?: return@alone
+        val done = ask { it.forget(item) }
+        forgetting = null
+        when (done) {
+            is MemoryAnswer.Ok -> {
+                items = items.filter { it.id != item.id }
+                if (editing?.id == item.id) stopEditing()
+                succeeded(PersonalMemoryText.FORGOTTEN)
+                if (items.isEmpty() && next.isNotEmpty()) first() // there are more than were shown
+            }
+            is MemoryAnswer.No -> changeFailed(done.problem)
+        }
+    }
+
+    private suspend fun first() {
+        when (val page = ask { it.page("") }) {
+            is MemoryAnswer.Ok -> {
+                items = page.value.items
+                next = page.value.nextCursor
+                loaded = true
+                error = null
+                // What is being corrected may no longer be what the rig has.
+                if (editing != null && editing !in items) stopEditing()
+            }
+            is MemoryAnswer.No -> failed(page.problem, changing = false)
+        }
+    }
+
+    private suspend fun changeFailed(problem: MemoryProblem) {
+        failed(problem, changing = true)
+        when (problem) {
+            // What is shown may be out of date: look again, and keep saying why.
+            MemoryProblem.GONE, MemoryProblem.CHANGED, MemoryProblem.UNKNOWN -> {
+                val why = error
+                stopEditing()
+                error = null
+                first()
+                notice = why
+            }
+            else -> Unit // nothing was changed, and what was written is still there to try again
+        }
+    }
+
+    private fun failed(problem: MemoryProblem, changing: Boolean) {
+        notice = null
+        error = PersonalMemoryText.of(problem, changing)
+        when (problem) {
+            // No longer this phone's to see.
+            MemoryProblem.OFF, MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.DONE_ACCESS_ENDED -> {
+                items = emptyList()
+                next = ""
+                loaded = false
+                forgetting = null
+                stopEditing()
+            }
+            else -> Unit
+        }
+    }
+
+    private fun succeeded(text: String) {
+        error = null
+        notice = text
+    }
+
+    private suspend fun <T> ask(what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
+        withContext(io) { what(api!!) }
+
+    /** One thing at a time, so an answer never lands on a list that another one has replaced. */
+    private suspend fun alone(what: suspend () -> Unit) {
+        if (busy) return
+        if (api == null) {
+            error = PersonalMemoryText.NO_RIG
+            return
+        }
+        busy = true
+        try {
+            what()
+        } finally {
+            busy = false
+        }
+    }
+}
+
+@Composable
+internal fun PersonalMemoryContent(
+    api: PersonalMemoryApi?,
+    onBack: () -> Unit,
+    io: CoroutineDispatcher = Dispatchers.IO,
+) {
+    val scope = rememberCoroutineScope()
+    val state = remember { PersonalMemoryState(api, io) }
+    LaunchedEffect(Unit) { state.reload() }
+
+    state.forgetting?.let { item ->
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) state.forgetting = null },
+            title = { Text(PersonalMemoryText.FORGET_TITLE) },
+            text = { Text("“${item.value.take(200)}${if (item.value.length > 200) "…" else ""}”\n\n${PersonalMemoryText.FORGET_BODY}") },
+            confirmButton = {
+                TextButton(enabled = !state.busy, onClick = { scope.launch { state.forget() } }) {
+                    Text(PersonalMemoryText.FORGET, color = KalivTheme.colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !state.busy, onClick = { state.forgetting = null }) { Text(PersonalMemoryText.KEEP) }
+            },
+        )
+    }
+
+    Column(Modifier.fillMaxSize().background(KalivTheme.colors.background).kalivScreenInsets().imePadding()) {
+        ConversationsTopBar(
+            title = PersonalMemoryText.TITLE,
+            onBack = onBack,
+            onMenu = { scope.launch { state.reload() } },
+            menuIcon = R.drawable.ic_kaliv_retry,
+        )
+        KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
+        state.error?.let { Said(it, KalivTheme.colors.danger) }
+        state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 15.dp)) {
+            if (state.loaded && state.items.isEmpty() && state.error == null) {
+                item {
+                    Text(
+                        PersonalMemoryText.EMPTY,
+                        style = TextStyle(fontFamily = KalivType.Inter, fontSize = 14.5.sp),
+                        color = KalivTheme.colors.textMuted,
+                    )
+                }
+            }
+            items(state.items, key = { it.id }) { item ->
+                MemoryCard(item, state, onSave = { scope.launch { state.save() } })
+                Spacer(Modifier.height(11.dp))
+            }
+            if (state.next.isNotEmpty()) {
+                item {
+                    TextButton(enabled = !state.busy, onClick = { scope.launch { state.more() } }) {
+                        Text(PersonalMemoryText.MORE, color = KalivTheme.colors.signal)
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun Said(text: String, color: androidx.compose.ui.graphics.Color) = Text(
+    text,
+    style = TextStyle(fontFamily = KalivType.Inter, fontSize = 13.5.sp),
+    color = color,
+    modifier = Modifier.padding(horizontal = 15.dp).padding(bottom = 11.dp).semantics { liveRegion = LiveRegionMode.Polite },
+)
+
+@Composable
+private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave: () -> Unit) {
+    val shape = RoundedCornerShape(KalivTokens.Radius.card)
+    val small = TextStyle(fontFamily = KalivType.Inter, fontSize = 13.sp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(KalivTheme.colors.surface, shape)
+            .border(KalivTokens.Layout.hairline, KalivTheme.colors.hairline, shape)
+            .padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 5.dp),
+    ) {
+        PersonalMemoryText.about(item)?.let { Text(it, style = small, color = KalivTheme.colors.textMuted) }
+        if (state.editing?.id == item.id) {
+            val length = PersonalMemoryText.length(state.draft)
+            OutlinedTextField(
+                value = state.draft,
+                onValueChange = { state.draft = it },
+                enabled = !state.busy,
+                isError = length > PersonalMemoryText.MAX,
+                label = { Text("Ny tekst") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (length > PersonalMemoryText.MAX) {
+                Text("$length af ${PersonalMemoryText.MAX} tegn", style = small, color = KalivTheme.colors.danger)
+            }
+            Text(PersonalMemoryText.CORRECT_NOTE, style = small, color = KalivTheme.colors.textMuted, modifier = Modifier.padding(top = 6.dp))
+            Row {
+                TextButton(enabled = !state.busy, onClick = { state.stopEditing() }) { Text(PersonalMemoryText.CANCEL) }
+                TextButton(enabled = !state.busy && PersonalMemoryText.canSave(item.value, state.draft), onClick = onSave) {
+                    Text(PersonalMemoryText.SAVE)
+                }
+            }
+            return@Column
+        }
+        Text(
+            item.value,
+            style = TextStyle(fontFamily = KalivType.Inter, fontSize = 15.5.sp, lineHeight = 22.sp),
+            color = KalivTheme.colors.textHigh,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text("Husket " + rememberedAt(item.createdAt), style = small, color = KalivTheme.colors.caps)
+        PersonalMemoryText.notUsed(item, System.currentTimeMillis() / 1000.0)?.let {
+            Text(it, style = small, color = KalivTheme.colors.textMuted)
+        }
+        if (!item.canCorrect && !item.canForget) {
+            Text(PersonalMemoryText.LOCKED, style = small, color = KalivTheme.colors.textMuted, modifier = Modifier.padding(bottom = 10.dp))
+        } else {
+            Row {
+                if (item.canCorrect) TextButton(enabled = !state.busy, onClick = { state.edit(item) }) { Text(PersonalMemoryText.CORRECT) }
+                if (item.canForget) {
+                    TextButton(enabled = !state.busy, onClick = { state.forgetting = item }) {
+                        Text(PersonalMemoryText.FORGET, color = KalivTheme.colors.danger)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun rememberedAt(seconds: Double): String =
+    SimpleDateFormat("d/M yyyy HH:mm", Locale("da", "DK")).format(Date((seconds * 1000).toLong()))

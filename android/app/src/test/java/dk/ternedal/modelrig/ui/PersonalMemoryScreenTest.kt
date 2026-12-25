@@ -1,0 +1,261 @@
+package dk.ternedal.modelrig.ui
+
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import dk.ternedal.modelrig.logic.PersonalMemoryText
+import dk.ternedal.modelrig.net.MemoryAnswer
+import dk.ternedal.modelrig.net.MemoryPage
+import dk.ternedal.modelrig.net.MemoryProblem
+import dk.ternedal.modelrig.net.PersonalMemoryApi
+import dk.ternedal.modelrig.net.RememberedItem
+import dk.ternedal.modelrig.ui.theme.ModelRigTheme
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** U2-M1c-3: the real screen, against a rig that keeps its memories in a list. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h914dp")
+class PersonalMemoryScreenTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun item(n: Int, value: String) = RememberedItem(
+        "m$n", "$n.0", "user", "verbatim_user_statement", value, "confirmed", "user_explicit", 1.0, 1.0, null, true, true,
+    )
+
+    private inner class Rig(var kept: List<RememberedItem>, val pageSize: Int = 50) : PersonalMemoryApi {
+        val asked = mutableListOf<String>()
+        var pageProblem: MemoryProblem? = null
+        var changeProblem: MemoryProblem? = null
+        override fun page(cursor: String): MemoryAnswer<MemoryPage> {
+            asked += "page $cursor"
+            pageProblem?.let { return MemoryAnswer.No(it) }
+            val from = cursor.ifEmpty { "0" }.toInt()
+            val to = minOf(from + pageSize, kept.size)
+            return MemoryAnswer.Ok(MemoryPage(kept.subList(from, to), if (to < kept.size) "$to" else ""))
+        }
+        override fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem> {
+            asked += "correct ${item.id} ${item.version} $value"
+            changeProblem?.let { return MemoryAnswer.No(it) }
+            val now = item.copy(id = item.id + "b", version = "9.0", value = value)
+            kept = listOf(now) + (kept - item)
+            return MemoryAnswer.Ok(now)
+        }
+        override fun forget(item: RememberedItem): MemoryAnswer<Unit> {
+            asked += "forget ${item.id} ${item.version}"
+            changeProblem?.let { return MemoryAnswer.No(it) }
+            kept = kept - item
+            return MemoryAnswer.Ok(Unit)
+        }
+    }
+
+    private fun show(rig: PersonalMemoryApi?) {
+        compose.setContent { ModelRigTheme(dark = true) { PersonalMemoryContent(rig, onBack = {}, io = Dispatchers.Main) } }
+        compose.waitForIdle()
+    }
+
+    private fun text(t: String) = compose.onNodeWithText(t)
+    private fun tap(t: String) { text(t).performClick(); compose.waitForIdle() }
+    private fun gone(t: String) = compose.onAllNodesWithText(t, substring = true).assertCountEquals(0)
+
+    @Test
+    fun forgettingAsksFirst() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        show(rig)
+        text("Solsikke").assertIsDisplayed()
+        tap(PersonalMemoryText.FORGET)
+        text(PersonalMemoryText.FORGET_TITLE).assertIsDisplayed()
+        tap(PersonalMemoryText.KEEP)
+        gone(PersonalMemoryText.FORGET_TITLE)
+        assertEquals("nothing but the list was asked for", listOf("page "), rig.asked)
+        tap(PersonalMemoryText.FORGET)
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[1].performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("page ", "forget m1 1.0"), rig.asked)
+        gone("Solsikke")
+        text(PersonalMemoryText.FORGOTTEN).assertIsDisplayed()
+        text(PersonalMemoryText.EMPTY).assertIsDisplayed()
+    }
+
+    @Test
+    fun correctingSendsTheVersionSeenAndShowsTheRigsAnswer() {
+        val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+        show(rig)
+        compose.onAllNodesWithText(PersonalMemoryText.CORRECT)[0].performClick()
+        compose.waitForIdle()
+        text(PersonalMemoryText.CORRECT_NOTE).assertIsDisplayed()
+        text(PersonalMemoryText.SAVE).assertIsNotEnabled()
+        val field = compose.onNode(hasSetTextAction())
+        for (bad in listOf("  ", " Solsikke ", "x".repeat(4001))) {
+            field.performTextReplacement(bad)
+            text(PersonalMemoryText.SAVE).assertIsNotEnabled()
+        }
+        field.performTextReplacement(" Kornblomst ")
+        text(PersonalMemoryText.SAVE).assertIsEnabled()
+        tap(PersonalMemoryText.SAVE)
+        assertEquals(listOf("page ", "correct m1 1.0 Kornblomst"), rig.asked)
+        text("Kornblomst").assertIsDisplayed()
+        text("Misser").assertIsDisplayed()
+        gone("Solsikke")
+        text(PersonalMemoryText.CORRECTED).assertIsDisplayed()
+    }
+
+    // Nothing was changed: what was written is kept, to try again.
+    @Test
+    fun aRigThatCannotNowKeepsTheDraft() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        show(rig)
+        tap(PersonalMemoryText.CORRECT)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Kornblomst")
+        rig.changeProblem = MemoryProblem.UNREACHABLE
+        tap(PersonalMemoryText.SAVE)
+        text(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, true)).assertIsDisplayed()
+        text("Kornblomst").assertIsDisplayed()
+        rig.changeProblem = null
+        tap(PersonalMemoryText.SAVE)
+        text(PersonalMemoryText.CORRECTED).assertIsDisplayed()
+        gone(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, true))
+    }
+
+    // The list may be wrong: it is read again, and why is still said.
+    @Test
+    fun anUnclearChangeLooksAgain() {
+        for (problem in listOf(MemoryProblem.UNKNOWN, MemoryProblem.CHANGED, MemoryProblem.GONE)) {
+            val rig = Rig(listOf(item(1, "Solsikke")))
+            val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+            kotlinx.coroutines.runBlocking {
+                state.reload()
+                state.edit(state.items[0])
+                state.draft = "Kornblomst"
+                rig.changeProblem = problem
+                rig.kept = listOf(item(7, "Rosenbusk"))
+                state.save()
+            }
+            assertEquals(listOf("Rosenbusk"), state.items.map { it.value })
+            assertEquals(PersonalMemoryText.of(problem, true), state.notice)
+            assertNull(state.editing)
+        }
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        show(rig)
+        rig.changeProblem = MemoryProblem.UNKNOWN
+        tap(PersonalMemoryText.FORGET)
+        rig.pageProblem = MemoryProblem.UNREACHABLE
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[1].performClick()
+        compose.waitForIdle()
+        // It could not look again: both are said, and the old list does not pass for the answer.
+        text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed()
+        text(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false)).assertIsDisplayed()
+    }
+
+    // A phone whose access has ended shows nothing of what it had read.
+    @Test
+    fun lostAccessClearsTheScreen() {
+        val lost = listOf(MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.OFF, MemoryProblem.DONE_ACCESS_ENDED)
+        for (problem in lost) for (during in listOf("reload", "more", "save", "forget")) {
+            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")), pageSize = 1)
+            val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+            kotlinx.coroutines.runBlocking {
+                state.reload()
+                state.edit(state.items[0])
+                state.draft = "Kornblomst"
+                state.forgetting = state.items[0]
+                rig.pageProblem = problem
+                rig.changeProblem = problem
+                when (during) { "reload" -> state.reload(); "more" -> state.more(); "save" -> state.save(); else -> state.forget() }
+            }
+            val all = "$problem $during"
+            assertTrue(all, state.items.isEmpty() && state.next.isEmpty() && !state.loaded)
+            assertTrue(all, state.editing == null && state.draft.isEmpty() && state.forgetting == null)
+            assertEquals(all, PersonalMemoryText.of(problem, during == "save" || during == "forget"), state.error)
+        }
+    }
+
+    @Test
+    fun pagesAreFetchedOneAtATimeAndAnEmptiedPageGoesOn() {
+        val rig = Rig((1..5).map { item(it, "minde $it") }, pageSize = 2)
+        show(rig)
+        text("minde 2").assertIsDisplayed()
+        gone("minde 3")
+        tap(PersonalMemoryText.MORE)
+        text("minde 4").assertExists()
+        assertEquals(listOf("page ", "page 2"), rig.asked)
+        val alone = Rig((1..2).map { item(it, "minde $it") }, pageSize = 1)
+        val state = PersonalMemoryState(alone, Dispatchers.Unconfined)
+        kotlinx.coroutines.runBlocking {
+            state.reload()
+            state.forgetting = state.items[0]
+            state.forget()
+        }
+        assertEquals("not empty while the rig has more", listOf("minde 2"), state.items.map { it.value })
+        assertEquals(PersonalMemoryText.FORGOTTEN, state.notice)
+    }
+
+    @Test
+    fun saysWhatIsNotUsedAndWhatCannotBeChanged() {
+        show(Rig(listOf(
+            item(1, "gammel").copy(expiresAt = 5.0, canCorrect = false),
+            item(2, "gæt").copy(reviewStatus = "pending", predicate = "favorit_farve"),
+            item(3, "låst").copy(canCorrect = false, canForget = false),
+        )))
+        text("Udløbet – bruges ikke").assertIsDisplayed()
+        text("Kalivs eget forslag – bruges ikke").assertIsDisplayed()
+        text("favorit farve").assertIsDisplayed()
+        text(PersonalMemoryText.LOCKED).assertIsDisplayed()
+        compose.onAllNodesWithText(PersonalMemoryText.CORRECT).assertCountEquals(1)
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET).assertCountEquals(2)
+    }
+
+    @Test
+    fun aFailedLoadDoesNotSayThatNothingIsRemembered() {
+        val rig = Rig(emptyList())
+        rig.pageProblem = MemoryProblem.UNREACHABLE
+        show(rig)
+        text(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false)).assertIsDisplayed()
+        gone(PersonalMemoryText.EMPTY)
+        rig.pageProblem = null
+        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.waitForIdle()
+        text(PersonalMemoryText.EMPTY).assertIsDisplayed()
+    }
+
+    @Test
+    fun withoutARigNothingIsAsked() {
+        show(null)
+        text(PersonalMemoryText.NO_RIG).assertIsDisplayed()
+        gone(PersonalMemoryText.EMPTY)
+    }
+
+    @Test
+    fun theLengthIsCountedAsTheRigCounts() {
+        assertTrue(PersonalMemoryText.canSave("a", " " + "😀".repeat(4000) + " "))
+        assertFalse(PersonalMemoryText.canSave("a", "😀".repeat(4001)))
+    }
+
+    @Test
+    fun whileItLoadsItDoesNotSayThatNothingIsRemembered() {
+        val never = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        compose.setContent { ModelRigTheme(dark = true) { PersonalMemoryContent(Rig(emptyList()), onBack = {}, io = never) } }
+        compose.waitForIdle()
+        text(PersonalMemoryText.INTRO).assertIsDisplayed()
+        gone(PersonalMemoryText.EMPTY)
+    }
+}
