@@ -140,6 +140,8 @@ class FakeGitHub:
             return s["compare"]
         if path == f"/issues/{landing.COORDINATION_ISSUE}":
             return s["issue"]
+        if path.startswith("/check-runs/") and path.endswith("/annotations"):
+            return self._page(s.get("annotations", {}).get(path.split("/")[2], []), query)
         raise landing.GitHubError(f"unexpected read: {path}")
 
 
@@ -345,6 +347,119 @@ kept, unfinished = landing.current_runs(
      {"id": 2, "workflow_id": 5, "check_suite_id": 2, "status": "in_progress", "run_started_at": at(1)}])
 check([r["check_suite"]["id"] for r in kept] == [2, 77] and unfinished == 1,
       "only the newest run of a workflow counts; a check from outside the workflows is kept")
+
+# --- 5b. condition 4: a chain verdict stood in for the Stage B chain (ADR-SYS-005 step 3) --
+VERDICT_ID = 555
+SHARD = "stage-b-slices / stage-b-shard"
+NOTICE = {"annotation_level": "notice", "title": landing.REUSE_NOTICE_TITLE, "message": "main run 51553428336", "path": ".github", "start_line": 1}
+
+
+def reused(annotations=None, shard: str = SHARD):
+    """The admission job ran, the shards were skipped, and stage-b-verdict carries what `annotations` says."""
+    def change(s):
+        s["check_runs"] = [r for r in s["check_runs"] if "midchain" not in r["name"]] + [run(shard, 100, "skipped")]
+        for r in s["check_runs"]:
+            if r["name"] == "stage-b-verdict":
+                r["id"] = VERDICT_ID
+        s["annotations"] = {str(VERDICT_ID): [NOTICE] if annotations is None else annotations}
+    return change
+
+
+def both(first, second):
+    return lambda s: (first(s), second(s))
+
+
+def read(change):
+    state = world()
+    change(state)
+    fake = FakeGitHub(state)
+    return landing.check(PR, SHA, no_standstill=True, fetch=fake, now=NOW), [p for p in fake.seen if p.endswith("/annotations")]
+
+
+report = expect("the chain verdict of a main run stood in", reused(), landing.LAND)
+check(report.get("stage_b_chain_verdict_run") == 51553428336 and "chain verdict of main run 51553428336 stood in" in report["conditions"][3]["detail"]
+      and "Stage B prefix ran on this commit" in report["conditions"][3]["detail"], f"the report names the run whose verdict stood in ({report['conditions'][3]['detail']})")
+report, asked = read(reused())
+check(asked == [f"/check-runs/{VERDICT_ID}/annotations"], f"the notice is read once, from the stage-b-verdict check of this commit ({asked})")
+expect("the shard job under the name of its matrix expression", reused(shard="stage-b-slices / stage-b-${{ matrix.name }}"), landing.LAND)
+report = expect("shards skipped and no notice", reused([]), landing.WAIT, 4)
+check("does not state that a chain verdict stood in" in report["conditions"][3]["detail"] and "stage_b_chain_verdict_run" not in report,
+      "skipped shards without the notice are not taken as a reused verdict")
+for label, annotations in (
+    ("a warning instead of a notice", [{**NOTICE, "annotation_level": "warning"}]),
+    ("a failure annotation", [{**NOTICE, "annotation_level": "failure"}]),
+    ("another title", [{**NOTICE, "title": "Stage B chain shadow"}]),
+    ("no title", [{k: v for k, v in NOTICE.items() if k != "title"}]),
+    ("run zero", [{**NOTICE, "message": "main run 0"}]),
+    ("a run that is not a number", [{**NOTICE, "message": "main run x"}]),
+    ("more text after the run", [{**NOTICE, "message": "main run 7 and more"}]),
+    ("text before the run", [{**NOTICE, "message": "not main run 7"}]),
+    ("a second line", [{**NOTICE, "message": "main run 7\nmain run 8"}]),
+    ("no message", [{k: v for k, v in NOTICE.items() if k != "message"}]),
+    ("two reuse notices", [NOTICE, {**NOTICE, "message": "main run 7"}]),
+    ("the same notice twice", [NOTICE, dict(NOTICE)]),
+    ("entries that are not objects", ["main run 7", 7, None]),
+):
+    expect(f"shards skipped, {label}", reused(annotations), landing.WAIT, 4)
+expect("the reuse notice next to other annotations", reused([{"annotation_level": "warning", "title": "", "message": "Restore cache failed"}, NOTICE,
+                                                              {"annotation_level": "notice", "title": "other", "message": "main run 7"}]), landing.LAND)
+expect("the reuse notice on the second page", reused([{"annotation_level": "warning", "title": "", "message": f"w{n}"} for n in range(130)] + [NOTICE]), landing.LAND)
+expect("check-run id 1 is an id", both(reused(), lambda s: (set_run("stage-b-verdict", id=1)(s), s.__setitem__("annotations", {"1": [NOTICE]}))), landing.LAND)
+report = expect("run 1 is a run", reused([{**NOTICE, "message": "main run 1"}]), landing.LAND)
+check(report.get("stage_b_chain_verdict_run") == 1, "the smallest run id is read as it stands")
+
+
+def without_verdict_id(s):
+    for r in s["check_runs"]:
+        r.pop("id", None)
+
+
+for label, change in (
+    ("stage-b-verdict has no id", without_verdict_id),
+    ("stage-b-verdict has a text id", set_run("stage-b-verdict", id=str(VERDICT_ID))),
+    ("stage-b-verdict has a boolean id", set_run("stage-b-verdict", id=True)),
+    ("stage-b-verdict has id zero", set_run("stage-b-verdict", id=0)),
+    ("stage-b-verdict is there twice", lambda s: s["check_runs"].append({**run("stage-b-verdict", 100), "id": VERDICT_ID})),
+):
+    report, asked = read(both(reused(), change))
+    check(report["verdict"] == landing.WAIT and state_of(report, 4) == landing.WAIT and asked == [],
+          f"shards skipped, {label}: WAIT, and no notice is read ({report['verdict']}, {asked})")
+for label, change in (
+    ("the admission job skipped too", set_run("stage-b-slices / stage-b-admission", conclusion="skipped")),
+    ("the admission job neutral", set_run("stage-b-slices / stage-b-admission", conclusion="neutral")),
+    ("one shard skipped and one green", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-midchain-1", 100))),
+    ("one shard skipped and one neutral", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-midchain-1", 100, "neutral"))),
+    ("the skipped shard listed green as well", lambda s: s["check_runs"].append(run(SHARD, 100))),
+):
+    report, asked = read(both(reused(), change))
+    check(report["verdict"] == landing.WAIT and "not complete and green" in report["conditions"][3]["detail"] and asked == [],
+          f"{label}: Stage B is incomplete, whatever the notice says ({report['conditions'][3]['detail']})")
+report, asked = read(both(reused(), set_run("stage-b-verdict", conclusion="skipped")))
+check(report["verdict"] == landing.WAIT and "stage-b-verdict is not green" in report["conditions"][3]["detail"], "a reused verdict does not replace a green stage-b-verdict")
+report, asked = read(both(reused(), set_run("stage-b-slices / stage-b-admission", conclusion="failure")))
+check(report["verdict"] == landing.WAIT and "red checks" in report["conditions"][3]["detail"] and asked == [], "a red admission job is a red check, notice or not")
+report, asked = read(lambda s: (set_run("stage-b-verdict", id=VERDICT_ID)(s), s.__setitem__("annotations", {str(VERDICT_ID): [NOTICE]})))
+check(report["verdict"] == landing.LAND and "Stage B ran (3 jobs)" in report["conditions"][3]["detail"] and asked == [] and "stage_b_chain_verdict_run" not in report,
+      "a Stage B that ran in full is judged as before, and no notice is read")
+report, asked = read(both(drop_run("stage-b-slices / "), lambda s: (set_run("stage-b-verdict", id=VERDICT_ID)(s), s.__setitem__("annotations", {str(VERDICT_ID): [NOTICE]}))))
+check(report["verdict"] == landing.WAIT and "did not run" in report["conditions"][3]["detail"] and asked == [], "a Stage B that was skipped altogether is not a reused verdict")
+expect("the annotations answer is not a list", both(reused(), lambda s: s.__setitem__("annotations", {str(VERDICT_ID): {"message": "main run 7"}})), "ERROR")
+check(landing.stage_b_shape([]) == "none" and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1)]) == "incomplete"
+      and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1), run(SHARD, 1, "skipped")]) == "reused"
+      and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1), run(SHARD, 1, None, "in_progress")]) == "incomplete"
+      and landing.stage_b_shape([run(SHARD, 1, "skipped")]) == "incomplete"
+      and landing.stage_b_shape([run(n, 1) for n in SLICES]) == "full", "the four shapes of Stage B on a commit")
+check(landing.reused_verdict_run([NOTICE]) == 51553428336 and landing.reused_verdict_run([]) is None and landing.REUSE_NOTICE_TITLE == "stage-b-chain-verdict-reused",
+      "the notice's title is pinned")
+# The notice is written by scripts/stage_b_verdict.sh once ADR-SYS-005 step 3 is on main.
+# Until then that script knows no reused verdict, and the shape cannot occur.
+verdict_script = code_of(ROOT / "scripts" / "stage_b_verdict.sh")
+check("CHAIN_REUSED" not in verdict_script
+      or f'echo "::notice title={landing.REUSE_NOTICE_TITLE}::main run ${{CHAIN_VERDICT_RUN}}"' in verdict_script,
+      "where the verdict script knows a reused verdict, it writes exactly the notice this tool reads")
+slices_workflow = code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+check("allow_chain_reuse" in slices_workflow or "\n  stage-b-shard:\n    needs: stage-b-admission\n    name:" in slices_workflow,
+      "without step 3 the shards have no condition of their own: skipped shards next to a green admission cannot occur")
 
 # --- 6. condition 5: mergeable ------------------------------------------------------------
 expect("a draft", edit("pull", draft=True), landing.WAIT, 5)

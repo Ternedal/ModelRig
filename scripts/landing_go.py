@@ -22,7 +22,11 @@ The six conditions (ADR-SYS-006 D3):
 4. Every check on that SHA is green: all contexts that branch protection
    requires, every other check-run, and Stage B, which must have RUN on this
    head. A skipped Stage B (a draft, or documentation only) is outside this
-   ADR: such a pull request lands by the ordinary rule.
+   ADR: such a pull request lands by the ordinary rule. One case counts as
+   run: the admission job is green, the shards were skipped, and the
+   ``stage-b-verdict`` check carries the notice that a chain verdict of a
+   named main run stood in (ADR-SYS-005 step 3; it does not exist until that
+   step is on main and switched on).
 5. The pull request is not a draft, merges cleanly and contains main's tip.
 6. No freeze and no stand-still: ``freeze-guard`` is green on the SHA, the
    coordination issue does not carry the stand-still label, and the lead
@@ -74,6 +78,9 @@ OWNER_ASSOCIATION = "OWNER"
 STAGE_B_VERDICT = "stage-b-verdict"
 STAGE_B_SLICE_PREFIX = "stage-b-slices / "
 STAGE_B_ADMISSION = "stage-b-slices / stage-b-admission"
+# Written by scripts/stage_b_verdict.sh when a verified chain verdict stood in
+# for the chain (ADR-SYS-005 step 3): one notice annotation on stage-b-verdict.
+REUSE_NOTICE_TITLE = "stage-b-chain-verdict-reused"
 FREEZE_GUARD = "freeze-guard"
 PASSING = frozenset({"success", "skipped", "neutral"})
 
@@ -82,6 +89,7 @@ EXIT = {LAND: 0, WAIT: 10, VOID: 20}
 OK = "ok"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
+_REUSE_MESSAGE = re.compile(r"^main run ([1-9][0-9]*)$")
 _GO = re.compile(r"^LANDING-GO ([0-9a-f]{40})\s*$", re.MULTILINE)
 _STOP = re.compile(r"^LANDING-STOP\s*$", re.MULTILINE)
 _VERDICT = re.compile(r"^LANDING-VERDICT (ACCEPT|NO-ACCEPT) ([0-9a-f]{40})\s*$", re.MULTILINE)
@@ -228,11 +236,60 @@ def current_runs(check_runs: Sequence[dict], workflow_runs: Sequence[dict]) -> t
     return kept, unfinished
 
 
-def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, unfinished: int) -> tuple[str, str, dict]:
-    counts = {"success": 0, "skipped": 0, "failed": 0, "pending": 0}
+def _positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _by_name(runs: Sequence[dict]) -> dict[str, list[dict]]:
     by_name: dict[str, list[dict]] = {}
     for run in runs:
         by_name.setdefault(str(run.get("name")), []).append(run)
+    return by_name
+
+
+def _all(found: Sequence[dict], conclusion: str) -> bool:
+    return bool(found) and all(r.get("status") == "completed" and r.get("conclusion") == conclusion for r in found)
+
+
+def stage_b_shape(runs: Sequence[dict]) -> str:
+    """How Stage B looks on the commit: none, full, reused or incomplete.
+
+    ``reused`` is only the shape: a green admission job next to shards that
+    were all skipped. Whether a verdict really stood in is the notice's to say.
+    """
+    by_name = _by_name(runs)
+    slices = [name for name in by_name if name.startswith(STAGE_B_SLICE_PREFIX)]
+    others = [name for name in slices if name != STAGE_B_ADMISSION]
+    if not slices:
+        return "none"
+    if STAGE_B_ADMISSION not in slices or not others or not _all(by_name[STAGE_B_ADMISSION], "success"):
+        return "incomplete"
+    if all(_all(by_name[name], "success") for name in others):
+        return "full"
+    if all(_all(by_name[name], "skipped") for name in others):
+        return "reused"
+    return "incomplete"
+
+
+def reused_verdict_run(annotations: Sequence[object]) -> int | None:
+    """The main run named by the reuse notice on ``stage-b-verdict``, or None.
+
+    Exactly one notice with the pinned title, naming one run. None, two,
+    another level or another message is not a statement that a verdict stood in.
+    """
+    found = [item for item in annotations
+             if isinstance(item, dict) and item.get("annotation_level") == "notice" and item.get("title") == REUSE_NOTICE_TITLE]
+    if len(found) != 1:
+        return None
+    match = _REUSE_MESSAGE.match(str(found[0].get("message")))
+    return int(match.group(1)) if match else None
+
+
+def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, unfinished: int,
+                 reused_run: int | None = None) -> tuple[str, str, dict]:
+    counts = {"success": 0, "skipped": 0, "failed": 0, "pending": 0}
+    by_name = _by_name(runs)
+    for run in runs:
         if run.get("status") != "completed":
             counts["pending"] += 1
         elif run.get("conclusion") == "success":
@@ -244,8 +301,7 @@ def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, un
     facts = {"checks": counts, "required_contexts": len(required)}
 
     def green(name: str) -> bool:
-        found = by_name.get(name, [])
-        return bool(found) and all(r.get("status") == "completed" and r.get("conclusion") == "success" for r in found)
+        return _all(by_name.get(name, []), "success")
 
     if not required:
         raise GitHubError("branch protection lists no required checks; refusing to judge")
@@ -268,10 +324,18 @@ def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, un
     if not slices:
         return WAIT, ("Stage B did not run on this commit (a draft, or documentation only). "
                       "ADR-SYS-006 does not cover that; it lands by the ordinary rule"), facts
-    if STAGE_B_ADMISSION not in slices or len(slices) < 2 or not all(green(name) for name in slices):
-        return WAIT, "Stage B is not complete and green on this commit", facts
-    return OK, (f"{counts['success']} success, {counts['skipped']} skipped, 0 failed; "
-                f"{len(required)} required contexts green; Stage B ran ({len(slices)} jobs)"), facts
+    shape = stage_b_shape(runs)
+    summary = f"{counts['success']} success, {counts['skipped']} skipped, 0 failed; {len(required)} required contexts green"
+    if shape == "full":
+        return OK, f"{summary}; Stage B ran ({len(slices)} jobs)", facts
+    if shape == "reused":
+        if reused_run is None:
+            return WAIT, ("the Stage B shards were skipped, and stage-b-verdict does not state that a chain verdict "
+                          "stood in; it lands by the ordinary rule"), facts
+        facts["stage_b_chain_verdict_run"] = reused_run
+        return OK, (f"{summary}; Stage B prefix ran on this commit, and the chain verdict of main run {reused_run} "
+                    "stood in (ADR-SYS-005)"), facts
+    return WAIT, "Stage B is not complete and green on this commit", facts
 
 
 def judge_mergeable(pull: dict, behind_by: object) -> tuple[str, str]:
@@ -340,7 +404,11 @@ def check(
         _pages(fetch, f"{root}/actions/runs?head_sha={sha}", "workflow_runs"),
     )
     status = fetch(f"{root}/commits/{sha}/status")
-    add("4 checks", judge_checks(runs, [str(name) for name in required], status if isinstance(status, dict) else {}, unfinished))
+    reused_run = None
+    verdict_checks = [run for run in runs if run.get("name") == STAGE_B_VERDICT]
+    if stage_b_shape(runs) == "reused" and len(verdict_checks) == 1 and _positive_int(verdict_checks[0].get("id")):
+        reused_run = reused_verdict_run(_pages(fetch, f"{root}/check-runs/{verdict_checks[0]['id']}/annotations"))
+    add("4 checks", judge_checks(runs, [str(name) for name in required], status if isinstance(status, dict) else {}, unfinished, reused_run))
     tip = branch["commit"]["sha"]
     compare = fetch(f"{root}/compare/{tip}...{sha}")
     add("5 mergeable", judge_mergeable(pull, compare.get("behind_by") if isinstance(compare, dict) else None))
