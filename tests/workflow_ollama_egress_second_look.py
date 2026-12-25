@@ -6,6 +6,7 @@ Get-Status (the watchdog's attestation) and the real assess (Kaliv's admission) 
 Windows that logs every question in order, and lets one thing change just before question number k,
 for EVERY k from the start of the second look to the last question that could show it. None of
 them may be admitted. Moving the last check up, before anything it covers, fails here.
+It also drives the real Invoke-Apply: rules are replaced only if that last check holds.
 
 Run: python3 tests/workflow_ollama_egress_second_look.py   (needs pwsh)
 """
@@ -124,19 +125,24 @@ function Find-ReparsePoint([string]$path) { $null }
 function Join-Path($a, $b) { "$a\$b" }
 function Test-Path { $true }
 function Get-RuleGap($rule) { $null }
-function Get-NetFirewallRule { process { 'ollama.exe', 'runner.exe' | ForEach-Object { [pscustomobject]@{ Name = "r-$_"; File = "C:\Ollama\$_" } } } }
+$FailAfterRules = 0; $NonLoopback = @()
+function Get-InstallDirProblem { $null }
+function Get-NetFirewallRule { process { @($script:rules) } }
+function New-NetFirewallRule($Name, $Program) { $script:log.Add('rule'); $script:rules += [pscustomobject]@{ Name = $Name; File = $Program } }
+function Remove-NetFirewallRule($Name) { $script:log.Add('remove'); $script:rules = @($script:rules | Where-Object { $_.Name -ne $Name }) }
 function Get-NetFirewallApplicationFilter { process { [pscustomobject]@{ Program = $_.File } } }
 function Get-NetFirewallProfile { [pscustomobject]@{ Name = 'Public'; Enabled = 'True'; AllowLocalFirewallRules = 'NotConfigured' } }
 function Get-NetFirewallSecurityFilter { }
 function Get-Service { [pscustomobject]@{ Status = 'Running' } }
 """
 REAL = ("Get-DaemonFamily", "Get-KnownGenerations", "Get-Generations", "Get-InstalledExecutables", "Get-ListeningKey",
-        "Get-Inventory", "Get-SecondLookProblems", "Get-InventoryFrom", "Get-RuntimeProblems", "Get-Status")
+        "Get-Inventory", "Get-SecondLookProblems", "Get-InventoryFrom", "Get-RuntimeProblems", "Get-Status", "Invoke-Apply")
 RUN = r"""
 $out = @(foreach ($r in (Get-Content -Raw -LiteralPath $args[0] | ConvertFrom-Json)) {
     $script:log = [System.Collections.Generic.List[string]]::new(); $script:k = $r.k; $script:change = "$($r.change)"
-    $s = Get-Status -InstallationOnly:$r.offline
-    @{ ok = [bool]$s.ok; created = $(if ($s.daemon) { $s.daemon.created }); log = @($script:log); problems = @($s.runtime_problems) }
+    $script:rules = @('ollama.exe', 'runner.exe' | ForEach-Object { [pscustomobject]@{ Name = "r-old-$_"; File = "C:\Ollama\$_" } })
+    if ($r.apply) { $s = (Invoke-Apply).result } else { $s = Get-Status -InstallationOnly:$r.offline }
+    @{ ok = [bool]$s.ok; locked = [bool]$s.installation_locked; rules = @($script:rules | ForEach-Object { $_.Name }); created = $(if ($s.daemon) { $s.daemon.created }); log = @($script:log); problems = @($s.runtime_problems) }
 })
 ConvertTo-Json -InputObject $out -Depth 5 -Compress
 """
@@ -188,26 +194,64 @@ check(all(last(calm, {q}) > evidence for q in ("listen", "created", "fingerprint
       "Kaliv: the port, the daemon and the installation are asked again after the last process and image")
 sweep("Kaliv", calm, lambda change, k, _before: python_run(change, k)[0])
 
-first = powershell_runs([{"k": NEVER, "change": "", "offline": False}, {"k": NEVER, "change": "", "offline": True}])
+def ask(offline: bool = False, apply: bool = False, change: str = "", k: int = NEVER) -> dict:
+    return {"k": k, "change": change, "offline": offline, "apply": apply}
+
+
+first = powershell_runs([ask(), ask(offline=True), ask(apply=True)])
 check(first[0]["ok"], f"watchdog: the same -> locked ({first[0]['problems']})")
-for mode, answer in zip(("", ", installation only"), first):
+for mode, answer in zip(("", ", installation only"), first[:2]):
+    check(answer["ok"] and answer["locked"], f"watchdog{mode}: ok and installation_locked")
     calm = answer["log"]
     read = [n for n, what in enumerate(calm, 1) if what == "created"]
     evidence = max(last(calm, {"list", "fingerprint"}), read[0] if read else 0)
     check(all(last(calm, {q}) > evidence for q in ("files", "listen", f"generation {D}")),
           f"watchdog{mode}: the installation, the port and the daemon are asked again after everything the answer is made of")
-calm = first[0]["log"]
-plan = [{"k": k, "change": change, "offline": False} for change in CHANGES for k in range(1, len(calm) + 1)]
-results = {(r["change"], r["k"]): a for r, a in zip(plan, powershell_runs(plan))}
+REPLACED = "the daemon is replaced under its own number"
+for mode, offline, answer in (("watchdog", False, first[0]), ("watchdog, installation only", True, first[1])):
+    calm = answer["log"]
+    plan = [ask(offline, change=change, k=k) for change in CHANGES for k in range(1, len(calm) + 1)]
+    results = {(r["change"], r["k"]): a for r, a in zip(plan, powershell_runs(plan))}
+
+    def wrong(change: str, k: int, before: bool) -> bool:
+        got = results[(change, k)]
+        # A daemon replaced before the second look read anything is simply the daemon: all evidence
+        # is about the new one. That may be attested, but only as the new one, never with the old time.
+        new_daemon = before and change == REPLACED and got["created"] in ((None,) if offline else (190,))
+        return (got["ok"] or got["locked"]) and not new_daemon
+
+    sweep(mode, calm, wrong)
+
+# Replacing the rules. The new rules are looked at after they are made; from the moment that look
+# has its new list, listeners and numbers, a change must leave the old rules in place. Before that,
+# a change of port or daemon means that the first look stands, which every program is covered in.
+calm = first[2]["log"]
+check(first[2]["ok"] and len(first[2]["rules"]) == 2 and not any("old" in r for r in first[2]["rules"]),
+      f"rules: nothing changes -> the old ones are replaced ({first[2]['rules']})")
+made, retired = last(calm, {"rule"}), calm.index("remove") + 1
 
 
-def watchdog_wrong(change: str, k: int, before: bool) -> bool:
-    answer = results[(change, k)]
-    # A daemon replaced before the second look read anything is simply the daemon: all evidence is
-    # about the new one. That may be attested, but only as the new one, never with the old time.
-    return answer["ok"] and not (before and change == "the daemon is replaced under its own number" and answer["created"] == 190)
+def nth(what: str, n: int) -> int:
+    return [i for i, q in enumerate(calm, 1) if q == what and made < i < retired][n]
 
 
-sweep("watchdog", calm, watchdog_wrong)
+number = f"generation {D}"
+SPANS = {"the port changes hands": (nth("listen", 1), nth("listen", -1)),
+         "the port is opened beyond loopback": (nth("listen", 1), nth("listen", -1)),
+         "the port is let go": (nth("listen", 1), nth("listen", -1)),
+         REPLACED: (nth(number, 1), nth(number, -1)),
+         # also one that comes while the rules are being made: they do not cover it
+         "a program is added to the installation": (max(i for i, q in enumerate(calm, 1) if q == "files" and i < made), nth("files", -1))}
+plan = [ask(apply=True, change=change, k=k) for change, (a, b) in SPANS.items() for k in range(a + 1, b + 1)]
+answers = powershell_runs(plan)
+for change, (a, b) in SPANS.items():
+    mine = [(r["k"], x) for r, x in zip(plan, answers) if r["change"] == change]
+    lost = [k for k, x in mine if x["ok"] or sum("old" in r for r in x["rules"]) != 2 or len(x["rules"]) != 4]
+    check(b > a and not lost, f"rules: {change}, at each of {len(mine)} moments -> old and new both kept (lost at {lost})")
+# A program from outside the installation gets no rule and does not hold the replacement back.
+moments = range(made + 1, retired)
+answers = powershell_runs([ask(apply=True, change="a foreign child starts", k=k) for k in moments])
+check(all(len(x["rules"]) == 2 and not any("old" in r for r in x["rules"]) for x in answers),
+      f"rules: a foreign child starts, at each of {len(moments)} moments -> replaced all the same")
 print("OK" if not failed else "NOT OK")
 sys.exit(1 if failed else 0)

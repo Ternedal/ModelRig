@@ -505,6 +505,7 @@ function Get-Status([string]$Generation, [switch]$InstallationOnly) {
         ok = $installOk -and ($runtime.Count -eq 0)
         scope = $(if ($InstallationOnly) { 'installation only (offline; not a release-gate result)' } else { 'installation and running daemon' })
         installation_locked = $installOk; runtime_problems = [object[]]$runtime
+        second_look_problems = [object[]]$changed
         executables = $inv.paths.Count; inventory = [object[]]@($inv.paths.Values | Sort-Object)
         uncovered = $uncovered; restricted_rules = $gaps
         unknown_processes = $inv.unknown; port = $script:Port; pids = $inv.pids
@@ -547,10 +548,12 @@ function Invoke-Apply {
         return @{ result = @{ ok = $false; error = "creating rules failed; existing rules kept: $_"; kept_rules = $old.Count }; code = 1 }
     }
     $new = Get-Status -Generation $generation -InstallationOnly
-    $missing = @($targets | Where-Object { @($new.uncovered) -contains $_ })
+    # Anything uncovered INSIDE the installation, also a program that came after $targets was read:
+    # an old rule may be the only one that covers it. Outside it, see above.
+    $missing = @(@($new.uncovered) | Where-Object { $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
     $newOk = ($missing.Count -eq 0) -and (@($new.restricted_rules).Count -eq 0) -and (@($new.profile_problems).Count -eq 0) -and
              ($new.firewall_service -eq 'Running') -and (@($new.override_block_rules).Count -eq 0) -and (-not $new.override_check_error) -and
-             (@($new.unknown_processes).Count -eq 0)
+             (@($new.unknown_processes).Count -eq 0) -and (@($new.second_look_problems).Count -eq 0)
     if (-not $newOk) {
         $new['error'] = 'new rules do not give a verified lock; old and new rules both kept'
         return @{ result = $new; code = 1 }
