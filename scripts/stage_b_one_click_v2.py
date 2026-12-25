@@ -62,4 +62,9 @@ EXPECTED_TARGET_VERSION = "2.0.23"
 SOURCE_REF = f"refs/tags/v{EXPECTED_TARGET_VERSION}"
 
 if _name == "__main__":
+    import os as _os
+
+    from powershell51_environment import drop_powershell7_modules
+
+    drop_powershell7_modules(_os.environ)
     raise SystemExit(main())
