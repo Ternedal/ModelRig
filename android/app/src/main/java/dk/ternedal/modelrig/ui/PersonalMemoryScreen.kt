@@ -240,7 +240,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
     private suspend fun <T> ask(what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
         withContext(io) { AT_THE_RIG.withLock { what(api!!) } }
 
-    private companion object { val AT_THE_RIG = ReentrantLock() } // shared by every opening of the screen
+    private companion object { val AT_THE_RIG = ReentrantLock(true) } // shared by every opening of the screen, first come first served
 
     /** One thing at a time, so an answer never lands on a list that another one has replaced. */
     private suspend fun alone(what: suspend () -> Unit) {
