@@ -1,5 +1,8 @@
 package dk.ternedal.modelrig.ui
 
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
@@ -18,19 +21,26 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import dk.ternedal.modelrig.R
 import dk.ternedal.modelrig.data.TokenStore
 import dk.ternedal.modelrig.logic.PersonalMemoryText
@@ -67,7 +77,11 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
         private set
     var next by mutableStateOf("")
         private set
+    /** The rig's own word on the whole list: only then may an empty one be called empty. */
     var loaded by mutableStateOf(false)
+        private set
+    /** What is shown was read before something that may have changed it, or could not be read again. */
+    var stale by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
         private set
@@ -129,18 +143,24 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
                 items = items.filter { it.id != item.id }
                 if (editing?.id == item.id) stopEditing()
                 succeeded(PersonalMemoryText.FORGOTTEN)
-                if (items.isEmpty() && next.isNotEmpty()) first() // there are more than were shown
+                if (items.isEmpty()) { // the last one shown is not known to be the last one there is
+                    first()
+                    notice = PersonalMemoryText.FORGOTTEN
+                }
             }
             is MemoryAnswer.No -> changeFailed(done.problem)
         }
     }
 
     private suspend fun first() {
+        loaded = false
+        stale = items.isNotEmpty()
         when (val page = ask { it.page("") }) {
             is MemoryAnswer.Ok -> {
                 items = page.value.items
                 next = page.value.nextCursor
                 loaded = true
+                stale = false
                 error = null
                 // What is being corrected may no longer be what the rig has.
                 if (editing != null && editing !in items) stopEditing()
@@ -158,7 +178,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
                 stopEditing()
                 error = null
                 first()
-                notice = why
+                notice = if (loaded) "$why ${PersonalMemoryText.READ_AGAIN}" else why
             }
             else -> Unit // nothing was changed, and what was written is still there to try again
         }
@@ -173,6 +193,7 @@ internal class PersonalMemoryState(private val api: PersonalMemoryApi?, private 
                 items = emptyList()
                 next = ""
                 loaded = false
+                stale = false
                 forgetting = null
                 stopEditing()
             }
@@ -213,10 +234,12 @@ internal fun PersonalMemoryContent(
     val scope = rememberCoroutineScope()
     val state = remember { PersonalMemoryState(api, io) }
     LaunchedEffect(Unit) { state.reload() }
+    KeepOutOfScreenshots()
 
     state.forgetting?.let { item ->
         AlertDialog(
             onDismissRequest = { if (!state.busy) state.forgetting = null },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn), // a window of its own
             title = { Text(PersonalMemoryText.FORGET_TITLE) },
             text = { Text("“${item.value.take(200)}${if (item.value.length > 200) "…" else ""}”\n\n${PersonalMemoryText.FORGET_BODY}") },
             confirmButton = {
@@ -240,8 +263,9 @@ internal fun PersonalMemoryContent(
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
         state.error?.let { Said(it, KalivTheme.colors.danger) }
         state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
+        if (state.stale && !state.busy) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
         LazyColumn(Modifier.weight(1f).padding(horizontal = 15.dp)) {
-            if (state.loaded && state.items.isEmpty() && state.error == null) {
+            if (state.loaded && state.items.isEmpty()) {
                 item {
                     Text(
                         PersonalMemoryText.EMPTY,
@@ -288,18 +312,20 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
         PersonalMemoryText.about(item)?.let { Text(it, style = small, color = KalivTheme.colors.textMuted) }
         if (state.editing?.id == item.id) {
             val length = PersonalMemoryText.length(state.draft)
-            OutlinedTextField(
-                value = state.draft,
-                onValueChange = { state.draft = it },
-                enabled = !state.busy,
-                isError = length > PersonalMemoryText.MAX,
-                label = { Text("Ny tekst") },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            AskKeyboardNotToLearn {
+                OutlinedTextField(
+                    value = state.draft,
+                    onValueChange = { state.draft = it },
+                    enabled = !state.busy,
+                    isError = length > PersonalMemoryText.MAX,
+                    label = { Text("Ny tekst") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (length > PersonalMemoryText.MAX) {
                 Text("$length af ${PersonalMemoryText.MAX} tegn", style = small, color = KalivTheme.colors.danger)
             }
-            Text(PersonalMemoryText.CORRECT_NOTE, style = small, color = KalivTheme.colors.textMuted, modifier = Modifier.padding(top = 6.dp))
+            Text("${PersonalMemoryText.CORRECT_NOTE} ${PersonalMemoryText.KEYBOARD_NOTE}", style = small, color = KalivTheme.colors.textMuted, modifier = Modifier.padding(top = 6.dp))
             Row {
                 TextButton(enabled = !state.busy, onClick = { state.stopEditing() }) { Text(PersonalMemoryText.CANCEL) }
                 TextButton(enabled = !state.busy && PersonalMemoryText.canSave(item.value, state.draft), onClick = onSave) {
@@ -331,6 +357,36 @@ private fun MemoryCard(item: RememberedItem, state: PersonalMemoryState, onSave:
             }
         }
     }
+}
+
+/** No picture of the memories in the list of recent apps, in screenshots or in a recording. */
+@Composable
+private fun KeepOutOfScreenshots() {
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        val mine = window != null && window.attributes.flags and flag == 0
+        if (mine) window?.addFlags(flag)
+        onDispose { if (mine) window?.clearFlags(flag) }
+    }
+}
+
+/** Asks the keyboard not to remember what is written; it is the keyboard that decides. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun AskKeyboardNotToLearn(field: @Composable () -> Unit) {
+    val asking = remember {
+        PlatformTextInputInterceptor { request, next ->
+            next.startInputMethod(
+                PlatformTextInputMethodRequest { info ->
+                    request.createInputConnection(info).also {
+                        info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                    }
+                },
+            )
+        }
+    }
+    InterceptPlatformTextInput(asking, field)
 }
 
 private fun rememberedAt(seconds: Double): String =

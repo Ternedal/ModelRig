@@ -6,7 +6,7 @@ import dk.ternedal.modelrig.net.RememberedItem
 /** U2-M1c-3: the app's own words for what Kaliv remembers. Each says only what is known. */
 object PersonalMemoryText {
     const val TITLE = "Hukommelse"
-    const val INTRO = "Det, Kaliv husker. Det ligger på din rig og gemmes ikke på telefonen."
+    const val INTRO = "Det, Kaliv husker. Det ligger på din rig, og appen gemmer det ikke på telefonen."
     const val EMPTY = "Kaliv husker ikke noget endnu."
     const val MORE = "Hent flere"
     const val CORRECT = "Ret"
@@ -18,6 +18,9 @@ object PersonalMemoryText {
     const val FORGET_BODY = "Mindet og dets tidligere udgaver slettes på riggen. " +
         "Samtaler og sikkerhedskopier, hvor det også står, ændres ikke. Det kan ikke fortrydes."
     const val CORRECT_NOTE = "Kaliv bruger den nye tekst fra nu af. Den gamle ligger på riggen, til du beder Kaliv glemme mindet."
+    const val KEYBOARD_NOTE = "Tastaturet bliver bedt om ikke at lære af det, du skriver her."
+    const val STALE = "Listen herunder er fra før og kan være forældet."
+    const val READ_AGAIN = "Listen er hentet igen."
     const val CORRECTED = "✓ Rettet."
     const val FORGOTTEN = "✓ Glemt."
     const val NO_RIG = "Ingen rig parret."
@@ -51,9 +54,9 @@ object PersonalMemoryText {
         MemoryProblem.UNAVAILABLE -> if (changing) "Riggen kunne ikke ændre mindet lige nu. Intet er ændret." else "Hukommelsen er ikke tilgængelig på riggen lige nu."
         MemoryProblem.UNREACHABLE -> if (changing) "Riggen kan ikke nås. Intet er ændret." else "Riggen kan ikke nås."
         MemoryProblem.GONE -> "Mindet fandtes ikke længere på riggen."
-        MemoryProblem.CHANGED -> "Mindet er ændret, siden du så det, så din ændring blev ikke gemt. Se det igen herunder."
+        MemoryProblem.CHANGED -> "Mindet er ændret, siden du så det, så din ændring blev ikke gemt."
         MemoryProblem.NOT_CHANGEABLE -> "Det minde kan ikke ændres herfra. Intet er ændret."
-        MemoryProblem.UNKNOWN -> "Riggen svarede ikke tydeligt, så det er uvist, om mindet blev ændret. Se efter herunder."
+        MemoryProblem.UNKNOWN -> "Riggen svarede ikke tydeligt, så det er uvist, om mindet blev ændret."
         MemoryProblem.DONE_ACCESS_ENDED -> "Ændringen blev gemt, men telefonen har ikke længere adgang til hukommelsen."
     }
 }

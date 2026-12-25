@@ -117,9 +117,14 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
         }
     }
 
-    /** From the rig's own reason codes; its words are not read. */
+    /**
+     * From what the rig is known to answer. Anything else, also with a status the rig uses, may
+     * come from something between, so it says nothing about whether a change was made.
+     */
     private fun problem(resp: Response, changes: Boolean): MemoryProblem {
-        val reason = runCatching { JSONObject(resp.peekBody(4096).string()).opt("reason") as? String }.getOrNull()
+        val body = runCatching { resp.peekBody(4096).string() }.getOrDefault("")
+        val said = runCatching { JSONObject(body) }.getOrNull()
+        val reason = said?.opt("reason") as? String
         return when {
             resp.code == 403 && reason == "personal_memory_grant_required" -> MemoryProblem.NO_GRANT
             resp.code == 403 && reason == "memory_changed_access_ended" -> MemoryProblem.DONE_ACCESS_ENDED
@@ -128,10 +133,10 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
             resp.code == 422 && reason == "memory_not_changeable" -> MemoryProblem.NOT_CHANGEABLE
             resp.code == 503 && reason == "memory_unavailable" -> MemoryProblem.UNAVAILABLE
             resp.code == 503 && reason == "memory_change_unknown" -> MemoryProblem.UNKNOWN
-            // The rig's front door, before any of the above: nothing was done.
-            resp.code == 401 -> MemoryProblem.UNPAIRED
-            resp.code == 404 && reason == null -> MemoryProblem.OFF
-            resp.code == 400 -> MemoryProblem.UNAVAILABLE
+            // Refused before anything was asked of the memory: nothing was done.
+            resp.code == 400 && reason == "invalid_request" -> MemoryProblem.UNAVAILABLE
+            resp.code == 401 && said?.opt("error") is String -> MemoryProblem.UNPAIRED
+            resp.code == 404 && body.trim() == "404 page not found" -> MemoryProblem.OFF
             else -> if (changes) MemoryProblem.UNKNOWN else MemoryProblem.UNAVAILABLE
         }
     }

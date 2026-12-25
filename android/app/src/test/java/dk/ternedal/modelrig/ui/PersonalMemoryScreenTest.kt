@@ -5,7 +5,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -34,7 +35,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], qualifiers = "w411dp-h914dp")
 class PersonalMemoryScreenTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ComponentActivity>()
 
     private fun item(n: Int, value: String) = RememberedItem(
         "m$n", "$n.0", "user", "verbatim_user_statement", value, "confirmed", "user_explicit", 1.0, 1.0, null, true, true,
@@ -88,7 +89,7 @@ class PersonalMemoryScreenTest {
         tap(PersonalMemoryText.FORGET)
         compose.onAllNodesWithText(PersonalMemoryText.FORGET)[1].performClick()
         compose.waitForIdle()
-        assertEquals(listOf("page ", "forget m1 1.0"), rig.asked)
+        assertEquals("and the rig is asked before the list is called empty", listOf("page ", "forget m1 1.0", "page "), rig.asked)
         gone("Solsikke")
         text(PersonalMemoryText.FORGOTTEN).assertIsDisplayed()
         text(PersonalMemoryText.EMPTY).assertIsDisplayed()
@@ -100,7 +101,6 @@ class PersonalMemoryScreenTest {
         show(rig)
         compose.onAllNodesWithText(PersonalMemoryText.CORRECT)[0].performClick()
         compose.waitForIdle()
-        text(PersonalMemoryText.CORRECT_NOTE).assertIsDisplayed()
         text(PersonalMemoryText.SAVE).assertIsNotEnabled()
         val field = compose.onNode(hasSetTextAction())
         for (bad in listOf("  ", " Solsikke ", "x".repeat(4001))) {
@@ -149,7 +149,8 @@ class PersonalMemoryScreenTest {
                 state.save()
             }
             assertEquals(listOf("Rosenbusk"), state.items.map { it.value })
-            assertEquals(PersonalMemoryText.of(problem, true), state.notice)
+            assertEquals(PersonalMemoryText.of(problem, true) + " " + PersonalMemoryText.READ_AGAIN, state.notice)
+            assertFalse(state.stale)
             assertNull(state.editing)
         }
         val rig = Rig(listOf(item(1, "Solsikke")))
@@ -159,7 +160,10 @@ class PersonalMemoryScreenTest {
         rig.pageProblem = MemoryProblem.UNREACHABLE
         compose.onAllNodesWithText(PersonalMemoryText.FORGET)[1].performClick()
         compose.waitForIdle()
-        // It could not look again: both are said, and the old list does not pass for the answer.
+        // It could not look again: both are said, and the old list is said to be old.
+        text("Solsikke").assertIsDisplayed()
+        text(PersonalMemoryText.STALE).assertIsDisplayed()
+        gone(PersonalMemoryText.READ_AGAIN)
         text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed()
         text(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false)).assertIsDisplayed()
     }
@@ -257,5 +261,87 @@ class PersonalMemoryScreenTest {
         compose.waitForIdle()
         text(PersonalMemoryText.INTRO).assertIsDisplayed()
         gone(PersonalMemoryText.EMPTY)
+    }
+
+    // The last one shown is forgotten, and then the rig is away: nobody knows whether there are more.
+    @Test
+    fun anEmptiedListIsNotCalledEmptyBeforeTheRigHasSaidSo() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        show(rig)
+        tap(PersonalMemoryText.FORGET)
+        rig.pageProblem = MemoryProblem.UNREACHABLE
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[1].performClick()
+        compose.waitForIdle()
+        text(PersonalMemoryText.FORGOTTEN).assertIsDisplayed()
+        text(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false)).assertIsDisplayed()
+        gone(PersonalMemoryText.EMPTY)
+        gone(PersonalMemoryText.STALE)
+        rig.pageProblem = null
+        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.waitForIdle()
+        text(PersonalMemoryText.EMPTY).assertIsDisplayed()
+    }
+
+    @Test
+    fun aListThatCouldNotBeReadAgainIsSaidToBeOldUntilItIs() {
+        val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+        show(rig)
+        gone(PersonalMemoryText.STALE)
+        rig.pageProblem = MemoryProblem.UNAVAILABLE
+        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.waitForIdle()
+        text(PersonalMemoryText.STALE).assertIsDisplayed()
+        text("Solsikke").assertIsDisplayed()
+        // One change that goes well does not make the rest of it new.
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(PersonalMemoryText.FORGET)[2].performClick()
+        compose.waitForIdle()
+        gone("Solsikke")
+        text(PersonalMemoryText.STALE).assertIsDisplayed()
+        rig.pageProblem = null
+        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.waitForIdle()
+        gone(PersonalMemoryText.STALE)
+    }
+
+    private val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+
+    @Test
+    fun theScreenAndItsDialogAreKeptOutOfScreenshotsAndOnlyThey() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        compose.setContent { ModelRigTheme(dark = true) { if (open.value) PersonalMemoryContent(rig, onBack = {}, io = Dispatchers.Main) } }
+        fun flags() = compose.activity.window.attributes.flags and secure
+        compose.waitForIdle()
+        assertEquals(0, flags())
+        open.value = true
+        compose.waitForIdle()
+        assertEquals(secure, flags())
+        tap(PersonalMemoryText.FORGET)
+        assertEquals(secure, org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.attributes.flags and secure)
+        tap(PersonalMemoryText.KEEP)
+        open.value = false
+        compose.waitForIdle()
+        assertEquals("other screens as before", 0, flags())
+        compose.runOnUiThread { compose.activity.window.addFlags(secure) }
+        open.value = true
+        compose.waitForIdle()
+        open.value = false
+        compose.waitForIdle()
+        assertEquals("a protection somebody else set stays", secure, flags())
+    }
+
+    @Test
+    fun theKeyboardIsAskedNotToLearn() {
+        show(Rig(listOf(item(1, "Solsikke"))))
+        tap(PersonalMemoryText.CORRECT)
+        compose.onNode(hasSetTextAction()).performClick()
+        compose.waitForIdle()
+        val info = android.view.inputmethod.EditorInfo()
+        compose.runOnUiThread { assertTrue(compose.activity.window.decorView.findFocus().onCreateInputConnection(info) != null) }
+        val ask = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        assertEquals(ask, info.imeOptions and ask)
+        text("${PersonalMemoryText.CORRECT_NOTE} ${PersonalMemoryText.KEYBOARD_NOTE}").assertIsDisplayed()
     }
 }
