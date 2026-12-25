@@ -211,7 +211,9 @@ class CloudClient(private val apiKey: String, baseUrl: String = "https://ollama.
                 }
                 return
             } catch (e: java.io.IOException) {
-                if (attempt >= 2 || sawServerProgress || call.isCanceled()) throw e
+                if (attempt >= 2 || sawServerProgress || call.isCanceled()) {
+                    throw CloudConnectionException.from(e, cancelled = call.isCanceled())
+                }
                 attempt++
                 // Never reuse the socket that just failed; let a radio blip
                 // pass -- but stay cancellable: Stop during the backoff cancels

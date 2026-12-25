@@ -12,6 +12,11 @@ object CloudFailureText {
     /** The text CloudClient.chatStream throws for a refusal, and the only one [of] reads. */
     private val FAILED = Regex("""cloud chat failed \((\d{3})\)""")
 
+    /** The sentence for a cloud turn without a connection, or one that lost it. */
+    fun connection(connected: Boolean): String =
+        if (connected) "Forbindelsen til Ollama Cloud blev afbrudt. Prøv igen."
+        else "Kan ikke få forbindelse til Ollama Cloud. Tjek telefonens internet."
+
     /** The sentence for a refusal from the cloud; null when [message] is about something else. */
     fun of(message: String): String? {
         val status = FAILED.matchEntire(message)?.groupValues?.get(1)?.toInt() ?: return null

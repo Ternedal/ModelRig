@@ -802,6 +802,9 @@ private fun friendlyError(err: Throwable): String {
         // U1-S3: the rig would not run a recorded turn; the app's own sentence.
         err is dk.ternedal.modelrig.net.ConversationTurnRefusedException ||
             err is dk.ternedal.modelrig.net.ConversationGoneException -> msg
+        // The call went to the cloud, not the rig: before the branches that name the rig.
+        err is dk.ternedal.modelrig.net.CloudConnectionException ->
+            dk.ternedal.modelrig.logic.CloudFailureText.connection(err.connected)
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->
