@@ -67,12 +67,39 @@ def check_run(cid: int, name: str, sha: str, conclusion: str | None = "success",
             "status": status, "conclusion": conclusion, "completed_at": "2026-11-14T10:05:00Z"}
 
 
+MODELRIG = "Ternedal/ModelRig"
+CHAIN = [f"{asm.FULL_CHAIN_CALL} / {short}" for short in asm.FULL_CHAIN_JOBS]
+
+
+def job(jid: int, name: str, sha: str, rid: int, attempt: int = 1, conclusion: str | None = "success",
+        status: str = "completed") -> dict[str, Any]:
+    return {"id": jid, "name": name, "run_id": rid, "run_attempt": attempt, "head_sha": sha, "status": status,
+            "conclusion": conclusion, "completed_at": "2026-11-14T12:30:00Z", "steps": ["dropped"]}
+
+
+def full_run_jobs(sha: str, rid: int, attempt: int = 1) -> list[dict[str, Any]]:
+    """The jobs of an exact-head run that ran the chain, as GitHub lists them (123d5ba5, run 51553428336)."""
+    names = ["exact-head-core", CHAIN[0], "legacy-merge-tree-equivalence", "release-class", *CHAIN[1:], "stage-b-verdict"]
+    skipped = {"legacy-merge-tree-equivalence", "release-class"}
+    return [job(rid * 100 + i, name, sha, rid, attempt, "skipped" if name in skipped else "success")
+            for i, name in enumerate(names)]
+
+
+def reused_run_jobs(sha: str, rid: int, attempt: int = 1) -> list[dict[str, Any]]:
+    """A run that reused a chain verdict: the admission job is green, the shards never ran."""
+    names = ["exact-head-core", CHAIN[0], "release-class", "stage-b-slices / stage-b-shard", "stage-b-verdict"]
+    skipped = {"release-class", "stage-b-slices / stage-b-shard"}
+    return [job(rid * 100 + i, name, sha, rid, attempt, "skipped" if name in skipped else "success")
+            for i, name in enumerate(names)]
+
+
 class FakeGitHub:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.commits: dict[tuple[str, str], str] = {}
         self.runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.checks: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.jobs: dict[tuple[str, int, int], Any] = {}
         rid = 1000
         for slot, (repository, required) in asm.REPOSITORIES.items():
             sha = PINS[slot]
@@ -81,6 +108,8 @@ class FakeGitHub:
             for name in required:
                 rid += 1
                 self.runs[(repository, sha)].append(run(rid, name, sha))
+                if name == asm.EXACT_HEAD:
+                    self.jobs[(repository, rid, 1)] = full_run_jobs(sha, rid)
             self.checks[(repository, sha)] = [check_run(rid * 10 + i, f"job-{i}", sha) for i in range(3)]
 
     def __call__(self, path: str) -> Any:
@@ -95,7 +124,16 @@ class FakeGitHub:
             if sha is None:
                 raise asm.AssemblerError(f"gh api {path} failed: HTTP 422 No commit found")
             return {"sha": sha}
-        if parts[3] == "actions":
+        if parts[3] == "actions" and parts[-1] == "jobs":
+            if len(parts) != 9 or parts[4] != "runs" or parts[6] != "attempts":
+                raise asm.AssemblerError(f"gh api {path} failed: HTTP 404")
+            items = self.jobs.get((repository, int(parts[5]), int(parts[7])))
+            if items is None:
+                raise asm.AssemblerError(f"gh api {path} failed: HTTP 404 Not Found")
+            if not isinstance(items, list):
+                return items
+            key = "jobs"
+        elif parts[3] == "actions":
             items = self.runs.get((repository, query["head_sha"]), [])
             key = "workflow_runs"
         else:
@@ -185,6 +223,188 @@ def one_bad_check_run_refuses() -> None:
     refused(github, "no check runs on the commit", "a commit without check runs")
 
 
+def exact_run_of(github: FakeGitHub) -> dict[str, Any]:
+    return [r for r in github.runs[(MODELRIG, PINS["modelrig"])] if r["name"] == asm.EXACT_HEAD][0]
+
+
+def modelrig_capture(github: FakeGitHub) -> tuple[dict[str, Any], str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        asm.assemble(PINS, Path(tmp) / "out", api=github, qualifier=qualifier)
+        evidence = json.loads((Path(tmp) / "out" / "software-exact-green-evidence.json").read_bytes())
+        ref = [e for e in evidence["repositories"] if e["repository"] == MODELRIG][0]["evidence_ref"]
+        return json.loads((Path(tmp) / "out" / "modelrig-github-actions.json").read_bytes()), ref
+
+
+def the_chain_ran_in_full_on_the_pin() -> None:
+    """ADR-SYS-005 D7 and contract test 5: a reused verdict on the pin is not a full run."""
+    chain = _load("stage_b_chain_for_assembler_test", ROOT / "scripts" / "stage_b_chain.py")
+    check(asm.FULL_CHAIN_JOBS == chain.REQUIRED_CHAIN_JOBS and len(set(asm.FULL_CHAIN_JOBS)) == 9,
+          "the nine jobs are the chain tool's own list of one full chain run")
+    sys.path.insert(0, str(ROOT / "tests" / "support"))
+    from source_code import code_of  # noqa: E402
+    caller = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
+    call = caller.split(f"\n  {asm.FULL_CHAIN_CALL}:\n", 1)[1].split("\n  stage-b-verdict:\n", 1)[0]
+    check("    uses: ./.github/workflows/_stage_b_slices.yml\n" in call, "the job prefix is the job that calls the Stage B workflow")
+    slices = code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+    check("    name: stage-b-admission\n" in slices and "    name: stage-b-${{ matrix.name }}\n" in slices,
+          "and the called workflow names its jobs stage-b-<slice>")
+    check(asm.FULL_CHAIN_SLOTS == {"modelrig"} and "workflow_dispatch" in caller.split("\njobs:\n", 1)[0]
+          and "github.event_name != 'workflow_dispatch'" in call,
+          "only ModelRig has the chain, and the dispatch the refusal points to never reuses")
+
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    capture, _ref = modelrig_capture(github)
+    full = capture.get("full_chain") or {}
+    check(full.get("run_id") == exact["id"] and full.get("run_attempt") == 1, "the capture names the run and attempt whose jobs were read")
+    check([j["name"] for j in full.get("jobs", [])] == CHAIN and all(j["conclusion"] == "success" and j["head_sha"] == PINS["modelrig"] for j in full["jobs"]),
+          "and keeps exactly the nine chain jobs, in the chain's order")
+    check(set(full["jobs"][0]) == {"id", "name", "run_id", "run_attempt", "head_sha", "status", "conclusion", "completed_at"},
+          "reduced to the fields that were judged")
+    paths = [c for c in github.calls if c.split("?")[0].endswith("/jobs")]
+    check(paths == [f"repos/{MODELRIG}/actions/runs/{exact['id']}/attempts/1/jobs?per_page=100&page=1"],
+          f"the jobs are read once, from the judged run and attempt, for ModelRig only: {paths}")
+    with tempfile.TemporaryDirectory() as tmp:
+        record = asm.assemble(PINS, Path(tmp) / "out", api=FakeGitHub(), qualifier=qualifier)
+        others = [json.loads((Path(tmp) / "out" / f"{slot}-github-actions.json").read_bytes()) for slot in PINS if slot != "modelrig"]
+        check(all("full_chain" not in other for other in others), "the other repositories' captures are unchanged")
+        check(any("ModelRig only" in line for line in record["limitations"]), "the record says the rule covers ModelRig only")
+
+    # Contract test 5: the pin's newest exact-head run reused a verdict.
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    github.jobs[(MODELRIG, exact["id"], 1)] = reused_run_jobs(PINS["modelrig"], exact["id"])
+    refused(github, "has 0 jobs named 'stage-b-slices / stage-b-midchain-1'", "a pin whose run reused the chain verdict")
+    refused(github, "dispatch exact-head-qualification while the pin is the branch head", "the refusal says what to do")
+    refused(github, f"{MODELRIG} @ {PINS['modelrig'][:12]} is not exact-head green", "and names repository and pin")
+
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    github.jobs[(MODELRIG, exact["id"], 1)] = [job(1, "exact-head-core", PINS["modelrig"], exact["id"]),
+                                                 job(2, "stage-b-slices", PINS["modelrig"], exact["id"], conclusion="skipped"),
+                                                 job(3, "stage-b-verdict", PINS["modelrig"], exact["id"])]
+    refused(github, "has 0 jobs named 'stage-b-slices / stage-b-admission'", "a pin whose Stage B was skipped altogether")
+
+    for index, name in enumerate(CHAIN):
+        short = asm.FULL_CHAIN_JOBS[index]
+        for conclusion, status in (("skipped", "completed"), ("failure", "completed"), ("cancelled", "completed"),
+                                   ("neutral", "completed"), (None, "in_progress"), ("success", "in_progress")):
+            github = FakeGitHub()
+            exact = exact_run_of(github)
+            for item in github.jobs[(MODELRIG, exact["id"], 1)]:
+                if item["name"] == name:
+                    item["conclusion"], item["status"] = conclusion, status
+            refused(github, f"chain job {short} is {status}/{conclusion}", f"{short} {status}/{conclusion}")
+        github = FakeGitHub()
+        exact = exact_run_of(github)
+        github.jobs[(MODELRIG, exact["id"], 1)] = [j for j in github.jobs[(MODELRIG, exact["id"], 1)] if j["name"] != name]
+        refused(github, f"has 0 jobs named {name!r}", f"{short} missing")
+        github = FakeGitHub()
+        exact = exact_run_of(github)
+        github.jobs[(MODELRIG, exact["id"], 1)].append(job(999, name, PINS["modelrig"], exact["id"]))
+        refused(github, f"has 2 jobs named {name!r}", f"{short} listed twice")
+        for field, value in (("head_sha", "9" * 40), ("run_id", exact["id"] + 1), ("run_attempt", 2)):
+            github = FakeGitHub()
+            exact = exact_run_of(github)
+            for item in github.jobs[(MODELRIG, exact["id"], 1)]:
+                if item["name"] == name:
+                    item[field] = value
+            refused(github, f"chain job {short} is not of run {exact['id']}/1 on the pin", f"{short} with another {field}")
+
+    # A job outside the chain does not decide; the bare names without the call prefix do not count.
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    for item in github.jobs[(MODELRIG, exact["id"], 1)]:
+        item["name"] = item["name"].replace(f"{asm.FULL_CHAIN_CALL} / ", "")
+    refused(github, "has 0 jobs named 'stage-b-slices / stage-b-admission'", "chain job names without the calling job's prefix")
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    github.jobs[(MODELRIG, exact["id"], 1)].append(job(998, "test / stage-b-slices / stage-b-admission", PINS["modelrig"], exact["id"], conclusion="failure"))
+    capture, _ref = modelrig_capture(github)
+    check(len(capture["full_chain"]["jobs"]) == 9, "a job of another calling job is not one of the nine")
+
+    # The newest exact-head run decides, in both directions.
+    github = FakeGitHub()
+    key = (MODELRIG, PINS["modelrig"])
+    first = exact_run_of(github)
+    github.jobs[(MODELRIG, first["id"], 1)] = reused_run_jobs(PINS["modelrig"], first["id"])
+    dispatched = run(9100, asm.EXACT_HEAD, PINS["modelrig"], created="2026-11-15T10:00:00Z")
+    dispatched["event"] = "workflow_dispatch"
+    github.runs[key].append(dispatched)
+    github.jobs[(MODELRIG, 9100, 1)] = full_run_jobs(PINS["modelrig"], 9100)
+    capture, ref = modelrig_capture(github)
+    check(":exact-head-run:9100/1:" in ref and capture["full_chain"]["run_id"] == 9100 and capture["judged_runs"][asm.EXACT_HEAD]["event"] == "workflow_dispatch",
+          "a dispatched full run after a run that reused passes, and it is the run that is cited")
+    github = FakeGitHub()
+    later = run(9101, asm.EXACT_HEAD, PINS["modelrig"], created="2026-11-15T10:00:00Z")
+    github.runs[key].append(later)
+    github.jobs[(MODELRIG, 9101, 1)] = reused_run_jobs(PINS["modelrig"], 9101)
+    refused(github, "exact-head run 9101/1 has 0 jobs named", "a newer run that reused, after an older full run")
+
+    # A re-run of failed jobs: the judged attempt is the one that is read.
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    exact["run_attempt"] = 2
+    first_attempt = full_run_jobs(PINS["modelrig"], exact["id"], 1)
+    first_attempt[4]["conclusion"] = "failure"
+    github.jobs[(MODELRIG, exact["id"], 1)] = first_attempt
+    github.jobs[(MODELRIG, exact["id"], 2)] = full_run_jobs(PINS["modelrig"], exact["id"], 2)
+    capture, ref = modelrig_capture(github)
+    check(f":exact-head-run:{exact['id']}/2:" in ref and capture["full_chain"]["run_attempt"] == 2
+          and any(c.startswith(f"repos/{MODELRIG}/actions/runs/{exact['id']}/attempts/2/jobs?") for c in github.calls)
+          and not any("/attempts/1/jobs" in c for c in github.calls),
+          "attempt 2 is judged from attempt 2's jobs")
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    exact["run_attempt"] = 2
+    refused(github, "HTTP 404", "an attempt GitHub does not know")
+    for field, value in (("run_attempt", None), ("run_attempt", 0), ("run_attempt", True), ("run_attempt", "1"), ("run_attempt", -1),
+                         ("id", 0), ("id", -5), ("id", True)):
+        github = FakeGitHub()
+        exact = exact_run_of(github)
+        exact[field] = value
+        refused(github, "no usable id and attempt", f"an exact-head run with {field}={value!r}")
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    github.jobs[(MODELRIG, exact["id"], 1)] = {"total_count": 9, "jobs": "nine"}
+    refused(github, "did not return a jobs list", "a jobs answer that is not a list")
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    github.jobs[(MODELRIG, exact["id"], 1)] = [None, "text", 7, *full_run_jobs(PINS["modelrig"], exact["id"])]
+    capture, _ref = modelrig_capture(github)
+    check(len(capture["full_chain"]["jobs"]) == 9, "entries that are not objects are not jobs")
+
+    # Paging: the chain jobs may sit behind other jobs.
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    padding = [job(70000 + i, f"other-{i}", PINS["modelrig"], exact["id"]) for i in range(215)]
+    github.jobs[(MODELRIG, exact["id"], 1)] = padding + full_run_jobs(PINS["modelrig"], exact["id"])
+    capture, _ref = modelrig_capture(github)
+    pages = [c for c in github.calls if "/jobs?" in c]
+    check(len(capture["full_chain"]["jobs"]) == 9 and len(pages) == 3, f"jobs on the third page are found: {len(pages)} pages")
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    late = full_run_jobs(PINS["modelrig"], exact["id"])
+    late[-2]["conclusion"] = "skipped"
+    github.jobs[(MODELRIG, exact["id"], 1)] = padding + late
+    refused(github, "chain job stage-b-downstream-4 is completed/skipped", "a skipped chain job on the third page")
+
+    # The other rules still come first, and the jobs are not read for a run that is not green.
+    github = FakeGitHub()
+    exact = exact_run_of(github)
+    exact["conclusion"] = "failure"
+    refused(github, f"newest exact-head-qualification run {exact['id']} is completed/failure", "a failed exact-head run")
+    check(not any("/jobs?" in c for c in github.calls), "the jobs of a run that is not green are not read")
+
+
+def the_runbooks_state_the_full_chain_rule() -> None:
+    sys.path.insert(0, str(ROOT / "tests" / "support"))
+    from source_code import code_of  # noqa: E402
+    doc = code_of(ROOT / "docs" / "KALIV_SOFTWARE_EXACT_GREEN_QUALIFICATION.md")
+    check("ran the Stage B chain in full" in doc and "ADR-SYS-005 D7" in doc and "gh workflow run exact-head-qualification.yml -R Ternedal/ModelRig --ref main" in doc,
+          "the gate 1 runbook states the full-chain rule and the dispatch that satisfies it")
+
+
 def paging_reaches_every_check_run() -> None:
     github = FakeGitHub()
     key = ("Ternedal/ModelRig", PINS["modelrig"])
@@ -272,7 +492,8 @@ def the_runbook_names_the_assembler() -> None:
 
 def main() -> None:
     for fn in (everything_green_assembles, a_missing_exact_head_run_refuses, the_newest_run_decides,
-               one_bad_check_run_refuses, paging_reaches_every_check_run, runs_for_another_commit_do_not_count,
+               one_bad_check_run_refuses, the_chain_ran_in_full_on_the_pin, the_runbooks_state_the_full_chain_rule,
+               paging_reaches_every_check_run, runs_for_another_commit_do_not_count,
                pins_are_exact, the_qualifier_decides_before_writing, an_existing_directory_is_not_reused,
                command_line, the_runbook_names_the_assembler):
         fn()

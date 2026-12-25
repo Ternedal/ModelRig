@@ -58,6 +58,19 @@ Per repository it requires:
 - the newest run of each required workflow, completed with success;
 - every check run on the commit completed with success, skipped or neutral.
 
+For ModelRig it also requires that the judged `exact-head-qualification` run
+ran the Stage B chain in full on the pin (ADR-SYS-005 D7): in that run and
+attempt, each of the nine chain jobs (`stage-b-slices / stage-b-admission` and
+the eight shards) is there exactly once, for the pin, completed with success.
+A run that reused a chain verdict has skipped the shards and is refused, even
+if an older run of the same commit ran them. Then dispatch the workflow while
+the pin is the head of `main`; a dispatched run never reuses a verdict:
+
+    gh workflow run exact-head-qualification.yml -R Ternedal/ModelRig --ref main
+
+Reuse is off until the repository variable `KALIV_STAGE_B_REUSE` is `1`; until
+then every push to `main` runs the chain and the rule holds by itself.
+
 The required workflows per repository:
 
 | Repository | Required workflows |
@@ -80,7 +93,8 @@ head, or dispatch from a branch whose head is the pin:
     gh workflow run exact-head-qualification.yml -R Ternedal/VisionRig --ref main -f head_sha=<pin>
 
 It writes a new directory holding:
-- one capture file per repository, with the runs and check runs it judged;
+- one capture file per repository, with the runs and check runs it judged
+  (ModelRig's also holds the nine chain jobs);
 - the evidence file;
 - an assembly record with the qualifier's verdict.
 
