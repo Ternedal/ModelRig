@@ -39,8 +39,9 @@ class ReadingColumnTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private val long = "Kaliv svarer med en lang sætning, der skal brydes. ".repeat(20).trim()
-    private val question = "Et langt spørgsmål, der også skal brydes. ".repeat(20).trim()
+    // Long enough to fill a line, short enough that all three are on the lowest screen here.
+    private val long = "Kaliv svarer med en lang sætning, der skal brydes. ".repeat(6).trim()
+    private val question = "Et langt spørgsmål, der også skal brydes. ".repeat(6).trim()
     private val list = LazyListState()
 
     private fun conversation() {
@@ -52,7 +53,7 @@ class ReadingColumnTest {
                         item { AssistantMessage(ChatMessageUi(isUser = false, text = long), Modifier.testTag("answer")) }
                         item {
                             ImageJobBubbleContent(
-                                ImageJobPhase.Ended("Billedet kunne ikke laves. ".repeat(20)),
+                                ImageJobPhase.Ended("Billedet kunne ikke laves. ".repeat(4)),
                             )
                         }
                         items(40) { Text("linje $it") }
