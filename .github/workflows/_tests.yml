@@ -8,6 +8,12 @@ on:
         required: false
         type: boolean
         default: true
+      # ADR-SYS-005 step 5 (D12): passed on to the Stage B workflow unchanged.
+      stage_b_same_commit_reuse:
+        description: Let a full Stage B chain run of this very commit on main stand in for the chain.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -912,3 +918,4 @@ jobs:
     uses: ./.github/workflows/_stage_b_slices.yml
     with:
       head_sha: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      allow_same_commit_reuse: ${{ inputs.stage_b_same_commit_reuse }}

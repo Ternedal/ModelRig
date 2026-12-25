@@ -375,6 +375,37 @@ jobs:
         with:
           path: ${{ runner.temp }}/stage-b-chain-verdict
           key: modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment }}-${{ steps.chain.outputs.fingerprint }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # ADR-SYS-005 D12: every full chain run of a commit on main is also
+      # recorded under the commit itself, green or red, whether or not a verdict
+      # for its chain inputs already exists. A release build of that commit may
+      # stand on the newest such record and on nothing else. A run where a
+      # verdict stood in for the chain is not a full run and records nothing.
+      - name: Record a full chain run of this commit
+        id: commit_record
+        if: >-
+          github.ref == 'refs/heads/main' && steps.chain.outputs.environment != '' &&
+          ((needs.stage-b-slices.result == 'success' && needs.stage-b-slices.outputs.chain_ran == 'success') ||
+          (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'success'))
+        continue-on-error: true
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ steps.chain.outputs.environment }}
+          RESULT: ${{ needs.stage-b-slices.result }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/stage-b-chain-commit"
+          if [ "$RESULT" = "success" ]; then
+            python3 scripts/stage_b_chain.py verdict-create --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs success --out "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"
+          else
+            python3 scripts/stage_b_chain.py verdict-create --record-failure --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs failure --out "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"
+          fi
+      - name: Store the record of this commit
+        if: steps.commit_record.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stage-b-chain-commit
+          key: modelrig-stage-b-chain-commit-v1-${{ steps.chain.outputs.environment }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   legacy-merge-tree-equivalence:
     if: github.event_name == 'pull_request' && github.event.action != 'closed'

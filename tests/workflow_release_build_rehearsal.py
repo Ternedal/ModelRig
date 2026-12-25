@@ -10,7 +10,8 @@ step that is not written here fails, whatever it is called (#2713 review 6499201
 PyYAML is not in the test environment, so the release is read by a small reader that knows one
 layout and refuses everything else, instead of reading past it: unknown keys on workflow and
 job level (such as env and defaults, which would change what the steps do), other indentation,
-tabs. Commands are compared character by character, blank lines and comments included. Ignored
+tabs. A job that calls another workflow may pass it inputs (`with`); a job with steps of its
+own may not, and no rehearsed job is such a job: their keys are pinned whole below. Commands are compared character by character, blank lines and comments included. Ignored
 are only blank lines and comments outside them, and the version note after a pinned action.
 
 The two steps that cannot be copied, the version check and the Android release build, are
@@ -98,7 +99,7 @@ REPLACED = {  # release job -> (step, what is replaced in it), each text exactly
     "server-binaries": ("Smoke test both exes on the real Windows runner", ((TAG_VERSION, FILE_VERSION),)),
 }
 WORKFLOW_KEYS = {"name", "on", "permissions", "jobs"}
-JOB_KEYS = {"needs", "if", "runs-on", "outputs", "steps", "uses"}
+JOB_KEYS = {"needs", "if", "runs-on", "outputs", "steps", "uses", "with"}
 FORBIDDEN = re.compile(r"\bgh\b|secrets|github\.token|GITHUB_TOKEN|attest|upload|git push|assembleRelease|bundleRelease|packageRelease", re.I)
 
 
@@ -166,10 +167,13 @@ def release_jobs(text: str) -> dict[str, tuple[dict[str, str], list[str]]]:
             steps.append(line)
         elif section == "steps" and indent >= 8 and steps:
             steps[-1] += "\n" + line
-        elif section == "outputs" and indent == 6:
+        elif section in ("outputs", "with") and indent == 6:
             continue
         else:
             raise Unknown(f"layout: {line!r}")
+    for name, (have, _) in out.items():
+        if "with" in have and "uses" not in have:  # inputs go to a called workflow, never to steps
+            raise Unknown(f"{name}: with, but it calls no workflow")
     return out
 
 
@@ -263,6 +267,7 @@ def main() -> None:
         "strategy": "strategy:\n{i}  matrix:\n{i}    os: [a]\n", "container": "container: ubuntu:20.04\n",
         "services": "services:\n{i}  x:\n{i}    image: y\n", "environment": "environment: production\n", "a quoted key": '"env":\n{i}  A: b\n',
         "a flow mapping": "env: {{A: b}}\n", "an unknown key": "something-new: 1\n",
+        "with": "with:\n{i}  a: b\n",
     }
     ours = [name for name, *_ in JOBS]
     theirs = {source: keys for _, source, keys, *_ in JOBS}
@@ -328,6 +333,9 @@ def main() -> None:
         ("the release checks the version differently", swap(release, 'version_tool.py check --tag "$REF_NAME"', 'version_tool.py check --tag "$REF_NAME" --loose'), rehearsal),
         ("the release's version check gets an env", swap(release, "- name: Version sites and tag match VERSION\n        env:\n", "- name: Version sites and tag match VERSION\n        env:\n          A: b\n"), rehearsal),
         ("the release's version check gets a step", swap(release, "      - name: Version sites and tag match VERSION\n", "      - run: 'true'\n      - name: Version sites and tag match VERSION\n"), rehearsal),
+        ("a release job with steps of its own gets inputs", swap(release, "\n  determine-matrix:\n", "\n  determine-matrix:\n    with:\n      a: b\n"), rehearsal),
+        ("an input to the called workflow is a block", swap(release, "    uses: ./.github/workflows/_tests.yml\n    with:\n", "    uses: ./.github/workflows/_tests.yml\n    with:\n      a:\n        b: c\n"), rehearsal),
+        ("a line under another job key", swap(release, "\n  determine-matrix:\n    needs: version-check\n", "\n  determine-matrix:\n    needs: version-check\n      and: more\n"), rehearsal),
         ("a release build waits for less", swap(release, "needs: [server-tests, determine-matrix, ensure-draft-release]", "needs: [determine-matrix, ensure-draft-release]"), rehearsal),
         ("a release build has another condition", swap(release, "if: needs.determine-matrix.outputs.server_bins == 'true'", "if: always()"), rehearsal),
         ("a release build has no condition", swap(release, "    if: needs.determine-matrix.outputs.build_desktop == 'true'\n", ""), rehearsal),

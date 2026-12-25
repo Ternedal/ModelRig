@@ -14,6 +14,15 @@ on:
         required: false
         type: boolean
         default: false
+      # ADR-SYS-005 step 5 (D12). When true, a verified verdict may stand in for
+      # the chain only if the full run behind it is a run of this very commit.
+      # Equal chain inputs on another commit are not enough. Only the release
+      # build passes it, so a release stands on a full run of its own commit or
+      # runs the chain itself.
+      allow_same_commit_reuse:
+        required: false
+        type: boolean
+        default: false
       # ADR-SYS-005 D8. When true, the admission job does not read or write the
       # per-SHA cache: the prefix and the chain run from scratch on this runner.
       # Only the daily full run passes it.
@@ -125,7 +134,7 @@ jobs:
       # ADR-SYS-005 D3: what the chain reads, and the runner it runs on.
       - name: Chain fingerprint and environment
         id: chain_identity
-        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true' || inputs.allow_same_commit_reuse
         env:
           EXPECTED_SHA: ${{ inputs.head_sha }}
         shell: bash
@@ -149,24 +158,47 @@ jobs:
           restore-keys: |
             modelrig-stage-b-chain-verdict-v1-${{ steps.chain_identity.outputs.environment }}-${{ steps.chain_identity.outputs.fingerprint }}-
 
+      # ADR-SYS-005 step 5 (D12). A release build does not look for a verdict on
+      # equal inputs. It looks for the record of a full run of this very commit
+      # on main, stored under the commit, and takes the newest: a red full run
+      # of the commit after a green one ends the reuse.
+      - name: Look up a full chain run of this commit on main
+        if: inputs.allow_same_commit_reuse && !inputs.allow_chain_reuse && steps.chain_identity.outputs.fingerprint != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stage-b-chain-commit
+          key: modelrig-stage-b-chain-commit-v1-${{ steps.chain_identity.outputs.environment }}-${{ inputs.head_sha }}-lookup
+          restore-keys: |
+            modelrig-stage-b-chain-commit-v1-${{ steps.chain_identity.outputs.environment }}-${{ inputs.head_sha }}-
+
       - name: Decide whether the chain verdict may stand in
         id: chain_decision
-        if: inputs.allow_chain_reuse && steps.chain_identity.outputs.fingerprint != ''
+        if: (inputs.allow_chain_reuse || inputs.allow_same_commit_reuse) && steps.chain_identity.outputs.fingerprint != ''
         env:
           EXPECTED_SHA: ${{ inputs.head_sha }}
           ENVIRONMENT: ${{ steps.chain_identity.outputs.environment }}
+          ANY_COMMIT: ${{ inputs.allow_chain_reuse }}
         shell: bash
         run: |
           set -uo pipefail
           # The runner starts bash with -e. A refusal (exit 1) and an unusable
           # file (exit 2) are answers, not errors: they mean "run the chain".
           status=0
-          python3 scripts/stage_b_chain.py verdict-verify --verdict "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json" --git-sha "$EXPECTED_SHA" --environment "$ENVIRONMENT" --allowed-ref refs/heads/main > "$RUNNER_TEMP/stage-b-chain-decision.json" || status=$?
+          # D12: unless the caller allowed reuse across commits, the record must
+          # be of a full run of this very commit. It is looked up under the
+          # commit, and the verifier and the receipt reader both get the rule.
+          same_commit="--same-commit"
+          record="$RUNNER_TEMP/stage-b-chain-commit/verdict.json"
+          if [ "$ANY_COMMIT" = "true" ]; then
+            same_commit=""
+            record="$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
+          fi
+          python3 scripts/stage_b_chain.py verdict-verify --verdict "$record" --git-sha "$EXPECTED_SHA" --environment "$ENVIRONMENT" --allowed-ref refs/heads/main $same_commit > "$RUNNER_TEMP/stage-b-chain-decision.json" || status=$?
           cat "$RUNNER_TEMP/stage-b-chain-decision.json" || true
           reuse=false
           source_run=""
           if [ "$status" = "0" ]; then
-            source_run="$(python3 scripts/stage_b_chain.py receipt-run --receipt "$RUNNER_TEMP/stage-b-chain-decision.json" --git-sha "$EXPECTED_SHA")" && reuse=true || reuse=false
+            source_run="$(python3 scripts/stage_b_chain.py receipt-run --receipt "$RUNNER_TEMP/stage-b-chain-decision.json" --git-sha "$EXPECTED_SHA" $same_commit)" && reuse=true || reuse=false
           fi
           {
             echo "### Stage B chain: $([ "$reuse" = "true" ] && echo "verdict reused from main run $source_run" || echo "runs in full")"
@@ -174,6 +206,9 @@ jobs:
             cat "$RUNNER_TEMP/stage-b-chain-decision.json" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$reuse" = "true" ] && [ -n "$same_commit" ]; then
+            echo "::notice title=stage-b-chain-same-commit-reuse::main run $source_run"
+          fi
           echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
           echo "source_run=$source_run" >> "$GITHUB_OUTPUT"
 

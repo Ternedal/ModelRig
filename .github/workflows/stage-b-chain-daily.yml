@@ -88,6 +88,11 @@ jobs:
               echo "- Every pull request with these chain inputs now runs the chain in full, until a full run on main is green again."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          # D12: the same record, also under the commit. A release build of
+          # this commit takes the newest record of the commit.
+          rm -rf "$RUNNER_TEMP/stage-b-chain-commit"
+          mkdir -p "$RUNNER_TEMP/stage-b-chain-commit"
+          cp "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json" "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
       - name: Store the record
@@ -95,3 +100,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/stage-b-chain-verdict
           key: modelrig-stage-b-chain-verdict-v1-${{ needs.stage-b-slices.outputs.chain_environment }}-${{ steps.record.outputs.fingerprint }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Store the record under the commit
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stage-b-chain-commit
+          key: modelrig-stage-b-chain-commit-v1-${{ needs.stage-b-slices.outputs.chain_environment }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

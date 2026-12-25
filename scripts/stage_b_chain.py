@@ -387,18 +387,22 @@ def create_verdict(
     return verdict
 
 
-def receipt_run(receipt: object, *, git_sha: str) -> int:
+def receipt_run(receipt: object, *, git_sha: str, same_commit: bool = False) -> int:
     """The main run behind an accepted verdict, or ChainError.
 
     ``verdict-verify`` exits 0 and prints a receipt when reuse is allowed. A
     caller that skips work on that answer reads the receipt as well: it must
-    say reuse, for the commit being qualified, from a named run.
+    say reuse, for the commit being qualified, from a named run. With
+    ``same_commit`` (D12) the full run behind it must also be a run of that
+    very commit.
     """
     if not isinstance(receipt, dict) or receipt.get("ok") is not True or receipt.get("reuse") is not True:
         raise ChainError("the receipt does not allow reuse")
     if receipt.get("git_sha") != git_sha:
         raise ChainError("the receipt is for another commit")
     source = receipt.get("source")
+    if same_commit and (not isinstance(source, dict) or source.get("git_sha") != git_sha):
+        raise ChainError("the full run behind the receipt is a run of another commit")
     run_id = source.get("run_id") if isinstance(source, dict) else None
     if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
         raise ChainError("the receipt names no minting run")
@@ -414,12 +418,16 @@ def verify_verdict(
     allowed_refs: Iterable[str],
     max_age_days: int = DEFAULT_MAX_AGE_DAYS,
     now: datetime | None = None,
+    same_commit: bool = False,
 ) -> dict:
     """Return the reuse receipt, or raise ``VerdictRejected`` naming the rule.
 
     ``git_sha`` is the commit being qualified now. Its chain fingerprint is
     recomputed here from the Git objects; nothing about it is taken from the
     verdict or from the caller.
+
+    With ``same_commit`` (D12) equal chain inputs are not enough: the full run
+    behind the verdict must be a run of ``git_sha`` itself.
     """
     expected = compute(repo_root, git_sha)
     if expected["git_sha"] != git_sha:
@@ -453,6 +461,8 @@ def verify_verdict(
     source_sha = verdict["git_sha"]
     if not isinstance(source_sha, str) or not _SHA40.match(source_sha):
         raise VerdictRejected("source-commit", "verdict does not name a full source commit")
+    if same_commit and source_sha != git_sha:
+        raise VerdictRejected("same-commit", "verdict was minted by a run of another commit")
     source_ref = verdict["ref"]
     if not isinstance(source_ref, str) or source_ref not in allowed:
         raise VerdictRejected("ref", "verdict was not minted on an allowed ref")
@@ -643,9 +653,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     p.add_argument("--allowed-ref", action="append", default=[])
     p.add_argument("--max-age-days", type=int, default=DEFAULT_MAX_AGE_DAYS)
     p.add_argument("--now")
+    p.add_argument("--same-commit", action="store_true", help="accept only a verdict minted by a run of --git-sha itself (D12)")
     p = sub.add_parser("receipt-run")
     p.add_argument("--receipt", required=True)
     p.add_argument("--git-sha", required=True)
+    p.add_argument("--same-commit", action="store_true", help="the receipt must name a full run of --git-sha itself (D12)")
     p = sub.add_parser("shadow")
     p.add_argument("--verdict")
     p.add_argument("--git-sha", required=True)
@@ -719,7 +731,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise ChainError(f"receipt cannot be read as JSON: {exc}") from exc
-            print(receipt_run(receipt, git_sha=args.git_sha))
+            print(receipt_run(receipt, git_sha=args.git_sha, same_commit=args.same_commit))
             return 0
         # The remaining command is verdict-verify; argparse admits no other.
         try:
@@ -735,6 +747,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 allowed_refs=args.allowed_ref,
                 max_age_days=args.max_age_days,
                 now=_now(args.now),
+                same_commit=args.same_commit,
             )
         except VerdictRejected as exc:
             print(json.dumps({"ok": True, "reuse": False, "rule": exc.rule, "reason": str(exc)}, indent=2, sort_keys=True))

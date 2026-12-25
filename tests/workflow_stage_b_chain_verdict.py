@@ -96,9 +96,9 @@ def forged(base: dict, **changes) -> dict:
     return reseal(verdict)
 
 
-def rule_of(repo: Path, verdict, *, sha: str, environment: str = ENV, allowed=(MAIN,), max_age_days: int = 14, now: datetime = NOW):
+def rule_of(repo: Path, verdict, *, sha: str, environment: str = ENV, allowed=(MAIN,), max_age_days: int = 14, now: datetime = NOW, same_commit: bool = False):
     try:
-        chain.verify_verdict(repo, verdict, git_sha=sha, environment=environment, allowed_refs=allowed, max_age_days=max_age_days, now=now)
+        chain.verify_verdict(repo, verdict, git_sha=sha, environment=environment, allowed_refs=allowed, max_age_days=max_age_days, now=now, same_commit=same_commit)
     except chain.VerdictRejected as exc:
         return exc.rule
     except chain.ChainError as exc:
@@ -417,14 +417,21 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     identity_script = Path(tmp) / "identity.sh"
     identity_script.write_text(step_script("Chain fingerprint and environment"), encoding="utf-8")
 
-    def run_step(script: Path, case: str, *, sha: str, environment: str = ENV, verdict_file: Path | None = None, extra: dict | None = None) -> tuple[int, dict, str]:
+    def run_step(script: Path, case: str, *, sha: str, environment: str = ENV, verdict_file: Path | None = None, extra: dict | None = None,
+                 any_commit: str | None = "true", record_dir: str = "stage-b-chain-verdict") -> tuple[int, dict, str]:
+        # any_commit is what the step sees of inputs.allow_chain_reuse: "true" is
+        # step 3 (reuse across commits), anything else is the release build (D12).
         runner_temp = Path(tmp) / f"runner-{case}"
         (runner_temp / "stage-b-chain-verdict").mkdir(parents=True)
         if verdict_file is not None:
-            (runner_temp / "stage-b-chain-verdict" / "verdict.json").write_bytes(verdict_file.read_bytes())
+            (runner_temp / record_dir).mkdir(parents=True, exist_ok=True)
+            (runner_temp / record_dir / "verdict.json").write_bytes(verdict_file.read_bytes())
         output, summary = runner_temp / "output.txt", runner_temp / "summary.md"
         env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
                "EXPECTED_SHA": sha, "ENVIRONMENT": environment, "ImageOS": "ubuntu24", **(extra or {})}
+        env.pop("ANY_COMMIT", None)
+        if any_commit is not None:
+            env["ANY_COMMIT"] = any_commit
         proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=str(repo), env=env, capture_output=True, text=True)
         outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()) if output.is_file() else {}
         run_step.stdout = proc.stdout
@@ -433,6 +440,7 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     code, outputs, summary = run_step(decide_script, "reuse", sha=same_inputs, verdict_file=fresh)
     check(code == 0 and outputs == {"reuse": "true", "source_run": "7"}, f"decision step: a verified verdict for the same chain inputs gives reuse=true ({code}, {outputs})")
     check("verdict reused from main run 7" in summary, "decision step: the job summary names the run that minted the verdict")
+    check("::notice" not in run_step.stdout, "decision step: reuse across commits writes no notice of its own; the required check does (stage_b_verdict.sh)")
     for case, kwargs in (
         ("nothing stored", dict(sha=same_inputs)),
         ("other chain inputs", dict(sha=other_inputs, verdict_file=fresh)),
@@ -496,6 +504,87 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     code, outputs, summary = run_step(decide_script, "failure-record", sha=same_inputs, verdict_file=recorded)
     check(code == 0 and outputs == {"reuse": "false", "source_run": ""} and "runs in full" in summary,
           f"decision step: when the newest record is a failure, the chain runs in full ({code}, {outputs})")
+
+    # --- 15. step 5 (D12): a release build stands on a full run of its own commit only -----
+    own = chain.verify_verdict(repo, verdict, git_sha=minted_on, environment=ENV, allowed_refs=(MAIN,), now=NOW, same_commit=True)
+    check(own["reuse"] is True and own["git_sha"] == minted_on == own["source"]["git_sha"], "same commit: the record of a full run of the commit itself is accepted")
+    check(own == chain.verify_verdict(repo, verdict, git_sha=minted_on, environment=ENV, allowed_refs=(MAIN,), now=NOW), "same commit: for the commit itself the receipt is the ordinary receipt")
+    check(rule_of(repo, verdict, sha=same_inputs) == "accepted" and rule_of(repo, verdict, sha=same_inputs, same_commit=True) == "same-commit",
+          "same commit: equal chain inputs on another commit are enough for step 3 and not for a release")
+    check(rule_of(repo, verdict, sha=other_inputs, same_commit=True) == "fingerprint", "same commit: other chain inputs are still refused under the fingerprint rule")
+    check(rule_of(repo, forged(verdict, git_sha=same_inputs), sha=same_inputs, same_commit=True) == "accepted"
+          and rule_of(repo, forged(verdict, git_sha="0" * 40), sha=minted_on, same_commit=True) == "same-commit"
+          and rule_of(repo, forged(verdict, git_sha=minted_on.upper()), sha=minted_on, same_commit=True) == "source-commit",
+          "same commit: the rule compares the verdict's commit with the qualified commit, exactly")
+    check(rule_of(repo, failure, sha=minted_on, same_commit=True) == "jobs", "same commit: a failure record of the commit itself is refused")
+    for label, kwargs, rule in (
+        ("another environment", dict(environment="ubuntu26-py3.13.1"), "environment"),
+        ("a ref that is not allowed", dict(allowed=("refs/heads/release",)), "ref"),
+        ("too old", dict(now=NOW + timedelta(days=30)), "age"),
+    ):
+        check(rule_of(repo, verdict, sha=minted_on, same_commit=True, **kwargs) == rule, f"same commit: {label} is refused as before ({rule})")
+    check(chain.receipt_run(own, git_sha=minted_on, same_commit=True) == 51387960843, "receipt, same commit: a receipt from a run of the commit names that run")
+    check(chain.receipt_run(receipt, git_sha=same_inputs) == 51387960843
+          and refuses(lambda: chain.receipt_run(receipt, git_sha=same_inputs, same_commit=True), "a run of another commit"),
+          "receipt, same commit: a receipt whose full run was on another commit is refused, though step 3 takes it")
+    for label, bad in (
+        ("no source", {k: v for k, v in own.items() if k != "source"}),
+        ("source not an object", {**own, "source": "main"}),
+        ("source without a commit", {**own, "source": {k: v for k, v in own["source"].items() if k != "git_sha"}}),
+        ("source commit of another case", {**own, "source": {**own["source"], "git_sha": minted_on.upper()}}),
+    ):
+        check(refuses(lambda bad=bad: chain.receipt_run(bad, git_sha=minted_on, same_commit=True), "receipt"), f"receipt, same commit: {label} is refused")
+    for label, sha, flag, code_wanted, needle in (
+        ("the commit itself", minted_on, True, 0, '"reuse": true'),
+        ("another commit with equal inputs", same_inputs, True, 1, '"rule": "same-commit"'),
+        ("another commit, without the flag", same_inputs, False, 0, '"reuse": true'),
+    ):
+        proc = subprocess.run([*cli, "verdict-verify", "--verdict", str(fresh), "--git-sha", sha, "--environment", ENV, "--allowed-ref", MAIN, *(["--same-commit"] if flag else [])], capture_output=True, text=True)
+        check(proc.returncode == code_wanted and needle in proc.stdout, f"CLI verdict-verify --same-commit: {label} ({proc.returncode})")
+    own_receipt = Path(tmp) / "own-receipt.json"
+    own_receipt.write_text(json.dumps(own), encoding="utf-8")
+    proc = subprocess.run([*cli, "receipt-run", "--receipt", str(own_receipt), "--git-sha", minted_on, "--same-commit"], capture_output=True, text=True)
+    check(proc.returncode == 0 and proc.stdout == "51387960843\n", "CLI receipt-run --same-commit prints the run of the commit itself")
+    proc = subprocess.run([*cli, "receipt-run", "--receipt", str(stored_receipt), "--git-sha", same_inputs, "--same-commit"], capture_output=True, text=True)
+    check(proc.returncode == 2 and '"ok": false' in proc.stdout, "CLI receipt-run --same-commit exits 2 when the full run was on another commit")
+
+    # The decision step as the release build runs it: reuse across commits is not allowed.
+    code, outputs, summary = run_step(decide_script, "release-own", sha=minted_on, verdict_file=fresh, any_commit="false", record_dir="stage-b-chain-commit")
+    check(code == 0 and outputs == {"reuse": "true", "source_run": "7"} and "verdict reused from main run 7" in summary,
+          f"release decision: the record of a full run of this commit gives reuse=true ({code}, {outputs})")
+    check(run_step.stdout.count("::notice title=stage-b-chain-same-commit-reuse::main run 7\n") == 1 and run_step.stdout.count("::notice") == 1,
+          "release decision: the reuse is stated in one notice that names the run")
+    for case, kwargs in (
+        ("a record of another commit with equal inputs", dict(sha=same_inputs, verdict_file=fresh, record_dir="stage-b-chain-commit")),
+        ("a verdict that lies only under the chain inputs", dict(sha=minted_on, verdict_file=fresh, record_dir="stage-b-chain-verdict")),
+        ("nothing stored", dict(sha=minted_on)),
+        ("a failure record of this commit", dict(sha=minted_on, verdict_file=recorded, record_dir="stage-b-chain-commit")),
+        ("an unreadable record", dict(sha=minted_on, verdict_file=garbage, record_dir="stage-b-chain-commit")),
+        ("an expired record", dict(sha=minted_on, verdict_file=Path(tmp) / "dated-age.json", record_dir="stage-b-chain-commit")),
+        ("another environment", dict(sha=minted_on, environment="ubuntu26-py3.13.1", verdict_file=fresh, record_dir="stage-b-chain-commit")),
+    ):
+        code, outputs, summary = run_step(decide_script, "release-" + case.replace(" ", "-"), any_commit="false", **kwargs)
+        check(code == 0 and outputs == {"reuse": "false", "source_run": ""} and "runs in full" in summary and "::notice" not in run_step.stdout,
+              f"release decision: {case} means the chain runs in full, and the step is not red ({code}, {outputs})")
+    for value in ("", "TRUE", "1", "yes", "True"):
+        code, outputs, _ = run_step(decide_script, f"release-switch-{value or 'empty'}", sha=same_inputs, verdict_file=fresh, any_commit=value)
+        check(code == 0 and outputs.get("reuse") == "false", f"release decision: only the exact word true allows reuse across commits, not {value!r}")
+    code, outputs, _ = run_step(decide_script, "release-switch-unset", sha=same_inputs, verdict_file=fresh, any_commit=None)
+    check(code != 0 and outputs.get("reuse") != "true", "release decision: without the switch the step is red and nothing is reused")
+    code, outputs, _ = run_step(decide_script, "step3-ignores-commit-record", sha=same_inputs, verdict_file=fresh, record_dir="stage-b-chain-commit")
+    check(code == 0 and outputs == {"reuse": "false", "source_run": ""}, "step 3 reads the record under the chain inputs only, never the one under a commit")
+
+    # The release build's own statement about the shared tests, run the way the runner runs it.
+    release_text = code_of(ROOT / ".github" / "workflows" / "build-and-release.yml")
+    result_script = Path(tmp) / "server-tests-result.sh"
+    result_script.write_text(step_script("The shared tests must report success", release_text), encoding="utf-8")
+    code, _, _ = run_step(result_script, "tests-success", sha=minted_on, extra={"RESULT": "success"})
+    check(code == 0 and "::error" not in run_step.stdout, f"release result job: success is a green job with no error ({code})")
+    for value in ("skipped", "failure", "cancelled", "", "Success", "success "):
+        code, _, _ = run_step(result_script, f"tests-{value.strip() or 'empty'}-{len(value)}", sha=minted_on, extra={"RESULT": value})
+        check(code == 1 and run_step.stdout.count("::error title=server-tests did not report success::") == 1
+              and f"server-tests ended '{value}'" in run_step.stdout and "KALIV_STAGE_B_RELEASE_SAME_COMMIT to 0" in run_step.stdout,
+              f"release result job: {value!r} is a red job that names the result and the switch ({code})")
 
     # The daily workflow's own record step, run the way the runner runs it.
     daily_text = code_of(ROOT / ".github" / "workflows" / "stage-b-chain-daily.yml")
@@ -681,7 +770,7 @@ check(not re.search(r"^\s*needs:.*stage-b-chain-shadow", caller, flags=re.MULTIL
 check("    needs: [stage-b-slices]\n" in shadow_job, "the shadow job waits for the chain")
 check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure'" in shadow_job, "the shadow job only runs next to a chain that finished")
 steps = re.split(r"\n      - ", shadow_job.split("\n    steps:\n", 1)[1])
-check(len(steps) == 8 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the eight shadow steps carries continue-on-error")
+check(len(steps) == 10 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the ten shadow steps carries continue-on-error")
 check("exit 1" not in shadow_job and "timeout-minutes: 10" in shadow_job, "the shadow job has no explicit failure and a short timeout")
 check(shadow_job.count("--allowed-ref refs/heads/main ") == 1 and shadow_job.count("--allowed-ref") == 1, "only main may have minted a verdict the shadow job accepts")
 check('--actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n' in shadow_job and "          status=0\n" in shadow_job, "exit 3 does not end the comparison step before it has reported (the runner's bash has -e)")
@@ -706,7 +795,7 @@ prefix = "modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment 
 check(shadow_job.count(prefix) == 3, "lookup, restore-keys and store share one key prefix: environment and fingerprint")
 check(f"          key: {prefix}lookup\n" in shadow_job and f"          restore-keys: |\n            {prefix}\n" in shadow_job, "the lookup matches by prefix, so a newer verdict replaces an expired one")
 check(f"          key: {prefix}${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}\n" in shadow_job, "the stored key ends in the minting run")
-check(shadow_job.count("actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9") == 1 and shadow_job.count("actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9") == 1, "the cache actions are pinned to the commit the repository already uses")
+check(shadow_job.count("actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9") == 1 and shadow_job.count("actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9") == 2 and shadow_job.count("actions/cache/save@") == 2, "the cache actions are pinned to the commit the repository already uses")
 check("actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in workflow, "...which is the pin of the Stage B workflow itself")
 
 # ADR-SYS-005 D4: every chain process runs in a directory that holds the listed files only.
@@ -724,10 +813,11 @@ check("      allow_chain_reuse:\n        required: false\n        type: boolean\
 identity_step = workflow.split("      - name: Chain fingerprint and environment\n", 1)[1].split("\n\n", 1)[0]
 lookup_step = workflow.split("      - name: Look up a chain verdict minted on main\n", 1)[1].split("      - name: Decide whether the chain verdict may stand in\n", 1)[0]
 decision_step = workflow.split("      - name: Decide whether the chain verdict may stand in\n", 1)[1].split("      - name: Materialize the chain inputs\n", 1)[0]
-check("        id: chain_identity\n" in identity_step and f"        if: {NOT_CACHED}\n" in identity_step and "set -euo pipefail" in identity_step,
-      "the fingerprint and environment are computed in the admission job itself, and a failure there is a red step")
-check(f"        if: {REUSE_ALLOWED}\n" in lookup_step and f"        if: {REUSE_ALLOWED}\n" in decision_step and "        id: chain_decision\n" in decision_step,
-      "the lookup and the decision run only where the caller allowed reuse and a fingerprint exists")
+check("        id: chain_identity\n" in identity_step and f"        if: {NOT_CACHED} || inputs.allow_same_commit_reuse\n" in identity_step and "set -euo pipefail" in identity_step,
+      "the fingerprint and environment are computed in the admission job itself, also on a per-SHA cache hit when a release may stand on its own commit, and a failure there is a red step")
+EITHER_ALLOWED = "(inputs.allow_chain_reuse || inputs.allow_same_commit_reuse) && steps.chain_identity.outputs.fingerprint != ''"
+check(lookup_step.count(f"        if: {REUSE_ALLOWED}\n") == 1 and f"        if: {EITHER_ALLOWED}\n" in decision_step and "        id: chain_decision\n" in decision_step,
+      "the lookup by chain inputs runs only where the caller allowed reuse across commits; the decision runs where either kind of reuse is allowed and a fingerprint exists")
 slices_prefix = "modelrig-stage-b-chain-verdict-v1-${{ steps.chain_identity.outputs.environment }}-${{ steps.chain_identity.outputs.fingerprint }}-"
 check(f"          key: {slices_prefix}lookup\n" in lookup_step and f"          restore-keys: |\n            {slices_prefix}\n" in lookup_step
       and "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in lookup_step and workflow.count("actions/cache/save@") == 0,
@@ -738,7 +828,7 @@ check(workflow.count("--allowed-ref refs/heads/main ") == 1 and workflow.count("
 check('> "$RUNNER_TEMP/stage-b-chain-decision.json" || status=$?\n' in decision_step and "          status=0\n" in decision_step and "set -uo pipefail" in decision_step,
       "a refusal does not end the decision step: it is an answer, not an error")
 check(decision_step.count("reuse=true") == 1 and workflow.count("reuse=true") == 1
-      and '          if [ "$status" = "0" ]; then\n            source_run="$(python3 scripts/stage_b_chain.py receipt-run --receipt "$RUNNER_TEMP/stage-b-chain-decision.json" --git-sha "$EXPECTED_SHA")" && reuse=true || reuse=false\n          fi\n' in decision_step
+      and '          if [ "$status" = "0" ]; then\n            source_run="$(python3 scripts/stage_b_chain.py receipt-run --receipt "$RUNNER_TEMP/stage-b-chain-decision.json" --git-sha "$EXPECTED_SHA" $same_commit)" && reuse=true || reuse=false\n          fi\n' in decision_step
       and "          reuse=false\n" in decision_step,
       "reuse becomes true in one place only: the verifier exited 0 and its receipt names this commit and a minting run")
 check('          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"\n' in decision_step and "      chain_reused: ${{ steps.chain_decision.outputs.reuse }}\n" in workflow
@@ -787,10 +877,11 @@ check(record_failure_step.count("verdict-create --record-failure ") == 1 and "--
       and '          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"\n' in record_failure_step and "          set -euo pipefail\n" in record_failure_step,
       "it writes a failure record for this run, in a directory emptied of the verdict that was looked up")
 store_verdict_step = shadow_job.split("      - name: Store the chain verdict\n", 1)[1]
-check("        if: steps.mint.outcome == 'success' || steps.record_failure.outcome == 'success'\n" in store_verdict_step and shadow_job.count("actions/cache/save@") == 1,
-      "one store step saves whichever record was written, under the key that ends in this run")
-check(shadow_job.count("--record-failure") == 1 and caller.count("--record-failure") == 1 and "steps.record_failure" not in verdict_job,
-      "the failure record is written in the shadow job only, and the required check does not depend on it")
+check("        if: steps.mint.outcome == 'success' || steps.record_failure.outcome == 'success'\n" in store_verdict_step and store_verdict_step.split("      - name: Record a full chain run of this commit\n", 1)[0].count("actions/cache/save@") == 1,
+      "one store step saves whichever record was written under the chain inputs, under the key that ends in this run")
+check(record_failure_step.count("--record-failure") == 1 and shadow_job.count("--record-failure") == 2 and caller.count("--record-failure") == 2
+      and "steps.record_failure" not in verdict_job and "steps.commit_record" not in verdict_job,
+      "failure records are written in the shadow job only, and the required check depends on neither of them")
 mint_step = shadow_job.split("      - name: Mint a chain verdict\n", 1)[1].split("      - name: Record a failed chain run on main\n", 1)[0]
 check("needs.stage-b-slices.result == 'success'" in mint_step and "--record-failure" not in mint_step and "steps.shadow.outputs.lookup != 'reusable'" in mint_step,
       "minting and recording a failure exclude each other: one needs a green run, the other a red one")
@@ -842,6 +933,111 @@ check(verdict_dir in store_step and verdict_dir in lookup_step and caller.count(
       "every lookup and every store names the same directory, so the cache version is the same")
 check(daily.count("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1") == 1 and daily.count("actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0") == 1
       and "        with:\n          ref: ${{ github.sha }}\n" in record_job, "the record job checks out the commit of the run with the pinned actions")
+
+# --- 16. step 5 (D12) in the workflows: a release stands on a full run of its own commit ---
+check("      allow_same_commit_reuse:\n        required: false\n        type: boolean\n        default: false\n" in workflow,
+      "same-commit reuse is an input of the called workflow and is off unless the caller turns it on")
+commit_lookup = lookup_step.split("      - name: Look up a full chain run of this commit on main\n", 1)[1]
+commit_prefix = "modelrig-stage-b-chain-commit-v1-${{ steps.chain_identity.outputs.environment }}-${{ inputs.head_sha }}-"
+check("        if: inputs.allow_same_commit_reuse && !inputs.allow_chain_reuse && steps.chain_identity.outputs.fingerprint != ''\n" in commit_lookup
+      and workflow.count("Look up a full chain run of this commit on main") == 1,
+      "the lookup by commit runs only for a caller that allows same-commit reuse and not reuse across commits")
+check(f"          key: {commit_prefix}lookup\n" in commit_lookup and f"          restore-keys: |\n            {commit_prefix}\n" in commit_lookup
+      and "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in commit_lookup and workflow.count("actions/cache/restore@") == 2,
+      "it reads by environment and commit, can never hit an exact key, and uses the pinned action")
+commit_dir = "          path: ${{ runner.temp }}/stage-b-chain-commit\n"
+check(commit_dir in commit_lookup and workflow.count(commit_dir) == 1 and workflow.count(verdict_dir) == 1 and commit_dir not in lookup_step.split("      - name: Look up a full chain run of this commit on main\n", 1)[0],
+      "each lookup restores into its own directory")
+check("          ANY_COMMIT: ${{ inputs.allow_chain_reuse }}\n" in decision_step
+      and '          same_commit="--same-commit"\n          record="$RUNNER_TEMP/stage-b-chain-commit/verdict.json"\n          if [ "$ANY_COMMIT" = "true" ]; then\n            same_commit=""\n            record="$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"\n          fi\n' in decision_step,
+      "the decision starts from the same-commit rule and the record under the commit; only reuse across commits lifts the rule and reads the other record")
+check('verdict-verify --verdict "$record" --git-sha "$EXPECTED_SHA" --environment "$ENVIRONMENT" --allowed-ref refs/heads/main $same_commit > "$RUNNER_TEMP/stage-b-chain-decision.json" || status=$?\n' in decision_step
+      and decision_step.count("$same_commit") == 3 and decision_step.count("verdict.json") == 2,
+      "verifier and receipt reader both get the rule, and the decision reads no other file")
+check('          if [ "$reuse" = "true" ] && [ -n "$same_commit" ]; then\n            echo "::notice title=stage-b-chain-same-commit-reuse::main run $source_run"\n          fi\n' in decision_step
+      and workflow.count("::notice") == 1 and "stage-b-chain-same-commit-reuse" not in reuse_titles and chain.SHADOW_NOTICE_TITLE != "stage-b-chain-same-commit-reuse",
+      "a release that stands on its own commit says so in one notice with a title of its own")
+check(workflow.count("allow_same_commit_reuse") == 4, "the input is read where the identity, the lookup and the decision are gated, and nowhere else")
+
+tests_workflow = code_of(ROOT / ".github" / "workflows" / "_tests.yml")
+release_workflow = code_of(ROOT / ".github" / "workflows" / "build-and-release.yml")
+check("      stage_b_same_commit_reuse:\n" in tests_workflow and "        required: false\n        type: boolean\n        default: false\n" in tests_workflow.split("      stage_b_same_commit_reuse:\n", 1)[1].split("\npermissions:", 1)[0]
+      and "      allow_same_commit_reuse: ${{ inputs.stage_b_same_commit_reuse }}\n" in tests_workflow.split("\n  stage-b-slices:\n", 1)[1]
+      and tests_workflow.count("allow_same_commit_reuse") == 1 and tests_workflow.count("stage_b_same_commit_reuse") == 2,
+      "the shared test workflow passes the caller's choice on unchanged, and its default is off")
+# Comment lines are read as empty lines; what is left is the call itself.
+release_call = re.sub(r"\n+", "\n", release_workflow.split("\n  server-tests:\n", 1)[1].split("\n  server-tests-result:\n", 1)[0])
+check(release_call == "    needs: version-check\n    uses: ./.github/workflows/_tests.yml\n    with:\n      stage_b_same_commit_reuse: ${{ vars.KALIV_STAGE_B_RELEASE_SAME_COMMIT == '1' && github.event_name == 'push' }}\n",
+      "the release build's test call is the shared workflow with this one input")
+check("    uses: ./.github/workflows/_tests.yml\n    with:\n      stage_b_same_commit_reuse: ${{ vars.KALIV_STAGE_B_RELEASE_SAME_COMMIT == '1' && github.event_name == 'push' }}\n" in release_call
+      and release_workflow.count("stage_b_same_commit_reuse") == 1 and release_workflow.count("vars.KALIV_STAGE_B_RELEASE_SAME_COMMIT") == 1,
+      "the release build allows it only when the owner's switch is 1, and only for a pushed tag")
+check("\non:\n  push:\n    tags:\n      - \"v*\"\n" in release_workflow, "the release build starts on a version tag")
+# Skipped shards must not turn into a green run that publishes nothing.
+result_job = re.sub(r"\n+", "\n", release_workflow.split("\n  server-tests-result:\n", 1)[1].split("\n  android-build:\n", 1)[0])
+check(result_job.startswith("    needs: server-tests\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-latest\n    steps:\n      - name: The shared tests must report success\n"
+                            "        shell: bash\n        timeout-minutes: 5\n        env:\n          RESULT: ${{ needs.server-tests.result }}\n        run: |\n"),
+      "the result job waits for the shared tests only and runs whatever they ended as; its one step reads their result and has a time limit")
+check(re.findall(r"^    ([\w-]+):", result_job, flags=re.MULTILINE) == ["needs", "if", "runs-on", "steps"],
+      "the result job has only the job keys the release rehearsal's reader knows")
+check(result_job.count("      - ") == 1 and '          if [ "$RESULT" != "success" ]; then\n' in result_job and "            exit 1\n" in result_job and "continue-on-error" not in result_job,
+      "it has one step, and anything but success is a red job")
+release_jobs = re.findall(r"^  ([a-z0-9-]+):\n", release_workflow.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+check(release_jobs == ["version-check", "ensure-draft-release", "determine-matrix", "server-tests", "server-tests-result", "android-build", "desktop-build", "server-binaries", "release"],
+      f"the release build has its eight jobs and the result job, in order: {release_jobs}")
+check(not re.search(r"^\s*needs:.*server-tests-result", release_workflow, flags=re.MULTILINE) and release_workflow.count("server-tests-result") == 1,
+      "no job waits for the result job: it only makes a skipped build red")
+for name in ("android-build", "desktop-build", "server-binaries"):
+    head = release_workflow.split(f"\n  {name}:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    needs = re.search(r"^    needs: \[([a-z, -]+)\]$", head, flags=re.MULTILINE)
+    check(needs is not None and "server-tests" in needs.group(1).split(", ") and not re.search(r"always\(\)|cancelled\(\)|failure\(\)|success\(\)", head),
+          f"{name} still needs the shared tests, and its condition names no status function, so it starts only when they reported success")
+for other in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+    text = code_of(other)
+    if other.name not in {"_stage_b_slices.yml", "_tests.yml", "build-and-release.yml"}:
+        check("same_commit_reuse" not in text and "KALIV_STAGE_B_RELEASE_SAME_COMMIT" not in text, f"{other.name} cannot let a run of the same commit stand in")
+    if other.name not in {"_stage_b_slices.yml", "exact-head-qualification.yml", "stage-b-chain-daily.yml"}:
+        check("stage-b-chain-commit" not in text, f"{other.name} neither reads nor writes a record under a commit")
+
+# Where the records under a commit come from: every full run of the commit on main.
+commit_record_step = shadow_job.split("      - name: Record a full chain run of this commit\n", 1)[1].split("      - name: Store the record of this commit\n", 1)[0]
+store_commit_step = shadow_job.split("      - name: Store the record of this commit\n", 1)[1]
+check("        id: commit_record\n        if: >-\n          github.ref == 'refs/heads/main' && steps.chain.outputs.environment != '' &&\n"
+      "          ((needs.stage-b-slices.result == 'success' && needs.stage-b-slices.outputs.chain_ran == 'success') ||\n"
+      "          (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'success'))\n        continue-on-error: true\n" in commit_record_step,
+      "a record under the commit is written only on main: for a green run whose chain ran here, or a red run whose prefix passed")
+check("steps.shadow.outputs.lookup" not in commit_record_step and "github.event_name" not in commit_record_step,
+      "it does not depend on whether a verdict for the chain inputs exists, and a dispatched full run on main counts")
+check('          rm -rf "$RUNNER_TEMP/stage-b-chain-commit"\n          if [ "$RESULT" = "success" ]; then\n' in commit_record_step and "          RESULT: ${{ needs.stage-b-slices.result }}\n" in commit_record_step
+      and commit_record_step.count("verdict-create ") == 2 and commit_record_step.count("--record-failure") == 1
+      and "--record-failure" in commit_record_step.split("          else\n", 1)[1] and "--record-failure" not in commit_record_step.split("          else\n", 1)[0]
+      and commit_record_step.count('--git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"') == 2
+      and '--all-jobs success --out "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"\n' in commit_record_step and '--all-jobs failure --out "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"\n' in commit_record_step
+      and "stage-b-chain-verdict" not in commit_record_step and "          set -euo pipefail\n" in commit_record_step,
+      "green writes a verdict and red a failure record, for this commit and this run, in a directory of its own")
+shadow_commit_prefix = "modelrig-stage-b-chain-commit-v1-${{ steps.chain.outputs.environment }}-${{ github.sha }}-"
+check("        if: steps.commit_record.outcome == 'success'\n        continue-on-error: true\n" in store_commit_step
+      and f"          key: {shadow_commit_prefix}${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}\n" in store_commit_step
+      and "          path: ${{ runner.temp }}/stage-b-chain-commit\n" in store_commit_step and caller.count("stage-b-chain-commit-v1-") == 1,
+      "the record is stored only when it was written, under environment and commit, ending in this run")
+def layout(text: str) -> str:
+    return re.sub(r"\$\{\{ [a-z_.-]+ \}\}", "<>", text)
+check(layout(shadow_commit_prefix) == layout(commit_prefix) and layout(commit_prefix) != layout(slices_prefix),
+      "the lookup by commit and the store share one key layout, which is not the layout of the records under chain inputs")
+check("      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n" in shadow_job,
+      "on main the recorded commit is the commit of the run, which is the commit in the key")
+check(caller.count("allow_chain_reuse") == 1 and "same_commit" not in caller, "the qualification workflow writes these records and never reads them")
+
+daily_commit_prefix = "modelrig-stage-b-chain-commit-v1-${{ needs.stage-b-slices.outputs.chain_environment }}-${{ github.sha }}-"
+daily_commit_store = record_job.split("      - name: Store the record under the commit\n", 1)[1]
+check('          rm -rf "$RUNNER_TEMP/stage-b-chain-commit"\n          mkdir -p "$RUNNER_TEMP/stage-b-chain-commit"\n          cp "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json" "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"\n' in record_job
+      and record_job.index('cp "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"') > record_job.index("--all-jobs failure --out")
+      and record_job.index('cp "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"') < record_job.index('echo "kind=$kind" >> "$GITHUB_OUTPUT"'),
+      "the daily run copies the record it wrote, whichever it was, into the directory of records under a commit")
+check(f"          key: {daily_commit_prefix}${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}\n" in daily_commit_store and "if:" not in daily_commit_store
+      and "        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in daily_commit_store and commit_dir in daily_commit_store
+      and daily.count("actions/cache/save@") == 2 and layout(daily_commit_prefix) == layout(commit_prefix),
+      "and stores it under environment and commit with the pinned action, in the lookup's key layout")
 
 print(f"{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
