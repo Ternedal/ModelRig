@@ -251,6 +251,10 @@ class ConversationHistoryTest {
         told("restored media") { assertEquals(listOf(job), db.addMissingMediaJobs(id, listOf(RecentMediaJob(job, db.conversationRef(id))))) }
         told("marked by a turn") { assertTrue(db.markRigDeleted(id, "rig-a")) }
         told("removed, as the rig said") { assertTrue(id in db.removeDeletedOnRig()) }
+        // After every pull, mostly with nothing to do: the open history is not searched again for it.
+        val quiet = ChatDb.historyChanges.value
+        assertEquals(emptyList<Long>(), db.removeDeletedOnRig())
+        assertEquals("nothing was marked, so nothing was written", quiet, ChatDb.historyChanges.value)
         id = db.newConversation("rig", "m", "Fire")
         told("another instance") { ChatDb(context).use { it.renameConversation(id, "Tre") } }
         val empty = db.newConversation("rig", "m", "Tom")
