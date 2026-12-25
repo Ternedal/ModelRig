@@ -1,6 +1,6 @@
 # ADR-SYS-005: Stage B-kædens verdikt genbruges på identisk input
 
-**Status:** UDKAST rev. 4, 25-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den. **Rev. 4** tilføjer trin 3 og 4 som kode på en stakket lokal gren (afsnit 12), D10 og Q8 til Q10, gør D7 og D8 konkrete og tilføjer optællingen af skyggeperioden (afsnit 11a).
+**Status:** UDKAST rev. 5, 25-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den. **Rev. 4** tilføjer trin 3 og 4 som kode på en stakket lokal gren (afsnit 12), D10 og Q8 til Q10, gør D7 og D8 konkrete og tilføjer optællingen af skyggeperioden (afsnit 11a). **Rev. 5** tilføjer D12, Q11 og trin 5 som kode (afsnit 13): et release-build må stå på en fuld kørsel af sin egen commit.
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -66,6 +66,8 @@ Listen selv, værktøjet der fortolker den, dispatcheren og workflow-filerne er 
 
 **D10. Den nyeste fulde kørsel på `main` afgør.** Er døgnkørslens præfiks grønt, og fejler kæden eller et shard, gemmer kørslen en fejlpost under samme nøglepræfiks som verdikterne. Opslaget tager den nyeste post for kædens input, og verifikatoren afviser en fejlpost under `jobs`-reglen. Så kører hver PR kæden fuldt, til en fuld kørsel på `main` er grøn igen og udsteder en ny verdikt. Uden D10 ville en rød døgnkørsel kun være en rød markering, mens genbruget fortsatte i op til 14 dage. Et rødt præfiks er produktkode på `main` og gemmer ingenting.
 
+**D12. Et release-build må stå på en fuld kørsel af sin egen commit, og kun på den.** Release-kandidaten har allerede kørt hele kæden grønt på `main` (D7), og `build-and-release` kører i dag de otte shards én gang til på samme commit, når tagget sættes. Hver fuld kørsel af en commit på `main` gemmes derfor også under selve commit'en, grøn som verdikt og rød som fejlpost, uanset om der i forvejen findes en verdikt for kædens input. Et tag-build slår den nyeste post for sin egen commit op, og verifikatoren afviser alt, der ikke er en kørsel af netop den commit (reglen `same-commit`, som kvitteringens læser håndhæver én gang til). Samme input på en anden commit er ikke nok. Mangler posten, er den for gammel, er miljøet et andet, eller er den nyeste post rød, kører buildet kæden fuldt som i dag. D7 er uændret: gate 1 dømmer stadig kandidatens egen `exact-head-qualification`-kørsel, og den skal have kørt kæden selv.
+
 **D9. Dokumentet aktiverer ingenting og ændrer ikke, hvad kæden beviser.** Ingen kontrakt fjernes eller lempes. Kun hvornår den samme dom regnes forfra, ændres.
 
 ## 3. Fravalgte alternativer
@@ -110,7 +112,9 @@ Listen selv, værktøjet der fortolker den, dispatcheren og workflow-filerne er 
 
 **Trin 4. Gate 1 og døgnkørslen** (D7, D8, D10) lander sammen med trin 3 eller før.
 
-Trin 3 og 4 findes som kode på en stakket lokal gren (afsnit 12). Trin 3 er slået fra, til repo-variablen `KALIV_STAGE_B_REUSE` er `1`.
+**Trin 5. Release-buildet står på kandidatens egen fulde kørsel** (D12). Kræver posterne fra trin 1 og Anders' valg i Q11. Det er uafhængigt af trin 3 og kan slås til, mens genbrug på tværs af commits er slået fra.
+
+Trin 3 og 4 findes som kode på en stakket lokal gren (afsnit 12). Trin 3 er slået fra, til repo-variablen `KALIV_STAGE_B_REUSE` er `1`. Trin 5 ligger på en gren oven på den (afsnit 13) og er slået fra, til repo-variablen `KALIV_STAGE_B_RELEASE_SAME_COMMIT` er `1`.
 
 Rev. 2 havde listens bevis som et selvstændigt første trin via `workflow_dispatch`. Det er lagt sammen med skyggen, fordi PR'ens egen kørsel giver samme bevis uden en ekstra kørsel på 690 jobminutter.
 
@@ -127,6 +131,7 @@ Rev. 2 havde listens bevis som et selvstændigt første trin via `workflow_dispa
 | Q8 | Må et push til `main` genbruge | Ja. Så kan en release-kandidat stå med en genbrugt verdikt, og gate 1 kræver en dispatchet fuld kørsel på pinnen (D7): én ekstra fuld kørsel pr. kandidat, mod én fuld kørsel pr. landing, hvis `main` aldrig genbruger |
 | Q9 | Skal en rød døgnkørsel stoppe genbruget (D10) | Ja. Prisen er fulde kørsler, til `main` er grøn igen, også når fejlen var en langsom runner (0,7 % af decembers fulde kørsler ramte en tidsgrænse) |
 | Q10 | Hvornår kører døgnkørslen | 03:17 UTC. Dens check-runs ligger på `main`s head, så gate 1 ser en igangværende eller rød døgnkørsel på en release-kandidat |
+| Q11 | Må release-buildet stå på en fuld kørsel af samme commit på `main` i stedet for at køre kæden igen (D12) | Ja. Kandidaten beholder sin fulde kørsel (Q3, D7); det er gentagelsen ved tagget, der falder væk. På de fire seneste releases var det 86 til 158 af de 112 til 233 minutter fra tag til udgivelse |
 | Q7 | Runner-imagets version i nøglen | Nej. En PR, der ikke rører kædens input, kan ikke ødelægge kæden; drift i imaget fanges af døgnkørslen. Med ja falder genbruget i de dage, GitHub ruller et nyt image ud |
 
 ## 8. Hvad dokumentet bevidst ikke gør
@@ -315,3 +320,48 @@ Grenen `prep/stage-b-chain-verdict-reuse-step3` ligger oven på grenen i afsnit 
 - Fejlposten fra kvalifikations-workflowet skrives af et trin, der ikke kan fælde kørslen. Skrives den ikke, fortsætter genbruget, til døgnkørslen har kørt.
 - Fejlposten siger `failure` for alle ni jobs, fordi kalderen kun kender det kaldte workflows samlede resultat.
 - `tests/workflow_exact_head_concurrency.py` og gate 1-assembleren er Foundation Leads filer. Ændringerne er et forslag.
+
+## 13. Trin 5 som kode, 25/12 (lokal gren oven på trin 3 og 4, ikke pushet)
+
+Gren `prep/stage-b-release-same-commit`, to commits oven på afsnit 12 (kode og tests, derefter dette dokument). Intet er kørt i GitHub Actions.
+
+**Målt på de fire seneste releases** (GitHubs egne kørsler, læst 25/12):
+
+| Release | Hele kæden færdig og grøn på `main`, samme commit | Tag til udgivelse | Sidste Stage B-job færdigt efter | Øvrige tests færdige efter | Jobminutter i de otte shards |
+|---|---|---|---|---|---|
+| v2.0.23 | 24/12 11:39 UTC, 27 timer før tagget | 137 min | 128 min | 17 min | 621 |
+| v2.0.22 | 15/12 10:40 UTC, 7 timer før | 112 min | 86 min | 15 min | 524 |
+| v2.0.21 | 13/12 17:03 UTC, 44 minutter før | 125 min | 117 min | 10 min | 586 |
+| v2.0.20 | 14/11 14:32 UTC, 1 time før | 233 min | 158 min | 8 min | 681 (7 shards) |
+
+Hver gang havde commit'en altså en grøn `exact-head-qualification` på `main` (et push, første forsøg) med hele kæden, før tagget blev sat, og release-buildet kørte shardene igen. Admission-delen genbruges allerede i dag gennem per-SHA-cachen; det er shardene, der gentages. Uden dem er det de øvrige tests (8 til 17 minutter) og byggetrinnene, der bestemmer ventetiden. For v2.0.23 tog byggetrinnene 9 minutter efter sidste test.
+
+**Byggetrinnene fejlede i første forsøg i to af de fire releases**, og fejlen viste sig først, da Stage B var færdig. For v2.0.22 var det røgtesten af exe-filerne på Windows-runneren, for v2.0.20 pakningen af desktop-jar'en. Byggetrinnene startede 86 og 158 minutter efter tagget. Uden gentagelsen var de startet, da de øvrige tests var færdige, 15 og 8 minutter efter tagget.
+
+**Hvad koden gør:**
+
+- `scripts/stage_b_chain.py`: `verdict-verify --same-commit` afviser en verdikt, hvis `git_sha` ikke er den commit, der kvalificeres (regel `same-commit`). `receipt-run --same-commit` afviser en kvittering, hvis fulde kørsel lå på en anden commit.
+- `_stage_b_slices.yml`: nyt input `allow_same_commit_reuse`, slået fra. Med det beregnes fingerprint og miljø også, når per-SHA-cachen rammer; et opslag for sig læser den nyeste post under `modelrig-stage-b-chain-commit-v1-<miljø>-<sha>-`; beslutningstrinnet starter med `--same-commit` og posten under commit'en, og kun `allow_chain_reuse` løfter reglen og læser posten under kædens input. Et genbrug på samme commit skrives som notitsen `stage-b-chain-same-commit-reuse` med kørslens nummer.
+- `exact-head-qualification.yml`: skyggejobbet gemmer hver fuld kørsel af en commit på `main` under commit'en: grøn, når kæden kørte i netop den kørsel, rød, når præfikset bestod og kørslen fejlede. En kørsel, der selv genbrugte, gemmer intet.
+- `stage-b-chain-daily.yml`: døgnkørslen gemmer sin post under commit'en også.
+- `_tests.yml` sender valget videre. `build-and-release.yml` slår det kun til, når `KALIV_STAGE_B_RELEASE_SAME_COMMIT` er `1`, og kun for et pushet tag.
+- `build-and-release.yml` får jobbet `server-tests-result`. Byggetrinnene starter kun, når `server-tests` melder `success`. Skulle et kaldt workflow med oversprungne jobs blive meldt som andet, ville de blive sprunget over, og kørslen ville ende grøn uden at udgive noget. Jobbet gør det tilfælde rødt og siger hvorfor. Intet venter på det.
+
+**Efterprøvet lokalt:** `tests/workflow_stage_b_chain_verdict.py` har 761 kontroller (591 før). Beslutningstrinnet køres, som runneren kører det, i begge tilstande: post for egen commit, post for en anden commit med samme input, verdikt der kun ligger under kædens input, ingen post, fejlpost, ulæselig, for gammel, andet miljø, og en kontakt, der ikke er præcis `true`. `server-tests-result` køres på samme måde med hvert udfald. 40 mutanter i værktøjets nye linjer og 49 håndlavede i værktøjet og de fem workflow-filer blev alle fanget. Hele workflow-suiten: 175 grønne og de samme 3 røde, som kræver `pwsh`, som på urørt `main`.
+
+**Dokumenteret af GitHub, ikke kørt** ([Dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching), læst 25/12):
+
+- Matcher flere caches et `restore-keys`-præfiks, hentes den senest oprettede. Det er det, "den nyeste post afgør" hviler på, her og i D10.
+- En kørsel kan hente caches fra sin egen ref og fra standardgrenen. Caches deles ikke mellem to tags. En tag-kørsel kan altså læse, hvad `main` har gemt, og release-buildet for v2.0.23 gjorde det med per-SHA-cachen.
+- En cache, der ikke er hentet i 7 dage, fjernes. Over 10 GB fjernes de caches, der er hentet for længst tid siden, først.
+
+**Hverken dokumenteret eller kørt:** at `server-tests` melder `success`, når shard-matricen springes over. Derfor `server-tests-result`: holder det ikke, bliver buildet rødt med besked, i stedet for grønt uden release. For trin 3 er samme uvished ufarlig: melder `stage-b-slices` `skipped`, afviser `stage-b-verdict` kandidaten med "Stage B was skipped without an allowed reason", også når en verdikt er meldt genbrugt (`tests/workflow_stage_b_verdict.py` har tilfældet).
+
+**Kendte svagheder:**
+
+- Posten ligger i `actions/cache`. Er den smidt ud, eller har runneren fået en ny Python-patch siden kørslen på `main`, kører release-buildet kæden fuldt. Det koster tid, ikke sikkerhed.
+- En post under en commit hentes kun af et tag-build, så den lever højst 7 dage. Sættes tagget senere end det, kører buildet kæden fuldt. På de fire seneste releases gik der mellem 44 minutter og 27 timer.
+- En genkørsel på `main`, der henter per-SHA-cachen, gemmer ingen post, hverken grøn eller rød. Det er samme begrænsning som D10 i kvalifikations-workflowet; døgnkørslen er sikkerhedsnettet.
+- Et release-build, der genbruger, har ingen Stage B-shards i sin egen kørsel. Beviset er kørslen på `main`, som notitsen nævner, og den skal læses dér.
+
+**Fravalgt:** at spørge GitHubs API, om commit'ens `exact-head-qualification` har de ni kædejobs grønne. Det ville ikke afhænge af cachen, men det kræver `actions: read` i release-workflowet, og miljøet ville ikke indgå.
