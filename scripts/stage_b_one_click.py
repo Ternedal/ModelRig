@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -25,6 +26,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -69,13 +71,13 @@ RELEASE_REPO = "Ternedal/ModelRig"
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 BACKEND_HEALTH = "http://127.0.0.1:8080/healthz"
 WORKER_HEALTH = "http://127.0.0.1:8099/healthz"
-RIG_HEALTH = "http://127.0.0.1:8099/health/full"
 AGENT3_STATUS = "http://127.0.0.1:8080/api/v1/experimental/agent3/status"
 SUPERVISOR_TASK = "KalivSupervisor"
 READY_TIMEOUT_S = 300.0
-# Ollama was measured to answer 2.4 to 2.8 minutes after boot (rig, 25/12). Below the soak
-# policy's 15-minute gap, so a wait that ends here has not by itself broken the soak.
-RIG_HEALTH_TIMEOUT_S = 600.0
+# Ollama was measured to answer 2.4 to 2.8 minutes after boot (rig, 25/12). This is only
+# how long a trial waits. It says nothing about the soak: see soak_report.
+GREEN_PROBE_TIMEOUT_S = 600.0
+SOAK_GAP_LIMIT_S = 900.0  # --max-sample-gap-seconds in KALIV_RECOVERY_SOAK_QUALIFICATION.md
 
 
 class StageBError(RuntimeError):
@@ -391,43 +393,87 @@ def wait_ready(timeout: float = READY_TIMEOUT_S) -> float | None:
     return None
 
 
-def rig_health() -> tuple[bool, str]:
-    """The worker's verdict on the whole chain, Ollama included, and what is wrong with it."""
-    try:
-        payload = get_json(RIG_HEALTH, timeout=15.0)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return False, f"/health/full svarer ikke ({type(exc).__name__})"
-    if not isinstance(payload, dict):
-        return False, "/health/full gav et ukendt svar"
-    if payload.get("ok") is True:
-        return True, ""
-    faults = payload.get("faults")
-    named = ", ".join(str(item)[:40] for item in faults[:8]) if isinstance(faults, list) else ""
-    return False, f"/health/full melder fejl i: {named or 'ukendt'}"
+def _soak_collector() -> Any:
+    path = Path(__file__).resolve().parent / "kaliv_recovery_soak_collector.py"
+    spec = importlib.util.spec_from_file_location("_stage_b_soak_collector", path)
+    if spec is None or spec.loader is None:
+        raise StageBError(f"Soak-collectoren kan ikke indlæses: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
-def wait_for_whole_rig(state: dict[str, Any], timeout: float = RIG_HEALTH_TIMEOUT_S) -> None:
-    """After the reboot, hold the supervisor trials until the soak's probe would be green.
+def take_soak_probe() -> tuple[bool, str]:
+    """One probe by the soak collector's own function; it is not written to any journal.
 
-    /healthz does not ask Ollama, but the soak probe does, and a red probe is excused only
-    until the last supervisor stamp. With Ollama still starting, that stamp was set too early
-    and the six-hour soak could not pass (#2275, 8047517488). No observation is written here.
+    The same call, limits and four fields as a real sample, so "green" cannot mean one thing
+    here and another in the soak. /healthz does not ask Ollama; this does.
     """
-    if state.get("supervisor_backend_done") and state.get("supervisor_worker_done"):
-        return
-    note("Venter på at hele riggen er klar, også Ollama. Start den ikke i hånden...")
-    deadline = time.monotonic() + timeout
-    while True:
-        healthy, detail = rig_health()
-        if healthy:
-            ok("Hele riggen er klar (/health/full).")
+    collector = _soak_collector()
+    record = collector.probe(
+        backend_url=BACKEND_HEALTH.removesuffix("/healthz"),
+        worker_url=WORKER_HEALTH.removesuffix("/healthz"),
+        heartbeat=appliance_root() / "logs" / "supervisor-heartbeat",
+    )
+    red = [field for field in collector.HEALTH_FIELDS if record[field] is not True]
+    faults = record["detail"].get("faults") or []
+    return not red, ", ".join([*red, *(f"fejl i {name}" for name in faults)])
+
+
+def soak_report(now: datetime | None = None) -> str:
+    """What the soak journal says about its own gaps, as one line for the operator.
+
+    Reads only. The trial's own wait cannot promise that the soak holds: the gap runs from
+    the last green sample, through the reboot and every earlier attempt, to the next one.
+    """
+    collector = _soak_collector()
+    journal = ROOT / "validation" / "recovery-soak-journal.jsonl"
+    if not journal.is_file():
+        return "Soak: ingen journal i checkouten. Kører der ingen soak, kan gate 9 ikke bruge denne Stage B."
+    try:
+        probes, _digest = collector.load_journal(journal)
+    except collector.CollectorError as exc:
+        return f"Soak: journalen kan ikke læses ({exc})."
+    green = [item.observed_at for item in probes if item.healthy and item.observed_at is not None]
+    if not green:
+        return "Soak: journalen har ingen grønne prøver endnu."
+    moments = [*green, max(now or datetime.now(timezone.utc), green[-1])]
+    worst = max((later - earlier).total_seconds() for earlier, later in zip(moments, moments[1:]))
+    if worst > SOAK_GAP_LIMIT_S:
+        return (
+            f"SOAKEN KAN IKKE BESTÅ: største hul mellem grønne prøver er {worst / 60:.1f} min, og "
+            f"grænsen er {SOAK_GAP_LIMIT_S / 60:.0f}. Gate 9 kræver en ny soak og en ny Stage B."
+        )
+    left = SOAK_GAP_LIMIT_S - (moments[-1] - moments[-2]).total_seconds()
+    return f"Soak: næste grønne prøve skal ligge i journalen inden {left / 60:.1f} min."
+
+
+def wait_for_green_probe(timeout: float | None = None) -> None:
+    """Return only when a soak probe is green, and answered before the deadline.
+
+    A supervisor stamp is what ends the period in which red probes are excused, so it may not
+    be written while the rig is red (#2275, 8047517488). The deadline covers the probe
+    itself: it runs in a thread, and an answer after the deadline does not count.
+    """
+    limit = GREEN_PROBE_TIMEOUT_S if timeout is None else timeout
+    deadline = time.monotonic() + limit
+    detail = "ingen prøve nåede at svare"
+    while (remaining := deadline - time.monotonic()) > 0:
+        answer: list[tuple[bool, str]] = []
+        worker = threading.Thread(target=lambda box=answer: box.append(take_soak_probe()), daemon=True)
+        worker.start()
+        worker.join(remaining)
+        if not answer or time.monotonic() > deadline:
+            break
+        green, detail = answer[0]
+        if green:
             return
-        if time.monotonic() >= deadline:
-            raise StageBError(
-                f"Riggen er ikke helt klar efter {timeout:.0f} s: {detail}. Reboot-beviset er "
-                "gemt. Ret fejlen, og kør wizard'en igen, før soakens hul når 15 minutter."
-            )
-        time.sleep(2.0)
+        time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
+    raise StageBError(
+        f"Riggen var ikke grøn inden for {limit:.0f} s ({detail}). Forsøget er ikke registreret, og "
+        f"det foregående er gemt. {soak_report()} Ret fejlen, og kør wizard'en igen."
+    )
 
 
 def listener_pid(port: int) -> int | None:
@@ -609,9 +655,16 @@ def trial_supervisor(
             after = candidate_pid
             break
         time.sleep(1.0)
-    restart_ms = round((time.monotonic() - start) * 1000.0, 3) if after else None
-    if after is not None:
-        wait_ready()
+    if after is None:
+        # Nothing is recorded: a trial that failed is not one that is done.
+        raise StageBError(
+            f"Supervisoren bragte ikke {which} tilbage. Kontrollér den planlagte opgave "
+            f"{SUPERVISOR_TASK}."
+        )
+    restart_ms = round((time.monotonic() - start) * 1000.0, 3)
+    note("Venter på en grøn prøve, også fra Ollama. Start den ikke i hånden...")
+    wait_for_green_probe()
+    note(soak_report())
     versions = live_versions()
     active_version = versions["backend_version"] if which == "backend" else versions["worker_version"]
     observed_at = datetime.now(timezone.utc).isoformat()
@@ -639,8 +692,8 @@ def trial_supervisor(
         {
             "performed": True,
             "observed_at": observed_at,
-            "restarted": after is not None,
-            "ready": after is not None,
+            "restarted": True,
+            "ready": True,
             "restart_ms": restart_ms,
             "active_version": active_version,
             "active_code_sha256": versions["worker_code_sha256"],
@@ -653,11 +706,6 @@ def trial_supervisor(
     save_observations(observations)
     state[f"{key}_done"] = True
     save_state(state)
-    if after is None:
-        raise StageBError(
-            f"Supervisoren bragte ikke {which} tilbage. Kontrollér den planlagte opgave "
-            f"{SUPERVISOR_TASK}."
-        )
     ok(f"Supervisor genstartede {which} på {restart_ms:.0f} ms (pid {before} -> {after})")
 
 
@@ -1003,7 +1051,6 @@ def main(argv: list[str] | None = None) -> int:
     # candidate is what is actually running.
     trial_good_update(observations, state)
     trial_reboot(observations, state)
-    wait_for_whole_rig(state)
     trial_supervisor(observations, state, "backend", 8080)
     trial_supervisor(observations, state, "worker", 8099)
     trial_bad_update(observations, state)

@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Stage B holds its supervisor trials until the soak's probe would be green.
+"""No supervisor stamp in Stage B while the soak's own probe is red.
 
-After the reboot Stage B called the rig ready from /healthz, which does not ask Ollama. The
-soak probe asks /health/full, which does, and a red probe is excused only until the last
-supervisor stamp (#2275, 8047517488). These cases run the real functions against a real
-HTTP server; only the clock and the other trials are replaced.
+A red soak probe is excused only until the last supervisor stamp (#2275, 8047517488), and
+/healthz does not ask Ollama. These cases run the real trial_supervisor and the real soak
+probe against a real HTTP server and a heartbeat file. Only Windows itself is replaced:
+the process list, Stop-Process and the installed files.
 
 Run: python3 tests/workflow_stage_b_waits_for_ollama.py
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
-import re
 import sys
+import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 sys.dont_write_bytecode = True
 
@@ -27,6 +31,7 @@ assert SPEC and SPEC.loader
 sb = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = sb
 SPEC.loader.exec_module(sb)
+collector = sb._soak_collector()
 
 CHECKS = 0
 FAILED: list[str] = []
@@ -40,135 +45,185 @@ def check(condition: bool, label: str) -> None:
         FAILED.append(label)
 
 
-class Worker:
-    """Answers /health/full with each given body in turn, and the last one from then on."""
+OK_FULL = {"ok": True, "faults": [], "checks": {"tools": {"ok": True}}}
+NO_OLLAMA = {"ok": False, "faults": ["ollama"], "checks": {"tools": {"ok": True}}}
 
-    def __init__(self, *bodies: bytes) -> None:
-        self.asked: list[str] = []
+
+class Rig:
+    """Backend and worker on one port, and a supervisor that beats until told not to."""
+
+    def __init__(self, full: Callable[[int], tuple[int, bytes]]) -> None:
+        self.asked, self.beating, self.stopped = 0, True, False
+        self.home = Path(tempfile.mkdtemp())
+        (self.home / "logs").mkdir()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                body = bodies[min(len(outer.asked), len(bodies) - 1)]
-                outer.asked.append(self.path)
-                self.send_response(200)
+                status, body = 200, json.dumps({"status": "ok", "version": "2.0.23"}).encode()
+                if self.path == "/health/full":
+                    outer.asked += 1
+                    status, body = full(outer.asked)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
 
             def log_message(self, *_args: Any) -> None:
                 pass
 
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_port}/health/full"
+        threading.Thread(target=self._beat, daemon=True).start()
+
+    def _beat(self) -> None:
+        while not self.stopped:
+            if self.beating:
+                (self.home / "logs" / "supervisor-heartbeat").write_text(str(int(time.time() * 1000)), encoding="ascii")
+            time.sleep(0.05)
 
     def close(self) -> None:
+        self.stopped = True
         self.server.shutdown()
         self.server.server_close()
 
 
-class Clock:
-    """time.sleep moves it; nothing waits."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += seconds
+def always(value: Any, status: int = 200) -> Callable[[int], tuple[int, bytes]]:
+    return lambda _n: (status, value if isinstance(value, bytes) else json.dumps(value).encode())
 
 
-def answer(ok: bool, *faults: str) -> bytes:
-    return json.dumps({"ok": ok, "faults": list(faults), "checks": {}}).encode()
+def trial(full: Callable[[int], tuple[int, bytes]], *, which: str = "worker", timeout: float = 20.0, beating: bool = True,
+          comes_back: bool = True, state: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The real trial_supervisor. Returns the error, what was recorded and what was saved."""
+    rig, saved = Rig(full), {"observations": 0, "state": 0}
+    rig.beating = beating
+    if not beating:
+        (rig.home / "logs" / "supervisor-heartbeat").write_text("1", encoding="ascii")
+    pids = iter([100, 200 if comes_back else None])
+    last = [None]
+
+    def listener(_port: int) -> int | None:
+        last[0] = next(pids, last[0])
+        return last[0]
+
+    def count(name: str) -> Callable[[Any], None]:
+        return lambda _value: saved.__setitem__(name, saved[name] + 1)
+
+    sb.BACKEND_HEALTH = sb.WORKER_HEALTH = rig.url + "/healthz"
+    sb.ROOT, sb.EVIDENCE = rig.home, rig.home / "evidence"
+    sb.appliance_root = lambda: rig.home
+    sb.listener_pid, sb.powershell = listener, lambda *_a, **_k: ""
+    sb.live_versions = lambda: {"backend_version": "2.0.23", "worker_version": "2.0.23", "worker_code_sha256": "", "worker_exe_sha256": "e"}
+    sb.save_observations, sb.save_state = count("observations"), count("state")
+    sb.GREEN_PROBE_TIMEOUT_S, sb.READY_TIMEOUT_S = timeout, 1.5
+    key, state = f"supervisor_{which}", {} if state is None else state
+    observations: dict[str, Any] = {"trials": {key: {"performed": False}}}
+    said, error, began = io.StringIO(), None, datetime.now(timezone.utc)
+    with contextlib.redirect_stdout(said):
+        try:
+            sb.trial_supervisor(observations, state, which, 1)
+        except sb.StageBError as exc:
+            error = str(exc)
+    rig.close()
+    return {"error": error, "trial": observations["trials"][key], "state": state, "saved": saved, "asked": rig.asked,
+            "said": said.getvalue(), "began": began, "log": (rig.home / "evidence" / f"{key}.log").exists()}
 
 
-def wait(*bodies: bytes, state: dict[str, Any] | None = None, down: bool = False) -> tuple[str | None, int, float]:
-    worker, clock = Worker(*bodies), Clock()
-    sb.RIG_HEALTH, sb.time = worker.url, clock
-    sb.note = sb.ok = sb.heading = lambda *_a, **_k: None
-    if down:
-        worker.close()
+def nothing_recorded(result: dict[str, Any]) -> bool:
+    return (result["error"] is not None and result["trial"] == {"performed": False} and result["state"] == {}
+            and result["saved"] == {"observations": 0, "state": 0} and not result["log"])
+
+
+print("\n-- the stamp waits for green, in both trials")
+for which in ("backend", "worker"):
+    r = trial(always(OK_FULL), which=which)
+    check(r["error"] is None and r["state"] == {f"supervisor_{which}_done": True} and r["trial"]["ready"] is True, f"{which}: a green rig is recorded")
+answers: list[datetime] = []
+
+
+def late(n: int) -> tuple[int, bytes]:
+    answers.append(datetime.now(timezone.utc))
+    return 200, json.dumps(NO_OLLAMA if n < 3 else OK_FULL).encode()
+
+
+r = trial(late)
+check(r["error"] is None and r["asked"] == 3 and datetime.fromisoformat(r["trial"]["observed_at"]) > answers[-1],
+      "Ollama is late: the stamp is set after the green answer, not after the new process number")
+r = trial(always(NO_OLLAMA), timeout=4.0)
+check(nothing_recorded(r) and "fejl i ollama" in r["error"], f"Ollama is down after the last restart: no stamp, no log, nothing done ({r['error']})")
+again = trial(always(OK_FULL), state=r["state"])
+check(again["error"] is None and again["state"] == {"supervisor_worker_done": True}, "a new run takes that trial again and records it")
+r = trial(always(NO_OLLAMA), state={"supervisor_worker_done": True})
+check(r["error"] is None and r["asked"] == 0, "a trial that is already recorded is not repeated")
+r = trial(always(OK_FULL), comes_back=False)
+check(nothing_recorded(r) and "bragte ikke worker tilbage" in r["error"], "the supervisor did not bring it back: nothing is recorded as done")
+
+print("\n-- green means what it means in the soak")
+for label, full, beating in (
+    ("201 with ok true", always(OK_FULL, 201), True),
+    ("a redirect", always(b"", 302), True),
+    ("no JSON", always(b"<html>"), True),
+    ("ok as text", always({**OK_FULL, "ok": "true"}), True),
+    ("a body over 1 MiB", always(b" " * (1024 * 1024 + 1) + json.dumps(OK_FULL).encode()), True),
+    ("the tool-gate check is red", always({**OK_FULL, "checks": {"tools": {"ok": False}}}), True),
+):
+    check(nothing_recorded(trial(full, timeout=3.0, beating=beating)), label)
+rig = Rig(always(OK_FULL))
+rig.beating = False
+time.sleep(0.2)
+sb.BACKEND_HEALTH = sb.WORKER_HEALTH = rig.url + "/healthz"
+sb.appliance_root = lambda: rig.home
+real_probe = collector.probe
+sb._soak_collector = lambda: collector
+collector.probe = lambda **kw: real_probe(**kw, heartbeat_settle_seconds=1.5)
+green, why = sb.take_soak_probe()
+check(not green and why == "supervisor_looping", f"a supervisor that does not beat ({why})")
+rig.close()
+collector.probe = real_probe
+
+print("\n-- the deadline covers the probe itself")
+real_take = sb.take_soak_probe
+for label, slow, limit in (("green, but after the deadline", 1.0, 0.5), ("never answers", 30.0, 0.5)):
+    sb.take_soak_probe = lambda slow=slow: (time.sleep(slow), (True, ""))[1]
+    began, stopped = time.monotonic(), False
     try:
-        sb.wait_for_whole_rig({} if state is None else state)
-        error = None
-    except sb.StageBError as exc:
-        error = str(exc)
-    finally:
-        if not down:
-            worker.close()
-    return error, len(worker.asked), clock.now - 1000.0
+        sb.wait_for_green_probe(limit)
+    except sb.StageBError:
+        stopped = True
+    check(stopped and time.monotonic() - began < limit + 0.4, f"{label}: a stop, on time ({time.monotonic() - began:.2f} s of {limit})")
+sb.take_soak_probe = real_take
+
+print("\n-- what it says about the soak itself")
+NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 
 
-print("\n-- the wait")
-check(sb.RIG_HEALTH == "http://127.0.0.1:8099/health/full", "the question goes to the worker, on loopback")
-error, asked, _ = wait(answer(True))
-check(error is None and asked == 1, "a healthy rig is asked once and goes on")
-error, asked, waited = wait(answer(False, "ollama"), answer(False, "ollama"), answer(True))
-check(error is None and asked == 3 and waited > 0, "Ollama comes up late: it waits, and goes on when all is ok")
-error, asked, waited = wait(answer(False, "ollama"))
-check(error is not None and "ollama" in error and "Reboot-beviset er gemt" in error,
-      f"Ollama never comes: a safe stop that names it ({error})")
-check(600 <= waited < 900, f"it stops after ten minutes, inside the soak's 15-minute gap ({waited:.0f} s)")
-error, _, _ = wait(answer(False, "disk", "tools"))
-check(error is not None and "disk, tools" in error, "other faults are named too")
-
-print("\n-- an answer that is no answer never counts as ready")
-for label, body in (("not JSON", b"<html>"), ("a list", b"[]"), ("no verdict", b"{}"), ("ok as text", b'{"ok": "true"}'),
-                    ("ok as a number", b'{"ok": 1}')):
-    error, _, _ = wait(body)
-    check(error is not None, f"{label}: {error and error[:90]}")
-error, _, _ = wait(answer(True), down=True)
-check(error is not None and "svarer ikke" in error, "the worker is down")
-
-print("\n-- a resumed run")
-done = {"supervisor_backend_done": True, "supervisor_worker_done": True}
-error, asked, _ = wait(answer(False, "ollama"), state=dict(done))
-check(error is None and asked == 0, "both supervisor trials done: nothing is left to hold back")
-for key in done:
-    error, asked, _ = wait(answer(False, "ollama"), state={key: True})
-    check(error is not None and asked > 0, f"only {key}: it still waits")
-
-print("\n-- its place in the real main()")
-order: list[str] = []
+def report(*minutes_ago: float, red: tuple[float, ...] = ()) -> str:
+    root = Path(tempfile.mkdtemp())
+    (root / "validation").mkdir()
+    rows = []
+    for ago in sorted([*minutes_ago, *red], reverse=True):
+        at = NOW - timedelta(minutes=ago)
+        fields = {name: ago not in red for name in collector.HEALTH_FIELDS}
+        rows.append(json.dumps({"schema": collector.PROBE_SCHEMA, "probe_started_at": (at - timedelta(seconds=2)).isoformat(),
+                                "observed_at": at.isoformat(), **fields, "detail": {}}))
+    if rows:
+        (root / "validation" / "recovery-soak-journal.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    sb.ROOT = root
+    return sb.soak_report(NOW)
 
 
-def step(name: str, *, stop: bool = False):
-    def run(*args: Any) -> None:
-        order.append(name if name != "supervisor" else f"supervisor-{args[2]}")
-        if stop:
-            raise sb.StageBError("not ready")
-    return run
-
-
-def run_main(*, stop: bool) -> str | None:
-    order.clear()
-    sb.os = type("os", (), {"chdir": staticmethod(lambda _p: None), "environ": {}})
-    sb.preflight = lambda: {"git_sha": "a" * 40}
-    sb.load_state = lambda _sha: {}
-    sb.build_observations = lambda _candidate: {}
-    sb.EVIDENCE = type("dir", (), {"mkdir": staticmethod(lambda **_k: None)})
-    sb.save_observations = lambda _obs: None
-    sb.print = lambda *_a, **_k: None
-    sb.trial_good_update, sb.trial_reboot = step("update"), step("reboot")
-    sb.wait_for_whole_rig = step("whole rig", stop=stop)
-    sb.trial_supervisor, sb.trial_bad_update = step("supervisor"), step("bad update")
-    try:
-        sb.main([])
-    except sb.StageBError as exc:
-        return str(exc)
-    return None
-
-
-check(run_main(stop=False) is None and order == ["update", "reboot", "whole rig", "supervisor-backend", "supervisor-worker", "bad update"],
-      f"after the reboot and before both supervisor trials ({order})")
-check(run_main(stop=True) == "not ready" and order[-1] == "whole rig", "a rig that is not ready stops before the last stamps")
-
-print("\n-- the soak asks the same question")
-collector = (ROOT / "scripts" / "kaliv_recovery_soak_collector.py").read_text(encoding="utf-8")
-check(re.search(r'worker_url \+ "/health/full"', collector) is not None, "the soak probe reads /health/full on the worker")
+check("inden 11.0 min" in report(14, 9, 4), f"4 of 15 minutes are used ({report(14, 9, 4)})")
+check("KAN IKKE BESTÅ" in report(20.5, 15.5) and "15.5 min" in report(20.5, 15.5), "the review's case: over 15 minutes since the last green one")
+check("inden" in report(20, 15), "exactly 15 minutes is still allowed, as in the qualifier")
+check("KAN IKKE BESTÅ" in report(14, 9, 4, 40), "an old gap still counts on a resumed run, though the last sample is fresh")
+check("KAN IKKE BESTÅ" in report(16, red=(11, 6, 1)), "red samples do not fill a gap")
+check("ingen journal" in report(), "no soak is running")
+sb.ROOT = Path(tempfile.mkdtemp())
+(sb.ROOT / "validation").mkdir()
+(sb.ROOT / "validation" / "recovery-soak-journal.jsonl").write_text("x\n", encoding="utf-8")
+check("ingen grønne" in sb.soak_report(NOW), "a journal that cannot be read as samples claims nothing")
 
 print(f"\n===== STAGE B WAITS FOR OLLAMA: {CHECKS - len(FAILED)} passed, {len(FAILED)} failed =====")
 raise SystemExit(1 if FAILED else 0)
