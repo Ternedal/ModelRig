@@ -534,7 +534,10 @@ private fun RigCard(
                                         reachable = true
                                         msg = "Parringen lykkedes, men credential kunne ikke gemmes sikkert. Par igen."
                                     }
-                                }.onFailure { msg = safeErrorText(it, "Kunne ikke forbinde"); busy = false }
+                                }.onFailure {
+                                    val said = safeErrorText(it, "Kunne ikke forbinde")
+                                    msg = dk.ternedal.modelrig.logic.PairingFailureText.of(said) ?: said
+                                    busy = false }
                             }
                         }
                     },
