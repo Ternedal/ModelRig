@@ -166,6 +166,26 @@ class PersonalMemoryChangesTest {
         }
     }
 
+    // Left at the very moment it begins: either it is not sent, or the next opening waits for it.
+    @Test
+    fun leavingAndBeginningAgree() = runBlocking {
+        var known = 0
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        repeat(3_000) {
+            val leaving = launch(Dispatchers.Default) {
+                changes.make(item(1, "Solsikke"), "a", Dispatchers.IO, {}) { sent.incrementAndGet(); MemoryAnswer.Ok(Unit) }
+            }
+            repeat(it % 40) { Thread.onSpinWait() }
+            leaving.cancel()
+            leaving.join()
+            assertTrue(changes.free())
+            known = sent.get()
+            Thread.yield()
+            assertEquals("nothing was sent after that", known, sent.get())
+        }
+        assertTrue("both happened: $known", known in 1 until 3_000)
+    }
+
     // The rig's answer is lost, and it makes the change only after the list was read again.
     @Test
     fun anUnclearEndIsSaidUntilTheListShowsIt() = runBlocking {
