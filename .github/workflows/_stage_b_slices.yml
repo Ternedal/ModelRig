@@ -6,6 +6,14 @@ on:
       head_sha:
         required: true
         type: string
+      # ADR-SYS-005 step 3. When true, a verified chain verdict that main minted
+      # for exactly these chain inputs stands in for the chain, and the chain
+      # jobs are skipped. The prefix still runs on this head. Only the exact-head
+      # qualification passes it; a caller that builds a release never does (D7).
+      allow_chain_reuse:
+        required: false
+        type: boolean
+        default: false
     # ADR-SYS-005: the admission job runs in two parts. The prefix reads product
     # code and is never reused; the chain is what a verdict stands in for. A
     # caller comparing a stored verdict with this run needs to know which of the
@@ -14,6 +22,18 @@ on:
       admission_prefix:
         description: Outcome of the admission prefix step (success, failure, skipped, or empty when it never started).
         value: ${{ jobs.stage-b-admission.outputs.prefix }}
+      chain_reused:
+        description: "'true' when a verified verdict stood in for the chain and the chain jobs were skipped; anything else means the chain ran or was due to run."
+        value: ${{ jobs.stage-b-admission.outputs.chain_reused }}
+      chain_ran:
+        description: Outcome of the admission chain step in this run (success only when the chain itself ran green here).
+        value: ${{ jobs.stage-b-admission.outputs.chain_ran }}
+      chain_environment:
+        description: The environment key of the runner the admission chain ran on (D3).
+        value: ${{ jobs.stage-b-admission.outputs.chain_environment }}
+      chain_verdict_run:
+        description: The main run that minted the verdict, when one was reused.
+        value: ${{ jobs.stage-b-admission.outputs.chain_verdict_run }}
 
 permissions:
   contents: read
@@ -38,6 +58,10 @@ jobs:
       cancel-in-progress: false
     outputs:
       prefix: ${{ steps.admission_prefix.outcome }}
+      chain_reused: ${{ steps.chain_decision.outputs.reuse }}
+      chain_ran: ${{ steps.admission_chain.outcome }}
+      chain_environment: ${{ steps.chain_identity.outputs.environment }}
+      chain_verdict_run: ${{ steps.chain_decision.outputs.source_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,19 +114,75 @@ jobs:
         shell: bash
         run: PYTHONPATH=worker python3 -u tests/workflow_stage_b_physical_gate.py
 
+      # ADR-SYS-005 D3: what the chain reads, and the runner it runs on.
+      - name: Chain fingerprint and environment
+        id: chain_identity
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        env:
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/stage_b_chain.py fingerprint "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-fingerprint.json"
+          fingerprint="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["chain_fingerprint"])' "$RUNNER_TEMP/stage-b-chain-fingerprint.json")"
+          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+
+      # ADR-SYS-005 step 3 (D5, D6). Only a verdict that the verifier accepts for
+      # this commit, this environment and a mint on main skips the chain. No file,
+      # an unreadable file or any refusal means the chain runs in full.
+      - name: Look up a chain verdict minted on main
+        if: inputs.allow_chain_reuse && steps.chain_identity.outputs.fingerprint != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stage-b-chain-verdict
+          key: modelrig-stage-b-chain-verdict-v1-${{ steps.chain_identity.outputs.environment }}-${{ steps.chain_identity.outputs.fingerprint }}-lookup
+          restore-keys: |
+            modelrig-stage-b-chain-verdict-v1-${{ steps.chain_identity.outputs.environment }}-${{ steps.chain_identity.outputs.fingerprint }}-
+
+      - name: Decide whether the chain verdict may stand in
+        id: chain_decision
+        if: inputs.allow_chain_reuse && steps.chain_identity.outputs.fingerprint != ''
+        env:
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+          ENVIRONMENT: ${{ steps.chain_identity.outputs.environment }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          # The runner starts bash with -e. A refusal (exit 1) and an unusable
+          # file (exit 2) are answers, not errors: they mean "run the chain".
+          status=0
+          python3 scripts/stage_b_chain.py verdict-verify --verdict "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json" --git-sha "$EXPECTED_SHA" --environment "$ENVIRONMENT" --allowed-ref refs/heads/main > "$RUNNER_TEMP/stage-b-chain-decision.json" || status=$?
+          cat "$RUNNER_TEMP/stage-b-chain-decision.json" || true
+          reuse=false
+          source_run=""
+          if [ "$status" = "0" ]; then
+            source_run="$(python3 scripts/stage_b_chain.py receipt-run --receipt "$RUNNER_TEMP/stage-b-chain-decision.json" --git-sha "$EXPECTED_SHA")" && reuse=true || reuse=false
+          fi
+          {
+            echo "### Stage B chain: $([ "$reuse" = "true" ] && echo "verdict reused from main run $source_run" || echo "runs in full")"
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-chain-decision.json" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
+          echo "source_run=$source_run" >> "$GITHUB_OUTPUT"
+
       # ADR-SYS-005 D4: the chain runs in a directory that holds the files
       # matched by stage_b_chain_inputs.txt and nothing else. A chain that
       # needs a file outside the list fails here, in the pull request that
       # introduces the dependency, instead of quietly reusing a verdict later.
       - name: Materialize the chain inputs
-        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true' && steps.chain_decision.outputs.reuse != 'true'
         env:
           EXPECTED_SHA: ${{ inputs.head_sha }}
         shell: bash
         run: python3 scripts/stage_b_chain.py materialize --dest "$RUNNER_TEMP/modelrig-stage-b-chain" "$EXPECTED_SHA"
 
       - name: Run Stage-B admission chain and publish canonical cache root
-        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        id: admission_chain
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true' && steps.chain_decision.outputs.reuse != 'true'
         working-directory: ${{ runner.temp }}/modelrig-stage-b-chain
         env:
           MODELRIG_BIN: /tmp/modelrig-server
@@ -114,7 +194,7 @@ jobs:
         run: PYTHONPATH=worker python3 -u tests/workflow_stage_b_physical_gate.py
 
       - name: Seal exact-head Stage-B shared cache
-        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true' && steps.chain_decision.outputs.reuse != 'true'
         env:
           EXPECTED_SHA: ${{ inputs.head_sha }}
           CACHE_ROOT: ${{ runner.temp }}/modelrig-stage-b-cache
@@ -122,6 +202,7 @@ jobs:
         run: python3 scripts/stage_b_cache_manifest.py create --root "$CACHE_ROOT" --head-sha "$EXPECTED_SHA"
 
       - name: Verify exact-head Stage-B shared cache
+        if: steps.chain_decision.outputs.reuse != 'true'
         env:
           EXPECTED_SHA: ${{ inputs.head_sha }}
           CACHE_ROOT: ${{ runner.temp }}/modelrig-stage-b-cache
@@ -129,6 +210,7 @@ jobs:
         run: python3 scripts/stage_b_cache_manifest.py verify --root "$CACHE_ROOT" --head-sha "$EXPECTED_SHA"
 
       - name: Upload exact-head Stage-B cache
+        if: steps.chain_decision.outputs.reuse != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage-b-cache-${{ inputs.head_sha }}
@@ -141,6 +223,9 @@ jobs:
 
   stage-b-shard:
     needs: stage-b-admission
+    # ADR-SYS-005 step 3: with a verified verdict standing in, there is no cache
+    # root to run from and nothing left to prove. Every other case runs.
+    if: needs.stage-b-admission.outputs.chain_reused != 'true'
     name: stage-b-${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 355

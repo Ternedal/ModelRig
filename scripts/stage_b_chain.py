@@ -23,6 +23,9 @@ reused for another commit.
 * **``verdict-verify``** recomputes the fingerprint for the commit being
   qualified and accepts the verdict only if every rule below holds. Anything
   else is "no reuse": the caller runs the chain in full.
+* **``receipt-run``** reads what ``verdict-verify`` printed and names the
+  main run behind an accepted verdict. The workflow skips the chain only
+  when both agree, so a wrong exit code alone cannot skip it.
 * **``shadow``** is the same decision made next to a full run that happened
   anyway. It reports whether reuse would have agreed with the run. It gates
   nothing; it is how the shadow period collects its evidence.
@@ -40,6 +43,7 @@ Usage::
         --job stage-b-admission=success ... --out <file>
     python scripts/stage_b_chain.py verdict-verify --verdict <file> --git-sha <sha> \\
         --environment <key> --allowed-ref refs/heads/main [--max-age-days 14]
+    python scripts/stage_b_chain.py receipt-run --receipt <verdict-verify output> --git-sha <sha>
     python scripts/stage_b_chain.py shadow --verdict <file, may be absent> \\
         --git-sha <sha> --environment <key> --allowed-ref refs/heads/main \\
         --actual <success|failure|cancelled|skipped>
@@ -366,6 +370,24 @@ def create_verdict(
     return verdict
 
 
+def receipt_run(receipt: object, *, git_sha: str) -> int:
+    """The main run behind an accepted verdict, or ChainError.
+
+    ``verdict-verify`` exits 0 and prints a receipt when reuse is allowed. A
+    caller that skips work on that answer reads the receipt as well: it must
+    say reuse, for the commit being qualified, from a named run.
+    """
+    if not isinstance(receipt, dict) or receipt.get("ok") is not True or receipt.get("reuse") is not True:
+        raise ChainError("the receipt does not allow reuse")
+    if receipt.get("git_sha") != git_sha:
+        raise ChainError("the receipt is for another commit")
+    source = receipt.get("source")
+    run_id = source.get("run_id") if isinstance(source, dict) else None
+    if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+        raise ChainError("the receipt names no minting run")
+    return run_id
+
+
 def verify_verdict(
     repo_root: Path,
     verdict: object,
@@ -599,6 +621,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     p.add_argument("--allowed-ref", action="append", default=[])
     p.add_argument("--max-age-days", type=int, default=DEFAULT_MAX_AGE_DAYS)
     p.add_argument("--now")
+    p = sub.add_parser("receipt-run")
+    p.add_argument("--receipt", required=True)
+    p.add_argument("--git-sha", required=True)
     p = sub.add_parser("shadow")
     p.add_argument("--verdict")
     p.add_argument("--git-sha", required=True)
@@ -662,6 +687,13 @@ def main(argv: Iterable[str] | None = None) -> int:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(verdict, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(json.dumps({"ok": True, "verdict_sha256": verdict["verdict_sha256"], "out": str(out)}, sort_keys=True))
+            return 0
+        if args.command == "receipt-run":
+            try:
+                receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ChainError(f"receipt cannot be read as JSON: {exc}") from exc
+            print(receipt_run(receipt, git_sha=args.git_sha))
             return 0
         # The remaining command is verdict-verify; argparse admits no other.
         try:
