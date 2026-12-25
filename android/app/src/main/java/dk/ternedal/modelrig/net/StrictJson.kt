@@ -16,7 +16,7 @@ import java.nio.charset.CodingErrorAction
  */
 internal fun strictJsonObject(body: ByteArray): JSONObject {
     val text = try {
-        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(body)).toString()
     } catch (e: CharacterCodingException) {
         error("not UTF-8")
