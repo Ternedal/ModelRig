@@ -70,11 +70,11 @@ class QrCameraReleaseTest {
         override fun bind(owner: LifecycleOwner, preview: Preview, analysis: ImageAnalysis) {
             if (refuse) throw IllegalArgumentException("no back camera")
             binds++
-            bound += listOf(preview, analysis)
+            bound.addAll(listOf(preview, analysis))
         }
 
         override fun unbind(preview: Preview, analysis: ImageAnalysis) {
-            bound -= setOf<Any>(preview, analysis)
+            bound.removeAll(setOf(preview, analysis))
         }
     }
 
