@@ -1816,7 +1816,7 @@ private fun apiErrorHint(raw: String?): String {
         msg.contains("tool layer is disabled") || msg.contains("(403)") ->
             "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
         msg.contains("(401)") || msg.contains("401") ->
-            "Ikke godkendt (401). Parringen mangler eller er udløbet — brug \"Par med rig\" under Indstillinger."
+            "$UNAUTHORIZED_TEXT Brug \"Par med rig\" under Indstillinger."
         msg.contains("(404)") ->
             "Ikke fundet (404). Tjek modelnavn og at stien er /api/v1/… mod backenden."
         msg.contains("(502)") || msg.contains("(503)") ->

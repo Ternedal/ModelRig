@@ -42,4 +42,12 @@ class UnauthorizedWordingTest {
     fun `no other sentence in the app still blames an expired pairing`() {
         assertFalse(source.contains("Parringen er nok udløbet"))
     }
+
+    @Test
+    fun `no screen says that the pairing expired`() {
+        val blaming = File("src/main/java").walkTopDown().filter { it.extension == "kt" }
+            .filter { it.readText().contains("Parringen mangler eller er udløbet") }.map { it.name }.toList()
+        assertTrue("$blaming", blaming.isEmpty())
+        assertFalse(UNAUTHORIZED_TEXT.contains("udløbet"))
+    }
 }
