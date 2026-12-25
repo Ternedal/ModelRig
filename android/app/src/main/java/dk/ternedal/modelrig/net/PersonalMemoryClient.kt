@@ -102,7 +102,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
         }.getOrNull() ?: return MemoryAnswer.No(MemoryProblem.UNREACHABLE)
         return try {
             http.newCall(request).execute().use { resp ->
-                if (resp.code == 200) MemoryAnswer.Ok(read(JSONObject(resp.body.string())))
+                if (resp.code == 200) MemoryAnswer.Ok(read(strictJsonObject(resp.body.string())))
                 else MemoryAnswer.No(problem(resp, changes))
             }
         } catch (e: Exception) {
@@ -123,7 +123,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
      */
     private fun problem(resp: Response, changes: Boolean): MemoryProblem {
         val body = runCatching { resp.peekBody(4096).string() }.getOrDefault("")
-        val said = runCatching { JSONObject(body) }.getOrNull()
+        val said = runCatching { strictJsonObject(body) }.getOrNull()
         val reason = said?.opt("reason") as? String
         return when {
             resp.code == 403 && reason == "personal_memory_grant_required" -> MemoryProblem.NO_GRANT

@@ -7,8 +7,13 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** U2-M1c-3: the phone's client for the rig's memory routes, against a real HTTP server. */
+@RunWith(RobolectricTestRunner::class) // Android's own JSON classes, which are looser than the ones on a computer
+@Config(sdk = [36])
 class PersonalMemoryClientTest {
     private lateinit var server: MockWebServer
 
@@ -129,5 +134,52 @@ class PersonalMemoryClientTest {
             assertEquals(no(MemoryProblem.UNKNOWN), client().correct(item, "x"))
         }
         assertEquals(3, server.requestCount)
+    }
+
+    /** Bodies that begin with, or nearly are, [whole]; `JSONObject(String)` takes most of them. */
+    private fun spoiled(whole: String) = listOf(
+        "$whole x", "$whole$whole", "$whole}", "$whole,", "$whole<html>", "$whole null",
+        whole.dropLast(1), whole.replaceFirst("\"", "'").replaceFirst("\"", "'"), whole.replaceFirst(":", "="),
+        whole.dropLast(1) + ",}", "/* x */$whole", "$whole // x", ")]}'\n$whole", "[$whole]", "\"x\"",
+        "{" + whole.drop(1).dropLast(1) + "," + whole.drop(1), // everything twice
+    )
+
+    @Test
+    fun anAnswerIsReadToItsEnd() {
+        val page = """{"memories":[$row],"next_cursor":""}"""
+        val spaces = " \n"
+        says(200, spaces + page + spaces)
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item), "")), client().page(""))
+        for (bad in spoiled(page)) {
+            says(200, bad)
+            assertEquals(bad, no(MemoryProblem.UNAVAILABLE), client().page(""))
+        }
+        says(200, """{"memories":[],"next_cursor":"","x":""" + "[".repeat(100_000) + "]".repeat(100_000) + "}")
+        assertEquals("too deep", no(MemoryProblem.UNAVAILABLE), client().page(""))
+        for (bad in spoiled("""{"memory":$row}""")) {
+            says(200, bad)
+            assertEquals(bad, no(MemoryProblem.UNKNOWN), client().correct(item, "x"))
+        }
+        for (bad in spoiled("""{"memory":null}""")) {
+            says(200, bad)
+            assertEquals(bad, no(MemoryProblem.UNKNOWN), client().forget(item))
+        }
+    }
+
+    @Test
+    fun aRefusalIsReadToItsEnd() {
+        fun reason(r: String) = """{"error":"x","reason":"$r"}"""
+        val refusals = listOf(
+            401 to """{"error":"invalid token"}""", 401 to """{"error":"missing bearer token"}""",
+            400 to reason("invalid_request"), 403 to reason("personal_memory_grant_required"), 403 to reason("memory_changed_access_ended"),
+            404 to reason("memory_gone"), 409 to reason("memory_changed"), 422 to reason("memory_not_changeable"), 503 to reason("memory_unavailable"),
+        )
+        for ((code, whole) in refusals) for (bad in spoiled(whole)) {
+            repeat(3) { says(code, bad) }
+            assertEquals(
+                "$code $bad", listOf(no(MemoryProblem.UNAVAILABLE), no(MemoryProblem.UNKNOWN), no(MemoryProblem.UNKNOWN)),
+                listOf(client().page(""), client().correct(item, "x"), client().forget(item)),
+            )
+        }
     }
 }
