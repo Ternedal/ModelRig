@@ -493,7 +493,8 @@ private fun RigCard(
                 val hasToken = store.token != null
                 dk.ternedal.modelrig.ui.components.KalivPrimaryButton(
                     text = if (busy) "Forbinder\u2026" else "Forbind",
-                    modifier = Modifier.fillMaxWidth(),
+                    // Not fillMaxWidth: that left "Afbryd" beside it with no width at all.
+                    modifier = Modifier.weight(1f),
                     enabled = !busy && baseUrl.isNotBlank() && (code.isNotBlank() || hasToken),
                     onClick = {
                         busy = true; msg = null

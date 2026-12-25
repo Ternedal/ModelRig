@@ -2,12 +2,14 @@ package dk.ternedal.modelrig.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dk.ternedal.modelrig.MainActivity
 import dk.ternedal.modelrig.data.FakeKeystore
@@ -106,7 +108,8 @@ class ScreenBackTest {
     }
 
     private fun clearRig() {
-        compose.onNodeWithText("Afbryd").performScrollTo().performClick()
+        // It once had no width, so nobody could press it.
+        compose.onNodeWithText("Afbryd").performScrollTo().assertWidthIsAtLeast(48.dp).performClick()
         compose.waitForIdle()
     }
 
