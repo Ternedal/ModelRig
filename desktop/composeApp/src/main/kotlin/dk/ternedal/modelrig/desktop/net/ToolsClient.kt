@@ -155,7 +155,7 @@ internal object ToolsClientErrors {
      * pair/start answers 401 only when MODELRIG_ADMIN_KEY is set and no matching
      * X-Admin-Key came (handlers.go handlePairStart). The desktop does not hold that key,
      * so it says where a code can be made instead (rig run 20/12, F5, #2275 7891000652).
-     * No status number in the text: apiErrorHint would read any "401" as a lost pairing.
+     * No status number in the text: apiErrorHint would read "(401)" as refused access.
      */
     const val PAIR_START_NEEDS_ADMIN_KEY =
         "riggen kræver admin-nøglen (MODELRIG_ADMIN_KEY) for at lave en parringskode. " +
@@ -164,6 +164,20 @@ internal object ToolsClientErrors {
     /** The error for a failed pair/start: its own sentence for 401, the generic one otherwise. */
     fun pairStart(status: Int): String =
         if (status == 401) PAIR_START_NEEDS_ADMIN_KEY else http("pair/start", status)
+
+    // pair/claim: 401 is about the code (unknown, used or run out), never about this desktop's
+    // own access, so none of these carries a number that apiErrorHint would read as that.
+    const val PAIR_CLAIM_REFUSED =
+        "riggen godtog ikke koden. Den er forkert, allerede brugt eller udløbet. Prøv igen med en ny kode"
+    const val PAIR_CLAIM_THROTTLED = "for mange forsøg på kort tid. Vent lidt, og prøv igen"
+    const val PAIR_CLAIM_FAILED = "riggen kunne ikke gennemføre parringen. Prøv igen med en ny kode"
+
+    /** The error for a failed pair/claim (handlers.go handlePairClaim). */
+    fun pairClaim(status: Int): String = when (status) {
+        401 -> PAIR_CLAIM_REFUSED
+        429 -> PAIR_CLAIM_THROTTLED
+        else -> PAIR_CLAIM_FAILED
+    }
 }
 
 class ToolsClient(baseUrl: String, private val bearer: String?) {
@@ -220,7 +234,7 @@ class ToolsClient(baseUrl: String, private val bearer: String?) {
             .build()
         val claimResp = http.send(claimReq, HttpResponse.BodyHandlers.ofString())
         if (claimResp.statusCode() !in 200..299)
-            throw ToolsException(ToolsClientErrors.http("pair/claim", claimResp.statusCode()))
+            throw ToolsException(ToolsClientErrors.pairClaim(claimResp.statusCode()))
         val token = json.decodeFromString<PairClaimResponse>(claimResp.body()).token
         if (token.isEmpty()) throw ToolsException(ToolsClientErrors.invalidResponse("pair/claim"))
         return token

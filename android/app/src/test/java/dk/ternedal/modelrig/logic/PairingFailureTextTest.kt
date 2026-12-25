@@ -1,6 +1,7 @@
 package dk.ternedal.modelrig.logic
 
 import dk.ternedal.modelrig.net.ModelRigClient
+import dk.ternedal.modelrig.ui.safeErrorText
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -12,12 +13,12 @@ import java.io.File
 
 /** A refused pairing code is explained, never shown as "pairing failed (401)". */
 class PairingFailureTextTest {
-    /** Through the real client, so a new wording there cannot quietly bring the number back. */
+    /** Through the real client and safeErrorText, as the screen does it, so a new wording there cannot quietly bring the number back. */
     private fun said(status: Int): String = MockWebServer().use { rig ->
         rig.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"secret"}"""))
         rig.start()
-        val error = runCatching { ModelRigClient(rig.url("/").toString()).claimPairing("telefon", "ABCD-1234") }.exceptionOrNull()
-        checkNotNull(PairingFailureText.of(error?.message.orEmpty())) { "not worded: $error" }
+        val error = checkNotNull(runCatching { ModelRigClient(rig.url("/").toString()).claimPairing("telefon", "ABCD-1234") }.exceptionOrNull())
+        checkNotNull(PairingFailureText.of(safeErrorText(error, "Kunne ikke forbinde"))) { "not worded: $error" }
     }
 
     @Test
