@@ -17,7 +17,7 @@ object PersonalMemoryText {
     const val FORGET_TITLE = "Skal Kaliv glemme det?"
     const val FORGET_BODY = "Mindet og dets tidligere udgaver slettes på riggen. " +
         "Samtaler og sikkerhedskopier, hvor det også står, ændres ikke. Det kan ikke fortrydes."
-    const val CORRECT_NOTE = "Kaliv bruger den nye tekst fra nu af. Den gamle ligger på riggen, til du beder Kaliv glemme mindet."
+    const val CORRECT_NOTE = "Mindet bliver rettet på riggen. Den gamle tekst ligger der også, til du beder Kaliv glemme mindet."
     const val KEYBOARD_NOTE = "Tastaturet bliver bedt om ikke at lære af det, du skriver her."
     const val STALE = "Listen herunder er fra før og kan være forældet."
     const val READ_AGAIN = "Listen er hentet igen."

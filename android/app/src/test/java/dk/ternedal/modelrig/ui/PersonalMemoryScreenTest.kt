@@ -246,6 +246,14 @@ class PersonalMemoryScreenTest {
         gone(PersonalMemoryText.EMPTY)
     }
 
+    // The rig's routes work also where chat neither reads nor writes memory: a correction is no promise about chat.
+    @Test
+    fun theTextsPromiseNothingAboutWhatTheModelUses() {
+        val said = listOf(PersonalMemoryText.CORRECT_NOTE, PersonalMemoryText.CORRECTED, PersonalMemoryText.INTRO, PersonalMemoryText.FORGET_BODY)
+        assertTrue(said.toString(), said.none { it.contains("bruge", ignoreCase = true) || "fra nu af" in it })
+        assertTrue("på riggen" in PersonalMemoryText.CORRECT_NOTE && "gamle tekst" in PersonalMemoryText.CORRECT_NOTE)
+    }
+
     @Test
     fun theLengthIsCountedAsTheRigCounts() {
         assertTrue(PersonalMemoryText.canSave("a", " " + "😀".repeat(4000) + " "))
