@@ -66,7 +66,7 @@ class CloudFallbackRefusalTest {
             cloud = { register ->
                 cloudEntered++
                 CloudClient("test-only-key", cloudServer.url("/").toString())
-                    .chatStream("cloud-model", history, registerCall = register, onDelta = { out.append(it) })
+                    .chatStream("cloud-model", history, registerCall = register, onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, { out.append(it) }))
             },
         )
 

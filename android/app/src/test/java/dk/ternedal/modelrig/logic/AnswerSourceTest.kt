@@ -2,21 +2,40 @@ package dk.ternedal.modelrig.logic
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnswerSourceTest {
     private val flags = listOf(false, true)
 
-    /** "Alt" only when no choice can send a turn to the cloud; checked over every combination. */
+    /** Every choice behind the line, one by one; a new row has to be written, not computed. */
     @Test
-    fun allOnTheRigIsSaidOnlyWhenNothingCanReachTheCloud() {
-        for (mode in listOf("rig", "cloud")) for (key in flags) for (voice in flags) for (fallback in flags) {
-            val text = AnswerSource.text(mode, key, voice, fallback)
-            val canReachCloud = mode == "cloud" || (key && (voice || fallback))
-            assertEquals("$mode key=$key voice=$voice fallback=$fallback", !canReachCloud, text == AnswerSource.LOCAL)
-            assertEquals("$mode key=$key voice=$voice fallback=$fallback", canReachCloud, "Cloud" in text)
+    fun theLineForEveryCombination() {
+        val expected = mapOf(
+            // mode, key, voice, fallback
+            "rig ---" to AnswerSource.LOCAL,
+            "rig --f" to AnswerSource.LOCAL,
+            "rig -v-" to AnswerSource.LOCAL,
+            "rig -vf" to AnswerSource.LOCAL,
+            "rig k--" to AnswerSource.LOCAL,
+            "rig k-f" to AnswerSource.CLOUD_FALLBACK,
+            "rig kv-" to AnswerSource.CLOUD_VOICE,
+            "rig kvf" to AnswerSource.CLOUD_VOICE_AND_FALLBACK,
+            "cloud ---" to AnswerSource.CLOUD_WITHOUT_KEY,
+            "cloud --f" to AnswerSource.CLOUD_WITHOUT_KEY,
+            "cloud -v-" to AnswerSource.CLOUD_WITHOUT_KEY,
+            "cloud -vf" to AnswerSource.CLOUD_WITHOUT_KEY,
+            "cloud k--" to AnswerSource.CLOUD,
+            "cloud k-f" to AnswerSource.CLOUD,
+            "cloud kv-" to AnswerSource.CLOUD,
+            "cloud kvf" to AnswerSource.CLOUD,
+        )
+        val actual = buildMap {
+            for (mode in listOf("rig", "cloud")) for (key in flags) for (voice in flags) for (fallback in flags) {
+                val name = "$mode " + (if (key) "k" else "-") + (if (voice) "v" else "-") + (if (fallback) "f" else "-")
+                put(name, AnswerSource.text(mode, key, voice, fallback))
+            }
         }
+        assertEquals(expected, actual)
     }
 
     @Test
@@ -33,14 +52,25 @@ class AnswerSourceTest {
         assertEquals(AnswerSource.CLOUD_VOICE_AND_FALLBACK, AnswerSource.text("rig", true, true, true))
     }
 
-    /** The line and the turn agree on when text goes to the cloud. */
+    /**
+     * The line and the turn agree for every route the router can choose (N2 on #2670): with
+     * tools and documents on or off, a typed turn uses the cloud exactly when the line says so.
+     */
     @Test
-    fun theLineFollowsTheRouter() {
-        for (mode in listOf("rig", "cloud")) {
-            val cloud = TurnRouter.plan(TurnInput(mode, false, false, true, false)).useCloud
-            assertEquals(cloud, AnswerSource.text(mode, true, false, false) == AnswerSource.CLOUD)
+    fun theLineFollowsTheRouterOnEveryRoute() {
+        for (mode in listOf("rig", "cloud")) for (tools in flags) for (rag in flags) for (key in flags) for (ragCloud in flags) {
+            val plan = TurnRouter.plan(TurnInput(mode, tools, rag, key, ragCloud))
+            val name = "$mode tools=$tools rag=$rag key=$key ragCloud=$ragCloud"
+            // Refused in AppUi before anything is sent: "ingen cloud-nøgle".
+            val refused = plan.useCloud && !key
+            val expected = when {
+                refused -> AnswerSource.CLOUD_WITHOUT_KEY
+                plan.useCloud || plan.useRagCloud -> AnswerSource.CLOUD
+                else -> AnswerSource.LOCAL
+            }
+            assertEquals(name, expected, AnswerSource.text(mode, key, voiceUsesCloud = false, autoCloudFallback = false))
+            assertFalse("$name: tools without a key", refused && plan.useTools)
         }
-        assertTrue(TurnRouter.plan(TurnInput("cloud", false, false, true, false)).useCloud)
     }
 
     /** The screen passes the user's live choices, not constants (a fixed "rig" is the old bug). */

@@ -129,6 +129,29 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         }
     }
 
+    enum class Deletion { DELETED, NOT_THERE, FAILED }
+
+    /**
+     * Deletes [id] on the rig, for every device. Asking again is harmless. Only the authority's
+     * own answers count: 200 with `deleted: true`, or its own 404 for an id it never had. Anything
+     * else (off, no grant, unreachable, another system's answer) is a failure to try again later.
+     * Never throws.
+     */
+    fun delete(id: String): Deletion {
+        if (!isUuid(id)) return Deletion.FAILED
+        return try {
+            val resp = send(request("$PATH/$id").DELETE().build())
+            val body = parse(resp.body())
+            when {
+                resp.statusCode() == 200 && (body["deleted"] as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } == true -> Deletion.DELETED
+                resp.statusCode() == 404 && body.str("error") == AUTHORITY_UNKNOWN_ERROR -> Deletion.NOT_THERE
+                else -> Deletion.FAILED
+            }
+        } catch (_: Exception) {
+            Deletion.FAILED
+        }
+    }
+
     /** Appends one message (O5). Idempotent by [clientMessageId]. */
     fun append(id: String, clientMessageId: String, role: String, content: String) {
         require(isUuid(id) && isUuid(clientMessageId)) { "ids must be lowercase UUIDs" }
@@ -249,6 +272,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         const val PATH = "/api/v1/conversations"
         /** The error body of the rig's conversation authority for a deleted conversation. */
         const val AUTHORITY_GONE_ERROR = "conversation deleted"
+
+        /** What it answers for an id it never had; a rig without the routes answers no JSON. */
+        const val AUTHORITY_UNKNOWN_ERROR = "unknown conversation"
 
         /**
          * U1-S3c-2: whether a 410 is the rig's conversation authority saying the conversation

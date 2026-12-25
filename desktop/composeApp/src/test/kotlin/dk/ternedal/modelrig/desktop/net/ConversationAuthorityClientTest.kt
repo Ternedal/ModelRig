@@ -262,6 +262,7 @@ class ConversationAuthorityClientTest {
         val rows = mutableMapOf<String, LinkedHashMap<String, String>>()
         val seqs = mutableMapOf<String, Long>()
         val deleted = mutableSetOf<String>()
+        override fun removedHere(ref: String) = false
         @Synchronized override fun rigSeq(ref: String, rigKey: String): Long? = when {
             ref !in convs -> 0L
             ref in deleted -> null
@@ -452,6 +453,7 @@ class ConversationAuthorityClientTest {
         val release = java.util.concurrent.CountDownLatch(1)
         val base = FakeLocal()
         val local = object : ConversationSync.Local {
+            override fun removedHere(ref: String) = base.removedHere(ref)
             override fun rigSeq(ref: String, rigKey: String) = base.rigSeq(ref, rigKey)
             override fun boundRefs(rigKey: String) = base.boundRefs(rigKey)
             override fun markRigDeleted(ref: String, rigKey: String) = base.markRigDeleted(ref, rigKey)
