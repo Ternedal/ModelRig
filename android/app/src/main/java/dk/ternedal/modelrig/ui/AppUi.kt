@@ -161,7 +161,7 @@ fun AppUi(
                     store,
                     db,
                     access = access,
-                    onAccessChanged = { accessChanged++ },
+                    onAccessChanged = { },
                     pairingLink = scannedLink ?: pairingLink,
                     onScanQr = { screen = Screen.QrScan },
                     onDone = { screen = Screen.Chat },

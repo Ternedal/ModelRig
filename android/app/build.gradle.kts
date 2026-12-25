@@ -100,7 +100,7 @@ android.testOptions {
         // AndroidInterceptors (FileDescriptor.setInt$), som JDK 17+ ikke
         // eksporterer til unnamed modules. Uden flaget fejler alle screenshot-
         // tests med IllegalAccessException (#1866). Gaelder kun test-JVM'en.
-        all { it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED") }
+        all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }; it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED") }
     }
 }
 
