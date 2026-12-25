@@ -82,12 +82,15 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
     override fun page(cursor: String): MemoryAnswer<MemoryPage> =
         ask("list", JSONObject().put("cursor", cursor), changes = false) { root ->
             val rows = root.get("memories") as JSONArray
-            MemoryPage(List(rows.length()) { item(rows.get(it) as JSONObject) }, root.get("next_cursor") as String)
+            val items = List(rows.length()) { item(rows.get(it) as JSONObject) }
+            check(items.distinctBy { it.id }.size == items.size) { "a memory twice" } // the list is keyed by id
+            MemoryPage(items, (root.get("next_cursor") as String).also { check(it.isEmpty() || items.isNotEmpty()) })
         }
 
     override fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem> =
         ask("correct", JSONObject().put("id", item.id).put("version", item.version).put("value", value), changes = true) { root ->
-            item(root.get("memory") as JSONObject)
+            // A correction is a new memory in the old one's place, with the text that was asked for.
+            item(root.get("memory") as JSONObject).also { check(it.id != item.id && it.value.trim() == value.trim()) }
         }
 
     override fun forget(item: RememberedItem): MemoryAnswer<Unit> =
@@ -131,7 +134,7 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
     private fun problem(resp: Response, changes: Boolean): MemoryProblem {
         val body = whole(resp, MOST_REFUSAL)
         val said = runCatching { strictJsonObject(body) }.getOrNull()
-        val reason = said?.opt("reason") as? String
+        val reason = if (said?.opt("error") is String) said.opt("reason") as? String else null
         return when {
             resp.code == 403 && reason == "personal_memory_grant_required" -> MemoryProblem.NO_GRANT
             resp.code == 403 && reason == "memory_changed_access_ended" -> MemoryProblem.DONE_ACCESS_ENDED
@@ -148,9 +151,14 @@ class PersonalMemoryClient(baseUrl: String, private val token: String?) : Person
         }
     }
 
+    /**
+     * Every field the rig always sends (`personalMemory` in `personal_memory_api.go`), or an exception.
+     * A field more is let through: the rig may be newer than the app.
+     */
     private fun item(o: JSONObject): RememberedItem {
         fun text(key: String) = (o.get(key) as String).also { check(it.isNotEmpty()) }
         fun time(key: String) = (o.get(key) as Number).toDouble()
+        text("kind") // not shown, but a memory without it is not whole
         return RememberedItem(
             id = text("id"), version = text("version"), subject = text("subject"), predicate = text("predicate"),
             value = text("value"), reviewStatus = text("review_status"), sourceType = text("source_type"),

@@ -5,6 +5,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +28,9 @@ class PersonalMemoryClientTest {
         1766600000.1234567, 1766600000.1234567, null, canCorrect = true, canForget = true,
     )
 
+    /** The rig's answer to correcting [item] to "x". */
+    private val corrected = row.replace("memory-7f3a", "memory-8b4c").replace("Solsikke", "x")
+
     private fun client() = PersonalMemoryClient(server.url("/").toString(), "token")
     private fun says(code: Int, body: String = "") = server.enqueue(MockResponse().setResponseCode(code).setBody(body))
     private fun no(problem: MemoryProblem) = MemoryAnswer.No(problem)
@@ -35,8 +39,8 @@ class PersonalMemoryClientTest {
     fun seesCorrectsAndForgets() {
         says(200, """{"memories":[$row],"next_cursor":"5.0:x"}""")
         assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item), "5.0:x")), client().page("9.0:y"))
-        says(200, """{"memory":${row.replace("\"expires_at\":null", "\"expires_at\":2.5")}}""")
-        assertEquals(MemoryAnswer.Ok(item.copy(expiresAt = 2.5)), client().correct(item, "Kornblomst æ\"\n"))
+        says(200, """{"memory":${corrected.replace("\"expires_at\":null", "\"expires_at\":2.5").replace("\"x\"", "\"Kornblomst æ\\\"\"")}}""")
+        assertEquals(MemoryAnswer.Ok(item.copy(id = "memory-8b4c", value = "Kornblomst æ\"", expiresAt = 2.5)), client().correct(item, "Kornblomst æ\"\n"))
         says(200, """{"memory":null}""")
         assertEquals(MemoryAnswer.Ok(Unit), client().forget(item))
         val sent = List(3) { server.takeRequest() }
@@ -77,6 +81,7 @@ class PersonalMemoryClientTest {
             Triple(401, "", MemoryProblem.UNKNOWN), Triple(401, "<html>", MemoryProblem.UNKNOWN), Triple(401, """{"error":"login required"}""", MemoryProblem.UNKNOWN),
             Triple(401, """{"error":"invalid token","by":"proxy"}""", MemoryProblem.UNKNOWN), Triple(401, """{"error":null}""", MemoryProblem.UNKNOWN),
             Triple(404, "", MemoryProblem.UNKNOWN), Triple(404, "<html>not found", MemoryProblem.UNKNOWN), Triple(404, reason("else"), MemoryProblem.UNKNOWN),
+            Triple(409, """{"reason":"memory_changed"}""", MemoryProblem.UNKNOWN), Triple(409, """{"error":5,"reason":"memory_changed"}""", MemoryProblem.UNKNOWN),
             Triple(503, "", MemoryProblem.UNKNOWN), Triple(403, "", MemoryProblem.UNKNOWN),
             Triple(500, reason("memory_gone"), MemoryProblem.UNKNOWN), Triple(307, "", MemoryProblem.UNKNOWN),
         )
@@ -88,16 +93,35 @@ class PersonalMemoryClientTest {
 
     @Test
     fun anAnswerThatIsNotWholeIsNotShown() {
-        val rows = listOf(
-            row.replace("\"expires_at\":null,", ""), row.replace("\"Solsikke\"", "null"), row.replace("\"Solsikke\"", "5"),
-            row.replace("\"memory-7f3a\"", "\"\""), row.replace("\"can_forget\":true", "\"can_forget\":\"true\""),
+        val fields = listOf(
+            "id", "version", "subject", "predicate", "value", "kind", "review_status", "source_type",
+            "created_at", "updated_at", "expires_at", "can_correct", "can_forget",
         )
-        for (bad in rows) {
-            says(200, """{"memories":[$row,$bad],"next_cursor":""}""")
-            says(200, """{"memory":$bad}""")
+        assertEquals("every field of the rig's", fields.toSet(), org.json.JSONObject(row).keys().asSequence().toSet())
+        fun with(whole: String, key: String, value: Any?) = org.json.JSONObject(whole).apply { if (value == null) remove(key) else put(key, value) }.toString()
+        for (key in fields) {
+            val wrong = listOfNotNull(null, org.json.JSONObject(), if (key == "expires_at") "2.5" else org.json.JSONObject.NULL) +
+                (if (key.endsWith("_at")) listOf("1.5", true) else if (key.startsWith("can_")) listOf("true", 1) else listOf("", 5))
+            for (value in wrong + listOf<Any?>(null)) {
+                says(200, """{"memories":[$row,${with(corrected, key, value)}],"next_cursor":""}""")
+                says(200, """{"memory":${with(corrected, key, value)}}""")
+                assertEquals("$key $value", no(MemoryProblem.UNAVAILABLE), client().page(""))
+                assertEquals("$key $value", no(MemoryProblem.UNKNOWN), client().correct(item, "x"))
+            }
+        }
+        // The same memory twice, and a next page after nothing.
+        for (bad in listOf("""{"memories":[$row,$row],"next_cursor":""}""", """{"memories":[],"next_cursor":"5.0:x"}""")) {
+            says(200, bad)
             assertEquals(bad, no(MemoryProblem.UNAVAILABLE), client().page(""))
+        }
+        // Not a correction of this memory to this text.
+        for (bad in listOf(row, row.replace("Solsikke", "x"), corrected.replace("\"x\"", "\"y\""))) {
+            says(200, """{"memory":$bad}""")
             assertEquals(bad, no(MemoryProblem.UNKNOWN), client().correct(item, "x"))
         }
+        // A newer rig may say more.
+        says(200, """{"memories":[${with(row, "new", "x")}],"next_cursor":"","new":1}""")
+        assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item), "")), client().page(""))
         for (bad in listOf("", "[]", "{}", """{"memories":[]}""", """{"memories":null,"next_cursor":""}""")) {
             says(200, bad)
             assertEquals(bad, no(MemoryProblem.UNAVAILABLE), client().page(""))
@@ -162,7 +186,7 @@ class PersonalMemoryClientTest {
         }
         says(200, """{"memories":[],"next_cursor":"","x":""" + "[".repeat(100_000) + "]".repeat(100_000) + "}")
         assertEquals("too deep", no(MemoryProblem.UNAVAILABLE), client().page(""))
-        for (bad in spoiled("""{"memory":$row}""")) {
+        for (bad in spoiled("""{"memory":$corrected}""")) {
             says(200, bad)
             assertEquals(bad, no(MemoryProblem.UNKNOWN), client().correct(item, "x"))
         }
@@ -224,5 +248,20 @@ class PersonalMemoryClientTest {
         val written = """æøå 😀 \u003cb\u003e \u0026 \" \\ / \n\r\t\b\f\u0001\u2028"""
         says(200, """{"memories":[${row.replace("Solsikke", written).replace(""""created_at":1766600000.1234567""", """"created_at":1.7e+9""").replace(""""updated_at":1766600000.1234567""", """"updated_at":-0""")}],"next_cursor":""}""")
         assertEquals(MemoryAnswer.Ok(MemoryPage(listOf(item.copy(value = value, createdAt = 1.7e9, updatedAt = -0.0)), "")), client().page(""))
+    }
+
+    // The largest page the rig can have: 50 memories as long as its store takes, each sign written as six.
+    @Test
+    fun theLargestPageIsRead() {
+        val rows = (1..50).map { row.replace("memory-7f3a", "m$it").replace("Solsikke", "\\u003c".repeat(20_000)) }
+        val page = """{"memories":[${rows.joinToString(",")}],"next_cursor":"5.0:m50"}"""
+        assertTrue("near the limit", page.length > 6_000_000 && page.length < PersonalMemoryClient.MOST)
+        for (body in listOf(page, page.padEnd(PersonalMemoryClient.MOST.toInt()))) {
+            says(200, body)
+            val read = (client().page("") as MemoryAnswer.Ok).value
+            assertEquals((1..50).map { "m$it" }, read.items.map { it.id })
+            assertEquals(setOf("<".repeat(20_000)), read.items.map { it.value }.toSet())
+            assertEquals("5.0:m50", read.nextCursor)
+        }
     }
 }
