@@ -267,10 +267,10 @@ class PersonalMemoryClientTest {
         assertEquals(0, run.waitFor())
         assertEquals(
             listOf(
-                "plain POST, answer lost: bodies=2", // the setting does what it says: without [Once] a change is sent twice
-                "answer lost: bodies=1 No(problem=UNKNOWN) No(problem=UNKNOWN)",
-                "answer lost and the rig gone: bodies=1 No(problem=UNKNOWN)",
-                "the rig gone from the start: bodies=0 No(problem=UNREACHABLE)",
+                "plain POST, answer lost: begun=2 bodies=2", // the setting does what it says: without [Once] a change is sent twice
+                "answer lost: begun=1 bodies=1 No(problem=UNKNOWN) No(problem=UNKNOWN)",
+                "answer lost and the rig gone: begun=1 bodies=1 No(problem=UNKNOWN)",
+                "the rig gone from the start: begun=0 bodies=0 No(problem=UNREACHABLE)",
             ),
             said.filter { "bodies=" in it },
         )
@@ -327,6 +327,7 @@ internal object PersonalMemorySendAgain {
 
         /** Takes whole requests and never answers; [thenGone]: after the first one nobody listens. */
         fun rig(thenGone: Boolean, ask: (String) -> String): String {
+            val begun = java.util.concurrent.atomic.AtomicInteger()
             val bodies = java.util.concurrent.atomic.AtomicInteger()
             val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             thread(isDaemon = true) {
@@ -337,6 +338,7 @@ internal object PersonalMemorySendAgain {
                         fun line() = buildString { while (true) { val b = from.read(); if (b < 0 || b == 10) break; if (b != 13) append(b.toChar()) } }
                         var size = -1
                         while (true) { val l = line(); if (l.isEmpty()) break; if (l.startsWith("Content-Length", true)) size = l.substringAfter(":").trim().toInt() }
+                        if (size >= 0) begun.incrementAndGet()
                         if (size >= 0 && from.readNBytes(size).size == size) bodies.incrementAndGet()
                         if (thenGone) socket.close()
                         c.close()
@@ -345,7 +347,7 @@ internal object PersonalMemorySendAgain {
             }
             val said = ask("http://127.0.0.1:${socket.localPort}")
             socket.close()
-            return "bodies=$bodies $said".trim()
+            return "begun=$begun bodies=$bodies $said".trim()
         }
         println("plain POST, answer lost: " + rig(false) { url ->
             runCatching {
@@ -358,10 +360,10 @@ internal object PersonalMemorySendAgain {
         })
         val first = rig(false) { PersonalMemoryClient(it, "t").forget(item).toString() }
         val second = rig(false) { PersonalMemoryClient(it, "t").correct(item, "x").toString() }
-        println("answer lost: $first ${if (second.startsWith("bodies=1 ")) second.removePrefix("bodies=1 ") else second}")
+        println("answer lost: $first ${if (second.startsWith("begun=1 bodies=1 ")) second.removePrefix("begun=1 bodies=1 ") else second}")
         println("answer lost and the rig gone: " + rig(true) { PersonalMemoryClient(it, "t").forget(item).toString() })
         val port = ServerSocket(0).use { it.localPort }
-        println("the rig gone from the start: bodies=0 " + PersonalMemoryClient("http://127.0.0.1:$port", "t").forget(item))
+        println("the rig gone from the start: begun=0 bodies=0 " + PersonalMemoryClient("http://127.0.0.1:$port", "t").forget(item))
         System.out.flush()
         kotlin.system.exitProcess(0)
     }
