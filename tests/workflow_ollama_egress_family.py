@@ -23,6 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
+sys.path.insert(0, str(ROOT / "tests"))
+from support.source_code import code_of  # noqa: E402
 from app.ollama_egress_lock import daemon_family, known_generations  # noqa: E402
 from app.ollama_egress_probe_windows import read_generation  # noqa: E402
 
@@ -162,10 +164,9 @@ for name, (raw, size, want) in ANSWERS.items():
     py, sh = read_generation(raw, size, D), ps["numbers"][name] or None
     check(py == want and sh == want, f"Windows' answer: {name} (python {py}, powershell {sh})")
 
-inventory = function("Get-InventoryFrom")
-check("$family = Get-DaemonFamily $procs $roots $generation" in inventory and "ParentProcessId" not in inventory,
-      "the inventory follows parents only through Get-DaemonFamily")
-check(SOURCE.count("ParentProcessId") == 2, "and nothing else in the script follows a parent's number")
-check("CreationDate" not in SOURCE, "no wall-clock time decides who is a child")
+code = code_of(SCRIPT)
+check(code.count("$family = Get-DaemonFamily $procs $roots $generation") == 1 and code.count("ParentProcessId") == 1,
+      "the script follows a parent's number in Get-DaemonFamily only, and the inventory uses it")
+check("CreationDate" not in code, "no wall-clock time decides who is a child")
 print("OK" if not failed else "NOT OK", len(CASES), "process lists and", len(ANSWERS), "answers through both halves")
 sys.exit(1 if failed else 0)
