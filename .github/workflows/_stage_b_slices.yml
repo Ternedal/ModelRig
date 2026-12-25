@@ -14,6 +14,13 @@ on:
         required: false
         type: boolean
         default: false
+      # ADR-SYS-005 D8. When true, the admission job does not read or write the
+      # per-SHA cache: the prefix and the chain run from scratch on this runner.
+      # Only the daily full run passes it.
+      fresh_admission:
+        required: false
+        type: boolean
+        default: false
     # ADR-SYS-005: the admission job runs in two parts. The prefix reads product
     # code and is never reused; the chain is what a verdict stands in for. A
     # caller comparing a stored verdict with this run needs to know which of the
@@ -83,6 +90,7 @@ jobs:
 
       - name: Restore exact-head Stage-B shared cache
         id: stage_b_shared_cache
+        if: ${{ !inputs.fresh_admission }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/modelrig-stage-b-cache
