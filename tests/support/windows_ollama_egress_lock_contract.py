@@ -837,6 +837,9 @@ try:
             return {}
 
     def run_task(previous: str | None) -> dict:
+        """The next attestation newer than `previous`. It can come from a pass that began before
+        the call, so use it only where nothing the pass looks at has changed since `previous`,
+        or where `previous` was read while the task was paused. After a change: one_pass_after."""
         ps(f"Start-ScheduledTask -TaskName '{task}'")
         for _ in range(120):
             now = last_run()
@@ -1021,8 +1024,9 @@ try:
     ok, reason = admitted()
     check(first.get("state") == "locked-idle" and first.get("locked") is False and not ok,
           f"no daemon yet: 'locked-idle' does NOT admit (P1.10) ({first.get('state')}, {reason})")
-    d = start_daemon("127.0.0.1", wport)
-    r = run_task(first.get("checked_at"))
+    started_now: list[subprocess.Popen] = []
+    r = one_pass_after(lambda: started_now.append(start_daemon("127.0.0.1", wport)))
+    d = started_now[0] if started_now else start_daemon("127.0.0.1", wport)  # not started: already a failed check
     ok, reason = admitted()
     check(r.get("state") == "locked" and (r.get("daemon") or {}).get("pid") == d.pid and ok,
           f"the locked daemon is attested by PID and admitted -- the script's fingerprint equals Kaliv's ({reason})")
@@ -1444,7 +1448,7 @@ try:
         os.environ["PYTHONHOME"] = saved_home
     check((watch_dir / "maintenance.json").exists() and rule_names() == [] and not admitted()[0],
           "after the crash: lease left, rules gone, Kaliv refuses")
-    r = run_task(last_run().get("checked_at"))
+    r = one_pass_after(lambda: None)  # it must begin after the crash; one from before it proves nothing
     check(r.get("state") == "maintenance" and rule_names() == [],
           f"a pass before the expiry keeps 'maintenance' and does not re-lock ({r.get('state')})")
     time.sleep(max(0, started + 3 * 60 + 5 - time.time()))  # WindowMinutes 1 + 2 min grace
@@ -1551,20 +1555,32 @@ try:
     helper_dir.mkdir()
     helper = helper_dir / "msedgewebview2.exe"
     shutil.copy2(CURL, helper)
-    spawn = (f"import subprocess; p = subprocess.Popen([{str(helper)!r}, '-s', '--max-time', '70', '--noproxy', '*', "
+    spawn = (f"import subprocess; p = subprocess.Popen([{str(helper)!r}, '-s', '--max-time', '170', '--noproxy', '*', "
              f"'http://127.0.0.1:{port}/slow']); p.wait()")
-    tp = subprocess.Popen([str(tray), "-c", spawn], env=PY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    background.append(tp)
-    time.sleep(3)
-    r = run_task(r.get("checked_at"))
+    trays: list[subprocess.Popen] = []
+
+    def child_there() -> bool:
+        found, count = ps(f"@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={trays[0].pid}\" -ErrorAction Stop | "
+                          "Where-Object { $_.ExecutablePath -like '*\\TrayChild\\msedgewebview2.exe' }).Count") if trays else (False, "")
+        return found and count.strip() == "1"
+
+    def open_the_tray() -> None:
+        trays.append(subprocess.Popen([str(tray), "-c", spawn], env=PY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        background.append(trays[0])
+        time.sleep(3)
+        must(child_there(), "the tray app has no child to look at")
+
+    r = one_pass_after(open_the_tray)  # an older pass would say 'locked' without having seen the child
     ok, reason = admitted()
     code, out = lock("Check", work)
+    check(child_there(), "the tray app's child was there for the pass, Kaliv's own probe and Check")
     check(r.get("state") == "locked" and ok and code == 0
           and not any("TrayChild" in x for x in out.get("inventory", []) + out.get("uncovered", [])),
           f"a tray process with a child OUTSIDE the installation: locked, admitted, child not inventoried ({r.get('state')}, {reason})")
-    stop(tp)
-    ps(f"Get-CimInstance Win32_Process | Where-Object ExecutablePath -eq '{helper}' | "
-       f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")  # only the test's own helper
+    for tp in trays:
+        stop(tp)
+    ps("Get-CimInstance Win32_Process | Where-Object ExecutablePath -like '*\\TrayChild\\msedgewebview2.exe' | "  # long or 8.3 path
+       "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")  # only the test's own helper
 
     print("\n-- a stale attestation and removal")
     stale = dict(r, checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - EL.MAX_AGE_SECONDS - 60)))

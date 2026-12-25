@@ -473,8 +473,14 @@ check(all(part in op_body for part in ("registered=lambda: task_registered(once)
       "the contract hands over the real stop, end, removal and absence checks")
 check('task_state() in ("Ready", "Running", "Queued")' in Path(contract_path).read_text(encoding="utf-8"),
       "an unknown state after Enable is not an enabled task")
-check("Trigger" not in op_body and contract.count("= one_pass_after(") == 6,
-      "the single pass has no trigger, and the six changed cases use it")
+check("Trigger" not in op_body and contract.count("= one_pass_after(") == 9,
+      "the single pass has no trigger, and the nine changed cases use it")
+# The five that are left: two only want a fresh attestation, two compare with one read while no
+# older pass could finish (paused, or already inside the window), and one result is not judged.
+check(contract.count(" r = run_task(") == 5 and "run_task(first." not in contract and "run_task(last_run()" not in contract,
+      "no pass that follows a change is read as 'the next attestation' of the scheduled task")
+check("must(child_there()," in contract and "check(child_there()," in contract,
+      "the tray app's child is seen before the pass and after Check, so 'locked' is said with it there")
 check("return attestation.read_bytes(), attestation.stat().st_mtime_ns" in defined_as("attestation_snapshot"),
       "untouched means the same bytes AND the same write time: a renewal can write the same words")
 
