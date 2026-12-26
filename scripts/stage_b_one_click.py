@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -406,10 +407,10 @@ def _soak_collector() -> Any:
     return module
 
 
-def take_soak_probe() -> tuple[bool, str, str]:
+def take_soak_probe() -> tuple[bool, str, dict[str, Any]]:
     """One probe by the soak collector's own function; it is not written to any journal.
 
-    Returns whether it is green, what is red, and the collector's own observed_at.
+    Returns whether it is green, what is red, and the collector's own record.
 
     The same call, limits and four fields as a real sample, so "green" cannot mean one thing
     here and another in the soak. /healthz does not ask Ollama; this does.
@@ -422,10 +423,10 @@ def take_soak_probe() -> tuple[bool, str, str]:
     )
     red = [field for field in collector.HEALTH_FIELDS if record[field] is not True]
     faults = record["detail"].get("faults") or []
-    return not red, ", ".join([*red, *(f"fejl i {name}" for name in faults)]), record["observed_at"]
+    return not red, ", ".join([*red, *(f"fejl i {name}" for name in faults)]), record
 
 
-def _soak_gap(now: datetime) -> str:
+def _soak_gap(now: datetime | None) -> str:
     collector = _soak_collector()
     journal = ROOT / "validation" / "recovery-soak-journal.jsonl"
     if not journal.is_file():
@@ -433,11 +434,12 @@ def _soak_gap(now: datetime) -> str:
     if journal.stat().st_size > collector._MAX_JOURNAL_BYTES:
         return "Soak: journalen er for stor til at blive læst her, så hullet kan ikke afgøres."
     probes, _digest = collector.load_journal(journal)
+    now = now or datetime.now(timezone.utc)  # after the read: a sample added meanwhile is not "future"
+    if any(item.observed_at is not None and item.observed_at > now for item in probes):
+        return "Soak: journalen har en prøve med et tidspunkt i fremtiden, så hullet kan ikke afgøres."
     green = [item.observed_at for item in probes if item.healthy and item.observed_at is not None]
     if not green:
         return "Soak: journalen har ingen grønne prøver endnu."
-    if green[-1] > now:
-        return "Soak: journalen har en prøve med et tidspunkt i fremtiden, så hullet kan ikke afgøres."
     moments = [*green, now]
     # Whole seconds, as the qualifier counts them.
     gaps = [int((later - earlier).total_seconds()) for earlier, later in zip(moments, moments[1:])]
@@ -459,51 +461,117 @@ def soak_report(now: datetime | None = None, *, limit: float = 10.0) -> str:
     Advice only: it reads, never raises and never takes longer than `limit`, so an unreadable
     journal cannot change what a trial records. The soak qualifier still refuses that journal.
     """
-    said: list[str] = []
+    try:
+        return _within(time.monotonic() + limit, lambda: _soak_gap(now))
+    except TimeoutError:
+        return "Soak: journalen svarede ikke i tide, så hullet kan ikke afgøres."
+    except Exception as exc:  # noqa: BLE001 - whatever the journal holds, this is advice
+        return f"Soak: journalen kan ikke læses, så hullet kan ikke afgøres ({type(exc).__name__})."
 
-    def look() -> None:
+
+def _within(deadline: float, work: Callable[[], Any]) -> Any:
+    """What `work` returns or raises, or TimeoutError when it is not done by the deadline.
+
+    A socket timeout is per read, so a body that trickles never ends it. The thread may go
+    on reading after the deadline, but nobody takes its answer.
+    """
+    done: list[tuple[Any, Exception | None]] = []
+
+    def run() -> None:
         try:
-            said.append(_soak_gap(now or datetime.now(timezone.utc)))
-        except Exception as exc:  # noqa: BLE001 - whatever the journal holds, this is advice
-            said.append(f"Soak: journalen kan ikke læses, så hullet kan ikke afgøres ({type(exc).__name__}).")
+            done.append((work(), None))
+        except Exception as exc:  # noqa: BLE001 - raised again below, in the caller's thread
+            done.append((None, exc))
 
-    reader = threading.Thread(target=look, daemon=True)
-    reader.start()
-    reader.join(limit)
-    return said[0] if said else "Soak: journalen svarede ikke i tide, så hullet kan ikke afgøres."
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if not done or time.monotonic() > deadline:
+        raise TimeoutError
+    value, error = done[0]
+    if error is not None:
+        raise error
+    return value
 
 
-def wait_for_green_probe(timeout: float | None = None) -> str:
-    """Return the observed_at of a soak probe that is green and answered before the deadline.
+def wait_for_green_probe(deadline: float) -> dict[str, Any]:
+    """The collector's record of a soak probe that is green and answered before the deadline.
 
     A supervisor stamp is what ends the period in which red probes are excused, so it may not
-    be written while the rig is red (#2275, 8047517488). The deadline covers the probe
-    itself: it runs in a thread, and an answer after the deadline does not count.
+    be written while the rig is red (#2275, 8047517488).
     """
-    limit = GREEN_PROBE_TIMEOUT_S if timeout is None else timeout
-    deadline = time.monotonic() + limit
     detail = "ingen prøve nåede at svare"
-    while (remaining := deadline - time.monotonic()) > 0:
-        answer: list[tuple[bool, str, str]] = []
-
-        def ask(box: list[tuple[bool, str, str]] = answer) -> None:
-            try:
-                box.append(take_soak_probe())
-            except Exception as exc:  # noqa: BLE001 - a probe that breaks is not green
-                box.append((False, f"prøven fejlede: {exc}", ""))
-
-        worker = threading.Thread(target=ask, daemon=True)
-        worker.start()
-        worker.join(remaining)
-        if not answer or time.monotonic() > deadline:
+    while time.monotonic() < deadline:
+        try:
+            green, detail, record = _within(deadline, take_soak_probe)
+        except TimeoutError:
             break
-        green, detail, observed_at = answer[0]
+        except Exception as exc:  # noqa: BLE001 - a probe that breaks is not green
+            green, detail = False, f"prøven fejlede: {exc}"
         if green:
-            return observed_at
+            return record
         time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
+    raise StageBError(f"Riggen blev ikke grøn i tide ({detail}).")
+
+
+def process_identity(port: int) -> str:
+    """Pid, start time and exe of whatever listens on the port. A pid alone can be reused."""
+    script = (
+        f"$c=Get-NetTCPConnection -State Listen -LocalPort {port} "
+        "-ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "if($null -eq $c){exit 1}; $p=Get-Process -Id $c.OwningProcess -ErrorAction Stop; "
+        "Write-Output ('{0}|{1}|{2}' -f $p.Id,$p.StartTime.ToUniversalTime().Ticks,$p.Path)"
+    )
+    lines = powershell(script, timeout=30.0).splitlines()
+    identity = lines[-1].strip() if lines else ""
+    if len(identity.split("|")) != 3 or not all(identity.split("|")):
+        raise StageBError(f"Processen på port {port} kan ikke identificeres.")
+    return identity
+
+
+def rig_identity() -> tuple[str, str, tuple[int, ...]]:
+    """What a trial's versions and hash are about: both processes and the worker's file."""
+    exe = appliance_root() / "worker" / WORKER_ASSET
+    try:
+        stat = exe.stat()
+    except OSError as exc:
+        raise StageBError(f"Workerens exe kan ikke læses: {exc}") from exc
+    file = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return process_identity(8080), process_identity(8099), file
+
+
+def bound_evidence(which: str, pid: int) -> tuple[str, dict[str, Any]]:
+    """The stamp and the versions of one supervisor trial, about the same processes.
+
+    Green first, so the services answer; then who they are, what they run and the exe's hash;
+    then the probe that gives the stamp; then who they are again. The last look can only
+    refuse, never move the stamp. One deadline covers all of it.
+    """
+    deadline = time.monotonic() + GREEN_PROBE_TIMEOUT_S
+    try:
+        wait_for_green_probe(deadline)
+        identity = _within(deadline, rig_identity)
+        if identity[0 if which == "backend" else 1].split("|")[0] != str(pid):
+            raise StageBError(f"{which} blev genstartet igen efter pid {pid}.")
+        versions = _within(deadline, live_versions)
+        record = wait_for_green_probe(deadline)
+        if _within(deadline, rig_identity) != identity:
+            raise StageBError("En proces eller workerens exe blev skiftet, mens beviset blev taget.")
+        for name in ("backend_version", "worker_version"):
+            if not versions[name] or record["detail"].get(name) != versions[name]:
+                raise StageBError(
+                    f"{name} passer ikke: læst {versions[name] or 'intet'}, "
+                    f"i den grønne prøve {record['detail'].get(name) or 'intet'}."
+                )
+    except TimeoutError:
+        reason = "Riggens oplysninger kunne ikke læses i tide."
+    except StageBError as exc:
+        reason = str(exc)
+    else:
+        return record["observed_at"], versions
     raise StageBError(
-        f"Riggen var ikke grøn inden for {limit:.0f} s ({detail}). Forsøget er ikke registreret, og "
-        f"det foregående er gemt. {soak_report()} Ret fejlen, og kør wizard'en igen."
+        f"{reason} Hele kontrollen må tage {GREEN_PROBE_TIMEOUT_S:.0f} s. Forsøget er ikke registreret, "
+        f"og det foregående er gemt. {soak_report()} Ret fejlen, og kør wizard'en igen."
     )
 
 
@@ -693,15 +761,9 @@ def trial_supervisor(
             f"{SUPERVISOR_TASK}."
         )
     restart_ms = round((time.monotonic() - start) * 1000.0, 3)
-    # Everything slow comes before the probe: the worker exe alone is over 1 GiB to hash, and
-    # what turns red meanwhile must not get a stamp.
-    if wait_ready(READY_TIMEOUT_S) is None:
-        raise StageBError(f"{which} kom tilbage, men riggen svarer ikke. Forsøget er ikke registreret.")
-    versions = live_versions()
-    active_version = versions["backend_version"] if which == "backend" else versions["worker_version"]
     note("Venter på en grøn prøve, også fra Ollama. Start den ikke i hånden...")
-    # The stamp is the moment of the accepted probe, never a later one.
-    observed_at = wait_for_green_probe()
+    observed_at, versions = bound_evidence(which, after)
+    active_version = versions["backend_version"] if which == "backend" else versions["worker_version"]
 
     log = EVIDENCE / f"supervisor_{which}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
