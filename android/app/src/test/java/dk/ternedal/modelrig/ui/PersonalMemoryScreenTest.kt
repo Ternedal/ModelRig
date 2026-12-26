@@ -438,6 +438,7 @@ class PersonalMemoryScreenTest {
         answer()
         text("Solsikke").assertIsDisplayed()
         text(PersonalMemoryText.STALE).assertIsDisplayed()
+        text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed() // and why, while it looks again
         answer()
         gone(PersonalMemoryText.STALE)
         text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true) + " " + PersonalMemoryText.READ_AGAIN).assertIsDisplayed()

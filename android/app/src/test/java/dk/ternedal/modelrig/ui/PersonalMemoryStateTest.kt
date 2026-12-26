@@ -286,6 +286,7 @@ class PersonalMemoryStateTest {
             state.allPages()
             assertTrue(on { state.unsettled })
             state.again(); state.allPages()
+            assertEquals("only the end of it, not that it was unknown once", listOf(earlier(change)), state.said())
             assertEquals(rig.kept, on { state.items })
             assertFalse(on { state.unsettled })
         }
@@ -626,5 +627,22 @@ class PersonalMemoryStateTest {
         assertSame(x, on { desk.of("http://rig:1", "x") })
         on { desk.of("http://other:1", "x") }
         assertFalse(on { reach(desk) }.any { it === x || it == "http://rig:1" })
+    }
+
+    // A turn by another rig, with a call still out or an end not yet drawn, does not make a second state.
+    @Test
+    fun theDeskKeepsAPairingThatIsNotDone() {
+        val rig = Rig()
+        val desk = PersonalMemoryDesk { state(patience = 100, rig = it) }
+        val x = on { desk.of("http://rig:1", "x") }
+        val stop = x.at(rig, "forget")
+        x.done()
+        on { x.drawn(); x.leave(); desk.of("http://other:1", "x") }
+        assertEquals("nothing to say yet", emptyList<String>(), x.said())
+        assertSame("its call is out", x, on { desk.of("http://rig:1", "x") })
+        stop.go.countDown()
+        x.until { outcomes.any { it.text == earlier("forget") } }
+        on { desk.of("http://other:1", "x") }
+        assertSame("it has something to say", x, on { desk.of("http://rig:1", "x") })
     }
 }

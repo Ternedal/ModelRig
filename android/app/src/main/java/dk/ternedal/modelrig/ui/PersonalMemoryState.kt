@@ -147,8 +147,7 @@ internal class PersonalMemoryState(
 
     /** What has been drawn is over; what has not is said until it is. */
     private fun sayLater() {
-        val last = said?.takeIf { one -> outcomes.none { it.change === one.change } }
-        outcomes = (outcomes + listOfNotNull(last)).filter { it !in drawn }
+        outcomes = (outcomes + listOfNotNull(said)).filter { it !in drawn }
         said = null
     }
 
