@@ -61,7 +61,8 @@ Strict-wrapperen:
     prøve med soak-collectorens egen kontrol er grøn, også for Ollama, som
     først svarer nogle minutter efter boot. Start ikke Ollama i hånden. Er
     riggen ikke grøn inden ti minutter, stopper wizard'en uden at registrere
-    forsøget. Den siger også, om soakens største hul allerede er for langt.
+    forsøget. Den siger også, om soak-journalens største hul er for
+    langt; det er kun et råd og ændrer ikke forsøget.
 
 Fremdriften checkpointes i `validation/stage-b-easy-state.json`. Hvis en god
 update allerede er gennemført uden interruption-beviset, stopper wrapperen og

@@ -95,10 +95,14 @@ def always(value: Any, status: int = 200) -> Callable[[int], tuple[int, bytes]]:
 
 
 def trial(full: Callable[[int], tuple[int, bytes]], *, which: str = "worker", timeout: float = 20.0, beating: bool = True,
-          comes_back: bool = True, state: dict[str, Any] | None = None) -> dict[str, Any]:
+          comes_back: bool = True, state: dict[str, Any] | None = None, journal: bytes | None = None,
+          while_hashing: Callable[[], None] = lambda: None) -> dict[str, Any]:
     """The real trial_supervisor. Returns the error, what was recorded and what was saved."""
     rig, saved = Rig(full), {"observations": 0, "state": 0}
     rig.beating = beating
+    if journal is not None:
+        (rig.home / "validation").mkdir()
+        (rig.home / "validation" / "recovery-soak-journal.jsonl").write_bytes(journal)
     if not beating:
         (rig.home / "logs" / "supervisor-heartbeat").write_text("1", encoding="ascii")
     pids = iter([100, 200 if comes_back else None])
@@ -115,7 +119,7 @@ def trial(full: Callable[[int], tuple[int, bytes]], *, which: str = "worker", ti
     sb.ROOT, sb.EVIDENCE = rig.home, rig.home / "evidence"
     sb.appliance_root = lambda: rig.home
     sb.listener_pid, sb.powershell = listener, lambda *_a, **_k: ""
-    sb.live_versions = lambda: {"backend_version": "2.0.23", "worker_version": "2.0.23", "worker_code_sha256": "", "worker_exe_sha256": "e"}
+    sb.live_versions = lambda: while_hashing() or {"backend_version": "2.0.23", "worker_version": "2.0.23", "worker_code_sha256": "", "worker_exe_sha256": "e"}
     sb.save_observations, sb.save_state = count("observations"), count("state")
     sb.GREEN_PROBE_TIMEOUT_S, sb.READY_TIMEOUT_S = timeout, 1.5
     key, state = f"supervisor_{which}", {} if state is None else state
@@ -151,6 +155,21 @@ def late(n: int) -> tuple[int, bytes]:
 r = trial(late)
 check(r["error"] is None and r["asked"] == 3 and datetime.fromisoformat(r["trial"]["observed_at"]) > answers[-1],
       "Ollama is late: the stamp is set after the green answer, not after the new process number")
+for which in ("backend", "worker"):
+    # Review 6513227072: green when asked first, red while the 1 GiB exe is hashed.
+    ollama = {"up": True}
+    r = trial(lambda _n: (200, json.dumps(OK_FULL if ollama["up"] else NO_OLLAMA).encode()), which=which, timeout=3.0,
+              while_hashing=lambda: ollama.update(up=False))
+    check(nothing_recorded(r) and "fejl i ollama" in r["error"], f"{which}: Ollama goes down while the versions are read: no stamp")
+records: list[dict[str, Any]] = []
+plain_probe = collector.probe
+collector.probe = lambda **kw: records.append(plain_probe(**kw)) or records[-1]
+r = trial(always(OK_FULL))
+collector.probe = plain_probe
+check(len(records) == 1 and r["trial"]["observed_at"] == records[0]["observed_at"], "the stamp is the accepted probe's own observed_at")
+r = trial(lambda _n: (time.sleep(2.0), (200, json.dumps(OK_FULL).encode()))[1], timeout=1.0)
+time.sleep(2.0)
+check(nothing_recorded(r), "a green answer that arrives after the stop leaves no stamp behind")
 r = trial(always(NO_OLLAMA), timeout=4.0)
 check(nothing_recorded(r) and "fejl i ollama" in r["error"], f"Ollama is down after the last restart: no stamp, no log, nothing done ({r['error']})")
 again = trial(always(OK_FULL), state=r["state"])
@@ -159,6 +178,17 @@ r = trial(always(NO_OLLAMA), state={"supervisor_worker_done": True})
 check(r["error"] is None and r["asked"] == 0, "a trial that is already recorded is not repeated")
 r = trial(always(OK_FULL), comes_back=False)
 check(nothing_recorded(r) and "bragte ikke worker tilbage" in r["error"], "the supervisor did not bring it back: nothing is recorded as done")
+
+print("\n-- a journal that cannot be read changes nothing")
+for label, journal, says in (
+    ("a number of 5000 digits", b'{"schema": ' + b"9" * 5000 + b"}\n", "kan ikke læses"),
+    ("empty", b"", "kan ikke læses"),
+    ("not text", b"\xff\xfe\n", "ingen grønne"),
+):
+    r = trial(always(OK_FULL), journal=journal)
+    check(r["error"] is None and r["state"] == {"supervisor_worker_done": True} and says in r["said"], f"{label}: a green trial is recorded")
+    r = trial(always(NO_OLLAMA), journal=journal, timeout=1.0)
+    check(nothing_recorded(r) and "Riggen var ikke grøn" in r["error"] and says in r["error"], f"{label}: a red one gives its own reason")
 
 print("\n-- green means what it means in the soak")
 for label, full, beating in (
@@ -178,7 +208,7 @@ sb.appliance_root = lambda: rig.home
 real_probe = collector.probe
 sb._soak_collector = lambda: collector
 collector.probe = lambda **kw: real_probe(**kw, heartbeat_settle_seconds=1.5)
-green, why = sb.take_soak_probe()
+green, why, _at = sb.take_soak_probe()
 check(not green and why == "supervisor_looping", f"a supervisor that does not beat ({why})")
 rig.close()
 collector.probe = real_probe
@@ -186,14 +216,32 @@ collector.probe = real_probe
 print("\n-- the deadline covers the probe itself")
 real_take = sb.take_soak_probe
 for label, slow, limit in (("green, but after the deadline", 1.0, 0.5), ("never answers", 30.0, 0.5)):
-    sb.take_soak_probe = lambda slow=slow: (time.sleep(slow), (True, ""))[1]
+    sb.take_soak_probe = lambda slow=slow: (time.sleep(slow), (True, "", "x"))[1]
     began, stopped = time.monotonic(), False
     try:
         sb.wait_for_green_probe(limit)
     except sb.StageBError:
         stopped = True
     check(stopped and time.monotonic() - began < limit + 0.4, f"{label}: a stop, on time ({time.monotonic() - began:.2f} s of {limit})")
+
+
+def breaks() -> Any:
+    raise sb.StageBError("appliancen blev ikke fundet")
+
+
+sb.take_soak_probe = breaks
+try:
+    sb.wait_for_green_probe(0.5)
+    why = "nothing was raised"
+except sb.StageBError as exc:
+    why = str(exc)
+check("appliancen blev ikke fundet" in why, "a probe that breaks gives its own reason")
 sb.take_soak_probe = real_take
+real_gap = sb._soak_gap
+sb._soak_gap = lambda _now: time.sleep(30)
+began = time.monotonic()
+check("i tide" in sb.soak_report(limit=0.3) and time.monotonic() - began < 1.0, "a journal that hangs does not hold the trial")
+sb._soak_gap = real_gap
 
 print("\n-- what it says about the soak itself")
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
@@ -215,10 +263,12 @@ def report(*minutes_ago: float, red: tuple[float, ...] = ()) -> str:
 
 
 check("inden 11.0 min" in report(14, 9, 4), f"4 of 15 minutes are used ({report(14, 9, 4)})")
-check("KAN IKKE BESTÅ" in report(20.5, 15.5) and "15.5 min" in report(20.5, 15.5), "the review's case: over 15 minutes since the last green one")
-check("inden" in report(20, 15), "exactly 15 minutes is still allowed, as in the qualifier")
-check("KAN IKKE BESTÅ" in report(14, 9, 4, 40), "an old gap still counts on a resumed run, though the last sample is fresh")
-check("KAN IKKE BESTÅ" in report(16, red=(11, 6, 1)), "red samples do not fill a gap")
+check("FOR LANGT: 15.5 min" in report(20.5, 15.5), "the review's case: over 15 minutes since the last green one")
+check("inden" in report(20, 15) and "inden" in report(20, 900.5 / 60), "15 minutes and half a second is allowed, as the qualifier counts")
+check("FOR LANGT" in report(20, 901 / 60), "15 minutes and one second is not")
+check("FOR LANGT" in report(14, 9, 4, 40), "an old gap still counts on a resumed run, though the last sample is fresh")
+check("FOR LANGT" in report(16, red=(11, 6, 1)), "red samples do not fill a gap")
+check("fremtiden" in report(5, -5), "a time in the future: no promise")
 check("ingen journal" in report(), "no soak is running")
 sb.ROOT = Path(tempfile.mkdtemp())
 (sb.ROOT / "validation").mkdir()

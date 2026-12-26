@@ -17,6 +17,7 @@ It cannot merge, push, tag, publish a release or activate production.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
@@ -77,7 +78,7 @@ READY_TIMEOUT_S = 300.0
 # Ollama was measured to answer 2.4 to 2.8 minutes after boot (rig, 25/12). This is only
 # how long a trial waits. It says nothing about the soak: see soak_report.
 GREEN_PROBE_TIMEOUT_S = 600.0
-SOAK_GAP_LIMIT_S = 900.0  # --max-sample-gap-seconds in KALIV_RECOVERY_SOAK_QUALIFICATION.md
+SOAK_GAP_LIMIT_S = 900  # --max-sample-gap-seconds in KALIV_RECOVERY_SOAK_QUALIFICATION.md
 
 
 class StageBError(RuntimeError):
@@ -393,6 +394,7 @@ def wait_ready(timeout: float = READY_TIMEOUT_S) -> float | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
 def _soak_collector() -> Any:
     path = Path(__file__).resolve().parent / "kaliv_recovery_soak_collector.py"
     spec = importlib.util.spec_from_file_location("_stage_b_soak_collector", path)
@@ -404,8 +406,10 @@ def _soak_collector() -> Any:
     return module
 
 
-def take_soak_probe() -> tuple[bool, str]:
+def take_soak_probe() -> tuple[bool, str, str]:
     """One probe by the soak collector's own function; it is not written to any journal.
+
+    Returns whether it is green, what is red, and the collector's own observed_at.
 
     The same call, limits and four fields as a real sample, so "green" cannot mean one thing
     here and another in the soak. /healthz does not ask Ollama; this does.
@@ -418,39 +422,59 @@ def take_soak_probe() -> tuple[bool, str]:
     )
     red = [field for field in collector.HEALTH_FIELDS if record[field] is not True]
     faults = record["detail"].get("faults") or []
-    return not red, ", ".join([*red, *(f"fejl i {name}" for name in faults)])
+    return not red, ", ".join([*red, *(f"fejl i {name}" for name in faults)]), record["observed_at"]
 
 
-def soak_report(now: datetime | None = None) -> str:
-    """What the soak journal says about its own gaps, as one line for the operator.
-
-    Reads only. The trial's own wait cannot promise that the soak holds: the gap runs from
-    the last green sample, through the reboot and every earlier attempt, to the next one.
-    """
+def _soak_gap(now: datetime) -> str:
     collector = _soak_collector()
     journal = ROOT / "validation" / "recovery-soak-journal.jsonl"
     if not journal.is_file():
         return "Soak: ingen journal i checkouten. Kører der ingen soak, kan gate 9 ikke bruge denne Stage B."
-    try:
-        probes, _digest = collector.load_journal(journal)
-    except collector.CollectorError as exc:
-        return f"Soak: journalen kan ikke læses ({exc})."
+    if journal.stat().st_size > collector._MAX_JOURNAL_BYTES:
+        return "Soak: journalen er for stor til at blive læst her, så hullet kan ikke afgøres."
+    probes, _digest = collector.load_journal(journal)
     green = [item.observed_at for item in probes if item.healthy and item.observed_at is not None]
     if not green:
         return "Soak: journalen har ingen grønne prøver endnu."
-    moments = [*green, max(now or datetime.now(timezone.utc), green[-1])]
-    worst = max((later - earlier).total_seconds() for earlier, later in zip(moments, moments[1:]))
-    if worst > SOAK_GAP_LIMIT_S:
+    if green[-1] > now:
+        return "Soak: journalen har en prøve med et tidspunkt i fremtiden, så hullet kan ikke afgøres."
+    moments = [*green, now]
+    # Whole seconds, as the qualifier counts them.
+    gaps = [int((later - earlier).total_seconds()) for earlier, later in zip(moments, moments[1:])]
+    if max(gaps) > SOAK_GAP_LIMIT_S:
         return (
-            f"SOAKEN KAN IKKE BESTÅ: største hul mellem grønne prøver er {worst / 60:.1f} min, og "
-            f"grænsen er {SOAK_GAP_LIMIT_S / 60:.0f}. Gate 9 kræver en ny soak og en ny Stage B."
+            f"SOAK-HUL FOR LANGT: {max(gaps) / 60:.1f} min mellem grønne prøver, og grænsen er "
+            f"{SOAK_GAP_LIMIT_S // 60}. En soak over hele journalen består ikke; så kræver gate 9 en "
+            "ny soak og en ny Stage B."
         )
-    left = SOAK_GAP_LIMIT_S - (moments[-1] - moments[-2]).total_seconds()
-    return f"Soak: næste grønne prøve skal ligge i journalen inden {left / 60:.1f} min."
+    return (
+        f"Soak: næste grønne prøve skal ligge i journalen inden {(SOAK_GAP_LIMIT_S - gaps[-1]) / 60:.1f} "
+        "min. Det gælder kun hullet; resten afgør soak-kvalifikationen."
+    )
 
 
-def wait_for_green_probe(timeout: float | None = None) -> None:
-    """Return only when a soak probe is green, and answered before the deadline.
+def soak_report(now: datetime | None = None, *, limit: float = 10.0) -> str:
+    """What the soak journal says about its own gaps, as one line for the operator.
+
+    Advice only: it reads, never raises and never takes longer than `limit`, so an unreadable
+    journal cannot change what a trial records. The soak qualifier still refuses that journal.
+    """
+    said: list[str] = []
+
+    def look() -> None:
+        try:
+            said.append(_soak_gap(now or datetime.now(timezone.utc)))
+        except Exception as exc:  # noqa: BLE001 - whatever the journal holds, this is advice
+            said.append(f"Soak: journalen kan ikke læses, så hullet kan ikke afgøres ({type(exc).__name__}).")
+
+    reader = threading.Thread(target=look, daemon=True)
+    reader.start()
+    reader.join(limit)
+    return said[0] if said else "Soak: journalen svarede ikke i tide, så hullet kan ikke afgøres."
+
+
+def wait_for_green_probe(timeout: float | None = None) -> str:
+    """Return the observed_at of a soak probe that is green and answered before the deadline.
 
     A supervisor stamp is what ends the period in which red probes are excused, so it may not
     be written while the rig is red (#2275, 8047517488). The deadline covers the probe
@@ -460,15 +484,22 @@ def wait_for_green_probe(timeout: float | None = None) -> None:
     deadline = time.monotonic() + limit
     detail = "ingen prøve nåede at svare"
     while (remaining := deadline - time.monotonic()) > 0:
-        answer: list[tuple[bool, str]] = []
-        worker = threading.Thread(target=lambda box=answer: box.append(take_soak_probe()), daemon=True)
+        answer: list[tuple[bool, str, str]] = []
+
+        def ask(box: list[tuple[bool, str, str]] = answer) -> None:
+            try:
+                box.append(take_soak_probe())
+            except Exception as exc:  # noqa: BLE001 - a probe that breaks is not green
+                box.append((False, f"prøven fejlede: {exc}", ""))
+
+        worker = threading.Thread(target=ask, daemon=True)
         worker.start()
         worker.join(remaining)
         if not answer or time.monotonic() > deadline:
             break
-        green, detail = answer[0]
+        green, detail, observed_at = answer[0]
         if green:
-            return
+            return observed_at
         time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
     raise StageBError(
         f"Riggen var ikke grøn inden for {limit:.0f} s ({detail}). Forsøget er ikke registreret, og "
@@ -662,12 +693,15 @@ def trial_supervisor(
             f"{SUPERVISOR_TASK}."
         )
     restart_ms = round((time.monotonic() - start) * 1000.0, 3)
-    note("Venter på en grøn prøve, også fra Ollama. Start den ikke i hånden...")
-    wait_for_green_probe()
-    note(soak_report())
+    # Everything slow comes before the probe: the worker exe alone is over 1 GiB to hash, and
+    # what turns red meanwhile must not get a stamp.
+    if wait_ready(READY_TIMEOUT_S) is None:
+        raise StageBError(f"{which} kom tilbage, men riggen svarer ikke. Forsøget er ikke registreret.")
     versions = live_versions()
     active_version = versions["backend_version"] if which == "backend" else versions["worker_version"]
-    observed_at = datetime.now(timezone.utc).isoformat()
+    note("Venter på en grøn prøve, også fra Ollama. Start den ikke i hånden...")
+    # The stamp is the moment of the accepted probe, never a later one.
+    observed_at = wait_for_green_probe()
 
     log = EVIDENCE / f"supervisor_{which}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -707,6 +741,7 @@ def trial_supervisor(
     state[f"{key}_done"] = True
     save_state(state)
     ok(f"Supervisor genstartede {which} på {restart_ms:.0f} ms (pid {before} -> {after})")
+    note(soak_report())
 
 
 def appliance_root() -> Path:
