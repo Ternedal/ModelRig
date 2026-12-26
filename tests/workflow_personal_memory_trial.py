@@ -366,8 +366,8 @@ def repo_with(text):
     git(repo, "init", "-q")
     for folder in ("backend", "worker", "scripts"):
         (repo / folder).mkdir()
-    (repo / "backend" / "a").write_text(text)
-    (repo / "worker" / "b").write_text(text)
+    (repo / "backend" / "a").write_text(text, newline="\n")
+    (repo / "worker" / "b").write_text(text, newline="\n")
     (repo / ".gitignore").write_text("*.local\n")
     shutil.copy(trial.__file__, repo / "scripts")
     git(repo, "add", ".")
