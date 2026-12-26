@@ -379,7 +379,6 @@ internal class PersonalMemoryState(
                 trouble = PersonalMemoryText.of(problem, changing = false)
             }
         }
-        if (turn !== me) throw GivenUp()
         return heard ?: MemoryAnswer.No(MemoryProblem.UNREACHABLE)
     }
 
