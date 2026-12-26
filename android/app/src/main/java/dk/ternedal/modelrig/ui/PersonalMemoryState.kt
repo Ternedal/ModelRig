@@ -248,7 +248,6 @@ internal class PersonalMemoryState(
     suspend fun more() = alone {
         if (next.isEmpty()) return@alone
         sayLater()
-        it.beginning = false
         when (val page = read(it, next)) {
             is MemoryAnswer.Ok -> {
                 items = (items + page.value.items).distinctBy { row -> row.id }
@@ -397,7 +396,6 @@ internal class PersonalMemoryState(
         val change = MemoryChange(item.id, item.version, forgets)
         val call = Call().also { me.call = it }
         me.change = change
-        me.beginning = false
         rig.atIt = change
         // What another pairing with this rig shows, or is reading, may be from before it.
         others().forEach { it.during += change; it.doubts += change }

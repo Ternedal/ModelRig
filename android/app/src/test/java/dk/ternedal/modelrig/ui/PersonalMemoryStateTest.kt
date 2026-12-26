@@ -1096,6 +1096,7 @@ class PersonalMemoryStateTest {
             }
             state.done()
             val fresh = given || again == "at the rig"
+            if (!fresh) assertEquals("$all: and it still says why", PersonalMemoryText.of(refusal, false), on { state.trouble })
             assertEquals(all, if (fresh) rig.kept else emptyList(), on { state.items })
             assertEquals(all, fresh, on { state.loaded && state.trouble == null })
         }
