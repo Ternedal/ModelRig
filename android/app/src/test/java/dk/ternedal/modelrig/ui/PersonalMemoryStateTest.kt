@@ -8,7 +8,6 @@ import dk.ternedal.modelrig.net.PersonalMemoryApi
 import dk.ternedal.modelrig.net.RememberedItem
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,7 +25,13 @@ import kotlin.coroutines.CoroutineContext
 /** The screen is left, opened again or opened twice while the rig is at something. */
 class PersonalMemoryStateTest {
     private val thread = Executors.newSingleThreadExecutor()
-    private val main = thread.asCoroutineDispatcher()
+    private val mainThread = thread.submit<Thread> { Thread.currentThread() }.get()
+
+    /** As Dispatchers.Main.immediate: what is asked for on the main thread is begun at once. */
+    private val main = object : CoroutineDispatcher() {
+        override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== mainThread
+        override fun dispatch(context: CoroutineContext, block: Runnable) = thread.execute(block)
+    }
     private val gates = mutableListOf<CountDownLatch>()
     private val WAIT = 20L
     private val both = listOf("save", "forget")
@@ -53,13 +58,15 @@ class PersonalMemoryStateTest {
         @Volatile var stopChange: Stop? = null
         @Volatile var stopPage: Stop? = null
         @Volatile var problem: MemoryProblem? = null
+        @Volatile var pageProblem: MemoryProblem? = null
         private var pending: (() -> Unit)? = null
         @Synchronized fun makeItNow() { pending!!(); pending = null }
         @Synchronized fun changes() = asked.filter { it != "page" }
 
         override fun page(cursor: String): MemoryAnswer<MemoryPage> {
-            val answer = synchronized(this) {
+            val answer: MemoryAnswer<MemoryPage> = synchronized(this) {
                 asked += "page"
+                pageProblem?.let { return@synchronized MemoryAnswer.No(it) }
                 val after = if (cursor.isEmpty()) kept else kept.filter { it.id.filter(Char::isDigit).toInt() > cursor.toInt() && 'b' !in it.id }
                 val page = after.take(pageSize)
                 MemoryAnswer.Ok(MemoryPage(page, if (after.size > page.size) page.last().id.filter(Char::isDigit) else ""))
@@ -836,5 +843,127 @@ class PersonalMemoryStateTest {
         state.start("forget", 1); state.done()
         assertEquals(PersonalMemoryText.FORGOTTEN, on { state.notice })
         assertNull("the rig has answered since", on { state.trouble })
+    }
+
+    // P2.3f: the time runs out, and the call is back before the main thread gets to either.
+    @Test
+    fun aCallThatIsBackWhenItsTimeRunsOutHasTheLastWord() {
+        val ends = listOf(null, MemoryProblem.UNREACHABLE, MemoryProblem.NO_GRANT, MemoryProblem.DONE_ACCESS_ENDED, MemoryProblem.UNKNOWN)
+        for (change in both) for (problem in ends) for (reopened in listOf(false, true)) {
+            val all = "$change $problem reopened=$reopened"
+            val rig = Rig().also { it.problem = problem }
+            val shared = PersonalMemoryRig()
+            val returned = CountDownLatch(1)
+            val io = object : CoroutineDispatcher() { // says when a call is wholly over
+                override fun dispatch(context: CoroutineContext, block: Runnable) {
+                    kotlin.concurrent.thread { block.run(); if (rig.changes().isNotEmpty()) returned.countDown() }
+                }
+            }
+            val state = state(patience = 300, io = io, rig = shared)
+            val stop = state.at(rig, change)
+            if (reopened) { on { state.leave() }; state.opened(rig) }
+            on {
+                Thread.sleep(400) // its time runs out, and nobody is told yet
+                stop.go.countDown()
+                assertTrue(returned.await(WAIT, TimeUnit.SECONDS))
+            }
+            state.done()
+            val lost = problem == MemoryProblem.NO_GRANT || problem == MemoryProblem.DONE_ACCESS_ENDED
+            assertEquals("$all: one end, the real one", listOf(earlier(change, problem)), on { (state.outcomes + listOfNotNull(state.said)).map { it.text } })
+            assertEquals(all, problem == MemoryProblem.UNKNOWN, on { shared.questions().isNotEmpty() })
+            assertNull(all, on { shared.atIt })
+            assertEquals("$all: nothing more is read when the access is known to be gone", if (lost) 1 else 2, rig.asked.count { it == "page" })
+            assertEquals(all, if (lost) emptyList() else rig.kept, on { state.items })
+            on { state.leave() }; state.opened(rig); state.done()
+            assertEquals("$all: also next time", listOf(earlier(change, problem)), state.said())
+        }
+    }
+
+    // P2.2d: both screens are there before either of them gets to ask for the list.
+    @Test
+    fun twoScreensThatComeTogetherReadOnce() {
+        val rig = Rig()
+        val state = state()
+        repeat(2) {
+            val before = rig.asked.size
+            on { state.enter(rig); state.enter(rig); state.go { arrive() }; state.go { arrive() } }
+            state.done()
+            assertEquals(2, state.values().size)
+            assertEquals("once for the visit", before + 1, rig.asked.size)
+            on { state.leave() } // the other one stays, and nothing is read for that
+            state.opened(rig); state.done()
+            assertEquals(before + 1, rig.asked.size)
+            on { state.leave(); state.leave() }
+        }
+        // What was asked for by a screen that has gone.
+        on { state.go { arrive() }; state.go { reload() } }
+        assertNull(on { state.trouble })
+        assertEquals(2, rig.asked.size)
+    }
+
+    // A reading that was given up comes back after all, and says that the access is gone.
+    @Test
+    fun aLateRefusalOfAReadingClearsTheListUnlessItWasReadSince() {
+        for (problem in listOf(MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.OFF, MemoryProblem.UNAVAILABLE)) for (since in listOf("nothing", "read", "left")) {
+            val all = "$problem $since"
+            val rig = Rig()
+            val state = state(patience = 150)
+            state.opened(rig); state.done()
+            val stop = Stop()
+            rig.stopPage = stop
+            rig.pageProblem = problem
+            on { state.go { reload() } }; stop.reached(); state.done()
+            assertTrue(all, on { state.stale && state.items.size == 2 })
+            rig.pageProblem = null
+            if (since == "read") state.again()
+            if (since == "left") { on { state.leave() }; state.opened(rig); state.done() }
+            stop.go.countDown()
+            if (since == "nothing" && problem != MemoryProblem.UNAVAILABLE) {
+                state.until { items.isEmpty() }
+                assertEquals(all, PersonalMemoryText.of(problem, false), on { state.trouble })
+            } else {
+                Thread.sleep(30)
+                assertEquals(all, 2, state.values().size)
+            }
+        }
+    }
+
+    @Test
+    fun aReadingThatIsBackWhenItsTimeRunsOutIsUsed() {
+        for (problem in listOf(null, MemoryProblem.NO_GRANT)) {
+            val rig = Rig().also { it.pageProblem = problem }
+            val returned = CountDownLatch(1)
+            val io = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) { kotlin.concurrent.thread { block.run(); returned.countDown() } }
+            }
+            val state = state(patience = 150, io = io)
+            val stop = Stop()
+            rig.stopPage = stop
+            state.opened(rig); stop.reached()
+            on { Thread.sleep(250); stop.go.countDown(); assertTrue(returned.await(WAIT, TimeUnit.SECONDS)) }
+            state.done()
+            assertEquals(problem == null, on { state.loaded })
+            assertEquals(problem?.let { PersonalMemoryText.of(it, false) }, on { state.trouble })
+        }
+    }
+
+    // P2.3a.1 with the memory there, but as it was before.
+    @Test
+    fun aListWithAnOlderVersionDoesNotAnswerForTheNewerOne() {
+        for (change in both) {
+            val rig = Rig()
+            val desk = PersonalMemoryDesk { state(rig = it) }
+            val (x, y) = on { desk.take("http://rig:1", "x") to desk.take("http://rig:1", "y") }
+            val page = Stop()
+            rig.stopPage = page
+            y.opened(rig); page.reached()
+            synchronized(rig) { rig.kept = listOf(rig.kept[0].copy(version = "7.0"), rig.kept[1]); rig.problem = MemoryProblem.UNKNOWN }
+            x.opened(rig); x.done(); x.start(change); x.done()
+            page.go.countDown(); y.done()
+            assertTrue(on { y.unsettled })
+            val z = on { desk.take("http://rig:1", "z") }
+            z.opened(rig); z.done()
+            assertTrue(on { z.unsettled })
+        }
     }
 }

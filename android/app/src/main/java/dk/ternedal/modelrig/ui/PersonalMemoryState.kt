@@ -72,6 +72,10 @@ internal class PersonalMemoryState(
     private var screens = 0
     var visit = 0
         private set
+    /** The visit whose first reading is begun, by whichever of its screens came first. */
+    private var arrived = -1
+    /** Counts the readings, so that a late answer knows whether there has been another since. */
+    private var readings = 0
     private var turn by mutableStateOf<Turn?>(null)
 
     /** The change this pairing has at the rig, though its call was given its time. */
@@ -130,13 +134,16 @@ internal class PersonalMemoryState(
 
     /** The first reading of a visit. A change that is at the rig is waited for, and reads when it is over. */
     suspend fun arrive() {
-        if (screens == 1) alone { first(it) }
+        if (screens == 0 || arrived == visit) return
+        arrived = visit
+        alone { first(it) }
     }
 
     /** From here on nothing that has not begun is sent, and nothing that was read is kept or shown. */
     fun leave() {
         if (--screens > 0) return
         visit++
+        readings++
         giveUp()
         sayLater()
         letGo()
@@ -319,14 +326,20 @@ internal class PersonalMemoryState(
         stopEditing()
     }
 
-    /** Whatever holds the call up, the screen is told in time; an answer after that is not used. */
+    /** Whatever holds the call up, the screen is told in time. After that only a refusal of access is heard. */
     private suspend fun read(me: Turn, cursor: String): MemoryAnswer<MemoryPage> {
         val way = api ?: throw GivenUp()
         val call = Call().also { me.call = it }
+        val number = ++readings
         val asked = scope.async(io) { if (call.claim()) way.page(cursor) else null }
-        val answer = withTimeoutOrNull(patience) { asked.await() }
-        call.claim()
+        val inTime = withTimeoutOrNull(patience) { asked.await() }
+        val begun = !call.claim()
         if (turn !== me) throw GivenUp()
+        val answer = inTime ?: if (asked.isCompleted) asked.await() else null // back, though its time ran out
+        if (answer == null && begun) scope.launch {
+            val problem = (asked.await() as? MemoryAnswer.No)?.problem
+            if (problem != null && endsAccess(problem) && readings == number && screens > 0) notRead(problem)
+        }
         return answer ?: MemoryAnswer.No(MemoryProblem.UNREACHABLE)
     }
 
@@ -356,7 +369,6 @@ internal class PersonalMemoryState(
             if (call.claim()) answer = MemoryAnswer.No(MemoryProblem.UNAVAILABLE) // never begun
             else {
                 stuck = change
-                scope.launch { asking.await()?.let { late(change, it) } }
                 answer = MemoryAnswer.No(MemoryProblem.UNKNOWN)
             }
         }
@@ -366,11 +378,14 @@ internal class PersonalMemoryState(
         trouble = null
         settle(change, answer)
         if (answer is MemoryAnswer.Ok) doubts = doubts.filterTo(HashSet()) { it.id != change.id }
-        if (visit == asked) {
-            said = outcome(change, answer)
-            return answer
+        if (visit == asked) said = outcome(change, answer) else tell(change, answer)
+        if (stuck != null) {
+            // Not before that it is unknown is in its place: the call may be back already, and then
+            // this runs at once, so that its real end is the last word.
+            scope.launch { asking.await()?.let { late(change, it) } }
+            if (turn !== me) throw GivenUp() // it ended the access
         }
-        tell(change, answer)
+        if (visit == asked) return answer
         if (screens > 0) first(me)
         throw GivenUp()
     }
@@ -423,7 +438,7 @@ internal class PersonalMemoryState(
     }
 
     private suspend fun alone(what: suspend (Turn) -> Unit) {
-        if (busy) return
+        if (busy || screens == 0) return
         if (api == null) {
             trouble = PersonalMemoryText.NO_RIG
             return
