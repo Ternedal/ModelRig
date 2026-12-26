@@ -94,8 +94,13 @@ class PersonalMemoryStateTest {
         }
     }
 
-    private fun state(patience: Long = 60_000, io: CoroutineDispatcher = Dispatchers.IO, rig: PersonalMemoryRig = PersonalMemoryRig()) =
-        PersonalMemoryState(io, main, patience, rig)
+    /** The same thread, but whatever is asked for waits its turn, as when the main thread is already at something. */
+    private val queued = object : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) = thread.execute(block)
+    }
+
+    private fun state(patience: Long = 60_000, io: CoroutineDispatcher = Dispatchers.IO, rig: PersonalMemoryRig = PersonalMemoryRig(), on: CoroutineDispatcher = main) =
+        PersonalMemoryState(io, on, patience, rig)
 
     private fun <T> on(what: () -> T): T = runBlocking(main) { what() }
     private fun PersonalMemoryState.until(what: PersonalMemoryState.() -> Boolean) {
@@ -849,8 +854,8 @@ class PersonalMemoryStateTest {
     @Test
     fun aCallThatIsBackWhenItsTimeRunsOutHasTheLastWord() {
         val ends = listOf(null, MemoryProblem.UNREACHABLE, MemoryProblem.NO_GRANT, MemoryProblem.DONE_ACCESS_ENDED, MemoryProblem.UNKNOWN)
-        for (change in both) for (problem in ends) for (reopened in listOf(false, true)) {
-            val all = "$change $problem reopened=$reopened"
+        for (change in both) for (problem in ends) for (reopened in listOf(false, true)) for (turn in listOf(main, queued)) {
+            val all = "$change $problem reopened=$reopened queued=${turn === queued}"
             val rig = Rig().also { it.problem = problem }
             val shared = PersonalMemoryRig()
             val returned = CountDownLatch(1)
@@ -859,7 +864,7 @@ class PersonalMemoryStateTest {
                     kotlin.concurrent.thread { block.run(); if (rig.changes().isNotEmpty()) returned.countDown() }
                 }
             }
-            val state = state(patience = 300, io = io, rig = shared)
+            val state = state(patience = 300, io = io, rig = shared, on = turn)
             val stop = state.at(rig, change)
             if (reopened) { on { state.leave() }; state.opened(rig) }
             on {
@@ -931,13 +936,13 @@ class PersonalMemoryStateTest {
 
     @Test
     fun aReadingThatIsBackWhenItsTimeRunsOutIsUsed() {
-        for (problem in listOf(null, MemoryProblem.NO_GRANT)) {
+        for (problem in listOf(null, MemoryProblem.NO_GRANT)) for (turn in listOf(main, queued)) {
             val rig = Rig().also { it.pageProblem = problem }
             val returned = CountDownLatch(1)
             val io = object : CoroutineDispatcher() {
                 override fun dispatch(context: CoroutineContext, block: Runnable) { kotlin.concurrent.thread { block.run(); returned.countDown() } }
             }
-            val state = state(patience = 150, io = io)
+            val state = state(patience = 150, io = io, on = turn)
             val stop = Stop()
             rig.stopPage = stop
             state.opened(rig); stop.reached()
@@ -1037,7 +1042,7 @@ class PersonalMemoryStateTest {
             state.until { items.isEmpty() }
             assertShut(all, state)
             assertFalse("$all: the screen can be used", on { state.busy })
-            assertTrue("$all: it is still the rig's one change", on { shared.atIt != null })
+            assertTrue("$all: it is still the rig's one change, and that is said", on { shared.atIt != null && state.waiting })
             if (then == "read") {
                 on { state.go { reload() } }; calls.start(); state.done()
                 assertEquals(all, 1, state.values().size)
@@ -1045,11 +1050,20 @@ class PersonalMemoryStateTest {
                 assertEquals(all, PersonalMemoryText.STILL_AT_IT, on { state.trouble })
             }
             if (then == "left") { on { state.leave() }; state.opened(rig); calls.start(); state.done() }
-            if (then == "time runs out") Thread.sleep(350)
+            if (then == "time runs out") {
+                val unknown = earlier(change, MemoryProblem.UNKNOWN)
+                state.until { outcomes.any { it.text == unknown } } // while the call is still held
+                assertEquals(all, listOf(unknown), state.said())
+                assertShut(all, state)
+                assertFalse(all, on { state.busy || state.waiting })
+                assertTrue("$all: still owned", on { shared.atIt != null && shared.questions().size == 1 })
+                on { state.drawn() } // seen, but its real end is something else
+            }
             val asked = rig.asked.size
             atRig.go.countDown()
-            state.until { outcomes.any { it.text == earlier(change, end) } }
+            state.until { shared.atIt == null && outcomes.any { it.text == earlier(change, end) } }
             assertNull(all, on { shared.atIt })
+            assertFalse(all, on { state.waiting })
             assertEquals("$all: one end", 1, on { state.outcomes.size + listOfNotNull(state.said).size })
             assertEquals("$all: and nothing is read for it", asked, rig.asked.size)
             assertTrue(all, state.values().none { it == "Kornblomst" })
@@ -1138,6 +1152,34 @@ class PersonalMemoryStateTest {
             stop.go.countDown()
             state.until { outcomes.isNotEmpty() && shared.atIt == null }
             assertTrue(change, on { shared.questions().isEmpty() })
+        }
+    }
+
+    // P2.2e: the same, but nobody is there when the time runs out. It is told at the next opening.
+    @Test
+    fun aChangeWhoseTimeRunsOutAfterTheScreenWasShutAndLeftIsToldNextTime() {
+        for (change in both) {
+            val rig = Rig()
+            val calls = Calls()
+            val shared = PersonalMemoryRig()
+            val state = state(patience = 300, io = calls, rig = shared)
+            val refusal = state.withARefusalOnItsWay(rig, calls, MemoryProblem.NO_GRANT)
+            val atRig = Stop()
+            rig.stopChange = atRig
+            state.start(change); calls.start(); atRig.reached()
+            refusal.go.countDown()
+            state.until { items.isEmpty() }
+            on { state.leave(); state.enter(rig) }
+            assertTrue(on { state.waiting })
+            on { state.leave() }
+            state.until { outcomes.isNotEmpty() }
+            state.opened(rig); calls.start(); state.done()
+            assertFalse(on { state.waiting })
+            assertEquals(listOf(earlier(change, MemoryProblem.UNKNOWN)), state.said())
+            assertTrue(on { state.unsettled && shared.atIt != null })
+            atRig.go.countDown()
+            state.until { shared.atIt == null }
+            assertEquals(listOf(earlier(change)), state.said())
         }
     }
 }

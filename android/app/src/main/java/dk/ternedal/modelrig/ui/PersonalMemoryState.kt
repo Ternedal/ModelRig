@@ -12,6 +12,7 @@ import dk.ternedal.modelrig.net.PersonalMemoryApi
 import dk.ternedal.modelrig.net.RememberedItem
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -86,8 +87,10 @@ internal class PersonalMemoryState(
     private var allowed = 0
     private var turn by mutableStateOf<Turn?>(null)
 
-    /** The change this pairing has at the rig, though its call was given its time. */
+    /** The change this pairing has at the rig, though its call was given its time or its turn is over. */
     private var stuck: MemoryChange? = null
+    /** [stuck] has lost its turn, but not yet run out of time. */
+    private var followed = false
     /** The questions there were when the list was begun to be read: only those can it answer. */
     private var known = emptySet<MemoryChange>()
     /** Changes another pairing has asked for since then. The list may be from before their memory was. */
@@ -109,7 +112,7 @@ internal class PersonalMemoryState(
     /** What is shown can be from before a change that nobody knew the end of. */
     val unsettled get() = doubts.isNotEmpty() && (items.isNotEmpty() || loaded)
     val busy get() = turn != null
-    /** The screen was opened while a change from an earlier visit is at the rig, and it waits for that. */
+    /** A change is at the rig that the screen does not otherwise show: from an earlier visit, or from before the access ended. */
     var waiting by mutableStateOf(false)
         private set
     /** Why something else than a change did not go well. */
@@ -137,7 +140,7 @@ internal class PersonalMemoryState(
     fun enter(way: PersonalMemoryApi?) {
         if (++screens > 1) return // they show the same
         api = way
-        waiting = turn?.change != null
+        waiting = turn?.change != null || followed
     }
 
     /** The first reading of a visit. A change that is at the rig is waited for, and reads when it is over. */
@@ -204,7 +207,8 @@ internal class PersonalMemoryState(
             val begun = !now.call.claim()
             if (begun && now.change != null) {
                 stuck = now.change
-                waiting = false
+                followed = true
+                waiting = true
                 turn = null
             } else if (!(begun && sparing && now.beginning)) drop(now)
         }
@@ -369,17 +373,16 @@ internal class PersonalMemoryState(
         val inTime = withTimeoutOrNull(patience) { asked.await() }
         val begun = !call.claim()
         if (turn !== me) throw GivenUp()
-        var heard = inTime
-        if (heard == null && begun) scope.launch { // at once, if it is back though its time ran out
-            val late = asked.await()
-            heard = late
-            val problem = (late as? MemoryAnswer.No)?.problem
+        if (inTime != null) return inTime
+        if (begun) scope.launch {
+            val problem = (asked.await() as? MemoryAnswer.No)?.problem
             if (problem != null && endsAccess(problem) && number > allowed && screens > 0) {
                 shut(sparing = true)
                 trouble = PersonalMemoryText.of(problem, changing = false)
             }
         }
-        return heard ?: MemoryAnswer.No(MemoryProblem.UNREACHABLE)
+        val back = if (asked.isCompleted) asked.await() else null // though its time ran out
+        return back ?: MemoryAnswer.No(MemoryProblem.UNREACHABLE)
     }
 
     /** The answer, if it is still for the visit that asked; else it is told as an outcome, and the list is read. */
@@ -404,7 +407,15 @@ internal class PersonalMemoryState(
         }
         var answer = withTimeoutOrNull(patience) { asking.await() }
         if (turn !== me) { // left before it began, or the access ended while it was at the rig
-            if (stuck === change) scope.launch { asking.await()?.let { late(change, it) } }
+            if (stuck === change) {
+                followed = false
+                waiting = false
+                if (answer == null) MemoryAnswer.No(MemoryProblem.UNKNOWN).let { // said in time here too
+                    settle(change, it)
+                    tell(change, it)
+                }
+                follow(change, asking)
+            }
             throw GivenUp()
         }
         if (answer == null) {
@@ -422,14 +433,19 @@ internal class PersonalMemoryState(
         if (answer is MemoryAnswer.Ok) doubts = doubts.filterTo(HashSet()) { it.id != change.id }
         if (visit == asked) said = outcome(change, answer) else tell(change, answer)
         if (stuck != null) {
-            // Not before that it is unknown is in its place: the call may be back already, and then
-            // this runs at once, so that its real end is the last word.
-            scope.launch { asking.await()?.let { late(change, it) } }
+            // Not before that it is unknown is in its place, so that its real end is the last word.
+            follow(change, asking)
             if (turn !== me) throw GivenUp() // it ended the access
         }
         if (visit == asked) return answer
         if (screens > 0) first(me)
         throw GivenUp()
+    }
+
+    /** To the end of its call, which may be back already: then that is met here and now, before anything is read. */
+    private suspend fun follow(change: MemoryChange, asking: Deferred<MemoryAnswer<Any?>?>) {
+        if (asking.isCompleted) asking.await()?.let { late(change, it) }
+        else scope.launch { asking.await()?.let { late(change, it) } }
     }
 
     private fun others() = rig.pairings.values.filter { it !== this }
