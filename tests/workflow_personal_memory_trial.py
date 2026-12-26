@@ -24,7 +24,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 class Folder(unittest.TestCase):
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp())
+        self.base = Path(tempfile.mkdtemp()).resolve()  # Windows may give a short name
 
     def test_each_is_new_and_its_own_is_deleted(self):
         one, two = trial.new_folder(self.base), trial.new_folder(self.base)
@@ -167,6 +167,34 @@ class Start(unittest.TestCase):
             stranger.close()
             self.assertEqual(stranger.asked, [], which)
             self.assertTrue(all(p.poll() is not None for p in begun))
+
+    def test_a_port_is_not_asked_before_its_own_process_is_there(self):
+        """Somebody else can come between a look at the list and a question, so an empty list is no yes."""
+        it, looked, stranger = self.trial(), [], Stranger()
+        it.port = stranger.server.server_port
+
+        def who(port, pid=None):
+            looked.append(port)
+            if port != it.port:
+                return real(port, pid)
+            return "nobody" if looked.count(port) < 5 else "others"
+        real = trial.who_listens
+        with mock.patch.object(trial, "who_listens", who), self.assertRaisesRegex(trial.Refused, "anden proces"):
+            it.start()
+        stranger.close()
+        self.assertEqual(stranger.asked, [])
+
+    def test_when_the_list_no_longer_says_ours_it_is_not_asked_and_is_stopped(self):
+        for says in ("others", "nobody"):
+            it = self.trial().start()
+            both = [p for p, _ in it.processes]
+            with mock.patch.object(trial, "who_listens", return_value=says):
+                with mock.patch.object(trial, "_open") as asked, self.assertRaises(trial.Refused):
+                    it.pairing_code()
+                asked.assert_not_called()
+                self.wait_for(lambda: it.lost)
+            self.assertTrue(all(p.wait(10) is not None for p in both))
+            it.stop()
 
     def test_when_one_of_them_ends_the_other_is_stopped_and_nothing_more_is_asked(self):
         for which in (0, 1):
