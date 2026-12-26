@@ -17,6 +17,7 @@ It cannot merge, push, tag, publish a release or activate production.
 from __future__ import annotations
 
 import argparse
+import base64
 import functools
 import hashlib
 import importlib.util
@@ -113,6 +114,7 @@ def capture(args: list[str], *, cwd: Path | None = None, timeout: float = 120.0)
             args,
             cwd=cwd or ROOT,
             text=True,
+            errors="replace",  # an error text in the console's code page must not hide the error
             capture_output=True,
             check=False,
             timeout=timeout,
@@ -518,6 +520,21 @@ def wait_for_green_probe(deadline: float, root: Path) -> dict[str, Any]:
     raise StageBError(f"Riggen blev ikke grøn i tide ({detail}).")
 
 
+# PowerShell writes in the console's code page and Python reads in another, so a path with
+# æøå would not survive as text. Both ends agree on base64 of UTF-8 instead.
+_PATH_OUT = "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p.Path))"
+
+
+def _path_in(text: str) -> str:
+    try:
+        path = base64.b64decode(text, validate=True).decode("utf-8")
+    except ValueError as exc:
+        raise StageBError("Processens sti kan ikke læses.") from exc
+    if not path:
+        raise StageBError("Processens sti er tom.")
+    return path
+
+
 class Listener(NamedTuple):
     pid: int
     started: int  # .NET ticks, UTC. A pid alone can be reused.
@@ -530,13 +547,17 @@ def listener(port: int) -> Listener | None:
     The health calls go to 127.0.0.1, so only the addresses that take those connections
     count. With more than one process among them it is not certain who answers: refused.
     """
+    # The open handle keeps the pid from being reused, so when the port still has that pid
+    # afterwards, the pid, the start time and the exe are all about the process that listens.
     script = (
-        f"$ids=@(Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | "
+        "$ErrorActionPreference='Stop'; "
+        f"$who={{Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | "
         "Where-Object { '127.0.0.1','0.0.0.0','::' -contains $_.LocalAddress } | "
-        "Select-Object -ExpandProperty OwningProcess -Unique); "
+        "Select-Object -ExpandProperty OwningProcess -Unique}; $ids=@(& $who); "
         "if($ids.Count -ne 1){Write-Output ('COUNT|{0}' -f $ids.Count); exit 0}; "
-        "$p=Get-Process -Id $ids[0] -ErrorAction Stop; "
-        "Write-Output ('{0}|{1}|{2}' -f $p.Id,$p.StartTime.ToUniversalTime().Ticks,$p.Path)"
+        "$p=Get-Process -Id $ids[0]; $h=$p.Handle; if($null -eq $h){throw 'intet handle'}; "
+        "if((@(& $who) -join ',') -ne [string]$ids[0]){throw 'porten skiftede proces'}; "
+        f"Write-Output ('{{0}}|{{1}}|{{2}}' -f $p.Id,$p.StartTime.ToUniversalTime().Ticks,{_PATH_OUT})"
     )
     lines = powershell(script, timeout=30.0).splitlines()
     parts = lines[-1].strip().split("|") if lines else []
@@ -544,18 +565,23 @@ def listener(port: int) -> Listener | None:
         return None
     if parts[:1] == ["COUNT"]:
         raise StageBError(f"Flere processer lytter på port {port}; det er uklart, hvem der svarer.")
-    if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit() or not parts[2]:
+    if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
         raise StageBError(f"Processen på port {port} kan ikke identificeres.")
-    return Listener(int(parts[0]), int(parts[1]), parts[2])
+    return Listener(int(parts[0]), int(parts[1]), _path_in(parts[2]))
 
 
 def stop_process(process: Listener) -> None:
-    """Stop exactly this process, not whoever has its pid by now."""
+    """Stop exactly this process, not whoever has its pid by now.
+
+    One handle is taken first and held through the start time check and the stop. While it is
+    open Windows does not give the pid to another process, and Kill uses the same object.
+    """
     powershell(
-        f"$p=Get-Process -Id {process.pid} -ErrorAction Stop; "
+        f"$ErrorActionPreference='Stop'; $p=Get-Process -Id {process.pid}; "
+        "try{$h=$p.Handle; if($null -eq $h){throw 'intet handle'}; "
         f"if($p.StartTime.ToUniversalTime().Ticks -ne {process.started})"
         f"{{throw 'pid {process.pid} er nu en anden proces'}}; "
-        "Stop-Process -InputObject $p -Force -ErrorAction Stop",
+        "$p.Kill()}finally{$p.Dispose()}",
         timeout=30.0,
     )
 
@@ -888,10 +914,10 @@ def appliance_root() -> Path:
         return APPLIANCE
     script = (
         "$p=Get-Process 'modelrig-supervisor-windows-x64' -ErrorAction SilentlyContinue | "
-        "Select-Object -First 1; if($null -eq $p){exit 1}; Write-Output $p.Path"
+        "Select-Object -First 1; if($null -eq $p){exit 1}; " f"Write-Output {_PATH_OUT}"
     )
     try:
-        path = Path(powershell(script, timeout=30.0).splitlines()[-1].strip())
+        path = Path(_path_in(powershell(script, timeout=30.0).splitlines()[-1].strip()))
         if path.is_file():
             return path.parent
     except (StageBError, IndexError, OSError):

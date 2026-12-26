@@ -10,12 +10,14 @@ Run: python3 tests/workflow_stage_b_waits_for_ollama.py
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import importlib.util
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -60,7 +62,7 @@ class Rig:
         self.asked, self.beating, self.stopped, self.drip = 0, True, False, False
         self.version, self.backend, self.worker = "2.0.23", "100|1", "100|1"
         self.stops = 0
-        self.home = Path(tempfile.mkdtemp())
+        self.home = Path(tempfile.mkdtemp(prefix="Rig-øvelse-"))
         (self.home / "logs").mkdir()
         (self.home / "worker").mkdir()
         self.exe = self.home / "worker" / sb.WORKER_ASSET
@@ -107,13 +109,17 @@ class Rig:
 
     def powershell(self, script: str, **_kw: Any) -> str:
         """The two questions a trial asks Windows, answered from this object."""
-        if "Stop-Process" in script:
+        if "$p.Kill()" in script:
             self.stops += 1
             setattr(self, self.trial, self.next)
             return ""
         name = "backend" if "-LocalPort 8080 " in script else "worker"
         process = getattr(self, name)
-        return process if process.startswith("COUNT") else f"{process}|{getattr(self, name + '_path')}"
+        if process.startswith("COUNT"):
+            return process
+        # Written in the console's code page, read in Python's: only ASCII survives that.
+        path = base64.b64encode(getattr(self, name + "_path").encode()).decode()
+        return f"{process}|{path}".encode("cp850").decode("cp1252")
 
     def close(self) -> None:
         self.stopped = True
@@ -122,6 +128,7 @@ class Rig:
 
 
 REAL_HASH, REAL_TAKE, REAL_POWERSHELL = sb.bound_exe_sha256, sb.take_soak_probe, sb.powershell
+REAL_ROOT = sb.appliance_root
 
 
 def always(value: Any, status: int = 200) -> Callable[[int], tuple[int, bytes]]:
@@ -298,6 +305,28 @@ check(nothing_recorded(r) and r["stops"] == 0 and "exe kan ikke læses" in r["er
 r = trial(always(OK_FULL), start=swap(version=""))
 check(nothing_recorded(r) and "intet" in r["error"], "no version to bind: nothing is recorded")
 
+def refuse_stop(rig: Rig) -> None:
+    ask = rig.powershell
+
+    def answer(script: str, **kw: Any) -> str:
+        if "$p.Kill()" in script:
+            raise sb.StageBError("processen er allerede ude")
+        return ask(script, **kw)
+
+    rig.powershell = answer  # type: ignore[method-assign]
+
+
+r = trial(always(OK_FULL), start=refuse_stop)
+check(nothing_recorded(r) and "Kunne ikke stoppe" in r["error"], "the stop fails: nothing is recorded")
+for label, text in (("not base64", "C:\\x.exe"), ("not UTF-8", "/////w=="), ("empty", "")):
+    sb.powershell = lambda _script, text=text, **_kw: f"1|2|{text}"
+    try:
+        sb.listener(8099)
+        said = "nothing was raised"
+    except sb.StageBError as exc:
+        said = str(exc)
+    check("sti" in said, f"the exe's path is {label}: refused")
+
 print("\n-- one deadline for everything after the restart")
 for label, when in (("before the first probe", "start"), ("while the versions are read", "probed")):
     began, dripping = time.monotonic(), []
@@ -405,6 +434,7 @@ check("ingen grønne" in sb.soak_report(NOW), "a journal that cannot be read as 
 if os.name == "nt":
     print("\n-- the real process list")
     sb.powershell = REAL_POWERSHELL
+    DISK = Path(tempfile.mkdtemp())
     CHILD = "import socket,sys,time; s=socket.create_server((sys.argv[1],int(sys.argv[2]))); print('up',flush=True); time.sleep(120)"
 
     def child(address: str, port: int) -> subprocess.Popen[str]:
@@ -452,6 +482,76 @@ if os.name == "nt":
     check("en anden proces" in said and victim.poll() is None, "the pid belongs to another process now: not stopped")
     sb.stop_process(target)
     check(victim.wait(30) != 0, "the right process is stopped")
+
+    print("\n-- the stop holds one handle from the check to the kill")
+    # The process ends right between the two. A grandchild, so that no handle of this test
+    # keeps its pid taken; OpenProcess then tells whether the wizard's own handle does.
+    SPAWN = "import subprocess,sys; print(subprocess.Popen([sys.executable,'-c',sys.argv[1],'127.0.0.1',sys.argv[2]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).pid,flush=True)"
+    LOOK = DISK / "look.py"
+    LOOK.write_text("import ctypes,sys; k=ctypes.windll.kernel32; k.OpenProcess.restype=ctypes.c_void_p; "
+                    "h=k.OpenProcess(0x1000,False,int(sys.argv[1])); open(sys.argv[2],'w').write('taken' if h else 'free')", encoding="utf-8")
+
+    def ends_in_between(edit: Callable[[str], str]) -> tuple[str, str]:
+        subprocess.run([sys.executable, "-c", SPAWN, CHILD, str(port)], check=True, capture_output=True, timeout=30)
+        found, until = None, time.monotonic() + 30
+        while found is None and time.monotonic() < until:
+            found = sb.listener(port)
+        assert found is not None
+        seen = DISK / "seen.txt"
+        between = (f"taskkill /F /PID {found.pid} | Out-Null; Start-Sleep -Seconds 2; "
+                   f"& '{sys.executable}' '{LOOK}' {found.pid} '{seen}'; $p.Kill()")
+        sb.powershell = lambda script, **kw: REAL_POWERSHELL(edit(script).replace("$p.Kill()", between), **kw)
+        try:
+            sb.stop_process(found)
+            told = "nothing was raised"
+        except sb.StageBError as exc:
+            told = str(exc)
+        sb.powershell = REAL_POWERSHELL
+        return seen.read_text(encoding="utf-8"), told
+
+    pid_is, told = ends_in_between(lambda script: script)
+    check(pid_is == "taken", "it ended after the check: its pid cannot be given to another process")
+    check("fejlede" in told, "and the stop says that it failed")
+    print(f"        for comparison, without the handle the pid is: {ends_in_between(lambda s: s.replace('$h=$p.Handle; if($null -eq $h){throw ' + chr(39) + 'intet handle' + chr(39) + '}; ', ''))[0]}")
+
+    print("\n-- a whole installation in a folder that no code page can write")
+    HOUSE = DISK / "Rig-øvelse ł"
+    PYTHON = Path(sys.base_prefix)
+
+    def install(folder: Path, name: str) -> str:
+        folder.mkdir(parents=True, exist_ok=True)
+        for file in [*PYTHON.glob("python3*.dll"), *PYTHON.glob("vcruntime*.dll")]:
+            shutil.copy2(file, folder)
+        return str(shutil.copy2(PYTHON / "python.exe", folder / name))
+
+    def run(exe: str, port: int) -> subprocess.Popen[str]:
+        process = subprocess.Popen([exe, "-c", CHILD, "127.0.0.1", str(port)], text=True, stdout=subprocess.PIPE,
+                                   env={**os.environ, "PYTHONHOME": str(PYTHON)})
+        assert process.stdout is not None
+        check(process.stdout.readline().strip() == "up", f"{Path(exe).name} runs")
+        return process
+
+    server = run(install(HOUSE, sb.SERVER_ASSET), 8080)
+    worker = run(install(HOUSE / "worker", sb.WORKER_ASSET), 8099)
+    supervisor = run(install(HOUSE, "modelrig-supervisor-windows-x64.exe"), 0)
+    found_root = REAL_ROOT()
+    check(found_root == HOUSE, f"the supervisor's folder is found ({found_root})")
+    sb.appliance_root = REAL_ROOT
+    identity = sb.rig_identity(found_root)
+    check(identity.backend.pid == server.pid and identity.worker.pid == worker.pid, "both services are identified in it")
+    check(REAL_HASH(identity) == hashlib.sha256((HOUSE / "worker" / sb.WORKER_ASSET).read_bytes()).hexdigest(), "the worker's hash")
+    sb.stop_process(identity.worker)
+    check(worker.wait(30) != 0 and server.poll() is None, "the worker is stopped, the backend is not")
+    stranger = run(install(DISK / "En anden mappe æ", sb.WORKER_ASSET), 8099)
+    try:
+        sb.rig_identity(found_root)
+        said = "nothing was raised"
+    except sb.StageBError as exc:
+        said = str(exc)
+    check("En anden mappe æ" in said, "a worker from another folder is refused")
+    for process in (server, supervisor, stranger):
+        process.kill()
+        process.wait()
 
 print(f"\n===== STAGE B WAITS FOR OLLAMA: {CHECKS - len(FAILED)} passed, {len(FAILED)} failed =====")
 raise SystemExit(1 if FAILED else 0)
