@@ -5,6 +5,7 @@ index. The extractor is scripted; every fact is synthetic.
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import hmac
@@ -19,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
+import httpx  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -386,6 +388,54 @@ with tempfile.TemporaryDirectory() as tmp:
         codes = [rig.post("list-memories", limit=5, cursor="").status_code, rig.post("prepare-memory-change", **good).status_code,
                  rig.post("commit-memory-change", ticket=t).status_code]
         check(codes == [403] * 3, "only from this machine", codes)
+
+    # A turn from before a correction or a forgetting, stored after it (U2-M1d). It holds for each
+    # store, because it is decided before the store is asked.
+    print("what was taken away does not come back by an earlier turn")
+    for name in ("forget", "correct"):
+        with Rig() as rig:
+            said = f"Husk, at mit ord er {name}"
+            check(rig.say(said, f"chat:{name}1").status_code == 200, f"{name}: something is remembered")
+            old = next(m for m in rig.seen() if m["value"] == said)
+            late = rig.post("prepare-completed-turn", user_text=said, assistant_text="Okay.", source_ref=f"chat:{name}2").json()["ticket"]
+            check(rig.change(old, None if name == "forget" else "Husk noget andet")["outcome"] == "done", f"{name}: it is changed")
+            code = rig.post("commit-prepared-turn", ticket=late).status_code
+            check(code == 409 and said not in [m["value"] for m in rig.seen()], f"{name}: the turn from before it is refused", code)
+            check(rig.post("settle-prepared-turn", ticket=late).status_code == 200, f"{name}: and is over")
+            check(rig.say(said, f"chat:{name}3").status_code == 200 and said in [m["value"] for m in rig.seen()], f"{name}: said again, it is new")
+            rig.change(next(m for m in rig.seen() if m["value"] == said), None)
+
+    print("only so many turns are read at once, also for a caller that no longer waits")
+    from app.memory import write_api
+
+    async def together():
+        begun, go = [], asyncio.Event()
+
+        async def slow(turn):
+            begun.append(turn.source_ref)
+            await go.wait()
+            return await scripted(turn)
+
+        app = FastAPI()
+        assert mount_memory4_write(app, extract_candidates=slow, protected_provider_factory=Provider, loopback_allowed=lambda _r: True)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://rig") as http:
+                def turn(n):
+                    return http.post(BASE + "prepare-completed-turn", json={"user_text": f"ord {n}", "assistant_text": "Okay.", "source_ref": f"chat:t{n}"})
+                most = write_api.MAX_TURNS_BEING_READ
+                held = [asyncio.create_task(turn(n)) for n in range(most)]
+                while len(begun) < most:
+                    await asyncio.sleep(0.01)
+                refused = await turn(most)
+                direct = await http.post(BASE + "commit-completed-turn", json={"user_text": "ord", "assistant_text": "Okay.", "source_ref": "chat:d"})
+                go.set()
+                done = [r.status_code for r in await asyncio.gather(*held)]
+                return refused.status_code, direct.status_code, len(begun), done, (await turn(most + 1)).status_code
+        finally:
+            close_memory4_write(app)
+
+    got = asyncio.run(asyncio.wait_for(together(), 30))
+    check(got == (503, 503, write_api.MAX_TURNS_BEING_READ, [200] * write_api.MAX_TURNS_BEING_READ, 200), "one more is refused, and then there is room", got)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

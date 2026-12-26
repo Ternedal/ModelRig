@@ -98,6 +98,10 @@ def build_memory_manage_router(
         if taken is None:
             raise HTTPException(status_code=409, detail="prepared memory change is gone")
 
+        # Before it is done, whatever comes of it: a turn stored from now on would be stored
+        # after it, and one stored already is what it works on.
+        prepared.changes += 1
+
         def apply() -> dict[str, object]:
             # Said by the thread itself: were the request given up, the change goes on here.
             try:

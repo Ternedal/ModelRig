@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"modelrig/internal/auth"
@@ -38,6 +39,11 @@ type server struct {
 	Deps
 	mux          *http.ServeMux
 	claimLimiter *rateLimiter
+
+	// Turns that are being remembered after their answer, until nothing more of them can
+	// be stored, and the corrections and forgettings asked for (memory4_chat_write.go).
+	memoryTurns   atomic.Int32
+	memoryChanges atomic.Int64
 }
 
 // New wires routes and returns the top-level handler (logging wraps everything).

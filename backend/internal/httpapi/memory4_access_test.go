@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +46,7 @@ type memory4AccessRig struct {
 	settles   int
 
 	contextFails bool
+	tickets      *atomic.Int32 // set: a ticket of its own for each turn
 }
 
 func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
@@ -52,7 +55,8 @@ func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
 	t.Setenv(memory4ChatWriteFlag, "1")
 	rig := &memory4AccessRig{}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		sent, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(sent))
 		run := func(count *int, hook func()) {
 			rig.mu.Lock()
 			*count++
@@ -71,7 +75,15 @@ func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
 			writeJSON(w, http.StatusOK, memory4ReceiptResponse(memory4AccessSecret, "local", 1, 1, []string{"m1"}))
 		case memory4PrepareTurnPath:
 			run(&rig.prepares, rig.onPrepare)
-			writeJSON(w, http.StatusOK, map[string]any{"schema": memory4PreparedTurnSchema, "candidate_count": 1, "ticket": "ticket-1"})
+			ticket := "ticket-1"
+			if rig.tickets != nil {
+				ticket = fmt.Sprintf("ticket-%d", rig.tickets.Add(1))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"schema": memory4PreparedTurnSchema, "candidate_count": 1, "ticket": ticket})
+		case memory4PrepareChangePath:
+			manageSays(http.StatusOK, manageTicket)(w, r)
+		case memory4CommitChangePath:
+			manageSays(http.StatusOK, manageForgot)(w, r)
 		case memory4CommitPreparedPath:
 			run(&rig.writes, rig.onCommit)
 			if rig.commit != nil {

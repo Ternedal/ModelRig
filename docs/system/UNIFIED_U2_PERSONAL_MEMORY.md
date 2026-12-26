@@ -177,7 +177,20 @@ components had been tested one by one; this found two faults that only the whole
 - **An answer was not over until the rig had remembered.** That takes a whole model call, and the apps read an
   answer to the end of the connection, so it would look unfinished; and an app that left made the rig forget. The
   rig now remembers after the answer is over. The grant decides at the commit, as before, so nothing is stored
-  once the access has ended. A backend that stops in between forgets that turn.
+  once the access has ended. A backend that stops in between can lose that turn.
+
+Work that goes on after the answer needs rules that a request gave for free:
+
+- **What was forgotten or corrected does not come back by itself.** A turn begun before a memory was corrected or
+  forgotten from a device is not stored after it, whatever it says: the backend compares when the proposal is
+  there, and the worker when it stores, so there is no moment in between. The cost is that such a turn is lost
+  whole, also if it said something else. Said again afterwards, it is a new statement. This does not cover Agent 3's
+  administration of the same store (stop 1).
+- **It cannot pile up.** At most four turns are remembered at once, and a place is given back when nothing more of
+  the turn can be stored. One more is not remembered. The worker has the same bound for itself, because a model
+  call goes on when the backend has stopped waiting. The chat never waits for either.
+- **It says what came of it.** One line in the backend's log for each turn (`audit=personal_memory_turn`) names the
+  device and the result, never what was said.
 
 The physical run is planned in [RIGDAG_HUKOMMELSE.md](../RIGDAG_HUKOMMELSE.md). It has not been made.
 
@@ -223,6 +236,10 @@ the worker's memory routes were also run together once, as two processes, on Lin
 
 Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1-N4).
 
-Two devices: the journey above (41 checks) and `memory4_after_answer_test.go`: an answer read to the end of the
-connection while the worker is still asked, a client that has gone, and access that ends, or ends and is given
-again, after the answer is over. Not physical.
+Two devices: the journey above (53 checks), which follows each turn to its own end and holds the model back for the
+orders that matter; `memory4_after_answer_test.go` (access ended in four ways after the answer, a revocation that
+waits for a commit, the bound, a change since the turn began); `worker_memory4_manage.py` (the same order and bound
+at the worker). `scripts/personal_memory_trial.py` starts both the journey and the physical run, apart from the
+rig's own data; `workflow_personal_memory_trial.py` tests what it refuses. Not physical.
+
+Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4).

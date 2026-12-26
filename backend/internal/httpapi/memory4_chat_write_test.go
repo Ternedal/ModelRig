@@ -344,12 +344,15 @@ func TestMemory4CompletedTurnWriteReceiptIsStrict(t *testing.T) {
 
 	s := memory4DirectServer(t, worker.URL, "http://127.0.0.1:11434")
 	req := memory4Request(`{"model":"qwen","messages":[{"role":"user","content":"hello"}]}`)
-	err := s.requestMemory4CompletedTurnWrite(req, memory4CompletedTurnWriteRequest{
+	ticket, err := s.prepareMemory4Turn(req, memory4CompletedTurnWriteRequest{
 		UserText:      "hello",
 		AssistantText: "hi",
 		SourceRef:     "chat:00000000000000000000000000000000",
 	})
-	if err == nil {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := s.commitMemory4Turn(req, ticket, func() {}); !allowed || err == nil {
 		t.Fatal("write receipt with unknown private-looking field was accepted")
 	}
 	if commits != 1 {

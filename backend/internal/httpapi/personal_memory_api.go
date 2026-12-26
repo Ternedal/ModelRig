@@ -212,7 +212,9 @@ func (s *server) changePersonalMemory(w http.ResponseWriter, r *http.Request, ac
 		writePersonalMemoryErr(w, http.StatusServiceUnavailable, "memory_unavailable", "nothing was changed")
 		return
 	}
-	body, allowed, err := s.commitMemory4Ticket(r, memory4CommitChangePath, prepared.Ticket)
+	// Before the worker is asked, whatever comes of it: see handleMemory4ChatWrite.
+	s.memoryChanges.Add(1)
+	body, allowed, err := s.commitMemory4Ticket(r, memory4CommitChangePath, prepared.Ticket, func() {})
 	if !allowed {
 		s.auditPersonalMemoryChange(r, action, "denied_access_ended")
 		writePersonalMemoryGrantRequired(w)
