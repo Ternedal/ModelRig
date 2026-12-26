@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class MemoryChange(val id: String, val version: String, val forgets: Boolean) {
     /** The rig said that this one was not made. */
     var refused = false
+    /** A list begun after it no longer had that version, so whatever its call says, it cannot be made any more. */
+    var over = false
 }
 
 /**
@@ -55,7 +57,12 @@ internal class PersonalMemoryState(
     private val rig: PersonalMemoryRig = PersonalMemoryRig(),
 ) {
     /** One thing at a time. The one that is no longer [turn] has nothing more to say here. */
-    private class Turn { var change: MemoryChange? = null; var call = Call() }
+    private class Turn {
+        var change: MemoryChange? = null
+        var call = Call()
+        /** It is reading the list from its beginning, and so needs nothing of what is shown. */
+        var beginning = false
+    }
 
     /** Either a call is begun or it is given up, never both: whoever is first here decides. */
     private class Call {
@@ -74,8 +81,9 @@ internal class PersonalMemoryState(
         private set
     /** The visit whose first reading is begun, by whichever of its screens came first. */
     private var arrived = -1
-    /** Counts the readings, so that a late answer knows whether there has been another since. */
     private var readings = 0
+    /** The newest reading that gave a list from its beginning: the rig allowed that much. Asking proves nothing. */
+    private var allowed = 0
     private var turn by mutableStateOf<Turn?>(null)
 
     /** The change this pairing has at the rig, though its call was given its time. */
@@ -170,16 +178,37 @@ internal class PersonalMemoryState(
     /** Nobody has it, and nothing is asked or left to say. */
     val idle get() = holders == 0 && screens == 0 && turn == null && stuck == null && outcomes.isEmpty()
 
-    /** What has not begun never does. A change that has begun keeps its turn; a reading's answer is not used. */
+    /** The screen is left. What has not begun never does. A change that has begun keeps its turn. */
     private fun giveUp() {
         val now = turn ?: return
-        val notBegun = now.call.claim()
-        if (now.change != null && !notBegun) return
+        val begun = !now.call.claim()
+        if (!begun || now.change == null) drop(now)
+    }
+
+    private fun drop(now: Turn) {
         now.change?.let {
             rig.atIt = null
             settle(it, MemoryAnswer.No(MemoryProblem.UNAVAILABLE)) // never sent
         }
         turn = null
+    }
+
+    /**
+     * The rig has said that this phone may not see it any more. The one way that is met, whoever heard it:
+     * what is shown goes, what has not begun never does, and no answer to what has begun is put on the
+     * screen or read further from. A change that has begun is still owned until it is over ([late]).
+     * [sparing] a new list that is on its way: it was asked for later, and has nothing of the old one.
+     */
+    private fun shut(sparing: Boolean) {
+        turn?.let { now ->
+            val begun = !now.call.claim()
+            if (begun && now.change != null) {
+                stuck = now.change
+                waiting = false
+                turn = null
+            } else if (!(begun && sparing && now.beginning)) drop(now)
+        }
+        letGo()
     }
 
     // Asked in every way in, not only shown on the buttons: a tap can have been on its way since
@@ -219,6 +248,7 @@ internal class PersonalMemoryState(
     suspend fun more() = alone {
         if (next.isEmpty()) return@alone
         sayLater()
+        it.beginning = false
         when (val page = read(it, next)) {
             is MemoryAnswer.Ok -> {
                 items = (items + page.value.items).distinctBy { row -> row.id }
@@ -264,8 +294,11 @@ internal class PersonalMemoryState(
         next = "" // the next page belongs to the list that is being replaced, also if that fails
         known = rig.questions().toSet()
         during = emptySet()
+        me.beginning = true
+        val number = readings + 1
         when (val page = read(me, "")) {
             is MemoryAnswer.Ok -> {
+                allowed = number
                 items = page.value.items
                 next = page.value.nextCursor
                 loaded = true
@@ -285,7 +318,10 @@ internal class PersonalMemoryState(
     }
 
     /** The whole list is read. What was asked after it was begun is not for it to say. */
-    private fun answerKnown() { rig.open = rig.open.filter { it !in known || canStillBeMade(it) } }
+    private fun answerKnown() {
+        known.forEach { if (!canStillBeMade(it)) it.over = true }
+        rig.open = rig.open.filter { !it.over }
+    }
 
     /** Asked of a whole list: the rig changes only the very version that was seen. */
     private fun canStillBeMade(change: MemoryChange) =
@@ -334,12 +370,18 @@ internal class PersonalMemoryState(
         val inTime = withTimeoutOrNull(patience) { asked.await() }
         val begun = !call.claim()
         if (turn !== me) throw GivenUp()
-        val answer = inTime ?: if (asked.isCompleted) asked.await() else null // back, though its time ran out
-        if (answer == null && begun) scope.launch {
-            val problem = (asked.await() as? MemoryAnswer.No)?.problem
-            if (problem != null && endsAccess(problem) && readings == number && screens > 0) notRead(problem)
+        var heard = inTime
+        if (heard == null && begun) scope.launch { // at once, if it is back though its time ran out
+            val late = asked.await()
+            heard = late
+            val problem = (late as? MemoryAnswer.No)?.problem
+            if (problem != null && endsAccess(problem) && number > allowed && screens > 0) {
+                shut(sparing = true)
+                trouble = PersonalMemoryText.of(problem, changing = false)
+            }
         }
-        return answer ?: MemoryAnswer.No(MemoryProblem.UNREACHABLE)
+        if (turn !== me) throw GivenUp()
+        return heard ?: MemoryAnswer.No(MemoryProblem.UNREACHABLE)
     }
 
     /** The answer, if it is still for the visit that asked; else it is told as an outcome, and the list is read. */
@@ -355,6 +397,7 @@ internal class PersonalMemoryState(
         val change = MemoryChange(item.id, item.version, forgets)
         val call = Call().also { me.call = it }
         me.change = change
+        me.beginning = false
         rig.atIt = change
         // What another pairing with this rig shows, or is reading, may be from before it.
         others().forEach { it.during += change; it.doubts += change }
@@ -363,7 +406,10 @@ internal class PersonalMemoryState(
             else try { ask(way) } catch (e: Exception) { MemoryAnswer.No(MemoryProblem.UNKNOWN) }
         }
         var answer = withTimeoutOrNull(patience) { asking.await() }
-        if (turn !== me) throw GivenUp() // left before it began
+        if (turn !== me) { // left before it began, or the access ended while it was at the rig
+            if (stuck === change) scope.launch { asking.await()?.let { late(change, it) } }
+            throw GivenUp()
+        }
         if (answer == null) {
             if (call.claim()) answer = MemoryAnswer.No(MemoryProblem.UNAVAILABLE) // never begun
             else {
@@ -394,7 +440,7 @@ internal class PersonalMemoryState(
     private fun settle(change: MemoryChange, answer: MemoryAnswer<Any?>) {
         val problem = (answer as? MemoryAnswer.No)?.problem
         rig.open = when (problem) {
-            MemoryProblem.UNKNOWN -> if (change in rig.open) rig.open else rig.open + change
+            MemoryProblem.UNKNOWN -> if (change.over || change in rig.open) rig.open else rig.open + change
             // The rig changes only the version that was seen. This one was the last there was of the memory...
             null, MemoryProblem.DONE_ACCESS_ENDED, MemoryProblem.GONE -> rig.open.filter { it.id != change.id }
             // ...and here only this one is known to be over: a question about a newer one is as open as before.
@@ -414,8 +460,7 @@ internal class PersonalMemoryState(
         settle(change, answer)
         tell(change, answer)
         if (endsAccess((answer as? MemoryAnswer.No)?.problem)) {
-            giveUp() // a list that is on its way was asked for before this
-            letGo()
+            shut(sparing = false) // when the rig decided is not known, so a list that is on its way may be from before
             trouble = null
         }
     }

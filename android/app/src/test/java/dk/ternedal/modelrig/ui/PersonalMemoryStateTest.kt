@@ -967,4 +967,175 @@ class PersonalMemoryStateTest {
             assertTrue(on { z.unsettled })
         }
     }
+
+    /** Calls wait here until they are let go, each on a thread of its own. */
+    private inner class Calls : CoroutineDispatcher() {
+        private val waiting = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        fun take(): Runnable = waiting.poll(WAIT, TimeUnit.SECONDS)!!
+        fun start(call: Runnable = take()) = kotlin.concurrent.thread { call.run() }
+    }
+
+    private val refusals = listOf(MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.OFF)
+    private fun assertShut(all: String, state: PersonalMemoryState) = on {
+        assertTrue(all, state.items.isEmpty() && state.next.isEmpty() && !state.loaded && state.draft.isEmpty() && state.editing == null && state.forgetting == null)
+    }
+
+    /** A list is shown, and a new reading of it was given up while it is at the rig, which will refuse it. */
+    private fun PersonalMemoryState.withARefusalOnItsWay(rig: Rig, calls: Calls, refusal: MemoryProblem): Stop {
+        opened(rig); calls.start(); done()
+        val stop = Stop()
+        rig.stopPage = stop
+        rig.pageProblem = refusal
+        on { go { reload() } }; calls.start(); stop.reached(); done()
+        rig.pageProblem = null
+        assertTrue(on { stale && items.isNotEmpty() })
+        return stop
+    }
+
+    // P2.4a.3: the refusal comes when a change has been asked for, but its call has not begun.
+    @Test
+    fun noChangeIsBegunAfterALateRefusalOfAReading() {
+        for (change in both) for (refusal in refusals) {
+            val rig = Rig()
+            val calls = Calls()
+            val shared = PersonalMemoryRig()
+            val state = state(patience = 300, io = calls, rig = shared)
+            val stop = state.withARefusalOnItsWay(rig, calls, refusal)
+            state.start(change)
+            val call = calls.take()
+            stop.go.countDown()
+            state.until { items.isEmpty() }
+            call.run()
+            state.done()
+            assertEquals("$change $refusal", emptyList<String>(), rig.changes())
+            assertShut("$change $refusal", state)
+            assertEquals(PersonalMemoryText.of(refusal, false), on { state.trouble })
+            on { assertNull(shared.atIt); assertTrue(shared.questions().isEmpty()) }
+            on { state.go { reload() } }; calls.start(); state.done()
+            assertEquals("asked for again, and allowed", rig.kept, on { state.items })
+        }
+    }
+
+    // P2.4a.3: the refusal comes when the change is at the rig. Its end is told, but nothing of it is shown.
+    @Test
+    fun aChangeAtTheRigIsOwnedAfterALateRefusalButPutsNothingOnTheScreen() {
+        val ends = listOf(null, MemoryProblem.UNKNOWN, MemoryProblem.GONE, MemoryProblem.CHANGED, MemoryProblem.UNREACHABLE, MemoryProblem.NO_GRANT, MemoryProblem.DONE_ACCESS_ENDED)
+        for (change in both) for (end in ends) for (then in listOf("nothing", "read", "left", "time runs out")) {
+            val all = "$change $end $then"
+            val rig = Rig(1)
+            val calls = Calls()
+            val shared = PersonalMemoryRig()
+            val state = state(patience = 300, io = calls, rig = shared)
+            val stop = state.withARefusalOnItsWay(rig, calls, MemoryProblem.NO_GRANT)
+            rig.problem = end
+            val atRig = Stop()
+            rig.stopChange = atRig
+            state.start(change); calls.start(); atRig.reached()
+            stop.go.countDown()
+            state.until { items.isEmpty() }
+            assertShut(all, state)
+            assertFalse("$all: the screen can be used", on { state.busy })
+            assertTrue("$all: it is still the rig's one change", on { shared.atIt != null })
+            if (then == "read") {
+                on { state.go { reload() } }; calls.start(); state.done()
+                assertEquals(all, 1, state.values().size)
+                state.start(change); state.done()
+                assertEquals(all, PersonalMemoryText.STILL_AT_IT, on { state.trouble })
+            }
+            if (then == "left") { on { state.leave() }; state.opened(rig); calls.start(); state.done() }
+            if (then == "time runs out") Thread.sleep(350)
+            val asked = rig.asked.size
+            atRig.go.countDown()
+            state.until { outcomes.any { it.text == earlier(change, end) } }
+            assertNull(all, on { shared.atIt })
+            assertEquals("$all: one end", 1, on { state.outcomes.size + listOfNotNull(state.said).size })
+            assertEquals("$all: and nothing is read for it", asked, rig.asked.size)
+            assertTrue(all, state.values().none { it == "Kornblomst" })
+            if (then == "nothing" || then == "time runs out") assertShut(all, state)
+            on { state.go { reload() } }; calls.start(); state.done()
+            assertEquals("$all: asked for again", rig.kept, on { state.items })
+        }
+    }
+
+    // P2.4a.4: only a list that the rig has given since outweighs a refusal, not that one was asked for.
+    @Test
+    fun askingAgainDoesNotOutweighARefusal() {
+        for (refusal in refusals) for (again in listOf("never begun", "UNREACHABLE", "UNAVAILABLE", "waits to begin", "at the rig", "given", "given in pages")) {
+            val all = "$refusal $again"
+            val rig = Rig(3, pageSize = if (again == "given in pages") 2 else 50)
+            val calls = Calls()
+            val state = state(patience = 300, io = calls)
+            val stop = state.withARefusalOnItsWay(rig, calls, refusal)
+            on { state.edit(state.items[0]); state.write("Kornblomst"); state.askToForget(state.items[1]) }
+            if (again.startsWith("UN")) rig.pageProblem = MemoryProblem.valueOf(again)
+            on { state.go { reload() } }
+            val call = calls.take()
+            val atRig = Stop()
+            when (again) {
+                "never begun" -> { state.done(); call.run() } // its time ran out first
+                "waits to begin" -> Unit
+                "at the rig" -> { rig.stopPage = atRig; calls.start(call); atRig.reached() }
+                else -> { calls.start(call); state.done() }
+            }
+            val more = Stop()
+            if (again == "given in pages") { rig.stopPage = more; on { state.go { more() } }; calls.start(); more.reached() }
+            val given = again.startsWith("given")
+            val asked = rig.asked.size
+            stop.go.countDown()
+            if (given) Thread.sleep(30) else {
+                state.until { items.isEmpty() }
+                assertShut(all, state)
+                assertEquals(all, PersonalMemoryText.of(refusal, false), on { state.trouble })
+            }
+            when (again) {
+                "waits to begin" -> { call.run(); assertEquals("$all: and never does", asked, rig.asked.size); assertFalse(on { state.busy }) }
+                "at the rig" -> atRig.go.countDown()
+                "given in pages" -> more.go.countDown()
+            }
+            state.done()
+            val fresh = given || again == "at the rig"
+            assertEquals(all, if (fresh) rig.kept else emptyList(), on { state.items })
+            assertEquals(all, fresh, on { state.loaded && state.trouble == null })
+        }
+    }
+
+    // The next page of a list that has been taken away is not a list.
+    @Test
+    fun aNextPageIsNotShownWithoutTheOnesBefore() {
+        val rig = Rig(5, pageSize = 2)
+        val calls = Calls()
+        val state = state(patience = 300, io = calls)
+        state.opened(rig); calls.start(); state.done()
+        val first = Stop()
+        rig.stopPage = first; rig.pageProblem = MemoryProblem.NO_GRANT
+        on { state.go { more() } }; calls.start(); first.reached(); state.done()
+        rig.pageProblem = null
+        val second = Stop()
+        rig.stopPage = second
+        on { state.go { more() } }; calls.start(); second.reached()
+        first.go.countDown()
+        state.until { items.isEmpty() }
+        second.go.countDown()
+        state.done(); Thread.sleep(30)
+        assertShut("", state)
+    }
+
+    // The whole list had shown that it could not be made any more, and then its call ends unclearly.
+    @Test
+    fun anUnclearEndDoesNotReopenWhatAListHasAnswered() {
+        for (change in both) {
+            val rig = Rig(3, pageSize = 50).also { it.problem = MemoryProblem.UNKNOWN }
+            val shared = PersonalMemoryRig()
+            val state = state(patience = 150, rig = shared)
+            val stop = state.at(rig, change)
+            state.done()
+            synchronized(rig) { rig.kept = rig.kept.drop(1) }
+            state.again()
+            assertFalse(on { state.unsettled })
+            stop.go.countDown()
+            state.until { outcomes.isNotEmpty() && shared.atIt == null }
+            assertTrue(change, on { shared.questions().isEmpty() })
+        }
+    }
 }
