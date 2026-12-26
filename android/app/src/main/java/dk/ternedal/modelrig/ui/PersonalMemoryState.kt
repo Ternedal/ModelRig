@@ -410,10 +410,8 @@ internal class PersonalMemoryState(
             if (stuck === change) {
                 followed = false
                 waiting = false
-                if (answer == null) MemoryAnswer.No(MemoryProblem.UNKNOWN).let { // said in time here too
-                    settle(change, it)
-                    tell(change, it)
-                }
+                // Said in time here too. It is an open question for as long as it is at the rig.
+                if (answer == null) tell(change, MemoryAnswer.No(MemoryProblem.UNKNOWN))
                 follow(change, asking)
             }
             throw GivenUp()
