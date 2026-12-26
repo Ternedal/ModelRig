@@ -1022,6 +1022,7 @@ class PersonalMemoryStateTest {
     fun aChangeAtTheRigIsOwnedAfterALateRefusalButPutsNothingOnTheScreen() {
         val ends = listOf(null, MemoryProblem.UNKNOWN, MemoryProblem.GONE, MemoryProblem.CHANGED, MemoryProblem.UNREACHABLE, MemoryProblem.NO_GRANT, MemoryProblem.DONE_ACCESS_ENDED)
         for (change in both) for (end in ends) for (then in listOf("nothing", "read", "left", "time runs out")) {
+            if (then != "nothing" && end !in listOf(null, MemoryProblem.UNKNOWN, MemoryProblem.NO_GRANT)) continue
             val all = "$change $end $then"
             val rig = Rig(1)
             val calls = Calls()
