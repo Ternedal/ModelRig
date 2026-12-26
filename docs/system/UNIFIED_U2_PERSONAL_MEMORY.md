@@ -165,10 +165,25 @@ write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write mem
 - **The log** names the device, the action and the result, never the memory or its id. That is why the id is in
   the body: the backend's ordinary request log writes the address of every request.
 
+### Two devices on one rig (M1d)
+
+`tests/backend_personal_memory_journey.py` runs J3 through the backend's binary and the whole worker, on the
+same files, restarted between the steps, with a scripted Ollama that writes down what the model was sent. The
+components had been tested one by one; this found two faults that only the whole showed:
+
+- **A rig that had never remembered anything did not start.** The worker opened the store to read before the
+  writer had made it. The writer is now mounted first. With reading on and writing off there must still be a
+  store, and the worker does not start without one.
+- **An answer was not over until the rig had remembered.** That takes a whole model call, and the apps read an
+  answer to the end of the connection, so it would look unfinished; and an app that left made the rig forget. The
+  rig now remembers after the answer is over. The grant decides at the commit, as before, so nothing is stored
+  once the access has ended. A backend that stops in between forgets that turn.
+
+The physical run is planned in [RIGDAG_HUKOMMELSE.md](../RIGDAG_HUKOMMELSE.md). It has not been made.
+
 ## 4. Open
 
-- M1c-2, the clients: the screens on Android and Windows. The rig's part is above.
-- M1d: Windows and Android on the same rig, then the physical run.
+- The physical run on Windows and Android, on one SHA with the rig's part and both screens.
 - **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
   forget still hold the text; what should happen to them is O4.
 
@@ -207,3 +222,7 @@ on the plain store, the encrypted one and the encrypted one with its index. Muta
 the worker's memory routes were also run together once, as two processes, on Linux. Not physical.
 
 Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1-N4).
+
+Two devices: the journey above (41 checks) and `memory4_after_answer_test.go`: an answer read to the end of the
+connection while the worker is still asked, a client that has gone, and access that ends, or ends and is given
+again, after the answer is over. Not physical.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -70,10 +71,15 @@ type memory4OllamaChatFrame struct {
 
 // handleMemory4ChatWrite preserves the existing R05/read handler as the owner of
 // model request semantics. It only probes the original bounded request to retain
-// the current user text, then observes the already-streamed model response. The
-// W04-A call happens synchronously after a valid terminal frame so there is no
-// background authority, queue or retry path. Any memory failure is secondary and
-// cannot rewrite an HTTP response that the chat path already emitted.
+// the current user text, then observes the already-streamed model response. Any
+// memory failure is secondary and cannot rewrite an HTTP response that the chat
+// path already emitted.
+//
+// U2-M1d: the W04-A call is made after a valid terminal frame, but not on the
+// client's time. It takes a whole model call, and the clients read an answer to
+// the end of the connection: they would show it as unfinished until then, and one
+// that left would have made the rig forget. There is still one try, no queue and
+// no retry, and the grant decides at the commit, as before.
 func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) {
 	originalLength := r.ContentLength
 	probe, err := io.ReadAll(io.LimitReader(r.Body, memory4MaxChatProbeBytes+1))
@@ -108,14 +114,26 @@ func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return
 	}
-	_ = s.requestMemory4CompletedTurnWrite(
-		r,
-		memory4CompletedTurnWriteRequest{
-			UserText:      userText,
-			AssistantText: assistantText,
-			SourceRef:     sourceRef,
-		},
-	)
+	turn := memory4CompletedTurnWriteRequest{
+		UserText:      userText,
+		AssistantText: assistantText,
+		SourceRef:     sourceRef,
+	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	memory4AfterAnswer(func() { _ = s.requestMemory4CompletedTurnWrite(r, turn) })
+}
+
+// memory4AfterAnswer runs what is left of a turn when the client has its answer. A panic
+// there ends that turn, as net/http does for a request, not the backend.
+var memory4AfterAnswer = func(rest func()) {
+	go func() {
+		defer func() {
+			if recover() != nil {
+				log.Printf("memory completed-turn write ended in a panic")
+			}
+		}()
+		rest()
+	}()
 }
 
 func memory4RestorePartialProbe(r *http.Request, probe []byte, originalLength int64) {

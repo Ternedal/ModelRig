@@ -97,18 +97,21 @@ fastapi_app.include_router(build_body_session_router())
 # /experimental/agent3 prefix and cannot mount or activate a route.
 install_termination_contract(fastapi_app)
 
-# Memory 4 R04 is a separate default-off, loopback-only read surface. It reuses
-# the durable Memory 3 substrate but never calls mount_agent3 and does not inspect
-# KALIV_AGENT3_ENABLED. With its own flag off this call opens no DB/provider and
-# registers no route. Normal /api/v1/chat remains unchanged until R05.
-mount_memory4_context(fastapi_app)
-
 # Memory 4 W04-A is a separate default-off, loopback-only completed-turn write
 # surface over the dormant W03 composition. Its own flag-off path returns before
 # opening a writer/provider and it does not inspect KALIV_AGENT3_ENABLED. This is
 # intentionally not a normal-chat hook; backend streaming integration remains a
 # later separately reviewed slice.
+#
+# Mounted before the reader: a rig that has never remembered anything has no store,
+# and only the writer makes one. The reader refuses to open what is not there.
 mount_memory4_write(fastapi_app)
+
+# Memory 4 R04 is a separate default-off, loopback-only read surface. It reuses
+# the durable Memory 3 substrate but never calls mount_agent3 and does not inspect
+# KALIV_AGENT3_ENABLED. With its own flag off this call opens no DB/provider and
+# registers no route. Normal /api/v1/chat remains unchanged until R05.
+mount_memory4_context(fastapi_app)
 
 # Consciousness Core C21-A is an independent default-off, loopback-only
 # normal-chat admission surface. Mounting it grants no model call or scheduler;
