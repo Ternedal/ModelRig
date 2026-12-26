@@ -924,6 +924,7 @@ class PersonalMemoryStateTest {
             } else {
                 Thread.sleep(30)
                 assertEquals(all, 2, state.values().size)
+                assertEquals(all, if (since == "nothing") PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false) else null, on { state.trouble })
             }
         }
     }

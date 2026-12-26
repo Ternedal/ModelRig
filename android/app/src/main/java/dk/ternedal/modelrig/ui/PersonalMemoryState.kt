@@ -143,7 +143,6 @@ internal class PersonalMemoryState(
     fun leave() {
         if (--screens > 0) return
         visit++
-        readings++
         giveUp()
         sayLater()
         letGo()
