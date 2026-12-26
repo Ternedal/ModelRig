@@ -821,4 +821,20 @@ class PersonalMemoryStateTest {
             assertEquals("$change $earlier", earlier, on { y.unsettled })
         }
     }
+
+    @Test
+    fun whatIsSaidIsAboutTheLastThing() {
+        val rig = Rig(3).also { it.problem = MemoryProblem.UNKNOWN }
+        val state = state(patience = 300)
+        state.opened(rig); state.done(); state.start("forget"); state.done()
+        assertTrue(on { state.lookedAgain })
+        val stop = Stop()
+        rig.stopPage = stop
+        state.again() // not in time
+        assertEquals(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false), on { state.trouble })
+        rig.problem = null
+        state.start("forget", 1); state.done()
+        assertEquals(PersonalMemoryText.FORGOTTEN, on { state.notice })
+        assertNull("the rig has answered since", on { state.trouble })
+    }
 }

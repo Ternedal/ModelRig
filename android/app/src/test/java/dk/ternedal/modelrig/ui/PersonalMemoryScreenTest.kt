@@ -497,6 +497,21 @@ class PersonalMemoryScreenTest {
         }
     }
 
+    // The app's own way in borrows the state of the pairing, and gives it back.
+    @Test
+    fun theAppsScreenHasTheStateOnLoan() {
+        val base = "http://127.0.0.1:1"
+        val store = dk.ternedal.modelrig.data.TokenStore(compose.activity).apply { baseUrl = base }
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent { ModelRigTheme(dark = true) { if (open.value) dk.ternedal.modelrig.ui.PersonalMemoryScreen(store, onBack = {}) } }
+        compose.waitForIdle()
+        fun holders() = compose.runOnUiThread<Int> { PersonalMemoryDesk.app.run { take(base, "").let { it.holders.also { _ -> back(it) } } } }
+        assertEquals("the screen and this one", 2, holders())
+        open.value = false
+        compose.waitForIdle()
+        assertEquals("only this one", 1, holders())
+    }
+
     private val shown = androidx.compose.runtime.mutableStateOf<Pair<PersonalMemoryState, PersonalMemoryApi>?>(null)
 
     // Opened while a change from an earlier opening is at the rig, and nobody hears the end of it.
