@@ -235,13 +235,21 @@ func TestMemory4OnlySoManyTurnsAreRememberedAtOnce(t *testing.T) {
 		t.Fatalf("places are given back too early, or there are too many: %d %d", prepares, writes)
 	}
 	settle()
-	for until := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		front.chat(t)
-		if prepares, _ := rig.counted(); prepares > memory4MaxTurnsUnderWay {
-			return
-		}
+	// All of them, and only when the grant store has written that the turn is over.
+	memory4EveryPlaceIsFree(t)
+	front.chat(t)
+	memory4Wait(t, over, "there is room again")
+	if prepares, _ := rig.counted(); prepares != memory4MaxTurnsUnderWay+1 {
+		t.Fatalf("the places were not given back: %d", prepares)
+	}
+	memory4EveryPlaceIsFree(t)
+}
+
+func memory4EveryPlaceIsFree(t *testing.T) {
+	t.Helper()
+	for until := time.Now().Add(10 * time.Second); memory4TurnsUnderWay.Load() != 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(until) {
-			t.Fatal("the places were not given back")
+			t.Fatalf("%d places were not given back", memory4TurnsUnderWay.Load())
 		}
 	}
 }
