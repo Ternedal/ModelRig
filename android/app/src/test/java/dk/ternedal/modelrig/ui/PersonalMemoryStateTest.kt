@@ -289,6 +289,25 @@ class PersonalMemoryStateTest {
         }
     }
 
+    // The answer comes while the list, read before it, is on its way here.
+    @Test
+    fun aLateAnswerDuringAReadingDoesNotMakeItNew() {
+        for (change in both) for (problem in listOf(null, MemoryProblem.UNREACHABLE)) {
+            val rig = Rig().also { it.problem = problem }
+            val state = state(patience = 1_500)
+            val stop = state.at(rig, change)
+            state.done()
+            val page = Stop()
+            rig.stopPage = page
+            on { state.go { reload() } }; page.reached()
+            stop.go.countDown()
+            state.until { outcomes.isNotEmpty() }
+            page.go.countDown(); state.done()
+            assertEquals(listOf("minde 1", "minde 2"), state.values())
+            assertEquals("$change $problem: only a change that was made leaves a doubt", problem == null, on { state.unsettled })
+        }
+    }
+
     // UNKNOWN, and the rig makes the change only after the list was read, across openings.
     @Test
     fun anUnclearEndIsSaidUntilTheListShowsIt() {
@@ -306,6 +325,7 @@ class PersonalMemoryStateTest {
             rig.makeItNow(); state.again()
             assertEquals(rig.kept, on { state.items })
             assertFalse("$change: the list shows it", on { state.unsettled })
+            assertTrue("$change: and nothing is open", on { state.questions().isEmpty() })
         }
     }
 
