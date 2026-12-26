@@ -243,8 +243,8 @@ orders that matter; `memory4_after_answer_test.go` (access ended in four ways af
 waits for a commit, the bound, a panic after the commit was sent, a change since the turn began, what the log says);
 `worker_memory4_manage.py` (the worker alone behind a real server: both routes that store a turn, with the proposal
 or the body held back while a memory is corrected or forgotten, and the bound when the callers have left).
-`scripts/personal_memory_trial.py` starts both the journey and the physical run: from the commit itself, with
-none of the window's Git, Go, proxy or product settings, on ports of its own, and it speaks to a port only while the
+`scripts/personal_memory_trial.py` starts both the journey and the physical run, the latter from the commit itself,
+with none of the window's Git, Go, proxy or product settings, on ports of its own, and it speaks to a port only while the
 system's list of listeners says that its own process is alone there. `workflow_personal_memory_trial.py` tests what
 it refuses and one whole run. The journey was only seen not to change the files of a pretended real rig; that they
 were not read is not shown. `personal-memory-trial-windows` runs all of it on Windows in CI. Not physical.
