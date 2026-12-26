@@ -516,4 +516,44 @@ class PersonalMemoryScreenTest {
         text(PersonalMemoryText.UNSETTLED).assertIsDisplayed()
         gone(PersonalMemoryText.EARLIER_FORGET)
     }
+
+    // P2.3e, through the actual bound screen: finish a mutation and More in one main-thread
+    // action, before another frame can render or acknowledge the mutation's result.
+    @Test
+    fun aChangeAndMoreInOneFrameStillShowTheChangeExactlyOnce() {
+        val rig = Rig((1..3).map { item(it, "minde $it") }, pageSize = 2)
+        rig.changeProblem = MemoryProblem.UNREACHABLE
+        val desk = PersonalMemoryDesk { PersonalMemoryState(Dispatchers.Unconfined, rig = it) }
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                if (open.value) BoundPersonalMemoryContent("http://rig:1", "x", rig, onBack = {}, desk = desk)
+            }
+        }
+        compose.waitForIdle()
+        text("minde 1").assertIsDisplayed()
+        compose.runOnUiThread {
+            // Acquire the actual state owned by the screen, balanced before the action.
+            val state = desk.acquire("http://rig:1", "x", rig)
+            state.leave()
+            state.go {
+                askToForget(items[0])
+                forget()
+                more()
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(listOf("page ", "forget m1 1.0", "page 2"), rig.asked)
+        val message = PersonalMemoryText.of(MemoryProblem.UNREACHABLE, true)
+        text(message).assertIsDisplayed()
+        compose.onAllNodesWithText(message, substring = true).assertCountEquals(1)
+        open.value = false
+        compose.waitForIdle()
+        open.value = true
+        compose.waitForIdle()
+        text("minde 1").assertIsDisplayed()
+        gone(message) // the actual message was drawn and acknowledged
+        gone(PersonalMemoryText.EARLIER_FORGET)
+    }
+
 }

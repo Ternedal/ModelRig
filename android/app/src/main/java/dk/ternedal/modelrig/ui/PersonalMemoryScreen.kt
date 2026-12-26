@@ -23,7 +23,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -62,9 +65,30 @@ fun PersonalMemoryScreen(store: TokenStore, onBack: () -> Unit) {
     val base = remember { store.baseUrl.orEmpty() }
     val token = remember { store.token.orEmpty() }
     val api = remember { if (base.isEmpty()) null else PersonalMemoryClient(base, token) }
-    PersonalMemoryContent(api, onBack, state = remember { PersonalMemoryDesk.app.of(base, token) })
+    BoundPersonalMemoryContent(base, token, api, onBack)
 }
 
+/** The state is acquired only when this composition commits, and released when it is disposed. */
+@Composable
+internal fun BoundPersonalMemoryContent(
+    base: String,
+    token: String,
+    api: PersonalMemoryApi?,
+    onBack: () -> Unit,
+    desk: PersonalMemoryDesk = PersonalMemoryDesk.app,
+) {
+    var state by remember(desk, base, token, api) { mutableStateOf<PersonalMemoryState?>(null) }
+    KeepOutOfScreenshots()
+    DisposableEffect(desk, base, token, api) {
+        val acquired = desk.acquire(base, token, api)
+        state = acquired
+        acquired.go { arrive() }
+        onDispose { acquired.leave() }
+    }
+    state?.let { PersonalMemoryView(it, onBack) }
+}
+
+/** A screen with an explicitly supplied state (also used by the UI tests). */
 @Composable
 internal fun PersonalMemoryContent(
     api: PersonalMemoryApi?,
@@ -77,12 +101,16 @@ internal fun PersonalMemoryContent(
         state.go { arrive() }
         onDispose { state.leave() }
     }
-    // What is drawn below is this very list, and only that is reported as seen, once it is on the screen.
-    val outcomes = state.outcomes
-    val saying = outcomes + listOfNotNull(state.said)
-    val visit = state.visit
-    SideEffect { state.saw(saying, visit) }
     KeepOutOfScreenshots()
+    PersonalMemoryView(state, onBack)
+}
+
+@Composable
+private fun PersonalMemoryView(state: PersonalMemoryState, onBack: () -> Unit) {
+    // Render and acknowledge the same concrete rows, including the current change result.
+    val messages = state.messages()
+    val visit = state.visit
+    SideEffect { state.saw(messages.mapNotNull { it.outcome }, visit) }
 
     state.forgetting?.let { item ->
         AlertDialog(
@@ -109,9 +137,7 @@ internal fun PersonalMemoryContent(
             menuIcon = R.drawable.ic_kaliv_retry,
         )
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
-        state.error?.let { Said(it, KalivTheme.colors.danger) }
-        state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
-        outcomes.forEach { Said(it.text, KalivTheme.colors.textSoft) }
+        messages.forEach { Said(it.text, if (it.danger) KalivTheme.colors.danger else KalivTheme.colors.textSoft) }
         if (state.waiting) Said(PersonalMemoryText.WAITING, KalivTheme.colors.textSoft)
         else if (state.busy && !state.loaded) Said(PersonalMemoryText.LOADING, KalivTheme.colors.textSoft)
         if (state.stale) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
