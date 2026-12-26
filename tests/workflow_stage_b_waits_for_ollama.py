@@ -17,6 +17,7 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -57,12 +58,16 @@ class Rig:
 
     def __init__(self, full: Callable[[int], tuple[int, bytes]]) -> None:
         self.asked, self.beating, self.stopped, self.drip = 0, True, False, False
-        self.version, self.backend, self.worker = "2.0.23", "100|1|b.exe", "100|1|w.exe"
+        self.version, self.backend, self.worker = "2.0.23", "100|1", "100|1"
+        self.stops = 0
         self.home = Path(tempfile.mkdtemp())
         (self.home / "logs").mkdir()
         (self.home / "worker").mkdir()
         self.exe = self.home / "worker" / sb.WORKER_ASSET
         self.exe.write_bytes(b"the worker")
+        (self.home / sb.SERVER_ASSET).write_bytes(b"the server")
+        self.root = self.home
+        self.backend_path, self.worker_path = str(self.home / sb.SERVER_ASSET), str(self.exe)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -100,14 +105,23 @@ class Rig:
                 (self.home / "logs" / "supervisor-heartbeat").write_text(str(int(time.time() * 1000)), encoding="ascii")
             time.sleep(0.05)
 
+    def powershell(self, script: str, **_kw: Any) -> str:
+        """The two questions a trial asks Windows, answered from this object."""
+        if "Stop-Process" in script:
+            self.stops += 1
+            setattr(self, self.trial, self.next)
+            return ""
+        name = "backend" if "-LocalPort 8080 " in script else "worker"
+        process = getattr(self, name)
+        return process if process.startswith("COUNT") else f"{process}|{getattr(self, name + '_path')}"
+
     def close(self) -> None:
         self.stopped = True
         self.server.shutdown()
         self.server.server_close()
 
 
-REAL_HASH, REAL_TAKE, REAL_IDENTITY, REAL_POWERSHELL = (
-    sb.installed_worker_exe_sha256, sb.take_soak_probe, sb.process_identity, sb.powershell)
+REAL_HASH, REAL_TAKE, REAL_POWERSHELL = sb.bound_exe_sha256, sb.take_soak_probe, sb.powershell
 
 
 def always(value: Any, status: int = 200) -> Callable[[int], tuple[int, bytes]]:
@@ -116,11 +130,12 @@ def always(value: Any, status: int = 200) -> Callable[[int], tuple[int, bytes]]:
 
 def trial(full: Callable[[int], tuple[int, bytes]], *, which: str = "worker", timeout: float = 20.0, beating: bool = True,
           comes_back: bool = True, state: dict[str, Any] | None = None, journal: bytes | None = None,
+          comes_back_as: str = "200|2", before_hash: Callable[[Rig], None] = lambda _rig: None,
           hashed: Callable[[Rig], None] = lambda _rig: None, probed: Callable[[Rig], None] = lambda _rig: None,
           start: Callable[[Rig], None] = lambda _rig: None) -> dict[str, Any]:
     """The real trial_supervisor, live_versions, hash and probe.
 
-    `hashed` runs right after the worker's exe was hashed, `probed` right after each green
+    `before_hash` and `hashed` run right before and after the worker's exe is hashed, `probed` right after each green
     probe. Returns the error, what was recorded and what was saved.
     """
     rig, saved = Rig(full), {"observations": 0, "state": 0}
@@ -130,36 +145,29 @@ def trial(full: Callable[[int], tuple[int, bytes]], *, which: str = "worker", ti
         (rig.home / "validation" / "recovery-soak-journal.jsonl").write_bytes(journal)
     if not beating:
         (rig.home / "logs" / "supervisor-heartbeat").write_text("1", encoding="ascii")
-    pids = iter([100, 200 if comes_back else None])
-    last = [None]
-    setattr(rig, which, f"200|2|{which}.exe")
+    rig.trial, rig.next = which, comes_back_as if comes_back else "COUNT|0"
     start(rig)
-
-    def listener(_port: int) -> int | None:
-        last[0] = next(pids, last[0])
-        return last[0]
 
     def count(name: str) -> Callable[[Any], None]:
         return lambda _value: saved.__setitem__(name, saved[name] + 1)
 
     sb.BACKEND_HEALTH = sb.WORKER_HEALTH = rig.url + "/healthz"
     sb.ROOT, sb.EVIDENCE = rig.home, rig.home / "evidence"
-    sb.appliance_root = lambda: rig.home
-    sb.listener_pid, sb.powershell = listener, lambda *_a, **_k: ""
-    sb.process_identity = lambda port: rig.backend if port == 8080 else rig.worker
+    sb.appliance_root, sb.powershell = lambda: rig.root, rig.powershell
+    sb.worker_fingerprint = lambda: before_hash(rig) or ""
 
-    def hash_exe() -> str:
-        digest = REAL_HASH()
+    def hash_exe(identity: Any) -> str:
+        digest = REAL_HASH(identity)
         hashed(rig)
         return digest
 
-    def probe() -> Any:
-        answer = REAL_TAKE()
+    def probe(root: Path) -> Any:
+        answer = REAL_TAKE(root)
         if answer[0]:
             probed(rig)
         return answer
 
-    sb.installed_worker_exe_sha256, sb.take_soak_probe = hash_exe, probe
+    sb.bound_exe_sha256, sb.take_soak_probe = hash_exe, probe
     sb.save_observations, sb.save_state = count("observations"), count("state")
     sb.GREEN_PROBE_TIMEOUT_S, sb.READY_TIMEOUT_S = timeout, 1.5
     key, state = f"supervisor_{which}", {} if state is None else state
@@ -167,12 +175,12 @@ def trial(full: Callable[[int], tuple[int, bytes]], *, which: str = "worker", ti
     said, error, began = io.StringIO(), None, datetime.now(timezone.utc)
     with contextlib.redirect_stdout(said):
         try:
-            sb.trial_supervisor(observations, state, which, 1)
+            sb.trial_supervisor(observations, state, which, 8080 if which == "backend" else 8099)
         except sb.StageBError as exc:
             error = str(exc)
     sb.take_soak_probe = REAL_TAKE
     rig.close()
-    return {"error": error, "trial": observations["trials"][key], "state": state, "saved": saved, "asked": rig.asked,
+    return {"error": error, "trial": observations["trials"][key], "state": state, "saved": saved, "asked": rig.asked, "stops": rig.stops,
             "said": said.getvalue(), "began": began, "log": (rig.home / "evidence" / f"{key}.log").exists()}
 
 
@@ -227,33 +235,66 @@ def swap(**changes: str) -> Callable[[Rig], None]:
     def apply(rig: Rig) -> None:
         if "exe" in changes:
             rig.exe.write_bytes(changes["exe"].encode())
-        for name in {"version", "backend", "worker"} & changes.keys():
+        for name in {"version", "backend", "worker", "backend_path", "worker_path"} & changes.keys():
             setattr(rig, name, changes[name])
     return apply
 
+
+OTHER = Rig(always(OK_FULL))
+OTHER.close()
+OTHER.exe.write_bytes(b"another build, same version")
+ELSEWHERE = OTHER.worker_path
 
 for which in ("backend", "worker"):
     r = trial(always(OK_FULL), which=which)
     check(r["trial"]["active_version"] == "2.0.23" and r["trial"]["active_exe_sha256"] == hashlib.sha256(b"the worker").hexdigest(),
           f"{which}: a stable rig is recorded with its version and hash")
     for label, change, reason in (
-        ("replaced by another version (review 6513452951)", {"version": "2.0.20", "backend": "300|3|b", "worker": "300|3|w", "exe": "another"}, "skiftet"),
-        ("restarted with the same version", {which: "300|3|x"}, "skiftet"),
-        ("the pid is reused by a new process", {which: f"200|3|{which}.exe"}, "skiftet"),
+        ("replaced by another version (review 6513452951)", {"version": "2.0.20", "backend": "300|3", "worker": "300|3", "exe": "another"}, "skiftet"),
+        ("restarted with the same version", {which: "300|3"}, "skiftet"),
+        ("the pid is reused by a new process", {which: "200|3"}, "skiftet"),
         ("only the worker's exe is replaced", {"exe": "THE WORKER"}, "skiftet"),
         ("the version changes, the process does not", {"version": "2.0.20"}, "passer ikke"),
     ):
         r = trial(always(OK_FULL), which=which, hashed=swap(**change))
         check(nothing_recorded(r) and reason in r["error"], f"{which}: {label}")
-    r = trial(always(OK_FULL), which=which, start=swap(**{which: "250|2|x"}))
-    check(nothing_recorded(r) and "genstartet igen" in r["error"], f"{which}: not the process that the trial brought back")
-other = trial(always(OK_FULL), which="backend", hashed=swap(worker="300|3|w"))
+    for label, process in (("another process", "300|3"), ("a new process with the same pid (review 6513945383)", "200|3")):
+        first: list[int] = []
+        r = trial(always(OK_FULL), which=which, probed=lambda rig: first.append(1) or (len(first) == 1 and swap(**{which: process})(rig)))
+        check(nothing_recorded(r) and "genstartet igen" in r["error"], f"{which}: before the first look it is already {label}")
+    r = trial(always(OK_FULL), which=which, comes_back_as="100|2")
+    check(r["error"] is None, f"{which}: Windows gives the restarted process the old pid: still a restart")
+
+    # Review 6513945383: a process from another installation, with the same version.
+    r = trial(always(OK_FULL), which=which, start=swap(**{f"{which}_path": ELSEWHERE}))
+    check(nothing_recorded(r) and r["stops"] == 0 and "ikke" in r["error"], f"{which}: it runs from another folder: refused, and not stopped")
+    r = trial(always(OK_FULL), which=which, probed=swap(worker_path=ELSEWHERE))
+    check(nothing_recorded(r) and ELSEWHERE in r["error"], f"{which}: the worker comes back from another folder")
+    r = trial(always(OK_FULL), which=which, start=swap(**{which: "COUNT|2"}))
+    check(nothing_recorded(r) and r["stops"] == 0 and "Flere processer" in r["error"], f"{which}: two processes on the port: refused, and nobody is stopped")
+    r = trial(always(OK_FULL), which=which, comes_back_as="COUNT|2")
+    check(nothing_recorded(r) and "Flere processer" in r["error"], f"{which}: two processes on the port after the restart")
+other = trial(always(OK_FULL), which="backend", hashed=swap(worker="300|3"))
 check(nothing_recorded(other), "backend: the worker, whose hash is recorded too, is restarted")
 seen: list[Rig] = []
-r = trial(always(OK_FULL), probed=lambda rig: seen.append(rig) or (len(seen) == 2 and swap(worker="300|3|w")(rig)))
+r = trial(always(OK_FULL), probed=lambda rig: seen.append(rig) or (len(seen) == 2 and swap(worker="300|3")(rig)))
 check(nothing_recorded(r), "restarted between the green probe and the last look")
+GOOD = hashlib.sha256(b"the worker").hexdigest()
+r = trial(always(OK_FULL), before_hash=lambda rig: setattr(rig, "root", OTHER.home), hashed=lambda rig: setattr(rig, "root", rig.home))
+check(r["error"] is None and r["trial"]["active_exe_sha256"] == GOOD, "another folder is found only during the hash: the hash is still the bound file's")
+r = trial(always(OK_FULL), before_hash=lambda rig: setattr(rig, "root", OTHER.home))
+check(nothing_recorded(r) and "ikke længere" in r["error"], "another folder is found from the hash on")
+
+
+def lend(rig: Rig) -> None:
+    rig.exe.rename(rig.exe.with_suffix(".mine"))
+    rig.exe.write_bytes(b"NOT worker")
+
+
+r = trial(always(OK_FULL), before_hash=lend, hashed=lambda rig: rig.exe.with_suffix(".mine").replace(rig.exe))
+check(nothing_recorded(r) and "skiftet, mens den blev læst" in r["error"], "another file lies there only while it is hashed")
 r = trial(always(OK_FULL), start=lambda rig: rig.exe.unlink())
-check(nothing_recorded(r) and "exe kan ikke læses" in r["error"], "no worker exe to hash: nothing is recorded")
+check(nothing_recorded(r) and r["stops"] == 0 and "exe kan ikke læses" in r["error"], "no worker exe: refused, and nothing is stopped")
 r = trial(always(OK_FULL), start=swap(version=""))
 check(nothing_recorded(r) and "intet" in r["error"], "no version to bind: nothing is recorded")
 
@@ -294,7 +335,7 @@ sb.appliance_root = lambda: rig.home
 real_probe = collector.probe
 sb._soak_collector = lambda: collector
 collector.probe = lambda **kw: real_probe(**kw, heartbeat_settle_seconds=1.5)
-green, why, _at = sb.take_soak_probe()
+green, why, _at = sb.take_soak_probe(rig.home)
 check(not green and why == "supervisor_looping", f"a supervisor that does not beat ({why})")
 rig.close()
 collector.probe = real_probe
@@ -302,22 +343,22 @@ collector.probe = real_probe
 print("\n-- the deadline covers the probe itself")
 real_take = sb.take_soak_probe
 for label, slow, limit in (("green, but after the deadline", 1.0, 0.5), ("never answers", 30.0, 0.5)):
-    sb.take_soak_probe = lambda slow=slow: (time.sleep(slow), (True, "", {}))[1]
+    sb.take_soak_probe = lambda _root, slow=slow: (time.sleep(slow), (True, "", {}))[1]
     began, stopped = time.monotonic(), False
     try:
-        sb.wait_for_green_probe(time.monotonic() + limit)
+        sb.wait_for_green_probe(time.monotonic() + limit, ROOT)
     except sb.StageBError:
         stopped = True
     check(stopped and time.monotonic() - began < limit + 0.4, f"{label}: a stop, on time ({time.monotonic() - began:.2f} s of {limit})")
 
 
-def breaks() -> Any:
+def breaks(_root: Path) -> Any:
     raise sb.StageBError("appliancen blev ikke fundet")
 
 
 sb.take_soak_probe = breaks
 try:
-    sb.wait_for_green_probe(time.monotonic() + 0.5)
+    sb.wait_for_green_probe(time.monotonic() + 0.5, ROOT)
     why = "nothing was raised"
 except sb.StageBError as exc:
     why = str(exc)
@@ -363,22 +404,54 @@ check("ingen grønne" in sb.soak_report(NOW), "a journal that cannot be read as 
 
 if os.name == "nt":
     print("\n-- the real process list")
-    sb.powershell, sb.process_identity = REAL_POWERSHELL, REAL_IDENTITY
+    sb.powershell = REAL_POWERSHELL
+    CHILD = "import socket,sys,time; s=socket.create_server((sys.argv[1],int(sys.argv[2]))); print('up',flush=True); time.sleep(120)"
+
+    def child(address: str, port: int) -> subprocess.Popen[str]:
+        process = subprocess.Popen([sys.executable, "-c", CHILD, address, str(port)], text=True, stdout=subprocess.PIPE)
+        assert process.stdout is not None
+        check(process.stdout.readline().strip() == "up", f"a child listens on {address}")
+        return process
+
+    for label, make in (
+        ("127.0.0.1", lambda: socket.create_server(("127.0.0.1", 0))),
+        ("0.0.0.0", lambda: socket.create_server(("0.0.0.0", 0))),
+        (":: for both, as the backend", lambda: socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True)),
+    ):
+        with make() as mine:
+            port = mine.getsockname()[1]
+            first, again = sb.listener(port), sb.listener(port)
+        print(f"        {first}")
+        check(first is not None and first.pid == os.getpid() and first == again, f"{label}: this process, the same both times")
+        check(first is not None and os.path.samefile(first.exe, sys.executable), f"{label}: its exe")
+    started = datetime(1, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=first.started // 10)
+    check(timedelta(0) < datetime.now(timezone.utc) - started < timedelta(minutes=30), f"its start time ({started})")
+    check(sb.listener(port) is None, "nobody listens: None")
+    with socket.create_server(("::1", 0), family=socket.AF_INET6) as mine:
+        check(sb.listener(mine.getsockname()[1]) is None, "only on ::1, which the health calls never reach: None")
     with socket.create_server(("127.0.0.1", 0)) as mine:
         port = mine.getsockname()[1]
-        first, again = sb.process_identity(port), sb.process_identity(port)
-    print(f"        {first}")
-    pid, ticks, exe = first.split("|")
-    check(pid == str(os.getpid()) and first == again, "this process's own pid, the same both times")
-    started = datetime(1, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=int(ticks) // 10)
-    check(timedelta(0) < datetime.now(timezone.utc) - started < timedelta(minutes=30), f"its start time ({started})")
-    check(Path(exe).name.lower().startswith("python"), "its exe")
+        second = child("0.0.0.0", port)
+        try:
+            sb.listener(port)
+            said = "nothing was raised"
+        except sb.StageBError as exc:
+            said = str(exc)
+        check("Flere processer" in said, "two processes can answer: refused")
+        second.kill()
+        second.wait()
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    victim = child("127.0.0.1", port)
+    target = sb.listener(port)
     try:
-        sb.process_identity(port)
-        gone = False
-    except sb.StageBError:
-        gone = True
-    check(gone, "nobody listens: refused")
+        sb.stop_process(target._replace(started=target.started - 1))
+        said = "nothing was raised"
+    except sb.StageBError as exc:
+        said = str(exc)
+    check("en anden proces" in said and victim.poll() is None, "the pid belongs to another process now: not stopped")
+    sb.stop_process(target)
+    check(victim.wait(30) != 0, "the right process is stopped")
 
 print(f"\n===== STAGE B WAITS FOR OLLAMA: {CHECKS - len(FAILED)} passed, {len(FAILED)} failed =====")
 raise SystemExit(1 if FAILED else 0)

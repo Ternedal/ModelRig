@@ -34,7 +34,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 sys.dont_write_bytecode = True
@@ -282,6 +282,7 @@ def remote_release_identity(repo: str) -> tuple[str, str]:
 
 
 WORKER_ASSET = "modelrig-worker-windows-x64.exe"
+SERVER_ASSET = "modelrig-server-windows-x64.exe"
 
 
 def installed_worker_exe_sha256() -> str:
@@ -330,8 +331,11 @@ def released_worker_exe_sha256(version: str) -> str:
     return ""
 
 
-def live_versions() -> dict[str, Any]:
-    """Read what the running appliance reports -- the honest post-condition."""
+def live_versions(exe_sha256: Callable[[], str] | None = None) -> dict[str, Any]:
+    """Read what the running appliance reports -- the honest post-condition.
+
+    A supervisor trial passes its own hash, of the file it has bound to the process.
+    """
     out: dict[str, Any] = {}
     try:
         out["backend_version"] = str(get_json(BACKEND_HEALTH).get("version") or "")
@@ -342,7 +346,7 @@ def live_versions() -> dict[str, Any]:
     except (urllib.error.URLError, OSError, json.JSONDecodeError):
         out["worker_version"] = ""
     out["worker_code_sha256"] = worker_fingerprint()
-    out["worker_exe_sha256"] = installed_worker_exe_sha256()
+    out["worker_exe_sha256"] = (exe_sha256 or installed_worker_exe_sha256)()
     return out
 
 
@@ -407,7 +411,7 @@ def _soak_collector() -> Any:
     return module
 
 
-def take_soak_probe() -> tuple[bool, str, dict[str, Any]]:
+def take_soak_probe(root: Path) -> tuple[bool, str, dict[str, Any]]:
     """One probe by the soak collector's own function; it is not written to any journal.
 
     Returns whether it is green, what is red, and the collector's own record.
@@ -419,7 +423,7 @@ def take_soak_probe() -> tuple[bool, str, dict[str, Any]]:
     record = collector.probe(
         backend_url=BACKEND_HEALTH.removesuffix("/healthz"),
         worker_url=WORKER_HEALTH.removesuffix("/healthz"),
-        heartbeat=appliance_root() / "logs" / "supervisor-heartbeat",
+        heartbeat=root / "logs" / "supervisor-heartbeat",
     )
     red = [field for field in collector.HEALTH_FIELDS if record[field] is not True]
     faults = record["detail"].get("faults") or []
@@ -494,7 +498,7 @@ def _within(deadline: float, work: Callable[[], Any]) -> Any:
     return value
 
 
-def wait_for_green_probe(deadline: float) -> dict[str, Any]:
+def wait_for_green_probe(deadline: float, root: Path) -> dict[str, Any]:
     """The collector's record of a soak probe that is green and answered before the deadline.
 
     A supervisor stamp is what ends the period in which red probes are excused, so it may not
@@ -503,7 +507,7 @@ def wait_for_green_probe(deadline: float) -> dict[str, Any]:
     detail = "ingen prøve nåede at svare"
     while time.monotonic() < deadline:
         try:
-            green, detail, record = _within(deadline, take_soak_probe)
+            green, detail, record = _within(deadline, lambda: take_soak_probe(root))
         except TimeoutError:
             break
         except Exception as exc:  # noqa: BLE001 - a probe that breaks is not green
@@ -514,33 +518,105 @@ def wait_for_green_probe(deadline: float) -> dict[str, Any]:
     raise StageBError(f"Riggen blev ikke grøn i tide ({detail}).")
 
 
-def process_identity(port: int) -> str:
-    """Pid, start time and exe of whatever listens on the port. A pid alone can be reused."""
+class Listener(NamedTuple):
+    pid: int
+    started: int  # .NET ticks, UTC. A pid alone can be reused.
+    exe: str
+
+
+def listener(port: int) -> Listener | None:
+    """The process that answers on 127.0.0.1:port, or None when nobody listens there.
+
+    The health calls go to 127.0.0.1, so only the addresses that take those connections
+    count. With more than one process among them it is not certain who answers: refused.
+    """
     script = (
-        f"$c=Get-NetTCPConnection -State Listen -LocalPort {port} "
-        "-ErrorAction SilentlyContinue | Select-Object -First 1; "
-        "if($null -eq $c){exit 1}; $p=Get-Process -Id $c.OwningProcess -ErrorAction Stop; "
+        f"$ids=@(Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | "
+        "Where-Object { '127.0.0.1','0.0.0.0','::' -contains $_.LocalAddress } | "
+        "Select-Object -ExpandProperty OwningProcess -Unique); "
+        "if($ids.Count -ne 1){Write-Output ('COUNT|{0}' -f $ids.Count); exit 0}; "
+        "$p=Get-Process -Id $ids[0] -ErrorAction Stop; "
         "Write-Output ('{0}|{1}|{2}' -f $p.Id,$p.StartTime.ToUniversalTime().Ticks,$p.Path)"
     )
     lines = powershell(script, timeout=30.0).splitlines()
-    identity = lines[-1].strip() if lines else ""
-    if len(identity.split("|")) != 3 or not all(identity.split("|")):
+    parts = lines[-1].strip().split("|") if lines else []
+    if parts == ["COUNT", "0"]:
+        return None
+    if parts[:1] == ["COUNT"]:
+        raise StageBError(f"Flere processer lytter på port {port}; det er uklart, hvem der svarer.")
+    if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit() or not parts[2]:
         raise StageBError(f"Processen på port {port} kan ikke identificeres.")
-    return identity
+    return Listener(int(parts[0]), int(parts[1]), parts[2])
 
 
-def rig_identity() -> tuple[str, str, tuple[int, ...]]:
-    """What a trial's versions and hash are about: both processes and the worker's file."""
-    exe = appliance_root() / "worker" / WORKER_ASSET
+def stop_process(process: Listener) -> None:
+    """Stop exactly this process, not whoever has its pid by now."""
+    powershell(
+        f"$p=Get-Process -Id {process.pid} -ErrorAction Stop; "
+        f"if($p.StartTime.ToUniversalTime().Ticks -ne {process.started})"
+        f"{{throw 'pid {process.pid} er nu en anden proces'}}; "
+        "Stop-Process -InputObject $p -Force -ErrorAction Stop",
+        timeout=30.0,
+    )
+
+
+def _file_key(handle: Any) -> tuple[int, ...]:
+    """Which file an open handle is, and whether it was changed."""
+    stat = os.fstat(handle.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+class RigIdentity(NamedTuple):
+    """What a supervisor trial's versions, hash and probe are about."""
+
+    root: Path
+    backend: Listener
+    worker: Listener
+    worker_file: tuple[int, ...]
+
+
+def rig_identity(root: Path) -> RigIdentity:
+    """Both listeners, each running its own exe in `root`, and the worker's file."""
+    if appliance_root() != root:
+        raise StageBError(f"Appliance-mappen er ikke længere {root}.")
+    found = []
+    for name, port, exe in (
+        ("backend", 8080, root / SERVER_ASSET),
+        ("worker", 8099, root / "worker" / WORKER_ASSET),
+    ):
+        process = listener(port)
+        if process is None:
+            raise StageBError(f"Ingen {name} lytter på port {port}.")
+        try:
+            own = os.path.samefile(process.exe, exe)
+        except OSError as exc:
+            raise StageBError(f"{name}-exe kan ikke læses: {exc}") from exc
+        if not own:
+            raise StageBError(f"{name} på port {port} kører {process.exe}, ikke {exe}.")
+        found.append(process)
     try:
-        stat = exe.stat()
+        with (root / "worker" / WORKER_ASSET).open("rb") as handle:
+            return RigIdentity(root, found[0], found[1], _file_key(handle))
     except OSError as exc:
-        raise StageBError(f"Workerens exe kan ikke læses: {exc}") from exc
-    file = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-    return process_identity(8080), process_identity(8099), file
+        raise StageBError(f"worker-exe kan ikke læses: {exc}") from exc
 
 
-def bound_evidence(which: str, pid: int) -> tuple[str, dict[str, Any]]:
+def bound_exe_sha256(identity: RigIdentity) -> str:
+    """The hash of exactly the file in `identity`, read through one handle."""
+    try:
+        with (identity.root / "worker" / WORKER_ASSET).open("rb") as handle:
+            same = _file_key(handle) == identity.worker_file
+            digest = hashlib.sha256()
+            while block := handle.read(1024 * 1024):
+                digest.update(block)
+            if same and _file_key(handle) == identity.worker_file:
+                return digest.hexdigest()
+    except OSError as exc:
+        raise StageBError(f"worker-exe kan ikke læses: {exc}") from exc
+    raise StageBError("Workerens exe blev skiftet, mens den blev læst.")
+
+
+def bound_evidence(which: str, restarted: Listener, root: Path) -> tuple[str, dict[str, Any]]:
     """The stamp and the versions of one supervisor trial, about the same processes.
 
     Green first, so the services answer; then who they are, what they run and the exe's hash;
@@ -549,13 +625,13 @@ def bound_evidence(which: str, pid: int) -> tuple[str, dict[str, Any]]:
     """
     deadline = time.monotonic() + GREEN_PROBE_TIMEOUT_S
     try:
-        wait_for_green_probe(deadline)
-        identity = _within(deadline, rig_identity)
-        if identity[0 if which == "backend" else 1].split("|")[0] != str(pid):
-            raise StageBError(f"{which} blev genstartet igen efter pid {pid}.")
-        versions = _within(deadline, live_versions)
-        record = wait_for_green_probe(deadline)
-        if _within(deadline, rig_identity) != identity:
+        wait_for_green_probe(deadline, root)
+        identity = _within(deadline, lambda: rig_identity(root))
+        if getattr(identity, which) != restarted:
+            raise StageBError(f"{which} blev genstartet igen efter pid {restarted.pid}.")
+        versions = _within(deadline, lambda: live_versions(lambda: bound_exe_sha256(identity)))
+        record = wait_for_green_probe(deadline, root)
+        if _within(deadline, lambda: rig_identity(root)) != identity:
             raise StageBError("En proces eller workerens exe blev skiftet, mens beviset blev taget.")
         for name in ("backend_version", "worker_version"):
             if not versions[name] or record["detail"].get(name) != versions[name]:
@@ -573,18 +649,6 @@ def bound_evidence(which: str, pid: int) -> tuple[str, dict[str, Any]]:
         f"{reason} Hele kontrollen må tage {GREEN_PROBE_TIMEOUT_S:.0f} s. Forsøget er ikke registreret, "
         f"og det foregående er gemt. {soak_report()} Ret fejlen, og kør wizard'en igen."
     )
-
-
-def listener_pid(port: int) -> int | None:
-    script = (
-        f"$x=Get-NetTCPConnection -State Listen -LocalPort {port} "
-        "-ErrorAction SilentlyContinue | Select-Object -First 1; "
-        "if($null -eq $x){exit 1}; Write-Output $x.OwningProcess"
-    )
-    try:
-        return int(powershell(script, timeout=30.0).splitlines()[-1])
-    except (StageBError, ValueError, IndexError):
-        return None
 
 
 SCHEDULE_STORE = "kaliv-schedules.db"
@@ -734,12 +798,15 @@ def trial_supervisor(
         ok(f"Supervisor-{which} er allerede bevist.")
         return
     heading(f"{'3' if which == 'backend' else '4'}/5  AUTOMATISK — supervisor genstarter {which}")
-    before = listener_pid(port)
-    if before is None:
-        raise StageBError(f"Ingen {which} lytter på port {port}; start appliancen først.")
-    note(f"Stopper {which} (pid {before}); supervisoren skal selv bringe den tilbage.")
+    # Nothing is stopped before both services are known to run from this installation.
+    root = appliance_root()
     try:
-        powershell(f"Stop-Process -Id {before} -Force -ErrorAction Stop", timeout=30.0)
+        before: Listener = getattr(rig_identity(root), which)
+    except StageBError as exc:
+        raise StageBError(f"{exc} Intet er stoppet. Start appliancen, og kør wizard'en igen.") from exc
+    note(f"Stopper {which} (pid {before.pid}); supervisoren skal selv bringe den tilbage.")
+    try:
+        stop_process(before)
     except StageBError as exc:
         raise StageBError(
             f"Kunne ikke stoppe {which}: {exc}. Kør wizard'en som administrator."
@@ -747,22 +814,26 @@ def trial_supervisor(
 
     start = time.monotonic()
     deadline = start + READY_TIMEOUT_S
-    after: int | None = None
+    after: Listener | None = None
+    unclear = ""
     while time.monotonic() < deadline:
-        candidate_pid = listener_pid(port)
-        if candidate_pid is not None and candidate_pid != before:
-            after = candidate_pid
+        try:
+            candidate = listener(port)
+        except StageBError as exc:  # a process on its way in or out; the deadline decides
+            candidate, unclear = None, f" ({exc})"
+        if candidate is not None and candidate != before:
+            after = candidate
             break
         time.sleep(1.0)
     if after is None:
         # Nothing is recorded: a trial that failed is not one that is done.
         raise StageBError(
-            f"Supervisoren bragte ikke {which} tilbage. Kontrollér den planlagte opgave "
+            f"Supervisoren bragte ikke {which} tilbage{unclear}. Kontrollér den planlagte opgave "
             f"{SUPERVISOR_TASK}."
         )
     restart_ms = round((time.monotonic() - start) * 1000.0, 3)
     note("Venter på en grøn prøve, også fra Ollama. Start den ikke i hånden...")
-    observed_at, versions = bound_evidence(which, after)
+    observed_at, versions = bound_evidence(which, after, root)
     active_version = versions["backend_version"] if which == "backend" else versions["worker_version"]
 
     log = EVIDENCE / f"supervisor_{which}.log"
@@ -771,8 +842,8 @@ def trial_supervisor(
         "\n".join(
             [
                 f"stage-b supervisor_{which} trial at {observed_at}",
-                f"stopped_pid={before}",
-                f"restarted_pid={after}",
+                f"stopped_pid={before.pid}",
+                f"restarted_pid={after.pid}",
                 f"restart_ms={restart_ms}",
                 f"active_version={active_version}",
                 f"active_code_sha256={versions['worker_code_sha256']}",
@@ -802,7 +873,7 @@ def trial_supervisor(
     save_observations(observations)
     state[f"{key}_done"] = True
     save_state(state)
-    ok(f"Supervisor genstartede {which} på {restart_ms:.0f} ms (pid {before} -> {after})")
+    ok(f"Supervisor genstartede {which} på {restart_ms:.0f} ms (pid {before.pid} -> {after.pid})")
     note(soak_report())
 
 
