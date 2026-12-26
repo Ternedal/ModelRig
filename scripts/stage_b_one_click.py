@@ -605,11 +605,10 @@ def bound_exe_sha256(identity: RigIdentity) -> str:
     """The hash of exactly the file in `identity`, read through one handle."""
     try:
         with (identity.root / "worker" / WORKER_ASSET).open("rb") as handle:
-            same = _file_key(handle) == identity.worker_file
             digest = hashlib.sha256()
             while block := handle.read(1024 * 1024):
                 digest.update(block)
-            if same and _file_key(handle) == identity.worker_file:
+            if _file_key(handle) == identity.worker_file:
                 return digest.hexdigest()
     except OSError as exc:
         raise StageBError(f"worker-exe kan ikke læses: {exc}") from exc
