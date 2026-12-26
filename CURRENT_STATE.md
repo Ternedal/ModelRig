@@ -636,6 +636,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_ollama_local_perf_probe_edges.py`
 - `tests/workflow_pairing_link_parity.py`
 - `tests/workflow_person_create.py`
+- `tests/workflow_personal_memory_trial.py`
 - `tests/workflow_physical_reservation_authority_races.py`
 - `tests/workflow_physical_reservation_directory_history.py`
 - `tests/workflow_physical_validation_campaign.py`

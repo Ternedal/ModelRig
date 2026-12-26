@@ -242,4 +242,5 @@ waits for a commit, the bound, a change since the turn began); `worker_memory4_m
 at the worker). `scripts/personal_memory_trial.py` starts both the journey and the physical run, apart from the
 rig's own data; `workflow_personal_memory_trial.py` tests what it refuses. Not physical.
 
-Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4).
+Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4). The two functions of the device
+routes that changed are registered again in the DC-L16 record; the sealed `server.go` is as it was.

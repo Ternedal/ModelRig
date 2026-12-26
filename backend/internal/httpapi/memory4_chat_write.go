@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -39,6 +40,14 @@ var (
 	memory4CommitTimeout = 15 * time.Second
 	memory4SettleTimeout = 5 * time.Second
 	memory4SettlePause   = 250 * time.Millisecond // doubled up to memory4SettleTimeout
+)
+
+// Turns that are being remembered after their answer, until nothing more of them can be
+// stored, and the corrections and forgettings asked for. They belong to the process: it
+// serves one rig, with one memory behind it.
+var (
+	memory4TurnsUnderWay atomic.Int32
+	memory4Changes       atomic.Int64
 )
 
 type memory4CompletedTurnWriteRequest struct {
@@ -87,7 +96,7 @@ type memory4OllamaChatFrame struct {
 // the log says so. A turn that was begun before a memory was corrected or forgotten
 // is not remembered after it: what was taken away does not come back by itself.
 func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) {
-	changes := s.memoryChanges.Load()
+	changes := memory4Changes.Load()
 	originalLength := r.ContentLength
 	probe, err := io.ReadAll(io.LimitReader(r.Body, memory4MaxChatProbeBytes+1))
 	if err != nil {
@@ -126,8 +135,8 @@ func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) 
 		AssistantText: assistantText,
 		SourceRef:     sourceRef,
 	}
-	if s.memoryTurns.Add(1) > memory4MaxTurnsUnderWay {
-		s.memoryTurns.Add(-1)
+	if memory4TurnsUnderWay.Add(1) > memory4MaxTurnsUnderWay {
+		memory4TurnsUnderWay.Add(-1)
 		auditMemory4Turn(r, "too_many_under_way")
 		return
 	}
@@ -148,7 +157,7 @@ const memory4MaxTurnsUnderWay = 4
 // rememberMemory4Turn takes one admitted turn to its end and says what came of it. Its place
 // is given back when nothing more of it can be stored, which can be after this returns.
 func (s *server) rememberMemory4Turn(r *http.Request, turn memory4CompletedTurnWriteRequest, changes int64) string {
-	over := sync.OnceFunc(func() { s.memoryTurns.Add(-1) })
+	over := sync.OnceFunc(func() { memory4TurnsUnderWay.Add(-1) })
 	committing := false
 	defer func() {
 		if !committing {
@@ -167,7 +176,7 @@ func (s *server) rememberMemory4Turn(r *http.Request, turn memory4CompletedTurnW
 	}
 	// One asked for from here on finds this turn at the worker, which makes the same
 	// comparison when it stores.
-	if s.memoryChanges.Load() != changes {
+	if memory4Changes.Load() != changes {
 		return "memories_changed_since"
 	}
 	committing, err = s.commitMemory4Turn(r, ticket, over)
