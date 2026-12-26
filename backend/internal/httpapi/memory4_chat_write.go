@@ -158,9 +158,11 @@ const memory4MaxTurnsUnderWay = 4
 // is given back when nothing more of it can be stored, which can be after this returns.
 func (s *server) rememberMemory4Turn(r *http.Request, turn memory4CompletedTurnWriteRequest, changes int64) string {
 	over := sync.OnceFunc(func() { memory4TurnsUnderWay.Add(-1) })
-	committing := false
+	// From the commit on, the place is the commit's to give back, also if it panics: what
+	// was sent can still be stored.
+	handedOver := false
 	defer func() {
-		if !committing {
+		if !handedOver {
 			over()
 		}
 	}()
@@ -179,18 +181,22 @@ func (s *server) rememberMemory4Turn(r *http.Request, turn memory4CompletedTurnW
 	if memory4Changes.Load() != changes {
 		return "memories_changed_since"
 	}
-	committing, err = s.commitMemory4Turn(r, ticket, over)
+	receipt, allowed, err := s.commitMemory4Turn(r, ticket, func() func() { handedOver = true; return over })
 	switch {
-	case !committing:
+	case !allowed:
 		return "access_ended"
 	case err != nil:
 		return "not_known_to_be_stored"
+	case receipt.CreatedCount > 0:
+		return "stored"
+	case receipt.DedupedCount > 0:
+		return "already_known"
 	}
-	return "stored"
+	return "not_accepted"
 }
 
-// auditMemory4Turn is the only word there is about a turn that was not remembered. It names
-// neither the turn nor a memory.
+// auditMemory4Turn is the only word there is about what came of a turn that was admitted. It
+// names neither the turn nor a memory.
 func auditMemory4Turn(r *http.Request, result string) {
 	dv, _ := r.Context().Value(deviceKey).(store.Device)
 	log.Printf("level=info audit=personal_memory_turn req=%q device=%q result=%q", r.Header.Get("X-Request-ID"), dv.ID, result)
@@ -401,38 +407,39 @@ func (s *server) prepareMemory4Turn(r *http.Request, turn memory4CompletedTurnWr
 	return memory4PreparedTicket(body)
 }
 
-// commitMemory4Turn stores what is prepared under ticket. If the access has not ended, over is
-// called when nothing more of it can be stored.
-func (s *server) commitMemory4Turn(r *http.Request, ticket string, over func()) (allowed bool, err error) {
-	body, allowed, err := s.commitMemory4Ticket(r, memory4CommitPreparedPath, ticket, over)
+// commitMemory4Turn stores what is prepared under ticket; see commitMemory4Ticket.
+func (s *server) commitMemory4Turn(r *http.Request, ticket string, begin func() (over func())) (receipt memory4CompletedTurnWriteReceipt, allowed bool, err error) {
+	body, allowed, err := s.commitMemory4Ticket(r, memory4CommitPreparedPath, ticket, begin)
 	if !allowed || err != nil {
-		return allowed, err
+		return receipt, allowed, err
 	}
-	return true, checkMemory4WriteReceipt(body)
+	receipt, err = readMemory4WriteReceipt(body)
+	return receipt, true, err
 }
 
-func checkMemory4WriteReceipt(body []byte) error {
+func readMemory4WriteReceipt(body []byte) (receipt memory4CompletedTurnWriteReceipt, err error) {
 	if err := requireMemory4WriteReceiptFields(body); err != nil {
-		return err
+		return receipt, err
 	}
-	var receipt memory4CompletedTurnWriteReceipt
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&receipt); err != nil {
-		return err
+		return receipt, err
 	}
 	if err := ensureMemory4JSONEOF(dec); err != nil {
-		return err
+		return receipt, err
 	}
-	return validateMemory4WriteReceipt(receipt)
+	return receipt, validateMemory4WriteReceipt(receipt)
 }
 
 // commitMemory4Ticket has the worker carry out what it prepared under ticket, and gives its
 // answer; allowed is false when the device's access had ended, and then nothing was asked for.
 // An error is no answer: what was asked for may have been done, or be done still, and the use
-// of the grant lasts until the worker has said that it is over. Then over is called.
-func (s *server) commitMemory4Ticket(r *http.Request, path, ticket string, over func()) (body []byte, allowed bool, err error) {
+// of the grant lasts until the worker has said that it is over. begin is called before
+// anything is sent, and what it returns when nothing more of the ticket can be stored.
+func (s *server) commitMemory4Ticket(r *http.Request, path, ticket string, begin func() (over func())) (body []byte, allowed bool, err error) {
 	allowed = s.whileMemory4Allowed(r, ticket, func(letGo func()) {
+		over := begin()
 		ended := func() { letGo(); over() }
 		answered := false
 		defer func() {

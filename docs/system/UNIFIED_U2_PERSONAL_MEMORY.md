@@ -187,10 +187,12 @@ Work that goes on after the answer needs rules that a request gave for free:
   whole, also if it said something else. Said again afterwards, it is a new statement. This does not cover Agent 3's
   administration of the same store (stop 1).
 - **It cannot pile up.** At most four turns are remembered at once, and a place is given back when nothing more of
-  the turn can be stored. One more is not remembered. The worker has the same bound for itself, because a model
-  call goes on when the backend has stopped waiting. The chat never waits for either.
-- **It says what came of it.** One line in the backend's log for each turn (`audit=personal_memory_turn`) names the
-  device and the result, never what was said.
+  the turn can be stored, also if its commit ends in a panic after it was sent. One more is not remembered. The
+  worker has the same bound for itself, because a model call goes on when the backend has stopped waiting. No
+  answer waits for either; they still share the model and the machine with the next one.
+- **It says what came of it.** One line in the backend's log for each turn that was admitted
+  (`audit=personal_memory_turn`) names the device and the result, never what was said. `stored` means that at least
+  one memory is new. A backend that stops takes the line with it.
 
 The physical run is planned in [RIGDAG_HUKOMMELSE.md](../RIGDAG_HUKOMMELSE.md). It has not been made.
 
@@ -238,9 +240,15 @@ Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1
 
 Two devices: the journey above (53 checks), which follows each turn to its own end and holds the model back for the
 orders that matter; `memory4_after_answer_test.go` (access ended in four ways after the answer, a revocation that
-waits for a commit, the bound, a change since the turn began); `worker_memory4_manage.py` (the same order and bound
-at the worker). `scripts/personal_memory_trial.py` starts both the journey and the physical run, apart from the
-rig's own data; `workflow_personal_memory_trial.py` tests what it refuses. Not physical.
+waits for a commit, the bound, a panic after the commit was sent, a change since the turn began, what the log says);
+`worker_memory4_manage.py` (the worker alone behind a real server: both routes that store a turn, with the proposal
+or the body held back while a memory is corrected or forgotten, and the bound when the callers have left).
+`scripts/personal_memory_trial.py` starts both the journey and the physical run: from the commit itself, with
+none of the window's Git, Go, proxy or product settings, on ports of its own, and it speaks to a port only while the
+system's list of listeners says that its own process is alone there. `workflow_personal_memory_trial.py` tests what
+it refuses and one whole run. The journey was only seen not to change the files of a pretended real rig; that they
+were not read is not shown. `personal-memory-trial-windows` runs all of it on Windows in CI. Not physical.
 
-Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4). The two functions of the device
-routes that changed are registered again in the DC-L16 record; the sealed `server.go` is as it was.
+Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and 6516995586 on `1885e53d`
+(NO ACCEPT: P2.1a, P2.3a-c, P2.4a). The two functions of the device routes that changed are registered again in the
+DC-L16 record; the sealed `server.go` is as it was.

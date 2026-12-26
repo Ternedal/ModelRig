@@ -80,12 +80,12 @@
       {
         "path": "backend/internal/httpapi/personal_memory_api.go",
         "signature": "func (s *server) changePersonalMemory(",
-        "sha256": "af2eedae452d1a1bc6a67a448fe144eba5e926b28d70381e4623e64e2aed96fb"
+        "sha256": "807bc74179bf60dcfb8ca9b5f9c1f0c77c829026a9dab79f6d8372163fd12dd5"
       },
       {
         "path": "backend/internal/httpapi/memory4_chat_write.go",
         "signature": "func (s *server) commitMemory4Ticket(",
-        "sha256": "831419e17c40d7430b7f91c77e0a6053c19c7e42bfebb8be10f766d604950add"
+        "sha256": "dc36262f4c442d578c3c1616ad699fbc367263831579c9f8385cca560da68078"
       },
       {
         "path": "backend/internal/httpapi/memory4_access.go",

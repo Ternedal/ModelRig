@@ -4,28 +4,32 @@ Køreplan for den fysiske prøve: husk på telefonen, brug det på pc'en, gensta
 tilbage. Reglerne står i [UNIFIED_U2_PERSONAL_MEMORY.md](system/UNIFIED_U2_PERSONAL_MEMORY.md).
 
 > **Status 26/12-2026: ikke kørt på riggen.** Alt er **[repo]**: udledt af koden, ikke prøvet på Windows.
-> Samme rejse er grøn gennem den rigtige backend og worker på Linux med en efterlignet Ollama
-> (`tests/backend_personal_memory_journey.py`), startet af samme script som her. Den viser hverken, hvad en
-> rigtig model finder på at huske, eller hvad telefonen viser.
+> Samme rejse kører i CI på Linux og på en Windows-maskine gennem den rigtige backend og worker med en
+> efterlignet Ollama (`tests/backend_personal_memory_journey.py`), startet af samme script som her. Den viser
+> hverken, hvad en rigtig model finder på at huske, eller hvad telefonen viser, og CI's Windows er ikke riggen.
 
 **Hvornår:** først efter 2.0.23 er kvalificeret, og når rig-delen og appene er på samme SHA. Ikke mens en
-V1-gate eller soaken kører: portene 8080 og 8099 er de samme. **Kun opdigtede oplysninger:** prøven bruger det
+V1-gate eller soaken kører: modellen og maskinen er de samme. **Kun opdigtede oplysninger:** prøven bruger det
 ukrypterede lager. Den tænder ikke for hukommelsen på den rigtige rig og er ikke en aktivering.
 
 ## 0. Start
 
-Stop appliancen. I et rent checkout af den SHA, der skal prøves (Python skal have workerens pakker):
+Stop appliancen. I et rent checkout af den SHA, der skal prøves (kræver Git, Go 1.23 eller nyere og en Python
+med workerens pakker):
 
 ```powershell
 ollama list
 python scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fra listen>
 ```
 
-Scriptet bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang <navn>`,
+Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang <navn>`,
 `fratag <navn>`, `genstart`, `husket` og `stop`. Det
 
 - lægger **alt** i en ny, tom mappe og tager ingen `KALIV_*`- eller `MODELRIG_*`-indstillinger med fra vinduet;
+- bruger **port 8180**, ikke riggens 8080, og en ledig port til workeren;
 - **nægter at starte**, hvis checkoutet ikke er præcis den SHA, noget lytter på portene, eller Ollama ikke har modellen;
+- taler kun med en port, når Windows selv siger, at scriptets egen proces er den eneste, der lytter på den. Ændrer
+  det sig, stopper det begge processer og skriver `STOPPET`. Så skal prøven startes forfra;
 - stopper kun sine egne processer og sletter kun sin egen mappe, når du skriver `stop`.
 
 Lukkes vinduet på krydset, kan processer og mappe blive liggende. Mappen hedder `kaliv-hukommelse-…` og ligger i
@@ -37,15 +41,27 @@ Spørger Windows Firewall, så tillad private netværk; ellers kan telefonen ikk
 hvert svar.
 
 **Par** telefon og pc (skriv `par` én gang til hver), og skriv `adgang <navn>` for begge. Pc-appens lokale URL er
-`http://127.0.0.1:8080`, stien `/api/v1/chat`. Par også en tredje enhed, hvis du har en; den skal *ikke* have
+`http://127.0.0.1:8180`, stien `/api/v1/chat`; på telefonen er det riggens adresse med `:8180`. Par også en tredje enhed, hvis du har en; den skal *ikke* have
 adgang. Telefonens parring med den rigtige rig gælder ikke her og skal laves igen bagefter.
 
 **I appene:** riggen er valgt (ikke skyen), og **værktøjer og dokumenter er slået fra**. Kun almindelige
 beskeder til riggen læser og skriver hukommelse. Tale gør det heller ikke.
 
-**Bliver noget ikke husket,** så skriv `husket`. Der står, hvad der kom ud af hver besked: `stored`,
-`nothing_to_remember`, `not_proposed` (modellen svarede ikke brugbart), `too_many_under_way` (mere end fire på én
-gang), `memories_changed_since` (noget blev rettet eller glemt imens) eller `access_ended`.
+**Bliver noget ikke husket,** så skriv `husket`. For hver besked, riggen har prøvet at huske, står der ét resultat:
+
+| Resultat | Betyder |
+|---|---|
+| `stored` | Mindst ét nyt minde er gemt |
+| `already_known` | Det stod der allerede |
+| `nothing_to_remember` | Modellen foreslog intet |
+| `not_accepted` | Forslaget må ikke gemmes, fx en adgangskode |
+| `not_proposed` | Der kom intet brugbart forslag: modellen svarede forkert, var væk, eller workeren havde fire i gang |
+| `too_many_under_way` | Mere end fire på én gang |
+| `memories_changed_since` | Noget blev rettet eller glemt imens |
+| `access_ended` | Enheden mistede adgangen imens |
+| `not_known_to_be_stored`, `failed` | Det vides ikke. Se i Hukommelse |
+
+Står beskeden der slet ikke, er den ikke færdig endnu, enheden havde ikke adgang, eller backenden stoppede imens.
 
 ## 1. Rejsen
 

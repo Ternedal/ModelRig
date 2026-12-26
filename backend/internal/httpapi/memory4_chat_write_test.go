@@ -352,7 +352,7 @@ func TestMemory4CompletedTurnWriteReceiptIsStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if allowed, err := s.commitMemory4Turn(req, ticket, func() {}); !allowed || err == nil {
+	if _, allowed, err := s.commitMemory4Turn(req, ticket, func() func() { return func() {} }); !allowed || err == nil {
 		t.Fatal("write receipt with unknown private-looking field was accepted")
 	}
 	if commits != 1 {

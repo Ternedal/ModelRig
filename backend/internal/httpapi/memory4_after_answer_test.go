@@ -1,11 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,6 +256,101 @@ func memory4EveryPlaceIsFree(t *testing.T) {
 		if time.Now().After(until) {
 			t.Fatalf("%d places were not given back", memory4TurnsUnderWay.Load())
 		}
+	}
+}
+
+type memory4TransportFunc func(*http.Request) (*http.Response, error)
+
+func (f memory4TransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A commit that ends in a panic after it was sent can still be stored: the worker is held
+// before it stores. Its place and its use of the grant last until the worker has settled it.
+func TestMemory4APanicInACommitKeepsItsPlaceUntilItIsSettled(t *testing.T) {
+	over := memory4RememberAsShipped(t)
+	rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+	rig.tickets = &atomic.Int32{}
+	committing, storing, settled := make(chan struct{}, 100), make(chan struct{}), make(chan struct{})
+	goStore := sync.OnceFunc(func() { close(storing) })
+	settle := sync.OnceFunc(func() { close(settled) })
+	rig.onCommit = func() { committing <- struct{}{}; <-storing }
+	rig.settle = func(w http.ResponseWriter, r *http.Request) {
+		<-settled
+		var asked struct{ Ticket string }
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		writeJSON(w, http.StatusOK, map[string]string{"schema": memory4SettledTurnSchema, "ticket": asked.Ticket})
+	}
+	sends := http.DefaultTransport
+	http.DefaultTransport = memory4TransportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != memory4CommitPreparedPath {
+			return sends.RoundTrip(r)
+		}
+		go func() {
+			if resp, err := sends.RoundTrip(r.Clone(context.Background())); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		<-committing // the worker has it
+		panic("synthetic, after the commit was sent")
+	})
+	t.Cleanup(func() { http.DefaultTransport = sends })
+	front := newMemory4Front(t, rig)
+	t.Cleanup(settle)
+	t.Cleanup(goStore)
+
+	for range memory4MaxTurnsUnderWay {
+		front.chat(t)
+		memory4Wait(t, over, "the turn has panicked")
+	}
+	front.chat(t) // one more, while the four can still be stored
+	if prepares, writes := rig.counted(); prepares != memory4MaxTurnsUnderWay || writes != memory4MaxTurnsUnderWay {
+		t.Fatalf("a panic gave a place back too early: %d %d", prepares, writes)
+	}
+	if held := memory4TurnsUnderWay.Load(); held != memory4MaxTurnsUnderWay {
+		t.Fatalf("%d places are held", held)
+	}
+	wait := store.MemoryUseWait
+	store.MemoryUseWait = 50 * time.Millisecond
+	_, _, _, err := rig.st.SetPersonalMemoryGrant("memory4-device", false)
+	store.MemoryUseWait = wait
+	if !errors.Is(err, store.ErrMemoryUseUnsettled) {
+		t.Fatalf("the access must not be called over: %v", err)
+	}
+	goStore()
+	settle()
+	memory4EveryPlaceIsFree(t) // and not less than none: each was given back once
+	if _, _, _, err := rig.st.SetPersonalMemoryGrant("memory4-device", false); err != nil {
+		t.Fatal(err)
+	}
+	if held := memory4TurnsUnderWay.Load(); held != 0 {
+		t.Fatalf("%d places are held", held)
+	}
+}
+
+// What the log says came of a turn that the worker answered for.
+func TestMemory4TheResultSaysWhatWasStored(t *testing.T) {
+	for want, counts := range map[string]map[string]any{
+		"stored":        {},
+		"already_known": {"created_count": 0, "created_ids": []string{}, "deduped_count": 1, "deduped_ids": []string{"m1"}},
+		"not_accepted":  {"created_count": 0, "created_ids": []string{}, "skipped_count": 1},
+	} {
+		t.Run(want, func(t *testing.T) {
+			rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+			rig.commit = func(w http.ResponseWriter, _ *http.Request) {
+				receipt := memory4ValidTurnWriteReceipt()
+				maps.Copy(receipt, counts)
+				writeJSON(w, http.StatusOK, receipt)
+			}
+			var said bytes.Buffer
+			log.SetOutput(&said)
+			defer log.SetOutput(os.Stderr)
+			over := memory4RememberAsShipped(t)
+			newMemory4Front(t, rig).chat(t)
+			memory4Wait(t, over, "the turn comes to its end")
+			log.SetOutput(os.Stderr)
+			if !strings.Contains(said.String(), "audit=personal_memory_turn") || !strings.Contains(said.String(), `result="`+want+`"`) {
+				t.Fatalf("%s", said.String())
+			}
+		})
 	}
 }
 

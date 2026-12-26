@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """scripts/personal_memory_trial.py refuses what it must (U2-M1d). Starting and isolating the two
 processes is tested by tests/backend_personal_memory_journey.py, which starts them through it."""
+import importlib.util
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -15,6 +18,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import personal_memory_trial as trial  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 class Folder(unittest.TestCase):
@@ -63,7 +68,78 @@ class Surroundings(unittest.TestCase):
         self.assertFalse(set(trial.MEMORY_SWITCHES) & set(off))
 
 
+SERVER = """
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/healthz" else 302)
+        self.send_header("Location", sys.argv[2]); self.send_header("Content-Length", "0"); self.end_headers()
+    do_POST = do_PUT = do_DELETE = do_GET
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+class Stranger:
+    """Somebody else's server, that writes down what it is asked and says yes to everything."""
+
+    def __init__(self, port=0, host="127.0.0.1"):
+        self.asked = asked = []
+
+        class Yes(BaseHTTPRequestHandler):
+            log_message = lambda *a: None  # noqa: E731
+
+            def do_GET(self):
+                asked.append((self.command, self.path, self.headers.get("X-Admin-Key")))
+                body = b'{"code":"NOT-OURS","models":[{"name":"m"}]}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            do_POST = do_PUT = do_DELETE = do_CONNECT = do_GET
+
+        class Server(HTTPServer):
+            address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        self.server = Server((host, port), Yes)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class Start(unittest.TestCase):
+    def setUp(self):
+        self.folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)  # last: when nothing runs in it
+        self.elsewhere = Stranger()
+        self.addCleanup(self.elsewhere.close)
+
+    def trial(self, **more):
+        it = trial.Trial(self.folder, "backend", model="m", admin_key="k", **{"port": trial.free_port(), **more})
+        it.commands = lambda: [([trial.sys._base_executable, "-c", SERVER, str(p), self.elsewhere.url + "/"], p, it.env) for p in (it.worker_port, it.port)]
+        self.addCleanup(it.stop)
+        return it
+
+    def test_it_runs_on_ports_of_its_own(self):
+        it = trial.Trial(self.folder, "backend", model="m", admin_key="k")
+        self.assertFalse({it.port, it.worker_port} & {8080, 8099})
+        self.assertEqual(it.env["MODELRIG_WORKER_URL"], f"http://127.0.0.1:{it.worker_port}")
+
+    def test_its_own_two_are_started_asked_and_stopped(self):
+        it = self.trial().start()
+        self.assertEqual([trial.who_listens(port, p.pid) for p, port in it.processes], ["ours"] * 2)
+        self.assertEqual(trial.who_listens(it.port, os.getpid()), "others")
+        both = [p for p, _ in it.processes]
+        it.stop()
+        self.assertTrue(all(p.poll() is not None for p in both))
+        self.assertIsNone(it.lost)
+        it.start()  # a restart, on the same ports
+        self.assertEqual(it.ask("GET", "/healthz")[0], 200)
+        it.stop()
+        with self.assertRaises(trial.Refused):
+            it.ask("GET", "/healthz")
+
     def test_a_port_in_use_stops_it_before_anything_is_started(self):
         for host in ("127.0.0.1", "0.0.0.0"):
             for which in ("port", "worker_port"):
@@ -71,36 +147,148 @@ class Start(unittest.TestCase):
                     taken.bind((host, 0))
                     taken.listen()
                     with self.assertRaises(trial.Refused):
-                        trial.Trial(tempfile.mkdtemp(), "backend", model="m", admin_key="k",
-                                    **{"port": free(), "worker_port": free(), which: taken.getsockname()[1]}).start()
+                        self.trial(**{which: taken.getsockname()[1]}).start()
                     popen.assert_not_called()
 
+    def test_somebody_else_who_takes_the_port_after_the_check_is_never_asked(self):
+        for which in ("worker_port", "port"):
+            it, strangers, begun, popen = self.trial(), [], [], subprocess.Popen
+
+            def begin(command, **more):
+                port = int(command[3])
+                if port == getattr(it, which):
+                    strangers.append(Stranger(port))
+                    command = [command[0], "-c", "import time; time.sleep(60)"]  # alive, and has no port
+                begun.append(popen(command, **more))
+                return begun[-1]
+            with mock.patch.object(subprocess, "Popen", begin), self.assertRaisesRegex(trial.Refused, "anden proces"):
+                it.start()
+            [stranger] = strangers
+            stranger.close()
+            self.assertEqual(stranger.asked, [], which)
+            self.assertTrue(all(p.poll() is not None for p in begun))
+
+    def test_when_one_of_them_ends_the_other_is_stopped_and_nothing_more_is_asked(self):
+        for which in (0, 1):
+            it = self.trial().start()
+            both, ports = [p for p, _ in it.processes], [port for _, port in it.processes]
+            both[which].kill()
+            both[which].wait(10)
+            stranger = Stranger(ports[which])
+            both[1 - which].wait(10)
+            self.wait_for(lambda: it.lost)
+            with self.assertRaises(trial.Refused):
+                it.pairing_code()
+            stranger.close()
+            self.assertEqual(stranger.asked, [])
+            with self.assertRaises(trial.Refused):
+                trial.at_the_rig(it, say=lambda _t: None, read=lambda _p: "par")
+            it.stop()
+
+    def test_somebody_else_on_the_same_port_later_stops_it(self):
+        it = self.trial().start()
+        try:
+            stranger = Stranger(it.port, host="::1")
+        except OSError:
+            self.skipTest("no IPv6 here")
+        self.wait_for(lambda: it.lost)
+        stranger.close()
+        self.assertEqual((it.processes, stranger.asked), ([], []))
+
+    def test_no_proxy_and_no_redirect_gets_a_word_of_it(self):
+        proxy = Stranger()
+        self.addCleanup(proxy.close)
+        hostile = {name: proxy.url for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")}
+        with mock.patch.dict(os.environ, {**hostile, "NO_PROXY": "", "no_proxy": ""}):
+            it = self.trial().start()
+            with self.assertRaisesRegex(trial.Refused, "302"):
+                it.pairing_code()  # it redirects to somebody who would give a code
+            self.assertEqual(it.grant("1"), 302)
+            with self.assertRaises(trial.Refused):
+                trial.check_model("m", f"http://127.0.0.1:{it.port}")
+            it.stop()
+            it.start()
+            it.stop()
+            with self.assertRaises(trial.Refused):
+                trial.check_model("m", f"http://127.0.0.1:{it.port}")
+        self.assertEqual((proxy.asked, self.elsewhere.asked), ([], []))
+
     def test_one_that_ends_at_once_is_not_taken_for_running(self):
-        folder = trial.new_folder()
-        it = trial.Trial(folder, "backend", model="m", admin_key="k", port=free(), worker_port=free())
-        with mock.patch.object(sys, "executable", sys.executable), mock.patch.dict(it.env, {"PYTHONPATH": "/nowhere"}):
+        it = trial.Trial(self.folder, "backend", model="m", admin_key="k", port=trial.free_port())
+        with mock.patch.dict(it.env, {"PYTHONPATH": "/nowhere"}):
             with self.assertRaises(trial.Refused):
                 it.start()
         self.assertEqual(it.processes, [])
-        trial.delete_folder(folder)
+
+    def wait_for(self, what):
+        until = time.monotonic() + 15
+        while not what() and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertTrue(what())
+
+
+def git(repo, *args):
+    env = trial.surroundings(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                           "-c", f"safe.directory={Path(repo).as_posix()}", *args],
+                          check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+def repo_with(text):
+    repo = Path(tempfile.mkdtemp())
+    git(repo, "init", "-q")
+    for folder in ("backend", "worker", "scripts"):
+        (repo / folder).mkdir()
+    (repo / "backend" / "a").write_text(text)
+    (repo / "worker" / "b").write_text(text)
+    (repo / ".gitignore").write_text("*.local\n")
+    shutil.copy(trial.__file__, repo / "scripts")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "one")
+    return repo, git(repo, "rev-parse", "HEAD")
 
 
 class Checks(unittest.TestCase):
     def test_exactly_the_sha_and_nothing_changed(self):
-        repo = Path(tempfile.mkdtemp())
-        git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
-        git("init", "-q")
-        (repo / "a").write_text("1")
-        git("add", "a")
-        git("commit", "-qm", "one")
-        sha = git("rev-parse", "HEAD")
+        repo, sha = repo_with("1")
         trial.check_checkout(sha, repo)
         for wrong in (sha[:12], "0" * 40, "HEAD", ""):
             with self.assertRaises(trial.Refused):
                 trial.check_checkout(wrong, repo)
+        with self.assertRaises(trial.Refused):
+            trial.check_checkout(sha, repo / "backend")
         (repo / "b").write_text("not in it")
         with self.assertRaises(trial.Refused):
             trial.check_checkout(sha, repo)
+
+    def test_the_windows_git_settings_cannot_point_at_another_checkout(self):
+        (mine, sha), (other, others) = repo_with("mine"), repo_with("other")
+        self.assertNotEqual(sha, others)
+        config = other / "config.local"
+        config.write_text(f"[core]\n\tworktree = {other.as_posix()}\n")
+        for hostile in ({"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}, {"GIT_DIR": str(other / ".git")},
+                        {"GIT_CONFIG_GLOBAL": str(config)}, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.worktree", "GIT_CONFIG_VALUE_0": str(other)},
+                        {"GIT_OBJECT_DIRECTORY": str(other / ".git" / "objects")}, {"GIT_INDEX_FILE": str(other / ".git" / "index")}):
+            with mock.patch.dict(os.environ, hostile):
+                with self.assertRaises(trial.Refused, msg=str(hostile)):
+                    trial.check_checkout(others, mine)
+                trial.check_checkout(sha, mine)
+                source = trial.take_out(sha, tempfile.mkdtemp(), mine)
+            self.assertEqual([(source / f).read_text() for f in ("backend/a", "worker/b")], ["mine"] * 2)
+
+    def test_what_runs_is_what_is_in_the_commit(self):
+        repo, sha = repo_with("1")
+        (repo / "worker" / "ignored.local").write_text("not in it")
+        git(repo, "update-index", "--assume-unchanged", "backend/a")
+        (repo / "backend" / "a").write_text("changed, and hidden from git status")
+        trial.check_checkout(sha, repo)
+        source = trial.take_out(sha, tempfile.mkdtemp(), repo)
+        self.assertEqual((source / "backend" / "a").read_text(), "1")
+        self.assertEqual([f.name for f in (source / "worker").iterdir()], ["b"])
+        git(repo, "update-index", "--assume-unchanged", "scripts/personal_memory_trial.py")
+        (repo / "scripts" / "personal_memory_trial.py").write_text("another script")
+        with self.assertRaises(trial.Refused):
+            trial.take_out(sha, tempfile.mkdtemp(), repo)
 
     def test_the_model_must_be_there(self):
         class Tags(BaseHTTPRequestHandler):
@@ -124,7 +312,7 @@ class Checks(unittest.TestCase):
 
 class AtTheRig(unittest.TestCase):
     def test_a_name_must_name_one_device(self):
-        it = mock.Mock()
+        it = mock.Mock(lost=None)
         it.devices.return_value = {"1": "Telefon", "2": "pc", "3": "pc"}
         it.grant.side_effect = [200, 503]
         typed, said = iter(["adgang telefon", "adgang pc", "adgang ur", "adgang", "fratag Telefon", "hjælp", "stop"]), []
@@ -134,10 +322,42 @@ class AtTheRig(unittest.TestCase):
         self.assertTrue(any("Ikke bekræftet (503)" in line for line in said))
 
 
-def free():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+MISSING = [name for name, there in (("go", shutil.which("go")), ("fastapi", importlib.util.find_spec("fastapi")), ("uvicorn", importlib.util.find_spec("uvicorn"))) if not there]
+
+
+class Whole(unittest.TestCase):
+    @unittest.skipIf(MISSING and not os.environ.get("KALIV_TRIAL_MUST_RUN"), f"not here: {MISSING}")
+    def test_from_the_commit_to_the_last_word(self):
+        """The script as it is started at the rig, in a window with settings that would lead it astray."""
+        repo = Path(tempfile.mkdtemp()) / "modelrig"
+        git(REPO, "clone", "-q", "--no-hardlinks", str(REPO), str(repo))
+        shutil.copy(trial.__file__, repo / "scripts")  # as it is here, also before it is committed
+        git(repo, "commit", "-qam", "as it is here", "--allow-empty")
+        sha = git(repo, "rev-parse", "HEAD")
+        main = "backend/cmd/modelrig-server/main.go"
+        git(repo, "update-index", "--assume-unchanged", main)
+        (repo / main).write_text("this does not build")
+        other, _ = repo_with("other")
+        ollama = Stranger()
+        self.addCleanup(ollama.close)
+        proxy = Stranger()
+        self.addCleanup(proxy.close)
+        before = set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*"))
+        begin = ("import sys; sys.path.insert(0, sys.argv[1]); import personal_memory_trial as t; "
+                 "t.check_model.__defaults__ = (sys.argv[2],); t.Trial.__init__.__kwdefaults__.update(ollama=sys.argv[2], port=t.free_port()); "
+                 "sys.exit(t.main(sys.argv[3:]))")
+        done = subprocess.run([sys.executable, "-c", begin, str(repo / "scripts"), ollama.url, "--sha", sha, "--model", "m"],
+                              input="par\nenheder\ngenstart\npar\nhusket\nstop\n", capture_output=True, text=True, encoding="utf-8", timeout=900,
+                              env={**os.environ, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "GOFLAGS": "-overlay=/not/there",
+                                   "GOWORK": "/not/there", "HTTP_PROXY": proxy.url, "http_proxy": proxy.url, "NO_PROXY": "", "no_proxy": ""})
+        said = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 0, said)
+        self.assertEqual(said.count("Kode: "), 2, said)
+        for line in (f"Kører {sha} med m", "Ingen endnu.", "Startet igen.", "Intet endnu.", "dens mappe er slettet"):
+            self.assertIn(line, said)
+        self.assertNotIn("NOT-OURS", said)
+        self.assertEqual(proxy.asked, [])
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) - before, set())
 
 
 if __name__ == "__main__":

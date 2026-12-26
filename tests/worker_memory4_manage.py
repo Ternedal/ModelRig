@@ -9,18 +9,22 @@ import asyncio
 import dataclasses
 import hashlib
 import hmac
+import http.client
 import json
 import os
+import socket
 import sqlite3
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
 import httpx  # noqa: E402
+import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -124,6 +128,73 @@ class Rig:
     def ask(self, query):
         return self.post("context-for-turn", query=query, target="local", subjects=[], max_results=12,
                          max_context_chars=12000).json()["context"]
+
+
+class Served(Rig):
+    """The routes behind a real server, with proposals that can be held back."""
+
+    def __enter__(self):
+        self.go, self.entered, self.begun = threading.Event(), threading.Event(), 0
+        self.go.set()
+
+        async def slow(turn):
+            self.begun += 1
+            while not self.go.is_set():
+                await asyncio.sleep(0.005)
+            return await scripted(turn)
+
+        def entered(_request):  # the first thing a route does
+            self.entered.set()
+            return True
+
+        self.app = FastAPI()
+        assert mount_memory4_write(self.app, extract_candidates=slow, protected_provider_factory=Provider, loopback_allowed=entered)
+        self.listening = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.listening.getsockname()[1]}"
+        self.server = uvicorn.Server(uvicorn.Config(self.app, log_level="error", lifespan="off"))
+        self.running = threading.Thread(target=self.server.run, kwargs={"sockets": [self.listening]}, daemon=True)
+        self.running.start()
+        self.http = httpx.Client(base_url=self.url, timeout=20, trust_env=False)
+        return self
+
+    def __exit__(self, *_exc):
+        self.go.set()
+        self.http.close()
+        self.server.should_exit = True
+        self.running.join(20)
+        close_memory4_write(self.app)
+
+    def send(self, route, body, hold):
+        """Begins a turn, with its proposal or the end of its body held back; the result lets go and gives the answer."""
+        raw, begun = json.dumps(body).encode(), self.begun
+        self.entered.clear()
+        connection = http.client.HTTPConnection("127.0.0.1", self.listening.getsockname()[1], timeout=20)
+        connection.putrequest("POST", BASE + route)
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(len(raw)))
+        if hold == "proposal":
+            self.go.clear()
+            connection.endheaders(raw)
+            until = time.monotonic() + 10
+            while self.begun == begun and time.monotonic() < until:
+                time.sleep(0.005)
+            assert self.begun == begun + 1
+        else:
+            connection.endheaders(raw[:-5])
+            assert self.entered.wait(10)
+
+        def answer():
+            if hold == "proposal":
+                self.go.set()
+            else:
+                assert self.begun == begun
+                connection.send(raw[-5:])
+            got = connection.getresponse()
+            result = got.status, json.loads(got.read())
+            connection.close()
+            return result
+
+        return answer
 
 
 def codec():
@@ -405,37 +476,56 @@ with tempfile.TemporaryDirectory() as tmp:
             check(rig.say(said, f"chat:{name}3").status_code == 200 and said in [m["value"] for m in rig.seen()], f"{name}: said again, it is new")
             rig.change(next(m for m in rig.seen() if m["value"] == said), None)
 
-    print("only so many turns are read at once, also for a caller that no longer waits")
-    from app.memory import write_api
+    # The worker alone, over real connections: no backend in front of it that compares or counts.
+    print("the same while the turn is still being read, by either route")
+    TURN = {"assistant_text": "Okay.", "source_ref": "chat:held"}
+    for route in ("prepare-completed-turn", "commit-completed-turn"):
+        for what in ("proposal", "body"):
+            for name in ("forget", "correct"):
+                case = f"{route}, its {what} is late, {name}"
+                with Served() as rig:
+                    said = f"Husk, at mit ord er {name}"
+                    check(rig.say(said, "chat:1").status_code == 200, f"{case}: something is remembered")
+                    [old] = [m for m in rig.seen() if m["value"] == said]
+                    sent = rig.send(route, {"user_text": said, **TURN}, hold=what)
+                    changed = rig.change(old, None if name == "forget" else "Husk noget andet")["outcome"]
+                    status, body = sent()
+                    if route.startswith("prepare"):
+                        assert status == 200, (status, body)
+                        status = rig.post("commit-prepared-turn", ticket=body["ticket"]).status_code
+                    check(changed == "done" and status == (409 if route.startswith("prepare") else 503) and said not in [m["value"] for m in rig.seen()],
+                          f"{case}: it is refused, and does not come back", status)
+                    later = rig.post(route, user_text=said, **{**TURN, "source_ref": "chat:later"})
+                    if route.startswith("prepare"):
+                        later = rig.post("commit-prepared-turn", ticket=later.json()["ticket"])
+                    check(later.status_code == 200 and said in [m["value"] for m in rig.seen()], f"{case}: said again, it is new", later.text)
+                    for m in rig.seen():
+                        rig.change(m, None)
 
-    async def together():
-        begun, go = [], asyncio.Event()
+    print("four turns are read at once, also when their callers no longer wait")
+    for route in ("prepare-completed-turn", "commit-completed-turn"):
+        with Served() as rig:
+            rig.go.clear()
 
-        async def slow(turn):
-            begun.append(turn.source_ref)
-            await go.wait()
-            return await scripted(turn)
+            def impatient(n):
+                try:
+                    httpx.post(rig.url + BASE + route, json={"user_text": f"ord {n}", **TURN}, timeout=0.3, trust_env=False)
+                    return "answered"
+                except httpx.TimeoutException:
+                    return "left"
 
-        app = FastAPI()
-        assert mount_memory4_write(app, extract_candidates=slow, protected_provider_factory=Provider, loopback_allowed=lambda _r: True)
-        try:
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://rig") as http:
-                def turn(n):
-                    return http.post(BASE + "prepare-completed-turn", json={"user_text": f"ord {n}", "assistant_text": "Okay.", "source_ref": f"chat:t{n}"})
-                most = write_api.MAX_TURNS_BEING_READ
-                held = [asyncio.create_task(turn(n)) for n in range(most)]
-                while len(begun) < most:
-                    await asyncio.sleep(0.01)
-                refused = await turn(most)
-                direct = await http.post(BASE + "commit-completed-turn", json={"user_text": "ord", "assistant_text": "Okay.", "source_ref": "chat:d"})
-                go.set()
-                done = [r.status_code for r in await asyncio.gather(*held)]
-                return refused.status_code, direct.status_code, len(begun), done, (await turn(most + 1)).status_code
-        finally:
-            close_memory4_write(app)
-
-    got = asyncio.run(asyncio.wait_for(together(), 30))
-    check(got == (503, 503, write_api.MAX_TURNS_BEING_READ, [200] * write_api.MAX_TURNS_BEING_READ, 200), "one more is refused, and then there is room", got)
+            with ThreadPoolExecutor(4) as callers:
+                left = list(callers.map(impatient, range(4)))
+            until = time.monotonic() + 10
+            while rig.begun < 4 and time.monotonic() < until:
+                time.sleep(0.01)
+            refused = [rig.post(r, user_text="ord", **TURN).status_code for r in ("prepare-completed-turn", "commit-completed-turn")]
+            check((left, rig.begun, refused) == (["left"] * 4, 4, [503, 503]), f"{route}: four are read, and no fifth", (left, rig.begun, refused))
+            rig.go.set()
+            until = time.monotonic() + 10
+            while (code := rig.post(route, user_text="ord", **TURN).status_code) == 503 and time.monotonic() < until:
+                time.sleep(0.02)
+            check(code == 200, f"{route}: then there is room again", code)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
