@@ -28,6 +28,7 @@ class PersonalMemoryStateTest {
     private val thread = Executors.newSingleThreadExecutor()
     private val main = thread.asCoroutineDispatcher()
     private val gates = mutableListOf<CountDownLatch>()
+    private val WAIT = 20L
     private val both = listOf("save", "forget")
 
     @After
@@ -41,8 +42,8 @@ class PersonalMemoryStateTest {
     private inner class Stop {
         val at = CountDownLatch(1).also { gates += it }
         val go = CountDownLatch(1).also { gates += it }
-        fun here() { at.countDown(); go.await(20, TimeUnit.SECONDS) }
-        fun reached() = assertTrue(at.await(20, TimeUnit.SECONDS))
+        fun here() { at.countDown(); go.await(WAIT, TimeUnit.SECONDS) }
+        fun reached() = assertTrue(at.await(WAIT, TimeUnit.SECONDS))
     }
 
     /** Newest first, and the cursor names the last one of the page before, as on the rig. */
@@ -88,7 +89,7 @@ class PersonalMemoryStateTest {
 
     private fun <T> on(what: () -> T): T = runBlocking(main) { what() }
     private fun PersonalMemoryState.until(what: PersonalMemoryState.() -> Boolean) {
-        val end = System.nanoTime() + 20_000_000_000
+        val end = System.nanoTime() + WAIT * 1_000_000_000
         while (!on { what() }) { check(System.nanoTime() < end) { "it did not happen" }; Thread.sleep(1) }
     }
     private fun PersonalMemoryState.done() = until { !busy }
@@ -202,7 +203,7 @@ class PersonalMemoryStateTest {
             elsewhere.opened(other); elsewhere.done(); elsewhere.start(change); elsewhere.done()
             assertEquals("another rig is not held back", 1, other.changes().size)
             stop.go.countDown()
-            state.until { outcomes.isNotEmpty() }
+            state.until { outcomes.any { it.text == earlier(change) } }
             assertEquals(listOf(earlier(change)), state.said())
             assertTrue("what is shown was read before it", on { state.unsettled })
             state.again()
@@ -281,7 +282,7 @@ class PersonalMemoryStateTest {
             rig.stopChange = stop
             state.start(change, 50); stop.reached(); state.done()
             stop.go.countDown()
-            state.until { outcomes.isNotEmpty() }
+            state.until { outcomes.any { it.text == earlier(change) } }
             state.allPages()
             assertTrue(on { state.unsettled })
             state.again(); state.allPages()
@@ -302,7 +303,7 @@ class PersonalMemoryStateTest {
             rig.stopPage = page
             on { state.go { reload() } }; page.reached()
             stop.go.countDown()
-            state.until { outcomes.isNotEmpty() }
+            state.until { outcomes.any { it.text == earlier(change, problem) } }
             page.go.countDown(); state.done()
             assertEquals(listOf("minde 1", "minde 2"), state.values())
             assertEquals("$change $problem: only a change that was made leaves a doubt", problem == null, on { state.unsettled })
@@ -584,7 +585,7 @@ class PersonalMemoryStateTest {
                 on { state.drawn() } // that it was not known then
             }
             stop.go.countDown()
-            if (late) state.until { outcomes.isNotEmpty() } else state.done()
+            if (late) state.until { outcomes.any { it.text == earlier(change, problem) } } else state.done()
             on { if (drawn) state.drawn(); state.leave() }
             state.opened(rig); state.done()
             assertEquals(all, if (drawn) emptyList() else listOf(earlier(change, problem)), state.said())
