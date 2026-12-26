@@ -521,7 +521,8 @@ if os.name == "nt":
     def install(folder: Path, name: str) -> str:
         folder.mkdir(parents=True, exist_ok=True)
         for file in [*PYTHON.glob("python3*.dll"), *PYTHON.glob("vcruntime*.dll")]:
-            shutil.copy2(file, folder)
+            if not (folder / file.name).exists():  # in use by a service that already runs
+                shutil.copy2(file, folder)
         return str(shutil.copy2(PYTHON / "python.exe", folder / name))
 
     def run(exe: str, port: int) -> subprocess.Popen[str]:
