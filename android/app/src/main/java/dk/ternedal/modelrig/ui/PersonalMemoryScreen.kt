@@ -62,7 +62,7 @@ fun PersonalMemoryScreen(store: TokenStore, onBack: () -> Unit) {
     val base = remember { store.baseUrl.orEmpty() }
     val token = remember { store.token.orEmpty() }
     val api = remember { if (base.isEmpty()) null else PersonalMemoryClient(base, token) }
-    PersonalMemoryContent(api, onBack, state = remember { PersonalMemoryDesk.app.of(base, token) })
+    PersonalMemoryContent(api, onBack, state = remember { PersonalMemoryDesk.app.Loan(base, token) }.state)
 }
 
 @Composable
@@ -77,9 +77,10 @@ internal fun PersonalMemoryContent(
         state.go { arrive() }
         onDispose { state.leave() }
     }
-    // What is drawn below is this very list, and only that is reported as seen, once it is on the screen.
+    // These very ones are drawn below, and only they are reported as seen, once they are on the screen.
+    val said = state.said
     val outcomes = state.outcomes
-    val saying = outcomes + listOfNotNull(state.said)
+    val saying = outcomes + listOfNotNull(said)
     val visit = state.visit
     SideEffect { state.saw(saying, visit) }
     KeepOutOfScreenshots()
@@ -109,8 +110,11 @@ internal fun PersonalMemoryContent(
             menuIcon = R.drawable.ic_kaliv_retry,
         )
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
-        state.error?.let { Said(it, KalivTheme.colors.danger) }
-        state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
+        state.trouble?.let { Said(it, KalivTheme.colors.danger) }
+        said?.let {
+            val again = if (state.lookedAgain) " " + PersonalMemoryText.READ_AGAIN else ""
+            Said(it.now + again, if (it.bad) KalivTheme.colors.danger else KalivTheme.colors.textSoft)
+        }
         outcomes.forEach { Said(it.text, KalivTheme.colors.textSoft) }
         if (state.waiting) Said(PersonalMemoryText.WAITING, KalivTheme.colors.textSoft)
         else if (state.busy && !state.loaded) Said(PersonalMemoryText.LOADING, KalivTheme.colors.textSoft)

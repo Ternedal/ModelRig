@@ -69,12 +69,15 @@ class PersonalMemoryStateTest {
         }
         override fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem> {
             val now = item.copy(id = item.id + "b", version = "9.0", value = value)
-            return change("correct ${item.id}", now) { if (item in kept) kept = listOf(now) + (kept - item) }
+            return change(item, "correct ${item.id}", now) { if (item in kept) kept = listOf(now) + (kept - item) }
         }
-        override fun forget(item: RememberedItem) = change("forget ${item.id}", Unit) { kept = kept - item }
+        override fun forget(item: RememberedItem) = change(item, "forget ${item.id}", Unit) { kept = kept - item }
 
-        private fun <T> change(what: String, answer: T, how: () -> Unit): MemoryAnswer<T> {
-            synchronized(this) { asked += what }
+        private fun <T> change(item: RememberedItem, what: String, answer: T, how: () -> Unit): MemoryAnswer<T> {
+            synchronized(this) {
+                asked += what
+                if (item !in kept) return MemoryAnswer.No(MemoryProblem.CHANGED) // another version, or none
+            }
             stopChange?.also { stopChange = null }?.here()
             return synchronized(this) {
                 val no = problem
@@ -98,6 +101,9 @@ class PersonalMemoryStateTest {
         if (change == "save") { edit(items[n]); write("Kornblomst"); go { save() } } else { askToForget(items[n]); go { forget() } }
     }
     private fun PersonalMemoryState.values() = on { items.map { it.value } }
+    /** Which one there is, without keeping it. */
+    private fun PersonalMemoryDesk.look(base: String, token: String) = on { take(base, token).also { back(it) } }
+    private fun PersonalMemoryDesk.leave(state: PersonalMemoryState) = on { state.leave(); back(state) }
     private fun PersonalMemoryState.drawn() = saw(outcomes + listOfNotNull(said), visit)
     private fun PersonalMemoryState.said() = on { outcomes.map { it.text } }
     private fun PersonalMemoryState.again() { on { go { reload() } }; done() }
@@ -405,7 +411,7 @@ class PersonalMemoryStateTest {
         for (change in both) {
             val rig = Rig().also { it.kept = listOf(item(1, "Solsikke"), item(2, "Misser")) }
             val desk = PersonalMemoryDesk { state(rig = it) }
-            val state = on { desk.of("http://rig:1/", "hemmelig-token") }
+            val state = on { desk.take("http://rig:1/", "hemmelig-token") }
             val stop = state.at(rig, change)
             on { state.leave() }
             assertEquals("at once, also while it is at the rig", emptyList<String>(), state.values())
@@ -449,27 +455,27 @@ class PersonalMemoryStateTest {
         for (change in both) for (next in both) {
             val rig = Rig(3)
             val desk = PersonalMemoryDesk { state(patience = 300, rig = it) }
-            val x = on { desk.of("http://rig:1/", "x") }
-            assertSame(x, on { desk.of("http://rig:1", "x") })
+            val x = on { desk.take("http://rig:1/", "x") }
+            assertSame(x, desk.look("http://rig:1", "x"))
             val stop = x.at(rig, change)
-            on { x.leave() }
+            desk.leave(x)
             // Paired anew: it reads at once, says that the list may be from before a change, and sends none.
-            val y = on { desk.of("http://rig:1", "y") }
+            val y = on { desk.take("http://rig:1", "y") }
             assertNotSame(x, y)
             y.opened(rig); y.done()
             assertTrue(on { y.loaded && y.unsettled && y.items.size == 3 })
             y.start(next, 1); y.done()
             assertEquals(PersonalMemoryText.STILL_AT_IT, on { y.error })
-            on { y.leave() }
+            desk.leave(y)
             // Another rig is asked meanwhile.
             val other = Rig()
-            val s = on { desk.of("http://other:1", "x") }
+            val s = on { desk.take("http://other:1", "x") }
             s.opened(other); s.done(); s.start(next); s.done()
             assertEquals(1, other.changes().size)
             assertFalse(on { s.unsettled })
-            on { s.leave() }
+            desk.leave(s)
             // And back: the same one, which still waits or has stopped waiting, but sends nothing.
-            assertSame("$change: the same pairing is the same state", x, on { desk.of("http://rig:1", "x") })
+            assertSame("$change: the same pairing is the same state", x, on { desk.take("http://rig:1", "x") })
             x.opened(rig); x.done()
             assertTrue(on { x.unsettled })
             x.start(next, 1); x.done()
@@ -477,7 +483,7 @@ class PersonalMemoryStateTest {
             assertEquals("$change $next", 1, rig.changes().size)
             stop.go.countDown()
             x.until { outcomes.any { it.text == earlier(change) } }
-            val again = on { desk.of("http://rig:1", "y") }
+            val again = on { desk.take("http://rig:1", "y") }
             again.opened(rig); again.done()
             assertEquals("told to nobody else", emptyList<String>(), again.said())
             assertEquals(rig.kept, on { again.items })
@@ -493,14 +499,14 @@ class PersonalMemoryStateTest {
         for (problem in listOf(MemoryProblem.NO_GRANT, MemoryProblem.DONE_ACCESS_ENDED)) for (reading in listOf(false, true)) {
             val rig = Rig().also { it.problem = problem }
             val desk = PersonalMemoryDesk { state(patience = 300, rig = it) }
-            val x = on { desk.of("http://rig:1", "x") }
+            val x = on { desk.take("http://rig:1", "x") }
             val stop = x.at(rig, "forget")
-            on { x.leave() }
-            val s = on { desk.of("http://other:1", "x") }
+            desk.leave(x)
+            val s = on { desk.take("http://other:1", "x") }
             s.opened(Rig()); s.done()
-            val y = on { desk.of("http://rig:1", "y") } // open in another activity
+            val y = on { desk.take("http://rig:1", "y") } // open in another activity
             y.opened(rig); y.done()
-            val back = on { desk.of("http://rig:1", "x") }
+            val back = on { desk.take("http://rig:1", "x") }
             back.opened(rig); back.done()
             on { back.edit(back.items[0]); back.write("Kornblomst"); back.askToForget(back.items[0]) }
             val page = Stop()
@@ -519,8 +525,8 @@ class PersonalMemoryStateTest {
         for (change in both) for (reading in listOf(false, true)) for (problem in listOf(null, MemoryProblem.UNREACHABLE)) {
             val rig = Rig().also { it.problem = problem }
             val desk = PersonalMemoryDesk { state(rig = it) }
-            val x = on { desk.of("http://rig:1", "x") }
-            val y = on { desk.of("http://rig:1", "y") }
+            val x = on { desk.take("http://rig:1", "x") }
+            val y = on { desk.take("http://rig:1", "y") }
             x.opened(rig); x.done()
             val page = Stop()
             if (reading) { rig.stopPage = page; y.opened(rig); page.reached() } else { y.opened(rig); y.done() }
@@ -537,14 +543,21 @@ class PersonalMemoryStateTest {
     // P2.1b: a reading that has not begun when the screen is left, or when the access is lost, never does.
     @Test
     fun aReadingThatHadNotBegunIsNotSent() {
-        for (how in listOf("first", "reload", "more", "access")) {
+        for (how in listOf("first", "reload", "more", "access", "timeout")) {
             val calls = java.util.concurrent.LinkedBlockingQueue<Runnable>()
             val io = object : CoroutineDispatcher() {
                 override fun dispatch(context: CoroutineContext, block: Runnable) { calls += block }
             }
             val rig = Rig(3, pageSize = 2)
-            val state = state(patience = if (how == "access") 400 else 60_000, io = io)
+            val state = state(patience = if (how == "access") 400 else if (how == "timeout") 50 else 60_000, io = io)
             state.opened(rig)
+            if (how == "timeout") {
+                state.done()
+                calls.take().run()
+                assertEquals(how, emptyList<String>(), rig.asked)
+                assertEquals(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false), on { state.trouble })
+                continue
+            }
             if (how != "first") { calls.take().run(); state.done() }
             if (how == "access") {
                 rig.problem = MemoryProblem.NO_GRANT
@@ -622,11 +635,11 @@ class PersonalMemoryStateTest {
     fun theDeskForgetsAPairingWithNothingLeftToSay() {
         val rig = Rig()
         val desk = PersonalMemoryDesk { state(rig = it) }
-        val x = on { desk.of("http://rig:1", "x") }
-        x.opened(rig); x.done(); on { x.leave() }
-        assertSame(x, on { desk.of("http://rig:1", "x") })
-        on { desk.of("http://other:1", "x") }
-        assertFalse(on { reach(desk) }.any { it === x || it == "http://rig:1" })
+        val x = on { desk.take("http://rig:1", "x") }
+        x.opened(rig); x.done(); assertFalse(on { x.idle })
+        desk.leave(x)
+        assertFalse(on { reach(desk) }.any { it === x || it is PersonalMemoryRig })
+        assertNotSame(x, desk.look("http://rig:1", "x"))
     }
 
     // A turn by another rig, with a call still out or an end not yet drawn, does not make a second state.
@@ -634,15 +647,178 @@ class PersonalMemoryStateTest {
     fun theDeskKeepsAPairingThatIsNotDone() {
         val rig = Rig()
         val desk = PersonalMemoryDesk { state(patience = 100, rig = it) }
-        val x = on { desk.of("http://rig:1", "x") }
+        val x = on { desk.take("http://rig:1", "x") }
         val stop = x.at(rig, "forget")
         x.done()
-        on { x.drawn(); x.leave(); desk.of("http://other:1", "x") }
+        on { x.drawn() }
+        desk.leave(x)
+        desk.look("http://other:1", "x")
         assertEquals("nothing to say yet", emptyList<String>(), x.said())
-        assertSame("its call is out", x, on { desk.of("http://rig:1", "x") })
+        assertSame("its call is out", x, desk.look("http://rig:1", "x"))
         stop.go.countDown()
         x.until { outcomes.any { it.text == earlier("forget") } }
-        on { desk.of("http://other:1", "x") }
-        assertSame("it has something to say", x, on { desk.of("http://rig:1", "x") })
+        desk.look("http://other:1", "x")
+        assertSame("it has something to say", x, desk.look("http://rig:1", "x"))
+    }
+
+    // P2.2c: several are given their state before any of them has entered, with another rig in between.
+    @Test
+    fun whoeverIsGivenAStateBeforeEnteringSharesIt() {
+        for (firstIn in listOf(0, 1)) for (change in both) {
+            val rig = Rig(3).also { it.problem = MemoryProblem.NO_GRANT }
+            val desk = PersonalMemoryDesk { state(patience = 100, rig = it) }
+            val (a, s, b, y) = on { listOf(desk.take("http://rig:1", "x"), desk.take("http://other:1", "x"), desk.take("http://rig:1", "x"), desk.take("http://rig:1", "y")) }
+            assertSame(a, b)
+            val order = if (firstIn == 0) listOf(a, b, y) else listOf(y, b, a)
+            order.forEach { it.opened(rig) }; a.done(); y.done()
+            assertEquals("read once for each pairing", 2, rig.asked.size)
+            // From the one that was given its state last to the ones before, and one change at the rig.
+            val stop = Stop()
+            rig.stopChange = stop
+            y.start(change); stop.reached(); y.done()
+            assertTrue(on { a.unsettled })
+            a.start(change, 1); a.done()
+            assertEquals(PersonalMemoryText.STILL_AT_IT, on { a.trouble })
+            assertEquals(1, rig.changes().size)
+            stop.go.countDown()
+            y.until { items.isEmpty() }
+            assertEquals("x still has its access", 3, a.values().size)
+            // And x's own late end reaches x, however it was looked up.
+            val last = Stop()
+            rig.stopChange = last
+            a.start(change, 1); last.reached(); a.done()
+            last.go.countDown()
+            desk.look("http://rig:1", "x").until { items.isEmpty() }
+            on { listOf(a, b, y).forEach { it.drawn(); it.leave() }; listOf(a, b, y, s).forEach(desk::back) }
+            assertTrue("nothing is kept when all are done", on { reach(desk) }.none { it is PersonalMemoryRig || it is PersonalMemoryState })
+        }
+    }
+
+    // A composition that was given its state and never came to the screen gives it back.
+    @Test
+    fun aLoanEndsAlsoWhenItWasNeverShown() {
+        val desk = PersonalMemoryDesk { state(rig = it) }
+        for (shown in listOf(true, false)) {
+            val loan = on { desk.Loan("http://rig:1", "x") }
+            assertSame(loan.state, desk.look("http://rig:1", "x"))
+            on { if (shown) { loan.onRemembered(); loan.onForgotten() } else loan.onAbandoned() }
+            assertTrue(on { reach(desk) }.none { it is PersonalMemoryState })
+        }
+    }
+
+    // P2.3a.1: a list from before a memory was there says nothing about a change of it.
+    @Test
+    fun aListFromBeforeTheMemoryDoesNotAnswerForIt() {
+        for (change in both) for (paged in listOf(false, true)) {
+            val rig = Rig(2, pageSize = if (paged) 1 else 50)
+            val desk = PersonalMemoryDesk { state(rig = it) }
+            val (x, y) = on { desk.take("http://rig:1", "x") to desk.take("http://rig:1", "y") }
+            val page = Stop()
+            if (paged) { y.opened(rig); y.done(); rig.stopPage = page; on { y.go { more() } } }
+            else { rig.stopPage = page; y.opened(rig) }
+            page.reached()
+            synchronized(rig) { rig.kept = listOf(item(0, "Husket imens")) + rig.kept; rig.problem = MemoryProblem.UNKNOWN }
+            x.opened(rig); x.done()
+            x.start(change); x.done()
+            page.go.countDown(); y.done()
+            assertEquals("$change $paged", listOf("minde 1", "minde 2"), y.values())
+            assertTrue("$change $paged: it is from before the change", on { y.unsettled })
+            val z = on { desk.take("http://rig:1", "z") }
+            z.opened(rig); z.done(); z.allPages()
+            assertTrue("$change $paged: and the question is still open", on { z.unsettled })
+            rig.makeItNow()
+            z.again(); z.allPages(); z.again(); z.allPages()
+            assertEquals(rig.kept, on { z.items })
+            assertFalse("$change $paged: a list begun after it does answer", on { z.unsettled })
+        }
+    }
+
+    // P2.3a.2: that one version is gone says nothing about a question on a newer one.
+    @Test
+    fun aRefusedOldVersionDoesNotAnswerForANewerOne() {
+        for (change in both) for (old in both) {
+            val rig = Rig()
+            val desk = PersonalMemoryDesk { state(rig = it) }
+            val (x, y) = on { desk.take("http://rig:1", "x") to desk.take("http://rig:1", "y") }
+            y.opened(rig); y.done()
+            synchronized(rig) { rig.kept = listOf(rig.kept[0].copy(version = "7.0"), rig.kept[1]); rig.problem = MemoryProblem.UNKNOWN }
+            x.opened(rig); x.done(); x.start(change); x.done()
+            y.start(old); y.done()
+            assertEquals(PersonalMemoryText.of(MemoryProblem.CHANGED, true), on { y.said!!.now })
+            assertTrue(on { y.unsettled })
+            val z = on { desk.take("http://rig:1", "z") }
+            z.opened(rig); z.done()
+            assertTrue("$change $old: it can still be made", on { z.unsettled })
+            rig.makeItNow(); z.again()
+            assertFalse(on { z.unsettled })
+        }
+    }
+
+    // The very version it was unknown about is gone, so that question is over.
+    @Test
+    fun aRefusalOfTheSameVersionEndsTheQuestion() {
+        val rig = Rig().also { it.problem = MemoryProblem.UNKNOWN }
+        val shared = PersonalMemoryRig()
+        val state = state(rig = shared)
+        state.opened(rig); state.done(); state.start("save"); state.done()
+        assertEquals(1, on { shared.questions().size })
+        synchronized(rig) { rig.kept = rig.kept.map { it.copy(version = "7.0") } }
+        val page = Stop()
+        on { state.edit(state.items[0]); state.write("Kornblomst"); rig.stopPage = page; state.go { save() } }
+        page.reached()
+        assertEquals("already before the list is read", 0, on { shared.questions().size })
+        page.go.countDown(); state.done()
+    }
+
+    // P2.3e: an end that was never drawn is in one place, whatever is done before the next frame.
+    @Test
+    fun whatIsDoneBeforeTheNextFrameDoesNotHideAnEnd() {
+        for (change in both) for (problem in listOf(null, MemoryProblem.UNREACHABLE)) for (next in listOf("more", "reload", "save", "forget", "left during more")) {
+            val all = "$change $problem $next"
+            val rig = Rig(5, pageSize = 2).also { it.problem = problem }
+            val state = state()
+            state.opened(rig); state.done(); state.start(change); state.done()
+            fun places() = on { state.outcomes.count { it.text == earlier(change, problem) } + if (state.said?.text == earlier(change, problem)) 1 else 0 }
+            assertEquals(all, 1, places())
+            val stop = Stop()
+            if (next in both) { rig.stopChange = stop; rig.problem = MemoryProblem.NOT_CHANGEABLE; state.start(next, on { state.items.lastIndex }) }
+            else { rig.stopPage = stop; on { state.go { if (next == "reload") reload() else more() } } }
+            stop.reached()
+            assertEquals("$all: while it is at the rig", 1, places())
+            if (next == "left during more") on { state.leave() }
+            stop.go.countDown(); state.done()
+            assertEquals("$all: after it", 1, places())
+            if (next != "left during more") on { state.leave() }
+            state.opened(rig); state.done()
+            assertEquals("$all: next time", 1, state.said().count { it == earlier(change, problem) })
+            on { state.drawn(); state.leave() }; state.opened(rig); state.done()
+            assertEquals("$all: once", emptyList<String>(), state.said())
+        }
+    }
+
+    // Never sent: the other pairing is not left in doubt about it, but still about what it doubted before.
+    @Test
+    fun aChangeThatWasGivenUpLeavesNoDoubtElsewhere() {
+        for (change in both) for (earlier in listOf(false, true)) {
+            val calls = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+            val held = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) { calls += block }
+            }
+            val rig = Rig(3)
+            val shared = PersonalMemoryRig()
+            val x = state(io = held, rig = shared)
+            val y = state(rig = shared)
+            on { shared.pairings["x"] = x; shared.pairings["y"] = y }
+            y.opened(rig); y.done()
+            if (earlier) { rig.problem = MemoryProblem.UNKNOWN; y.start("forget", 2); y.done() }
+            x.opened(rig); calls.take().run(); x.done()
+            x.start(change)
+            val call = calls.take()
+            assertTrue(on { y.unsettled })
+            val before = rig.changes().size
+            on { x.leave(); call.run() }
+            assertEquals(before, rig.changes().size)
+            assertEquals("$change $earlier", earlier, on { y.unsettled })
+        }
     }
 }

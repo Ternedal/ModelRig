@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.ui
 
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -62,7 +63,9 @@ internal class PersonalMemoryState(
         fun claim() = decided.compareAndSet(false, true)
     }
     private class GivenUp : Exception()
-    class Outcome(val change: MemoryChange, val text: String)
+
+    /** What came of a change: [now] in the visit it was asked in, [text] when it has to say which one it was. */
+    class Outcome(val change: MemoryChange, val now: String, val text: String, val bad: Boolean)
 
     private val scope = CoroutineScope(SupervisorJob() + main)
     private var api: PersonalMemoryApi? = null
@@ -73,8 +76,10 @@ internal class PersonalMemoryState(
 
     /** The change this pairing has at the rig, though its call was given its time. */
     private var stuck: MemoryChange? = null
-    /** Changes that may have been made since the list was last begun to be read. */
-    private var since = emptySet<MemoryChange>()
+    /** The questions there were when the list was begun to be read: only those can it answer. */
+    private var known = emptySet<MemoryChange>()
+    /** Changes another pairing has asked for since then. The list may be from before their memory was. */
+    private var during = emptySet<MemoryChange>()
     /** Changes that may have been made after some of what is shown was read. */
     private var doubts by mutableStateOf(emptySet<MemoryChange>())
     private var drawn = emptySet<Outcome>()
@@ -95,12 +100,14 @@ internal class PersonalMemoryState(
     /** The screen was opened while a change from an earlier visit is at the rig, and it waits for that. */
     var waiting by mutableStateOf(false)
         private set
-    var notice by mutableStateOf<String?>(null)
+    /** Why something else than a change did not go well. */
+    var trouble by mutableStateOf<String?>(null)
         private set
-    var error by mutableStateOf<String?>(null)
-        private set
-    /** What came of the last change, which [notice] or [error] says. It is not lost if they are never drawn. */
+    /** What came of the last change. An outcome is here or in [outcomes], never both, until it has been drawn. */
     var said by mutableStateOf<Outcome?>(null)
+        private set
+    /** The list has been read again because of [said]. */
+    var lookedAgain by mutableStateOf(false)
         private set
     /** What came of changes after the screen had stopped waiting for them, or was gone. */
     var outcomes by mutableStateOf(emptyList<Outcome>())
@@ -135,8 +142,7 @@ internal class PersonalMemoryState(
         letGo()
         api = null
         waiting = false
-        error = null
-        notice = null
+        trouble = null
         drawn = emptySet()
     }
 
@@ -149,17 +155,24 @@ internal class PersonalMemoryState(
     private fun sayLater() {
         outcomes = (outcomes + listOfNotNull(said)).filter { it !in drawn }
         said = null
+        lookedAgain = false
     }
 
-    /** Nothing is shown, asked or left to say. */
-    val idle get() = screens == 0 && turn == null && stuck == null && outcomes.isEmpty()
+    /** How many have been given this state, whether or not they have entered yet ([PersonalMemoryDesk]). */
+    var holders = 0
+
+    /** Nobody has it, and nothing is asked or left to say. */
+    val idle get() = holders == 0 && screens == 0 && turn == null && stuck == null && outcomes.isEmpty()
 
     /** What has not begun never does. A change that has begun keeps its turn; a reading's answer is not used. */
     private fun giveUp() {
         val now = turn ?: return
         val notBegun = now.call.claim()
         if (now.change != null && !notBegun) return
-        if (now.change != null) rig.atIt = null
+        now.change?.let {
+            rig.atIt = null
+            settle(it, MemoryAnswer.No(MemoryProblem.UNAVAILABLE)) // never sent
+        }
         turn = null
     }
 
@@ -194,22 +207,22 @@ internal class PersonalMemoryState(
 
     suspend fun reload() = alone {
         sayLater()
-        notice = null
         first(it)
     }
 
     suspend fun more() = alone {
         if (next.isEmpty()) return@alone
+        sayLater()
         when (val page = read(it, next)) {
             is MemoryAnswer.Ok -> {
                 items = (items + page.value.items).distinctBy { row -> row.id }
                 next = page.value.nextCursor
-                error = null
+                trouble = null
                 // It says what can no longer happen, but not that the pages before it were read after
                 // it happened: [doubts] stay until the list is read from its beginning.
-                if (loaded && next.isEmpty()) rig.open = rig.open.filter(::canStillBeMade)
+                if (loaded && next.isEmpty()) answerKnown()
             }
-            is MemoryAnswer.No -> failed(page.problem, changing = false)
+            is MemoryAnswer.No -> notRead(page.problem)
         }
     }
 
@@ -221,7 +234,6 @@ internal class PersonalMemoryState(
             is MemoryAnswer.Ok -> {
                 items = listOf(done.value) + items.filter { row -> row.id != item.id && row.id != done.value.id }
                 stopEditing()
-                succeeded(PersonalMemoryText.CORRECTED)
             }
             is MemoryAnswer.No -> changeFailed(it, done.problem)
         }
@@ -235,11 +247,7 @@ internal class PersonalMemoryState(
             is MemoryAnswer.Ok -> {
                 items = items.filter { row -> row.id != item.id }
                 if (editing?.id == item.id) stopEditing()
-                succeeded(PersonalMemoryText.FORGOTTEN)
-                if (items.isEmpty()) { // the last one shown is not known to be the last one there is
-                    first(it)
-                    notice = PersonalMemoryText.FORGOTTEN
-                }
+                if (items.isEmpty()) first(it) // the last one shown is not known to be the last one there is
             }
             is MemoryAnswer.No -> changeFailed(it, done.problem)
         }
@@ -248,51 +256,50 @@ internal class PersonalMemoryState(
     private suspend fun first(me: Turn) {
         loaded = false
         next = "" // the next page belongs to the list that is being replaced, also if that fails
-        since = rig.questions().toSet()
+        known = rig.questions().toSet()
+        during = emptySet()
         when (val page = read(me, "")) {
             is MemoryAnswer.Ok -> {
                 items = page.value.items
                 next = page.value.nextCursor
                 loaded = true
                 val whole = next.isEmpty()
-                doubts = since.filterTo(HashSet()) { !it.refused && (!whole || canStillBeMade(it)) }
-                if (whole) rig.open = rig.open.filter(::canStillBeMade)
+                doubts = (known.filter { !whole || canStillBeMade(it) } + during).filterTo(HashSet()) { !it.refused }
+                if (whole) answerKnown()
                 stale = false
-                error = null
+                trouble = null
                 // What is being corrected may no longer be what the rig has.
                 if (editing != null && editing !in items) stopEditing()
             }
             is MemoryAnswer.No -> {
                 stale = items.isNotEmpty()
-                failed(page.problem, changing = false)
+                notRead(page.problem)
             }
         }
     }
+
+    /** The whole list is read. What was asked after it was begun is not for it to say. */
+    private fun answerKnown() { rig.open = rig.open.filter { it !in known || canStillBeMade(it) } }
 
     /** Asked of a whole list: the rig changes only the very version that was seen. */
     private fun canStillBeMade(change: MemoryChange) =
         items.any { it.id == change.id && it.version == change.version }
 
     private suspend fun changeFailed(me: Turn, problem: MemoryProblem) {
-        failed(problem, changing = true)
-        when (problem) {
-            // What is shown may be out of date: look again, and keep saying why.
-            MemoryProblem.GONE, MemoryProblem.CHANGED, MemoryProblem.UNKNOWN -> {
-                val why = error
-                stopEditing()
-                error = null
-                notice = why
-                stale = items.isNotEmpty() // already now, while it is being read again
-                first(me)
-                notice = if (loaded) "$why ${PersonalMemoryText.READ_AGAIN}" else why
-            }
-            else -> Unit // nothing was changed, and what was written is still there to try again
-        }
+        if (endsAccess(problem)) letGo()
+        if (!maybeOld(problem)) return // nothing was changed, and what was written is still there to try again
+        // What is shown may be out of date: look again, while why is being said.
+        stopEditing()
+        stale = items.isNotEmpty() // already now, while it is being read again
+        first(me)
+        lookedAgain = loaded
     }
 
-    private fun failed(problem: MemoryProblem, changing: Boolean) {
-        notice = null
-        error = PersonalMemoryText.of(problem, changing)
+    private fun maybeOld(problem: MemoryProblem) =
+        problem == MemoryProblem.GONE || problem == MemoryProblem.CHANGED || problem == MemoryProblem.UNKNOWN
+
+    private fun notRead(problem: MemoryProblem) {
+        trouble = PersonalMemoryText.of(problem, changing = false)
         if (endsAccess(problem)) letGo()
     }
 
@@ -312,11 +319,6 @@ internal class PersonalMemoryState(
         stopEditing()
     }
 
-    private fun succeeded(text: String) {
-        error = null
-        notice = text
-    }
-
     /** Whatever holds the call up, the screen is told in time; an answer after that is not used. */
     private suspend fun read(me: Turn, cursor: String): MemoryAnswer<MemoryPage> {
         val way = api ?: throw GivenUp()
@@ -333,8 +335,7 @@ internal class PersonalMemoryState(
         val way = api ?: throw GivenUp()
         sayLater()
         if (rig.atIt != null) {
-            notice = null
-            error = PersonalMemoryText.STILL_AT_IT
+            trouble = PersonalMemoryText.STILL_AT_IT
             forgetting = null
             throw GivenUp() // nothing was sent
         }
@@ -344,7 +345,7 @@ internal class PersonalMemoryState(
         me.change = change
         rig.atIt = change
         // What another pairing with this rig shows, or is reading, may be from before it.
-        others().forEach { it.since += change; it.doubts += change }
+        others().forEach { it.during += change; it.doubts += change }
         val asking = scope.async(io) {
             if (!call.claim()) null
             else try { ask(way) } catch (e: Exception) { MemoryAnswer.No(MemoryProblem.UNKNOWN) }
@@ -362,6 +363,7 @@ internal class PersonalMemoryState(
         me.change = null
         waiting = false
         if (stuck == null) rig.atIt = null
+        trouble = null
         settle(change, answer)
         if (answer is MemoryAnswer.Ok) doubts = doubts.filterTo(HashSet()) { it.id != change.id }
         if (visit == asked) {
@@ -379,8 +381,10 @@ internal class PersonalMemoryState(
         val problem = (answer as? MemoryAnswer.No)?.problem
         rig.open = when (problem) {
             MemoryProblem.UNKNOWN -> if (change in rig.open) rig.open else rig.open + change
-            // The rig changes only the version that was seen, so an earlier change of it comes too late now.
-            null, MemoryProblem.DONE_ACCESS_ENDED, MemoryProblem.GONE, MemoryProblem.CHANGED -> rig.open.filter { it.id != change.id }
+            // The rig changes only the version that was seen. This one was the last there was of the memory...
+            null, MemoryProblem.DONE_ACCESS_ENDED, MemoryProblem.GONE -> rig.open.filter { it.id != change.id }
+            // ...and here only this one is known to be over: a question about a newer one is as open as before.
+            MemoryProblem.CHANGED -> rig.open.filter { it.id != change.id || it.version != change.version }
             else -> { // this one was not made, which says nothing about an earlier one
                 change.refused = true
                 (others() + this).forEach { it.doubts -= change }
@@ -398,8 +402,7 @@ internal class PersonalMemoryState(
         if (endsAccess((answer as? MemoryAnswer.No)?.problem)) {
             giveUp() // a list that is on its way was asked for before this
             letGo()
-            notice = null
-            error = null
+            trouble = null
         }
     }
 
@@ -409,18 +412,20 @@ internal class PersonalMemoryState(
     }
 
     private fun outcome(change: MemoryChange, answer: MemoryAnswer<Any?>): Outcome {
+        val problem = (answer as? MemoryAnswer.No)?.problem
         val what = when {
-            answer is MemoryAnswer.No -> PersonalMemoryText.of(answer.problem, changing = true)
+            problem != null -> PersonalMemoryText.of(problem, changing = true)
             change.forgets -> PersonalMemoryText.FORGOTTEN
             else -> PersonalMemoryText.CORRECTED
         }
-        return Outcome(change, (if (change.forgets) PersonalMemoryText.EARLIER_FORGET else PersonalMemoryText.EARLIER_CORRECT) + what)
+        val which = if (change.forgets) PersonalMemoryText.EARLIER_FORGET else PersonalMemoryText.EARLIER_CORRECT
+        return Outcome(change, what, which + what, bad = problem != null && !maybeOld(problem))
     }
 
     private suspend fun alone(what: suspend (Turn) -> Unit) {
         if (busy) return
         if (api == null) {
-            error = PersonalMemoryText.NO_RIG
+            trouble = PersonalMemoryText.NO_RIG
             return
         }
         val me = Turn()
@@ -441,19 +446,35 @@ internal class PersonalMemoryState(
 }
 
 /**
- * The one [PersonalMemoryState] of each pairing, for as long as it is shown, has something at its rig or
- * something to say. After that only what may still happen at the rig is kept.
+ * The one [PersonalMemoryState] of each pairing, for as long as somebody has it, it has something at its
+ * rig or something to say. After that only what may still happen at the rig is kept. Main thread only.
  */
 internal class PersonalMemoryDesk(private val fresh: (PersonalMemoryRig) -> PersonalMemoryState = { PersonalMemoryState(rig = it) }) {
     private val rigs = HashMap<String, PersonalMemoryRig>()
 
-    fun of(baseUrl: String, token: String): PersonalMemoryState {
+    /** To be given [back]. It is held from this moment, so there is never a second one while this one is in use. */
+    fun take(baseUrl: String, token: String): PersonalMemoryState {
         val by = MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).joinToString("") { "%02x".format(it) }
         val rig = rigs.getOrPut(baseUrl.trimEnd('/')) { PersonalMemoryRig() }
-        val state = rig.pairings.getOrPut(by) { fresh(rig) }
-        rigs.values.forEach { each -> each.pairings.values.removeAll { it !== state && it.idle } }
+        return rig.pairings.getOrPut(by) { fresh(rig) }.also { it.holders++; tidy() }
+    }
+
+    fun back(state: PersonalMemoryState) {
+        state.holders--
+        tidy()
+    }
+
+    private fun tidy() {
+        rigs.values.forEach { rig -> rig.pairings.values.removeAll { it.idle } }
         rigs.values.removeAll { it.pairings.isEmpty() && it.questions().isEmpty() }
-        return state
+    }
+
+    /** Has the state for as long as the composition that made it remembers it, also if that never got to the screen. */
+    inner class Loan(baseUrl: String, token: String) : RememberObserver {
+        val state = take(baseUrl, token)
+        override fun onRemembered() = Unit
+        override fun onForgotten() = back(state)
+        override fun onAbandoned() = back(state)
     }
 
     companion object { val app = PersonalMemoryDesk() }

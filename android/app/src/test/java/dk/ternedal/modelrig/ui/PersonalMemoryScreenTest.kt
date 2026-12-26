@@ -469,6 +469,34 @@ class PersonalMemoryScreenTest {
         }
     }
 
+    // As the app does it: two screens are given their state in one composition, before either has entered.
+    @Test
+    fun theScreensHoldTheirStateFromTheFirstComposition() {
+        val rig = Rig(listOf(item(1, "Solsikke")))
+        val desk = PersonalMemoryDesk { PersonalMemoryState(Dispatchers.Main, rig = it) }
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        val given = mutableListOf<PersonalMemoryState>()
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                if (open.value) for (base in listOf("http://rig:1", "http://other:1", "http://rig:1")) {
+                    val state = androidx.compose.runtime.remember { desk.Loan(base, "x") }.state
+                    androidx.compose.runtime.SideEffect { given += state }
+                    PersonalMemoryContent(rig, onBack = {}, state = state)
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(given[0] === given[2] && given[0] !== given[1])
+        assertEquals("read once for each", 2, rig.asked.size)
+        open.value = false
+        compose.waitForIdle()
+        compose.runOnUiThread {
+            val anew = desk.take("http://rig:1", "x")
+            assertTrue("all of them have given it back", anew !== given[0])
+            desk.back(anew)
+        }
+    }
+
     private val shown = androidx.compose.runtime.mutableStateOf<Pair<PersonalMemoryState, PersonalMemoryApi>?>(null)
 
     // Opened while a change from an earlier opening is at the rig, and nobody hears the end of it.
@@ -517,3 +545,7 @@ class PersonalMemoryScreenTest {
         gone(PersonalMemoryText.EARLIER_FORGET)
     }
 }
+
+/** The lines the screen shows, as [PersonalMemoryContent] puts them together. */
+internal val PersonalMemoryState.error get() = trouble ?: said?.takeIf { it.bad }?.now
+internal val PersonalMemoryState.notice get() = said?.takeIf { !it.bad }?.let { it.now + if (lookedAgain) " " + PersonalMemoryText.READ_AGAIN else "" }
