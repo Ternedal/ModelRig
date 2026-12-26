@@ -1,0 +1,447 @@
+package dk.ternedal.modelrig.ui
+
+import dk.ternedal.modelrig.logic.PersonalMemoryText
+import dk.ternedal.modelrig.net.MemoryAnswer
+import dk.ternedal.modelrig.net.MemoryPage
+import dk.ternedal.modelrig.net.MemoryProblem
+import dk.ternedal.modelrig.net.PersonalMemoryApi
+import dk.ternedal.modelrig.net.RememberedItem
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
+
+/** The screen is left, opened again or opened twice while the rig is at something. */
+class PersonalMemoryStateTest {
+    private val thread = Executors.newSingleThreadExecutor()
+    private val main = thread.asCoroutineDispatcher()
+    private val gates = mutableListOf<CountDownLatch>()
+    private val both = listOf("save", "forget")
+
+    @After
+    fun end() { gates.forEach { it.countDown() }; thread.shutdown() }
+
+    private fun item(n: Int, value: String = "minde $n") = RememberedItem(
+        "m$n", "$n.0", "user", "verbatim_user_statement", value, "confirmed", "user_explicit", 1.0, 1.0, null, true, true,
+    )
+
+    /** One call that stops at the rig until it is let go. */
+    private inner class Stop {
+        val at = CountDownLatch(1).also { gates += it }
+        val go = CountDownLatch(1).also { gates += it }
+        fun here() { at.countDown(); go.await(20, TimeUnit.SECONDS) }
+        fun reached() = assertTrue(at.await(20, TimeUnit.SECONDS))
+    }
+
+    /** Newest first, and the cursor names the last one of the page before, as on the rig. */
+    private inner class Rig(count: Int = 2, val pageSize: Int = 50) : PersonalMemoryApi {
+        var kept = (1..count).map { item(it) }
+        val asked = mutableListOf<String>()
+        @Volatile var stopChange: Stop? = null
+        @Volatile var stopPage: Stop? = null
+        @Volatile var problem: MemoryProblem? = null
+        private var pending: (() -> Unit)? = null
+        @Synchronized fun makeItNow() { pending!!(); pending = null }
+        @Synchronized fun changes() = asked.filter { it != "page" }
+
+        override fun page(cursor: String): MemoryAnswer<MemoryPage> {
+            val answer = synchronized(this) {
+                asked += "page"
+                val after = if (cursor.isEmpty()) kept else kept.filter { it.id.filter(Char::isDigit).toInt() > cursor.toInt() && 'b' !in it.id }
+                val page = after.take(pageSize)
+                MemoryAnswer.Ok(MemoryPage(page, if (after.size > page.size) page.last().id.filter(Char::isDigit) else ""))
+            }
+            stopPage?.also { stopPage = null }?.here()
+            return answer
+        }
+        override fun correct(item: RememberedItem, value: String): MemoryAnswer<RememberedItem> {
+            val now = item.copy(id = item.id + "b", version = "9.0", value = value)
+            return change("correct ${item.id}", now) { if (item in kept) kept = listOf(now) + (kept - item) }
+        }
+        override fun forget(item: RememberedItem) = change("forget ${item.id}", Unit) { kept = kept - item }
+
+        private fun <T> change(what: String, answer: T, how: () -> Unit): MemoryAnswer<T> {
+            synchronized(this) { asked += what }
+            stopChange?.also { stopChange = null }?.here()
+            return synchronized(this) {
+                val no = problem
+                if (no == null) how() else if (no == MemoryProblem.UNKNOWN) pending = how
+                if (no == null) MemoryAnswer.Ok(answer) else MemoryAnswer.No(no)
+            }
+        }
+    }
+
+    private fun state(patience: Long = 60_000, io: CoroutineDispatcher = Dispatchers.IO, open: List<MemoryChange> = emptyList()) =
+        PersonalMemoryState(io, main, patience, open)
+
+    private fun <T> on(what: () -> T): T = runBlocking(main) { what() }
+    private fun PersonalMemoryState.until(what: PersonalMemoryState.() -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!on { what() }) { check(System.nanoTime() < end) { "it did not happen" }; Thread.sleep(1) }
+    }
+    private fun PersonalMemoryState.done() = until { !busy }
+    private fun PersonalMemoryState.opened(rig: PersonalMemoryApi) = on { enter(rig); go { arrive() } }
+    private fun PersonalMemoryState.start(change: String, n: Int = 0) = on {
+        if (change == "save") { edit(items[n]); write("Kornblomst"); go { save() } } else { askToForget(items[n]); go { forget() } }
+    }
+    private fun PersonalMemoryState.values() = on { items.map { it.value } }
+    private fun PersonalMemoryState.said() = on { outcomes.map { it.text } }
+    private fun PersonalMemoryState.again() { on { go { reload() } }; done() }
+    private fun PersonalMemoryState.allPages() { while (on { next.isNotEmpty() }) { on { go { more() } }; done() } }
+    private fun earlier(change: String, problem: MemoryProblem? = null) =
+        (if (change == "save") PersonalMemoryText.EARLIER_CORRECT else PersonalMemoryText.EARLIER_FORGET) +
+            if (problem != null) PersonalMemoryText.of(problem, true) else if (change == "save") PersonalMemoryText.CORRECTED else PersonalMemoryText.FORGOTTEN
+
+    /** Opened and read, with [change] at the rig. */
+    private fun PersonalMemoryState.at(rig: Rig, change: String): Stop {
+        opened(rig); done()
+        val stop = Stop()
+        rig.stopChange = stop
+        start(change)
+        stop.reached()
+        return stop
+    }
+
+    // P2.1a: left after the tap, before the call is begun, and the call's thread is there first afterwards.
+    @Test
+    fun whatHadNotBegunWhenTheScreenWasLeftIsNeverSent() {
+        for (change in both) {
+            val calls = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+            val io = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) { calls += block }
+            }
+            val rig = Rig()
+            val state = state(io = io)
+            state.opened(rig); calls.take().run(); state.done()
+            state.start(change)
+            val call = calls.take()
+            on { state.leave(); call.run() } // nothing else gets the main thread in between
+            assertEquals(change, emptyList<String>(), rig.changes())
+            state.opened(rig); calls.take().run(); state.done()
+            assertEquals(change, emptyList<String>(), rig.changes())
+            assertEquals(change, 2, state.values().size)
+            assertTrue(change, state.said().isEmpty() && on { !state.unsettled && !state.waiting })
+        }
+    }
+
+    @Test
+    fun openedAgainItWaitsAndSaysOnceWhatCameOfTheChange() {
+        for (change in both) for (problem in listOf(null, MemoryProblem.UNREACHABLE, MemoryProblem.NO_GRANT)) {
+            val all = "$change $problem"
+            val rig = Rig().also { it.problem = problem }
+            val state = state()
+            val stop = state.at(rig, change)
+            repeat(3) { // however often it is opened and left
+                on { state.leave() }
+                state.opened(rig)
+                assertTrue(all, on { state.waiting && state.busy && state.items.isEmpty() && !state.loaded })
+            }
+            assertEquals("$all: nothing waits to be sent", listOf("page") + rig.changes(), rig.asked)
+            stop.go.countDown()
+            state.done()
+            assertEquals(all, 3, rig.asked.size)
+            assertEquals(all, rig.kept, on { state.items })
+            assertEquals(all, listOf(earlier(change, problem)), state.said())
+            assertFalse(all, on { state.waiting || state.unsettled })
+            on { state.leave() }; state.opened(rig); state.done()
+            assertEquals("$all: not drawn yet", listOf(earlier(change, problem)), state.said())
+            on { state.saw(state.outcomes); state.leave() }; state.opened(rig); state.done()
+            assertEquals("$all: told", emptyList<String>(), state.said())
+        }
+    }
+
+    // Two screens of the app show one state: nothing is told twice, and the one that stays keeps it.
+    @Test
+    fun twoScreensAreOne() {
+        for (change in both) {
+            val rig = Rig()
+            val state = state()
+            val stop = state.at(rig, change)
+            state.opened(rig)
+            on { state.leave() }
+            assertTrue(on { state.items.size == 2 && state.busy && !state.waiting })
+            stop.go.countDown()
+            state.done()
+            assertEquals(if (change == "save") PersonalMemoryText.CORRECTED else PersonalMemoryText.FORGOTTEN, on { state.notice })
+            assertEquals(emptyList<String>(), state.said())
+            assertEquals(2, rig.asked.size)
+        }
+    }
+
+    // P2.2a: a call that never comes back, on the screen that made it.
+    @Test
+    fun theScreenThatAskedStopsWaitingToo() {
+        for (change in both) {
+            val rig = Rig()
+            val state = state(patience = 150)
+            val stop = state.at(rig, change)
+            state.done()
+            assertTrue(on { state.notice!! }.startsWith(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)))
+            assertTrue("it may still be made", on { state.unsettled && state.loaded && state.items.size == 2 })
+            // Nothing more is sent until it is known, and that is said.
+            for (next in both) {
+                state.start(next, 1); state.done()
+                assertEquals(PersonalMemoryText.STILL_AT_IT, on { state.error })
+            }
+            assertEquals(1, rig.changes().size)
+            val other = Rig()
+            val elsewhere = state()
+            elsewhere.opened(other); elsewhere.done(); elsewhere.start(change); elsewhere.done()
+            assertEquals("another rig is not held back", 1, other.changes().size)
+            stop.go.countDown()
+            state.until { outcomes.isNotEmpty() }
+            assertEquals(listOf(earlier(change)), state.said())
+            assertTrue("what is shown was read before it", on { state.unsettled })
+            state.again()
+            assertEquals(rig.kept, on { state.items })
+            assertFalse(on { state.unsettled })
+            state.start("forget"); state.done()
+            assertEquals("and the rig can be asked again", 2, rig.changes().size)
+        }
+    }
+
+    @Test
+    fun aReadingThatNeverComesBackIsGivenUpAndItsAnswerNotUsed() {
+        for (how in listOf("first", "more")) {
+            val rig = Rig(3, pageSize = 2)
+            val state = state(patience = 150)
+            val stop = Stop()
+            if (how == "more") { state.opened(rig); state.done() }
+            rig.stopPage = stop
+            if (how == "more") on { state.go { more() } } else state.opened(rig)
+            stop.reached()
+            state.done()
+            assertEquals(PersonalMemoryText.of(MemoryProblem.UNREACHABLE, false), on { state.error })
+            val shown = state.values()
+            stop.go.countDown()
+            Thread.sleep(50)
+            assertEquals("$how: too late", shown, state.values())
+            state.again()
+            assertEquals(listOf("minde 1", "minde 2"), state.values())
+        }
+    }
+
+    // A reading holds nobody back, and its answer does not land in the next visit.
+    @Test
+    fun aReadingThatWasLeftIsNotWaitedFor() {
+        val rig = Rig()
+        val state = state()
+        val stop = Stop()
+        rig.stopPage = stop
+        state.opened(rig); stop.reached()
+        on { state.leave() }
+        synchronized(rig) { rig.kept = rig.kept.drop(1) }
+        state.opened(rig); state.done()
+        stop.go.countDown()
+        Thread.sleep(50)
+        assertEquals(listOf("minde 2"), state.values())
+    }
+
+    // P2.3a: the rig makes the change between two pages, and puts the corrected one on the page already read.
+    @Test
+    fun aListReadAcrossAChangeIsNotCalledSettled() {
+        for (change in both) {
+            val rig = Rig(51).also { it.problem = MemoryProblem.UNKNOWN }
+            val state = state()
+            state.opened(rig); state.done(); state.allPages()
+            state.start(change, 50); state.done()
+            assertEquals(50, state.values().size)
+            assertTrue(on { state.unsettled })
+            rig.makeItNow()
+            state.allPages()
+            assertTrue("the list has neither the old nor the new one", state.values().none { it == "minde 51" || it == "Kornblomst" })
+            assertTrue("$change: and does not pass for the whole truth", on { state.unsettled })
+            state.again(); state.allPages()
+            assertEquals(rig.kept, on { state.items })
+            assertFalse("$change: read from its beginning", on { state.unsettled })
+        }
+    }
+
+    // The same, but the answer comes late instead of never, between the pages.
+    @Test
+    fun aLateAnswerBetweenThePagesDoesNotMakeTheListNew() {
+        for (change in both) {
+            val rig = Rig(51)
+            val state = state(patience = 150)
+            state.opened(rig); state.done(); state.allPages()
+            val stop = Stop()
+            rig.stopChange = stop
+            state.start(change, 50); stop.reached(); state.done()
+            stop.go.countDown()
+            state.until { outcomes.isNotEmpty() }
+            state.allPages()
+            assertTrue(on { state.unsettled })
+            state.again(); state.allPages()
+            assertEquals(rig.kept, on { state.items })
+            assertFalse(on { state.unsettled })
+        }
+    }
+
+    // UNKNOWN, and the rig makes the change only after the list was read, across openings.
+    @Test
+    fun anUnclearEndIsSaidUntilTheListShowsIt() {
+        for (change in both) {
+            val rig = Rig().also { it.problem = MemoryProblem.UNKNOWN }
+            val state = state()
+            val stop = state.at(rig, change)
+            on { state.leave() }
+            stop.go.countDown(); state.done()
+            state.opened(rig); state.done()
+            assertEquals(listOf(earlier(change, MemoryProblem.UNKNOWN)), state.said())
+            repeat(2) { assertTrue(on { state.unsettled }); state.again() }
+            on { state.leave() }; state.opened(rig); state.done()
+            assertTrue("$change: and in the next opening", on { state.unsettled })
+            rig.makeItNow(); state.again()
+            assertEquals(rig.kept, on { state.items })
+            assertFalse("$change: the list shows it", on { state.unsettled })
+        }
+    }
+
+    // The same memory again: only an answer that rules the first change out ends the doubt.
+    @Test
+    fun aNewTryEndsTheDoubtOnlyWhenItSaysSo() {
+        for ((problem, doubt) in listOf(MemoryProblem.UNREACHABLE to true, MemoryProblem.UNKNOWN to true, null to false)) {
+            val rig = Rig().also { it.problem = MemoryProblem.UNKNOWN }
+            val state = state()
+            state.opened(rig); state.done(); state.start("forget"); state.done()
+            assertTrue(on { state.unsettled })
+            rig.problem = problem
+            state.start("forget"); state.done()
+            assertEquals("$problem", doubt, on { state.unsettled })
+            assertEquals("$problem", doubt, on { state.questions().isNotEmpty() })
+        }
+    }
+
+    // P2.3b: a second change after the first was given up: both ends are told, each once.
+    @Test
+    fun noOutcomeReplacesAnother() {
+        val rig = Rig(3)
+        val state = state(patience = 150)
+        val first = state.at(rig, "save")
+        on { state.leave() }
+        state.done() // it has stopped waiting, and nobody is there
+        first.go.countDown()
+        state.until { outcomes.any { it.text == earlier("save") } }
+        state.opened(rig); state.done()
+        val second = Stop()
+        rig.stopChange = second
+        state.start("forget", 1); second.reached()
+        on { state.leave() }
+        second.go.countDown(); state.done()
+        state.opened(rig); state.done()
+        assertEquals(listOf(earlier("save"), earlier("forget")), state.said())
+        on { state.saw(state.outcomes) }; state.again()
+        assertEquals(emptyList<String>(), state.said())
+    }
+
+    // P2.4a: a change that was given up ends with the access gone, while the list is open again.
+    @Test
+    fun accessThatIsLostLateClearsWhatIsOpen() {
+        for (problem in listOf(MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.OFF, MemoryProblem.DONE_ACCESS_ENDED)) for (reading in listOf(false, true)) {
+            val rig = Rig().also { it.problem = problem }
+            val state = state(patience = 150)
+            val stop = state.at(rig, "forget")
+            on { state.leave() }
+            state.opened(rig); state.until { !busy && loaded }
+            val old = on { state.items[0].also { state.edit(it); state.write("Kornblomst"); state.askToForget(it) } }
+            val page = Stop()
+            if (reading) { rig.stopPage = page; on { state.go { reload() } }; page.reached() }
+            stop.go.countDown()
+            state.until { items.isEmpty() }
+            page.go.countDown()
+            Thread.sleep(30)
+            on {
+                val all = "$problem $reading"
+                assertEquals(all, PersonalMemoryText.of(problem, true), state.error)
+                state.write("x"); state.edit(old); state.askToForget(old)
+                assertTrue(all, state.items.isEmpty() && !state.loaded && !state.busy && state.editing == null && state.draft.isEmpty() && state.forgetting == null)
+            }
+            state.again() // a reading that the rig allows
+            assertEquals(2, state.values().size)
+        }
+    }
+
+    // P2.4b: after the screen is left, only ids, versions and the app's own words are held.
+    @Test
+    fun whatIsKeptSaysNothingOfTheMemories() {
+        for (change in both) {
+            val rig = Rig().also { it.kept = listOf(item(1, "Solsikke"), item(2, "Misser")) }
+            val desk = PersonalMemoryDesk { state(open = it) }
+            val state = on { desk.of("http://rig:1/", "hemmelig-token") }
+            val stop = state.at(rig, change)
+            on { state.leave() }
+            assertEquals("at once, also while it is at the rig", emptyList<String>(), state.values())
+            stop.go.countDown(); state.done()
+            assertEquals(listOf(earlier(change)), state.said())
+            val held = on { reach(desk) }
+            val text = held.filterIsInstance<String>()
+            assertTrue("it does look: $text", earlier(change) in text && "m1" in text)
+            for (secret in listOf("Solsikke", "Misser", "Kornblomst", "hemmelig-token")) assertTrue(secret, text.none { secret in it })
+            assertTrue(held.none { it is PersonalMemoryApi || it is RememberedItem || it is MemoryAnswer<*> })
+            assertTrue("no finished call", held.filterIsInstance<kotlinx.coroutines.Job>().all { job -> job.children.none() })
+        }
+    }
+
+    /** Everything of ours that can be reached from [from], through collections and what Compose holds. */
+    private fun reach(from: Any): Set<Any> {
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        fun go(at: Any?) {
+            if (at == null || !seen.add(at)) return
+            when (at) {
+                is String -> Unit
+                is androidx.compose.runtime.State<*> -> go(at.value)
+                is Map<*, *> -> at.forEach { (k, v) -> go(k); go(v) }
+                is Iterable<*> -> at.forEach(::go)
+                is kotlinx.coroutines.CoroutineScope -> go(at.coroutineContext[kotlinx.coroutines.Job])
+                else -> if (at.javaClass.name.startsWith("dk.ternedal") && !at.javaClass.isSynthetic) {
+                    generateSequence<Class<*>>(at.javaClass) { it.superclass }.flatMap { it.declaredFields.asSequence() }
+                        .filter { !java.lang.reflect.Modifier.isStatic(it.modifiers) && !it.type.isPrimitive && !it.name.startsWith("this$") }
+                        .filter { it.declaringClass.name.startsWith("dk.ternedal") && it.declaringClass != PersonalMemoryStateTest::class.java }
+                        .forEach { it.isAccessible = true; go(it.get(at)) }
+                }
+            }
+        }
+        go(from)
+        return seen
+    }
+
+    @Test
+    fun anotherPairingStartsAnewAndKnowsOnlyWhatMayStillHappen() {
+        for (change in both) {
+            val rig = Rig().also { it.problem = MemoryProblem.UNKNOWN }
+            val desk = PersonalMemoryDesk { state(open = it) }
+            val first = on { desk.of("http://rig:1/", "a") }
+            assertSame(first, on { desk.of("http://rig:1", "a") })
+            val stop = first.at(rig, change)
+            on { first.leave() }
+            val anew = on { desk.of("http://rig:1", "b") }
+            assertNotSame(first, anew)
+            anew.opened(rig); anew.done() // not held back
+            assertTrue("the list may be from before it", on { anew.unsettled })
+            stop.go.countDown(); first.done()
+            assertEquals("told to nobody else", emptyList<String>(), anew.said())
+            assertNull(on { anew.notice })
+            val elsewhere = on { desk.of("http://other:1", "b") }
+            elsewhere.opened(Rig()); elsewhere.done()
+            assertFalse(on { elsewhere.unsettled })
+            val back = on { desk.of("http://rig:1", "b") }
+            back.opened(rig); back.done()
+            assertTrue("still not known", on { back.unsettled })
+            rig.makeItNow(); back.again()
+            assertEquals(rig.kept, on { back.items })
+            assertFalse(on { back.unsettled })
+        }
+    }
+}

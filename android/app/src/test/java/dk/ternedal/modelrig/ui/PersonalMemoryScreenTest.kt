@@ -70,6 +70,9 @@ class PersonalMemoryScreenTest {
         }
     }
 
+    private fun opened(rig: PersonalMemoryApi) =
+        PersonalMemoryState(Dispatchers.Unconfined, Dispatchers.Unconfined).also { it.enter(rig) }
+
     private fun show(rig: PersonalMemoryApi?) {
         compose.setContent { ModelRigTheme(dark = true) { PersonalMemoryContent(rig, onBack = {}, io = Dispatchers.Main) } }
         compose.waitForIdle()
@@ -142,7 +145,7 @@ class PersonalMemoryScreenTest {
     fun anUnclearChangeLooksAgain() {
         for (problem in listOf(MemoryProblem.UNKNOWN, MemoryProblem.CHANGED, MemoryProblem.GONE)) {
             val rig = Rig(listOf(item(1, "Solsikke")))
-            val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+            val state = opened(rig)
             kotlinx.coroutines.runBlocking {
                 state.reload()
                 state.edit(state.items[0])
@@ -177,7 +180,7 @@ class PersonalMemoryScreenTest {
         val lost = listOf(MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.OFF, MemoryProblem.DONE_ACCESS_ENDED)
         for (problem in lost) for (during in listOf("reload", "more", "save", "forget")) {
             val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")), pageSize = 1)
-            val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+            val state = opened(rig)
             kotlinx.coroutines.runBlocking {
                 state.reload()
                 state.edit(state.items[0])
@@ -204,7 +207,7 @@ class PersonalMemoryScreenTest {
         text("minde 4").assertExists()
         assertEquals(listOf("page ", "page 2"), rig.asked)
         val alone = Rig((1..2).map { item(it, "minde $it") }, pageSize = 1)
-        val state = PersonalMemoryState(alone, Dispatchers.Unconfined)
+        val state = opened(alone)
         kotlinx.coroutines.runBlocking {
             state.reload()
             state.askToForget(state.items[0])
@@ -253,7 +256,7 @@ class PersonalMemoryScreenTest {
     @Test
     fun oldTapsBringNothingBack() {
         val rig = Rig(listOf(item(1, "Solsikke")))
-        val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+        val state = opened(rig)
         kotlinx.coroutines.runBlocking {
             state.reload()
             val old = state.items[0]
@@ -379,7 +382,7 @@ class PersonalMemoryScreenTest {
     fun aListThatCouldNotBeReadAgainHasNoNextPage() {
         for (how in listOf("reload", "last shown forgotten", "unclear change")) {
             val rig = Rig((1..3).map { item(it, "minde $it") }, pageSize = 1)
-            val state = PersonalMemoryState(rig, Dispatchers.Unconfined)
+            val state = opened(rig)
             kotlinx.coroutines.runBlocking {
                 state.reload()
                 assertEquals("1", state.next)
@@ -444,11 +447,11 @@ class PersonalMemoryScreenTest {
     @Test
     fun theScreenSaysThatItWaitsAndThatTheListMayBeFromBefore() {
         val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
-        val changes = PersonalMemoryChanges()
         val held = Held()
+        val state = PersonalMemoryState(held)
         rig.changeProblem = MemoryProblem.UNKNOWN
         val open = androidx.compose.runtime.mutableStateOf(true)
-        compose.setContent { ModelRigTheme(dark = true) { if (open.value) PersonalMemoryContent(rig, onBack = {}, io = held, changes = changes) } }
+        compose.setContent { ModelRigTheme(dark = true) { if (open.value) PersonalMemoryContent(rig, onBack = {}, state = state) } }
         fun answer() { compose.waitForIdle(); compose.runOnUiThread { held.run() }; compose.waitForIdle() }
         text(PersonalMemoryText.LOADING).assertIsDisplayed()
         answer()
@@ -471,11 +474,11 @@ class PersonalMemoryScreenTest {
         assertTrue("and the list is not asked for yet", held.waiting.isEmpty())
         go.countDown()
         worker.join()
-        compose.waitUntil("the list is asked for", 10_000) { held.waiting.isNotEmpty() }
+        compose.waitUntil("the list is asked for", 10_000) { compose.waitForIdle(); held.waiting.isNotEmpty() }
         answer()
         gone(PersonalMemoryText.WAITING)
         text("Solsikke").assertIsDisplayed()
-        text(PersonalMemoryText.LAST + PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed()
+        text(PersonalMemoryText.EARLIER_FORGET + PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed()
         text(PersonalMemoryText.UNSETTLED).assertIsDisplayed()
     }
 }

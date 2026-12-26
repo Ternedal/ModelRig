@@ -23,11 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -44,9 +40,6 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import dk.ternedal.modelrig.R
 import dk.ternedal.modelrig.data.TokenStore
 import dk.ternedal.modelrig.logic.PersonalMemoryText
-import dk.ternedal.modelrig.net.MemoryAnswer
-import dk.ternedal.modelrig.net.MemoryPage
-import dk.ternedal.modelrig.net.MemoryProblem
 import dk.ternedal.modelrig.net.PersonalMemoryApi
 import dk.ternedal.modelrig.net.PersonalMemoryClient
 import dk.ternedal.modelrig.net.RememberedItem
@@ -58,8 +51,6 @@ import dk.ternedal.modelrig.ui.theme.KalivTokens
 import dk.ternedal.modelrig.ui.theme.KalivType
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,212 +62,7 @@ fun PersonalMemoryScreen(store: TokenStore, onBack: () -> Unit) {
     val base = remember { store.baseUrl.orEmpty() }
     val token = remember { store.token.orEmpty() }
     val api = remember { if (base.isEmpty()) null else PersonalMemoryClient(base, token) }
-    PersonalMemoryContent(api, onBack, changes = remember { PersonalMemoryChanges.at(base) }, by = token)
-}
-
-/** What the screen holds. In memory only: nothing here is saved on the phone. */
-internal class PersonalMemoryState(
-    private val api: PersonalMemoryApi?,
-    private val io: CoroutineDispatcher,
-    private val changes: PersonalMemoryChanges = PersonalMemoryChanges(),
-    private val by: String = "",
-) {
-    var items by mutableStateOf<List<RememberedItem>>(emptyList())
-        private set
-    var next by mutableStateOf("")
-        private set
-    /** The rig's own word on the whole list: only then may an empty one be called empty. */
-    var loaded by mutableStateOf(false)
-        private set
-    /** What is shown was read before something that may have changed it, or could not be read again. */
-    var stale by mutableStateOf(false)
-        private set
-    var busy by mutableStateOf(false)
-        private set
-    /** A change is at the rig, perhaps from before the screen was opened, and this waits for it. */
-    var waiting by mutableStateOf(false)
-        private set
-    /** What is shown can be from before a change that nobody knows the end of. */
-    val unsettled get() = changes.unsettled && items.isNotEmpty()
-    var notice by mutableStateOf<String?>(null)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
-    var editing by mutableStateOf<RememberedItem?>(null)
-        private set
-    var draft by mutableStateOf("")
-        private set
-    var forgetting by mutableStateOf<RememberedItem?>(null)
-        private set
-
-    // Asked in every way in, not only shown on the buttons: a tap can have been on its way since
-    // before the list was cleared, and must not bring a memory back.
-    fun edit(item: RememberedItem) {
-        if (busy || item !in items || !item.canCorrect) return
-        editing = item
-        draft = item.value
-    }
-
-    fun write(text: String) {
-        if (!busy && editing != null) draft = text
-    }
-
-    fun askToForget(item: RememberedItem) {
-        if (!busy && item in items && item.canForget) forgetting = item
-    }
-
-    fun keep() {
-        if (!busy) forgetting = null
-    }
-
-    fun cancelEditing() {
-        if (!busy) stopEditing()
-    }
-
-    private fun stopEditing() {
-        editing = null
-        draft = ""
-    }
-
-    suspend fun reload() = alone {
-        notice = null
-        first()
-        // The screen was left with a change, and this is the first to hear what came of it.
-        changes.untold(by)?.let {
-            notice = PersonalMemoryText.LAST + when {
-                it is MemoryAnswer.No -> PersonalMemoryText.of(it.problem, changing = true)
-                (it as MemoryAnswer.Ok).value is RememberedItem -> PersonalMemoryText.CORRECTED
-                else -> PersonalMemoryText.FORGOTTEN
-            }
-        }
-    }
-
-    suspend fun more() = alone {
-        if (next.isNotEmpty()) when (val page = read(next)) {
-            is MemoryAnswer.Ok -> {
-                items = (items + page.value.items).distinctBy { it.id }
-                next = page.value.nextCursor
-                error = null
-                if (loaded && next.isEmpty()) changes.seen(items)
-            }
-            is MemoryAnswer.No -> failed(page.problem, changing = false)
-        }
-    }
-
-    suspend fun save() = alone {
-        val item = editing ?: return@alone
-        val text = draft.trim()
-        if (!PersonalMemoryText.canSave(item.value, text)) return@alone
-        when (val done = change(item) { it.correct(item, text) }) {
-            is MemoryAnswer.Ok -> {
-                items = listOf(done.value) + items.filter { it.id != item.id && it.id != done.value.id }
-                stopEditing()
-                succeeded(PersonalMemoryText.CORRECTED)
-            }
-            is MemoryAnswer.No -> changeFailed(done.problem)
-        }
-    }
-
-    suspend fun forget() = alone {
-        val item = forgetting ?: return@alone
-        val done = change(item) { it.forget(item) }
-        forgetting = null
-        when (done) {
-            is MemoryAnswer.Ok -> {
-                items = items.filter { it.id != item.id }
-                if (editing?.id == item.id) stopEditing()
-                succeeded(PersonalMemoryText.FORGOTTEN)
-                if (items.isEmpty()) { // the last one shown is not known to be the last one there is
-                    first()
-                    notice = PersonalMemoryText.FORGOTTEN
-                }
-            }
-            is MemoryAnswer.No -> changeFailed(done.problem)
-        }
-    }
-
-    private suspend fun first() {
-        loaded = false
-        next = "" // the next page belongs to the list that is being replaced, also if that fails
-        when (val page = read("")) {
-            is MemoryAnswer.Ok -> {
-                items = page.value.items
-                next = page.value.nextCursor
-                loaded = true
-                if (next.isEmpty()) changes.seen(items)
-                stale = false
-                error = null
-                // What is being corrected may no longer be what the rig has.
-                if (editing != null && editing !in items) stopEditing()
-            }
-            is MemoryAnswer.No -> {
-                stale = items.isNotEmpty()
-                failed(page.problem, changing = false)
-            }
-        }
-    }
-
-    private suspend fun changeFailed(problem: MemoryProblem) {
-        failed(problem, changing = true)
-        when (problem) {
-            // What is shown may be out of date: look again, and keep saying why.
-            MemoryProblem.GONE, MemoryProblem.CHANGED, MemoryProblem.UNKNOWN -> {
-                val why = error
-                stopEditing()
-                error = null
-                stale = items.isNotEmpty() // already now, while it is being read again
-                first()
-                notice = if (loaded) "$why ${PersonalMemoryText.READ_AGAIN}" else why
-            }
-            else -> Unit // nothing was changed, and what was written is still there to try again
-        }
-    }
-
-    private fun failed(problem: MemoryProblem, changing: Boolean) {
-        notice = null
-        error = PersonalMemoryText.of(problem, changing)
-        when (problem) {
-            // No longer this phone's to see.
-            MemoryProblem.OFF, MemoryProblem.NO_GRANT, MemoryProblem.UNPAIRED, MemoryProblem.DONE_ACCESS_ENDED -> {
-                items = emptyList()
-                next = ""
-                loaded = false
-                stale = false
-                forgetting = null
-                stopEditing()
-            }
-            else -> Unit
-        }
-    }
-
-    private fun succeeded(text: String) {
-        error = null
-        notice = text
-    }
-
-    /** Not before a change that is at the rig is over: the list could be from before it. */
-    private suspend fun read(cursor: String): MemoryAnswer<MemoryPage> {
-        try { changes.free { waiting = true } } finally { waiting = false }
-        return withContext(io) { api!!.page(cursor) }
-    }
-
-    private suspend fun <T> change(item: RememberedItem, what: (PersonalMemoryApi) -> MemoryAnswer<T>): MemoryAnswer<T> =
-        try { changes.make(item, by, io, { waiting = true }) { what(api!!) } } finally { waiting = false }
-
-    /** One thing at a time, so an answer never lands on a list that another one has replaced. */
-    private suspend fun alone(what: suspend () -> Unit) {
-        if (busy) return
-        if (api == null) {
-            error = PersonalMemoryText.NO_RIG
-            return
-        }
-        busy = true
-        try {
-            what()
-        } finally {
-            busy = false
-        }
-    }
+    PersonalMemoryContent(api, onBack, state = remember { PersonalMemoryDesk.app.of(base, token) })
 }
 
 @Composable
@@ -284,12 +70,14 @@ internal fun PersonalMemoryContent(
     api: PersonalMemoryApi?,
     onBack: () -> Unit,
     io: CoroutineDispatcher = Dispatchers.IO,
-    changes: PersonalMemoryChanges = remember { PersonalMemoryChanges() },
-    by: String = "",
+    state: PersonalMemoryState = remember { PersonalMemoryState(io) },
 ) {
-    val scope = rememberCoroutineScope()
-    val state = remember { PersonalMemoryState(api, io, changes, by) }
-    LaunchedEffect(Unit) { state.reload() }
+    DisposableEffect(state) {
+        state.enter(api)
+        state.go { arrive() }
+        onDispose { state.leave() }
+    }
+    LaunchedEffect(state.outcomes) { state.saw(state.outcomes) }
     KeepOutOfScreenshots()
 
     state.forgetting?.let { item ->
@@ -299,7 +87,7 @@ internal fun PersonalMemoryContent(
             title = { Text(PersonalMemoryText.FORGET_TITLE) },
             text = { Text("“${item.value.take(200)}${if (item.value.length > 200) "…" else ""}”\n\n${PersonalMemoryText.FORGET_BODY}") },
             confirmButton = {
-                TextButton(enabled = !state.busy, onClick = { scope.launch { state.forget() } }) {
+                TextButton(enabled = !state.busy, onClick = { state.go { forget() } }) {
                     Text(PersonalMemoryText.FORGET, color = KalivTheme.colors.danger)
                 }
             },
@@ -313,12 +101,13 @@ internal fun PersonalMemoryContent(
         ConversationsTopBar(
             title = PersonalMemoryText.TITLE,
             onBack = onBack,
-            onMenu = { scope.launch { state.reload() } },
+            onMenu = { state.go { reload() } },
             menuIcon = R.drawable.ic_kaliv_retry,
         )
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
         state.error?.let { Said(it, KalivTheme.colors.danger) }
         state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
+        state.outcomes.forEach { Said(it.text, KalivTheme.colors.textSoft) }
         if (state.waiting) Said(PersonalMemoryText.WAITING, KalivTheme.colors.textSoft)
         else if (state.busy && !state.loaded) Said(PersonalMemoryText.LOADING, KalivTheme.colors.textSoft)
         if (state.stale) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
@@ -334,12 +123,12 @@ internal fun PersonalMemoryContent(
                 }
             }
             items(state.items, key = { it.id }) { item ->
-                MemoryCard(item, state, onSave = { scope.launch { state.save() } })
+                MemoryCard(item, state, onSave = { state.go { save() } })
                 Spacer(Modifier.height(11.dp))
             }
             if (state.next.isNotEmpty()) {
                 item {
-                    TextButton(enabled = !state.busy, onClick = { scope.launch { state.more() } }) {
+                    TextButton(enabled = !state.busy, onClick = { state.go { more() } }) {
                         Text(PersonalMemoryText.MORE, color = KalivTheme.colors.signal)
                     }
                 }
