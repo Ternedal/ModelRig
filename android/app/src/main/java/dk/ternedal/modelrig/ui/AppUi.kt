@@ -180,6 +180,7 @@ fun AppUi(
                     onOpenModels = { screen = Screen.Models },
                     onOpenRigStatus = { screen = Screen.RigStatus },
                     onOpenDevices = { screen = Screen.Devices },
+                    onOpenMemories = { screen = Screen.Memories },
                     onOpenKnowledge = { screen = Screen.Knowledge },
                     onOpenAudit = { screen = Screen.Audit },
                     onOpenSchedules = { screen = Screen.Schedules },
@@ -198,6 +199,7 @@ fun AppUi(
                 )
                 Screen.Models -> ModelsScreen(store, onBack = { screen = Screen.Chat })
                 Screen.RigStatus -> RigStatusScreen(store, onBack = { screen = Screen.Chat })
+                Screen.Memories -> PersonalMemoryScreen(store, onBack = { screen = Screen.Chat })
                 Screen.Devices -> DevicesScreen(
                     store,
                     onBack = { screen = Screen.Chat },
@@ -895,6 +897,7 @@ private fun ChatScreen(
     onOpenModels: () -> Unit,
     onOpenRigStatus: () -> Unit,
     onOpenDevices: () -> Unit,
+    onOpenMemories: () -> Unit,
     onOpenKnowledge: () -> Unit,
     onOpenAudit: () -> Unit,
     onOpenSchedules: () -> Unit,
@@ -2500,6 +2503,13 @@ private fun ChatScreen(
                         DropdownMenuItem(text = { Text("Enheder") }, onClick = { overflow = false; onOpenDevices() })
                         DropdownMenuItem(text = { Text("Viden") }, onClick = { overflow = false; onOpenKnowledge() })
                         DropdownMenuItem(text = { Text("Planer") }, onClick = { overflow = false; onOpenSchedules() })
+                        // On the rig whichever source answers; the screen says it if the rig has it off.
+                        if (store.hasRig) {
+                            DropdownMenuItem(
+                                text = { Text(dk.ternedal.modelrig.logic.PersonalMemoryText.TITLE) },
+                                onClick = { overflow = false; onOpenMemories() },
+                            )
+                        }
                         if (mode == "rig" && store.hasRig) {
                             // Operatør-skærmen for Agent 3-opgaver fandtes kun bag
                             // kaliv://tasks -- ingen vej ind fra UI'et. Den er
