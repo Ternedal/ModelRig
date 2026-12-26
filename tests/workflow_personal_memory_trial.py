@@ -126,10 +126,96 @@ class Start(unittest.TestCase):
         self.assertFalse({it.port, it.worker_port} & {8080, 8099})
         self.assertEqual(it.env["MODELRIG_WORKER_URL"], f"http://127.0.0.1:{it.worker_port}")
 
+    def test_the_ports_of_the_rig_are_never_chosen(self):
+        given = iter([8099, 8080, trial.PORT, 11434, 50001, 50002])
+
+        class Socket(mock.MagicMock):
+            def __enter__(self):
+                return self
+
+            def getsockname(self):
+                return "127.0.0.1", next(given)
+        with mock.patch.object(trial.socket, "socket", Socket):
+            it = trial.Trial(self.folder, "backend", model="m", admin_key="k", port=50001)
+        self.assertEqual(it.worker_port, 50002)
+        for wrong in ({"port": 8080}, {"port": 8099}, {"worker_port": 8099}, {"worker_port": 11434}, {"port": 50001, "worker_port": 50001}):
+            with self.assertRaises(trial.Refused, msg=str(wrong)):
+                trial.Trial(self.folder, "backend", model="m", admin_key="k", **wrong)
+
+    def test_a_worker_that_loses_its_port_while_the_backend_starts_stops_it(self):
+        """It lives on, without its port or beside somebody else on it. The backend never gets ready."""
+        gives_up = """
+import http.server, os, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+s = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H); s.timeout = 0.05
+while not os.path.exists(sys.argv[2]): s.handle_request()
+s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
+"""
+        for somebody in (True, False):
+            it, begun, popen, strangers = self.trial(), [], subprocess.Popen, []
+            sign = self.folder / f"now-{somebody}"
+            python = trial.sys._base_executable
+            it.commands = lambda: [([python, "-c", gives_up, str(it.worker_port), str(sign)], it.worker_port, it.env),
+                                   ([python, "-c", "import time; time.sleep(60)"], it.port, it.env)]
+
+            def begin(command, **more):
+                begun.append(popen(command, **more))
+                if len(begun) == 2:  # the backend is on its way
+                    sign.touch()
+                    self.wait_for(Path(f"{sign}.done").exists)
+                    if somebody:
+                        strangers.append(Stranger(it.worker_port))
+                return begun[-1]
+            started = time.monotonic()
+            with mock.patch.object(subprocess, "Popen", begin), self.assertRaisesRegex(trial.Refused, f"Port {it.worker_port} hører ikke"):
+                it.start()
+            self.assertLess(time.monotonic() - started, 30)  # not the time it waits for a slow start
+            for stranger in strangers:
+                stranger.close()
+                self.assertEqual(stranger.asked, [])
+            self.assertTrue(len(begun) == 2 and all(p.poll() is not None for p in begun))
+
+    def test_both_are_looked_at_before_it_is_called_started(self):
+        it, real = self.trial(), trial.Trial._wait_for
+
+        def ready(process, port, log):
+            real(it, process, port, log)
+            if port == it.port:
+                it.processes[0][0].kill()
+                it.processes[0][0].wait(10)
+        with mock.patch.object(it, "_wait_for", ready), self.assertRaises(trial.Refused):
+            it.start()
+        self.assertEqual(it.processes, [])
+
+    def test_a_watch_that_fails_in_any_way_stops_both(self):
+        for why in (SyntaxError("half a file"), AttributeError("x"), RuntimeError("x"), OSError("x")):
+            it = self.trial().start()
+            both = [p for p, _ in it.processes]
+            with mock.patch.object(it, "who_listens", side_effect=why):
+                self.wait_for(lambda: it.lost and not it.processes)
+            self.assertTrue(all(p.poll() is not None for p in both))
+            self.assertIn(type(why).__name__, it.lost)
+            with self.assertRaises(trial.Refused):
+                it.pairing_code()
+            it.stop()
+
+    def test_one_that_cannot_be_ended_does_not_save_the_other_and_is_not_forgotten(self):
+        it = self.trial().start()
+        (worker, _), (backend, _) = it.processes
+        with mock.patch.object(backend, "terminate", side_effect=PermissionError("no")), self.assertRaises(trial.Refused):
+            it.stop()
+        self.assertEqual(([p for p, _ in it.processes], worker.poll() is None), ([backend], False))
+        with self.assertRaises(trial.Refused):
+            it.pairing_code()
+        it.stop()
+        self.assertEqual((it.processes, backend.poll() is None), ([], False))
+
     def test_its_own_two_are_started_asked_and_stopped(self):
         it = self.trial().start()
-        self.assertEqual([trial.who_listens(port, p.pid) for p, port in it.processes], ["ours"] * 2)
-        self.assertEqual(trial.who_listens(it.port, os.getpid()), "others")
+        self.assertEqual([it.who_listens(port, p.pid) for p, port in it.processes], ["ours"] * 2)
+        self.assertEqual(it.who_listens(it.port, os.getpid()), "others")
         both = [p for p, _ in it.processes]
         it.stop()
         self.assertTrue(all(p.poll() is not None for p in both))
@@ -191,8 +277,8 @@ class Start(unittest.TestCase):
             if port != it.port:
                 return real(port, pid)
             return "nobody" if looked.count(port) < 5 else "others"
-        real = trial.who_listens
-        with mock.patch.object(trial, "who_listens", who), self.assertRaisesRegex(trial.Refused, "anden proces"):
+        real = it.who_listens
+        with mock.patch.object(it, "who_listens", who), self.assertRaisesRegex(trial.Refused, "anden proces"):
             it.start()
         stranger.close()
         self.assertEqual(stranger.asked, [])
@@ -201,11 +287,11 @@ class Start(unittest.TestCase):
         for says in ("others", "nobody"):
             it = self.trial().start()
             both = [p for p, _ in it.processes]
-            with mock.patch.object(trial, "who_listens", return_value=says):
+            with mock.patch.object(it, "who_listens", return_value=says):
                 with mock.patch.object(trial, "_open") as asked, self.assertRaises(trial.Refused):
                     it.pairing_code()
                 asked.assert_not_called()
-                self.wait_for(lambda: it.lost)
+                self.wait_for(lambda: it.lost and not it.processes)
             self.assertTrue(all(p.wait(10) is not None for p in both))
             it.stop()
 
@@ -217,7 +303,7 @@ class Start(unittest.TestCase):
             both[which].wait(10)
             stranger = Stranger(ports[which])
             both[1 - which].wait(10)
-            self.wait_for(lambda: it.lost)
+            self.wait_for(lambda: it.lost and not it.processes)
             with self.assertRaises(trial.Refused):
                 it.pairing_code()
             stranger.close()
@@ -232,7 +318,7 @@ class Start(unittest.TestCase):
             stranger = Stranger(it.port, host="::1")
         except OSError:
             self.skipTest("no IPv6 here")
-        self.wait_for(lambda: it.lost)
+        self.wait_for(lambda: it.lost and not it.processes)
         stranger.close()
         self.assertEqual((it.processes, stranger.asked), ([], []))
 
@@ -317,6 +403,46 @@ class Checks(unittest.TestCase):
                 source = trial.take_out(sha, tempfile.mkdtemp(), mine)
             self.assertEqual([(source / f).read_text() for f in ("backend/a", "worker/b")], ["mine"] * 2)
 
+    def test_no_attribute_of_the_checkout_changes_what_is_taken_out(self):
+        repo, _ = repo_with("1\n$Id$\n")
+        (repo / "android").mkdir()
+        (repo / "android" / "app").write_text("not for the rig")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "two")
+        sha = git(repo, "rev-parse", "HEAD")
+        (repo / ".git" / "info" / "attributes").write_text("worker/b export-ignore\nbackend/a text eol=crlf ident export-subst\n")
+        trial.check_checkout(sha, repo)
+        source = trial.take_out(sha, tempfile.mkdtemp(), repo)
+        there = {f.relative_to(source).as_posix(): f.read_bytes() for f in source.rglob("*") if f.is_file()}
+        names = [n for n in git(repo, "ls-tree", "-r", "--name-only", sha).splitlines() if not n.startswith("android/")]
+        self.assertEqual(sorted(there), sorted(names))
+        self.assertEqual((there["worker/b"], there["backend/a"]), (b"1\n$Id$\n",) * 2)
+
+    def test_content_that_is_not_what_its_name_says_is_refused(self):
+        repo, sha = repo_with("1")
+        real = trial._git
+        with mock.patch.object(trial, "_git", lambda *a, **k: real(*a, **k).replace(b"\n1\n", b"\n2\n")), self.assertRaises(trial.Refused):
+            trial.take_out(sha, tempfile.mkdtemp(), repo)
+
+    def test_the_list_of_listeners_is_read_as_it_is_in_the_commit_and_only_once(self):
+        helper = "worker/app/ollama_egress_probe_windows.py"
+        repo, _ = repo_with("1")
+        (repo / helper).parent.mkdir()
+        (repo / helper).write_text("def listeners(port): return [(111, '')]\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "two")
+        sha = git(repo, "rev-parse", "HEAD")
+        git(repo, "update-index", "--assume-unchanged", helper)
+        (repo / helper).write_text("def listeners(port): return [(222, '')]\n")
+        trial.check_checkout(sha, repo)
+        folder = Path(tempfile.mkdtemp())
+        with mock.patch.object(trial, "REPO", repo):
+            it = trial.Trial(folder, "backend", model="m", admin_key="k", source=trial.take_out(sha, folder, repo))
+        (folder / "source" / helper).write_text("this does not run")
+        self.assertEqual(it._table.listeners(1), [(111, "")])
+        with mock.patch.object(trial.os, "name", "nt"):
+            self.assertEqual([it.who_listens(1, pid) for pid in (111, 222)], ["ours", "others"])
+
     def test_what_runs_is_what_is_in_the_commit(self):
         repo, sha = repo_with("1")
         (repo / "worker" / "ignored.local").write_text("not in it")
@@ -375,7 +501,7 @@ class Whole(unittest.TestCase):
         shutil.copy(trial.__file__, repo / "scripts")  # as it is here, also before it is committed
         git(repo, "commit", "-qam", "as it is here", "--allow-empty")
         sha = git(repo, "rev-parse", "HEAD")
-        for hidden in ("backend/cmd/modelrig-server/main.go", "worker/app/entrypoint.py"):  # neither is to be used
+        for hidden in ("backend/cmd/modelrig-server/main.go", "worker/app/entrypoint.py", "worker/app/ollama_egress_probe_windows.py"):  # neither is to be used
             git(repo, "update-index", "--assume-unchanged", hidden)
             (repo / hidden).write_text("this does not run")
         other, _ = repo_with("other")

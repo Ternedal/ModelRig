@@ -26,10 +26,12 @@ Scriptet tager koden ud af selve committen, bygger backenden, starter begge proc
 `fratag <navn>`, `genstart`, `husket` og `stop`. Det
 
 - lægger **alt** i en ny, tom mappe og tager ingen `KALIV_*`- eller `MODELRIG_*`-indstillinger med fra vinduet;
-- bruger **port 8180**, ikke riggens 8080, og en ledig port til workeren;
+- bruger **port 8180** og en ledig port til workeren, aldrig 8080, 8099 eller Ollamas 11434. Bruger din rig andre
+  porte, så lad den være stoppet under hele prøven;
 - **nægter at starte**, hvis checkoutet ikke er præcis den SHA, noget lytter på portene, eller Ollama ikke har modellen;
-- taler kun med en port, når Windows selv siger, at scriptets egen proces er den eneste, der lytter på den. Ændrer
-  det sig, stopper det begge processer og skriver `STOPPET`. Så skal prøven startes forfra;
+- spørger kun backend og worker om noget, når Windows selv siger, at scriptets egen proces er den eneste, der
+  lytter på porten. Det ser efter igen nogle gange i sekundet, fra workeren er klar. Ændrer det sig, eller kan det
+  ikke længere ses, stopper det begge processer og skriver `STOPPET`. Så skal prøven startes forfra;
 - stopper kun sine egne processer og sletter kun sin egen mappe, når du skriver `stop`.
 
 Lukkes vinduet på krydset, kan processer og mappe blive liggende. Mappen hedder `kaliv-hukommelse-…` og ligger i

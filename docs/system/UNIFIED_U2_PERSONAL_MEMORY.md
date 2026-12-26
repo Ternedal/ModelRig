@@ -244,11 +244,13 @@ waits for a commit, the bound, a panic after the commit was sent, a change since
 `worker_memory4_manage.py` (the worker alone behind a real server: both routes that store a turn, with the proposal
 or the body held back while a memory is corrected or forgotten, and the bound when the callers have left).
 `scripts/personal_memory_trial.py` starts both the journey and the physical run, the latter from the commit itself,
-with none of the window's Git, Go, proxy or product settings, on ports of its own, and it speaks to a port only while the
-system's list of listeners says that its own process is alone there. `workflow_personal_memory_trial.py` tests what
-it refuses and one whole run. The journey was only seen not to change the files of a pretended real rig; that they
-were not read is not shown. `personal-memory-trial-windows` runs all of it on Windows in CI. Not physical.
+each file checked against its name in Git, with none of the window's Git, Go, proxy or product settings and on ports
+of its own. It asks the backend and the worker nothing unless the system's list of listeners says that its own process
+is alone on the port, and looks again a few times a second from when the worker is ready; the backend's own calls to
+the worker in between are not checked. `workflow_personal_memory_trial.py` tests what it refuses and one whole run. The journey was only seen not to change the files of a pretended real rig; that they
+were not read is not shown. `personal-memory-trial-windows` runs all of it on
+Windows in CI, the journey from the commit too. Not physical.
 
 Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and 6516995586 on `1885e53d`
-(NO ACCEPT: P2.1a, P2.3a-c, P2.4a). The two functions of the device routes that changed are registered again in the
+(NO ACCEPT: P2.1a, P2.3a-c, P2.4a) and 6517567408 on `73f11005` (NO ACCEPT: P2.3a.1-3, P2.3c.1-2). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.

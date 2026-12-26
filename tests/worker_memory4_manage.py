@@ -18,7 +18,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
@@ -507,20 +506,20 @@ with tempfile.TemporaryDirectory() as tmp:
         with Served() as rig:
             rig.go.clear()
 
-            def impatient(n):
-                try:
-                    httpx.post(rig.url + BASE + route, json={"user_text": f"ord {n}", **TURN}, timeout=0.3, trust_env=False)
-                    return "answered"
-                except httpx.TimeoutException:
-                    return "left"
-
-            with ThreadPoolExecutor(4) as callers:
-                left = list(callers.map(impatient, range(4)))
+            callers = []
+            for n in range(4):
+                raw = json.dumps({"user_text": f"ord {n}", **TURN}).encode()
+                caller = http.client.HTTPConnection("127.0.0.1", rig.listening.getsockname()[1], timeout=20)
+                caller.request("POST", BASE + route, raw, {"Content-Type": "application/json"})
+                callers.append(caller)
             until = time.monotonic() + 10
             while rig.begun < 4 and time.monotonic() < until:
                 time.sleep(0.01)
+            for caller in callers:  # each is being read, and now its caller leaves
+                caller.close()
+            time.sleep(0.3)
             refused = [rig.post(r, user_text="ord", **TURN).status_code for r in ("prepare-completed-turn", "commit-completed-turn")]
-            check((left, rig.begun, refused) == (["left"] * 4, 4, [503, 503]), f"{route}: four are read, and no fifth", (left, rig.begun, refused))
+            check((rig.begun, refused) == (4, [503, 503]), f"{route}: four are read, and no fifth", (rig.begun, refused))
             rig.go.set()
             until = time.monotonic() + 10
             while (code := rig.post(route, user_text="ord", **TURN).status_code) == 503 and time.monotonic() < until:

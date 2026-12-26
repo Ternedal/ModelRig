@@ -22,9 +22,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from personal_memory_trial import Trial, delete_folder, new_folder  # noqa: E402
+from personal_memory_trial import REPO, Trial, build, check_checkout, delete_folder, new_folder, take_out  # noqa: E402
 
 BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
+SOURCE = REPO  # with KALIV_JOURNEY_SHA, both processes come from that commit instead, as at the rig
 MODEL = "qwen2.5-coder:7b"
 ADMIN_KEY = "journey-admin-key-0123456789"
 FACT = "Husk, at mit testprojekt hedder Solsikke"
@@ -97,7 +98,7 @@ class Rig(Trial):
     """The two processes on the same files, started as at the rig; a new one is a restart."""
 
     def __init__(self, folder, ollama, memory=True):
-        super().__init__(folder, BIN, model=MODEL, admin_key=ADMIN_KEY, ollama=ollama,
+        super().__init__(folder, BIN, source=SOURCE, model=MODEL, admin_key=ADMIN_KEY, ollama=ollama,
                          port=free_port(), worker_port=free_port(), memory=memory)
 
     def came_of(self, turn):
@@ -153,6 +154,7 @@ def everything_in(folder):
 
 
 def main():
+    global BIN, SOURCE
     server = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ollama = f"http://127.0.0.1:{server.server_port}"
@@ -172,8 +174,13 @@ def main():
     os.environ.update(MODELRIG_WORKER_URL="http://127.0.0.1:9", MODELRIG_OLLAMA_URL="http://127.0.0.1:9", PYTHONPATH="/nowhere",
                       MODELRIG_HOST="0.0.0.0", KALIV_AGENT3_ENABLED="1", KALIV_MEMORY4_SEMANTIC_ENABLED="1")
 
-    folder = new_folder()
+    folder, made = new_folder(), new_folder()
     try:
+        if sha := os.environ.get("KALIV_JOURNEY_SHA"):
+            check_checkout(sha)
+            SOURCE = take_out(sha, made)
+            BIN = build(SOURCE, made)
+            print(f"from {sha}: {SOURCE}", flush=True)
         print("remember on the phone, use it on the PC")
         with Rig(folder, ollama) as rig:
             (phone, phone_id), (pc, pc_id), (guest, _) = (rig.pair(n) for n in ("telefon", "pc", "gæst"))
@@ -332,6 +339,7 @@ def main():
     finally:
         Ollama.may_propose.set()
         delete_folder(folder)
+        delete_folder(made)
         server.shutdown()
     check(everything_in(real) == before, "nothing of the real rig was read into or written", everything_in(real))
     print(f"\n===== personal memory journey: {passed} passed, {failed} failed =====")

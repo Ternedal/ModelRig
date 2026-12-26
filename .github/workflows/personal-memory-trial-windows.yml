@@ -2,7 +2,7 @@ name: personal-memory-trial-windows
 
 # scripts/personal_memory_trial.py is to run on the rig, which is Windows. Here it does so, from the
 # commit to the last word, and the two-device journey runs through it, with a scripted Ollama and from
-# a venv. It activates nothing and is no evidence from the rig. See docs/RIGDAG_HUKOMMELSE.md.
+# a venv. It is run for changes to what the trial is about, not for every change to the product. It activates nothing and is no evidence from the rig. See docs/RIGDAG_HUKOMMELSE.md.
 
 on:
   pull_request:
@@ -12,12 +12,18 @@ on:
       - "tests/backend_personal_memory_journey.py"
       - "tests/worker_memory4_manage.py"
       - "worker/app/entrypoint.py"
+      - "worker/app/main_impl.py"
+      - "worker/app/paths.py"
       - "worker/app/memory/**"
+      - "worker/app/agent3/memory*.py"
       - "worker/app/ollama_egress_probe_windows.py"
       - "worker/requirements.txt"
       - "backend/internal/httpapi/memory4*"
       - "backend/internal/httpapi/personal_memory*"
-      - "backend/internal/store/personal_memory*"
+      - "backend/internal/store/**"
+      - "backend/internal/config/**"
+      - "backend/cmd/modelrig-server/**"
+      - "backend/go.mod"
       - ".github/workflows/personal-memory-trial-windows.yml"
   workflow_dispatch:
 
@@ -34,6 +40,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}  # the head itself, not its merge
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -50,11 +58,6 @@ jobs:
           python -m venv "$env:RUNNER_TEMP\venv"
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -m pip install -r worker\requirements.txt
           exit $LASTEXITCODE
-
-      - name: Build the backend for the journey
-        shell: pwsh
-        working-directory: backend
-        run: go build -o "$env:RUNNER_TEMP\modelrig-server.exe" ./cmd/modelrig-server
 
       - name: What the script refuses, and one whole run of it
         shell: pwsh
@@ -73,11 +76,11 @@ jobs:
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\worker_memory4_manage.py
           exit $LASTEXITCODE
 
-      - name: Two devices on one rig
+      - name: Two devices on one rig, from the commit as at the rig
         shell: pwsh
         env:
           PYTHONUTF8: "1"
         run: |
-          $env:MODELRIG_BIN = "$env:RUNNER_TEMP\modelrig-server.exe"
+          $env:KALIV_JOURNEY_SHA = git rev-parse HEAD
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\backend_personal_memory_journey.py
           exit $LASTEXITCODE
