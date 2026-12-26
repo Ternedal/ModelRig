@@ -226,8 +226,8 @@ def main():
             asked, over = len(Ollama.proposals), rig.results()
             rig.say(pc, CORRECTED)
             rig.say(phone, QUESTION)  # a later turn has come to its end; the PC's was never begun
-            check(rig.came_of(rig.turn) == ["nothing_to_remember"] and rig.results() == over + 1 and len(Ollama.proposals) == asked + 1 and len(rig.memories(phone)) == 1,
-                  "and nothing it says is remembered", rig.memories(phone))
+            got = rig.came_of(rig.turn), rig.results() - over, len(Ollama.proposals) - asked, len(rig.memories(phone))
+            check(got == (["nothing_to_remember"], 1, 1, 1), "and nothing it says is remembered", got)
             check("Solsikke" in rig.say(phone, QUESTION), "the phone is not affected")
             check(rig.ask("DELETE", f"/api/v1/devices/{phone_id}", token=phone)[0] in (200, 204), "the phone is unpaired")
             check(rig.ask("POST", LIST, {"cursor": ""}, phone)[0] == 401, "and is a stranger to the rig")

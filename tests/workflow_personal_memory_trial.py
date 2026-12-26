@@ -168,6 +168,17 @@ class Start(unittest.TestCase):
             self.assertEqual(stranger.asked, [], which)
             self.assertTrue(all(p.poll() is not None for p in begun))
 
+    def test_every_line_that_both_write_is_kept(self):
+        it, much = self.trial(), "import sys\nfor n in range(400): print(sys.argv[1], n, flush=True)\n"
+        it.commands = lambda: [([trial.sys._base_executable, "-c", much + SERVER, str(p), "-"], p, it.env) for p in (it.worker_port, it.port)]
+        it.start()
+        it.stop()
+        it.start()
+        it.stop()
+        lines = it.written().splitlines()
+        for port in (it.worker_port, it.port):
+            self.assertEqual([line for line in lines if line.startswith(f"{port} ")], [f"{port} {n}" for n in range(400)] * 2)
+
     def test_a_port_is_not_asked_before_its_own_process_is_there(self):
         """Somebody else can come between a look at the list and a question, so an empty list is no yes."""
         it, looked, stranger = self.trial(), [], Stranger()

@@ -131,6 +131,8 @@ def who_listens(port, pid=None):
 
 
 class Trial:
+    LOGS = ("worker.log", "backend.log")
+
     def __init__(self, folder, backend, *, model, admin_key, source=REPO, ollama=OLLAMA, host="127.0.0.1", port=PORT, worker_port=None, memory=True):
         self.folder, self.backend, self.port, self.worker_port = Path(folder), backend, port, worker_port or free_port()
         self.admin, self.processes, self.lost = {"X-Admin-Key": admin_key}, [], None
@@ -168,12 +170,13 @@ class Trial:
         apart = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         try:
             # The trial's folder is also where they stand, for whatever has a path of its own idea.
-            for command, port, env in self.commands():
-                with open(self.folder / "rig.log", "a", encoding="utf-8") as log:
+            # A log each: on Windows two processes with one file write over each other's lines.
+            for (command, port, env), name in zip(self.commands(), self.LOGS):
+                with open(self.folder / name, "a", encoding="utf-8") as log:
                     process = subprocess.Popen(command, cwd=self.folder, env=env, stdin=subprocess.DEVNULL,
                                                stdout=log, stderr=subprocess.STDOUT, **apart)
                 self.processes.append((process, port))
-                self._wait_for(process, port)
+                self._wait_for(process, port, name)
         except BaseException:
             self.stop()
             raise
@@ -189,11 +192,11 @@ class Trial:
                 return f"Port {port} hører ikke længere kun til prøvens egen proces."
         return None
 
-    def _wait_for(self, process, port):
+    def _wait_for(self, process, port, log):
         until = time.monotonic() + 90
         while time.monotonic() < until:
             if any(p.poll() is not None for p, _ in self.processes):
-                raise Refused("Prøvens egen proces stoppede:\n" + self.written()[-3000:])
+                raise Refused("Prøvens egen proces stoppede:\n" + self.written(log)[-3000:])
             who = who_listens(port, process.pid)
             if who == "others":
                 raise Refused(f"En anden proces lytter på port {port}. Den er ikke spurgt om noget.")
@@ -204,7 +207,7 @@ class Trial:
                 except OSError:
                     pass
             time.sleep(0.1)
-        raise Refused("Den svarer ikke:\n" + self.written()[-3000:])
+        raise Refused("Den svarer ikke:\n" + self.written(log)[-3000:])
 
     def _watch(self, stopped):
         """The backend must not go on when its worker has gone, nor either when someone shares its port."""
@@ -244,8 +247,9 @@ class Trial:
     def __exit__(self, *_exc):
         self.stop()
 
-    def written(self):
-        return (self.folder / "rig.log").read_text(encoding="utf-8", errors="replace")
+    def written(self, *names):
+        files = [self.folder / name for name in names or self.LOGS]
+        return "".join(f.read_text(encoding="utf-8", errors="replace") for f in files if f.exists())
 
     def ask(self, method, path, body=None, token=None, headers=None):
         wrong = self.lost or ("Prøven kører ikke." if len(self.processes) != 2 else self._wrong())
