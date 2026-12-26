@@ -443,6 +443,33 @@ class PersonalMemoryScreenTest {
         text(PersonalMemoryText.of(MemoryProblem.UNKNOWN, true) + " " + PersonalMemoryText.READ_AGAIN).assertIsDisplayed()
     }
 
+    // Said on the screen as it happened, so not once more when it is opened again.
+    @Test
+    fun whatTheScreenHasSaidIsNotSaidAgain() {
+        for (problem in listOf(null, MemoryProblem.UNREACHABLE)) {
+            val rig = Rig(listOf(item(1, "Solsikke"), item(2, "Misser")))
+            rig.changeProblem = problem
+            val state = PersonalMemoryState(Dispatchers.Main)
+            compose.runOnUiThread { shown.value = state to rig }
+            if (problem == null) compose.setContent { ModelRigTheme(dark = true) { shown.value?.let { (s, r) -> androidx.compose.runtime.key(s) { PersonalMemoryContent(r, onBack = {}, state = s) } } } }
+            compose.waitForIdle()
+            compose.onAllNodesWithText(PersonalMemoryText.FORGET)[0].performClick()
+            compose.waitForIdle()
+            compose.onAllNodesWithText(PersonalMemoryText.FORGET)[2].performClick()
+            compose.waitForIdle()
+            text(if (problem == null) PersonalMemoryText.FORGOTTEN else PersonalMemoryText.of(problem, true)).assertIsDisplayed()
+            gone(PersonalMemoryText.EARLIER_FORGET)
+            shown.value = null
+            compose.waitForIdle()
+            shown.value = state to rig
+            compose.waitForIdle()
+            text("Misser").assertIsDisplayed()
+            gone(PersonalMemoryText.EARLIER_FORGET)
+        }
+    }
+
+    private val shown = androidx.compose.runtime.mutableStateOf<Pair<PersonalMemoryState, PersonalMemoryApi>?>(null)
+
     // Opened while a change from an earlier opening is at the rig, and nobody hears the end of it.
     @Test
     fun theScreenSaysThatItWaitsAndThatTheListMayBeFromBefore() {

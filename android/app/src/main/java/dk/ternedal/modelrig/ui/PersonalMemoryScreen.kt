@@ -22,7 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -77,7 +77,11 @@ internal fun PersonalMemoryContent(
         state.go { arrive() }
         onDispose { state.leave() }
     }
-    LaunchedEffect(state.outcomes) { state.saw(state.outcomes) }
+    // What is drawn below is this very list, and only that is reported as seen, once it is on the screen.
+    val outcomes = state.outcomes
+    val saying = outcomes + listOfNotNull(state.said)
+    val visit = state.visit
+    SideEffect { state.saw(saying, visit) }
     KeepOutOfScreenshots()
 
     state.forgetting?.let { item ->
@@ -107,7 +111,7 @@ internal fun PersonalMemoryContent(
         KnowledgeIntroNote(Modifier.padding(bottom = 13.dp), text = PersonalMemoryText.INTRO)
         state.error?.let { Said(it, KalivTheme.colors.danger) }
         state.notice?.let { Said(it, KalivTheme.colors.textSoft) }
-        state.outcomes.forEach { Said(it.text, KalivTheme.colors.textSoft) }
+        outcomes.forEach { Said(it.text, KalivTheme.colors.textSoft) }
         if (state.waiting) Said(PersonalMemoryText.WAITING, KalivTheme.colors.textSoft)
         else if (state.busy && !state.loaded) Said(PersonalMemoryText.LOADING, KalivTheme.colors.textSoft)
         if (state.stale) Said(PersonalMemoryText.STALE, KalivTheme.colors.textSoft)
