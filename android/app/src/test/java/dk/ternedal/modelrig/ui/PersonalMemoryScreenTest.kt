@@ -480,5 +480,12 @@ class PersonalMemoryScreenTest {
         text("Solsikke").assertIsDisplayed()
         text(PersonalMemoryText.EARLIER_FORGET + PersonalMemoryText.of(MemoryProblem.UNKNOWN, true)).assertIsDisplayed()
         text(PersonalMemoryText.UNSETTLED).assertIsDisplayed()
+        // What came of it has been said now; that nobody knows is said until it is known.
+        open.value = false
+        compose.waitForIdle()
+        open.value = true
+        answer()
+        text(PersonalMemoryText.UNSETTLED).assertIsDisplayed()
+        gone(PersonalMemoryText.EARLIER_FORGET)
     }
 }

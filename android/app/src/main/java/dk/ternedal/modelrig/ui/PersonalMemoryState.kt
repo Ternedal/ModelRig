@@ -234,7 +234,7 @@ internal class PersonalMemoryState(
 
     /** Asked of a whole list: the rig changes only the very version that was seen. */
     private fun canStillBeMade(change: MemoryChange) =
-        change === stuck || items.any { it.id == change.id && it.version == change.version }
+        items.any { it.id == change.id && it.version == change.version }
 
     private suspend fun changeFailed(me: Turn, problem: MemoryProblem) {
         failed(problem, changing = true)
