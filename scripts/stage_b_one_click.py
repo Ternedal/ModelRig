@@ -522,7 +522,7 @@ def wait_for_green_probe(deadline: float, root: Path) -> dict[str, Any]:
 
 # PowerShell writes in the console's code page and Python reads in another, so a path with
 # æøå would not survive as text. Both ends agree on base64 of UTF-8 instead.
-_PATH_OUT = "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p.Path))"
+_PATH_OUT = "([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p.Path)))"
 
 
 def _path_in(text: str) -> str:

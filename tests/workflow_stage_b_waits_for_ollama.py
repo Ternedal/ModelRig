@@ -536,7 +536,7 @@ if os.name == "nt":
     worker = run(install(HOUSE / "worker", sb.WORKER_ASSET), 8099)
     supervisor = run(install(HOUSE, "modelrig-supervisor-windows-x64.exe"), 0)
     found_root = REAL_ROOT()
-    check(found_root == HOUSE, f"the supervisor's folder is found ({found_root})")
+    check(os.path.samefile(found_root, HOUSE), f"the supervisor's folder is found ({found_root})")
     sb.appliance_root = REAL_ROOT
     identity = sb.rig_identity(found_root)
     check(identity.backend.pid == server.pid and identity.worker.pid == worker.pid, "both services are identified in it")
