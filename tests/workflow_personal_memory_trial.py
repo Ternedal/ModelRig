@@ -172,6 +172,8 @@ class Start(unittest.TestCase):
         """Somebody else can come between a look at the list and a question, so an empty list is no yes."""
         it, looked, stranger = self.trial(), [], Stranger()
         it.port = stranger.server.server_port
+        worker, python = it.commands()[0], it.commands()[0][0][0]
+        it.commands = lambda: [worker, ([python, "-c", "import time; time.sleep(60)"], it.port, it.env)]
 
         def who(port, pid=None):
             looked.append(port)
@@ -362,9 +364,9 @@ class Whole(unittest.TestCase):
         shutil.copy(trial.__file__, repo / "scripts")  # as it is here, also before it is committed
         git(repo, "commit", "-qam", "as it is here", "--allow-empty")
         sha = git(repo, "rev-parse", "HEAD")
-        main = "backend/cmd/modelrig-server/main.go"
-        git(repo, "update-index", "--assume-unchanged", main)
-        (repo / main).write_text("this does not build")
+        for hidden in ("backend/cmd/modelrig-server/main.go", "worker/app/entrypoint.py"):  # neither is to be used
+            git(repo, "update-index", "--assume-unchanged", hidden)
+            (repo / hidden).write_text("this does not run")
         other, _ = repo_with("other")
         ollama = Stranger()
         self.addCleanup(ollama.close)
