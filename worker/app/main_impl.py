@@ -1344,7 +1344,7 @@ async def tools_chat_stream(req: ToolChatReq, request: Request = None):  # type:
 
 
 def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_actions: list,
-                             e: Exception) -> dict:
+                             e: Exception, stayed_on_rig: bool = False) -> dict:
     """#2587: the approved write ran; what came after it failed. The turn ends answered.
 
     GATE.confirm returned, so the tool ran without an exception (a tool error is a ToolError
@@ -1364,6 +1364,9 @@ def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_
     as "the decision did not arrive, try again", and the retry met a used confirmation (409).
     ``answer_fallback`` names why the model's own words are missing (a code, never an
     exception text). A refusal also travels as ``refusal``, as on #2579's queued turns.
+
+    ``stayed_on_rig``: a cloud turn whose app sent no cloud key with the decision. The cloud
+    model cannot answer then, and "missing" reads like a fault; the answer says why instead.
     """
     refusal = e if isinstance(e, GuardRefusal) else None
     if refusal is not None:
@@ -1378,7 +1381,8 @@ def _executed_without_answer(tool: str, origin: str, tool_result: str, approved_
         from .timer_tool import honest_answer as _timer_answer
         answer = _timer_answer(approved_actions)
     else:
-        answer = _receipt_of(tool, tool_result) + " Modellens svar mangler."
+        why = _STAYED_ON_RIG if stayed_on_rig else "Modellens svar mangler."
+        answer = f"{_receipt_of(tool, tool_result)} {why}"
     out = {"status": "executed", "executed_write": tool, "tool": tool, "tools_used": [tool],
            "answer": answer, "answer_fallback": fallback,
            "sources": [], "media_jobs": [], "media_refusals": [], "client_actions": list(approved_actions),
@@ -1416,6 +1420,8 @@ def _receipt_of(tool: str, raw_result: str) -> str:
         return said.strip()
     return "Handlingen blev kørt efter din godkendelse, men resultatet vises ikke her."
 
+
+_STAYED_ON_RIG = "Resultatet blev på riggen og blev ikke sendt til cloudmodellen, så der er intet svar fra den."
 
 # A receipt is one or two fixed sentences.
 _RECEIPT_MAX = 300
@@ -1474,7 +1480,8 @@ async def tools_confirm_chat(req: ConfirmChatReq, request: Request = None) -> di
             initial_client_actions=approved_actions,
         )
     except Exception as e:  # noqa: BLE001 -- the write ran; whatever failed after it ends the turn answered
-        return _executed_without_answer(res["tool"], orig_origin, raw_result, approved_actions, e)
+        return _executed_without_answer(res["tool"], orig_origin, raw_result, approved_actions, e,
+                                        stayed_on_rig=orig_origin == "cloud" and not cont_base)
     # #2612 review 6381343545: the loop kept queued work (a media job, a timer from a later
     # step) and answered with its own fixed sentence about THAT. The approved write must not
     # vanish from the answer: its receipt comes first, the queued work's sentence after.

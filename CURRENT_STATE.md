@@ -115,6 +115,7 @@ are the same versioned values validated by worker, backend and clients.
 Run by glob, so a file that matches is a file that runs
 (`tests/workflow_test_coverage.py` proves none can hide).
 
+- `tests/backend_personal_memory_journey.py`
 - `tests/backend_smoke.py`
 - `tests/backend_v1.py`
 - `tests/e2e.py`
@@ -433,6 +434,10 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_staged_video_sink.py`
 - `tests/worker_media_volume.py`
 - `tests/worker_media_work_area.py`
+- `tests/worker_memory4_manage.py`
+- `tests/worker_memory4_one_way_in.py`
+- `tests/worker_memory4_personal_journey.py`
+- `tests/worker_memory_forget_chain.py`
 - `tests/worker_migrate.py`
 - `tests/worker_netguard.py`
 - `tests/worker_nexus_capability_catalog.py`
@@ -561,11 +566,15 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_agent4_storage_boundary.py`
 - `tests/workflow_android_answer_status.py`
 - `tests/workflow_android_apk_certificate.py`
+- `tests/workflow_android_cloud_answer.py`
 - `tests/workflow_android_credential_commit.py`
+- `tests/workflow_android_delete_asks_first.py`
 - `tests/workflow_android_media_entry.py`
 - `tests/workflow_android_palette_divergence.py`
+- `tests/workflow_android_reading_column.py`
 - `tests/workflow_android_scheduler_picker.py`
 - `tests/workflow_android_signing_audit.py`
+- `tests/workflow_android_system_back.py`
 - `tests/workflow_android_turn_route_fixed.py`
 - `tests/workflow_app_backend_route_contract.py`
 - `tests/workflow_appliance_lifecycle_updater_chain.py`
@@ -632,6 +641,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_ollama_local_perf_probe_edges.py`
 - `tests/workflow_pairing_link_parity.py`
 - `tests/workflow_person_create.py`
+- `tests/workflow_personal_memory_trial.py`
 - `tests/workflow_physical_reservation_authority_races.py`
 - `tests/workflow_physical_reservation_directory_history.py`
 - `tests/workflow_physical_validation_campaign.py`

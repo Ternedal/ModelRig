@@ -184,7 +184,7 @@ def scan_sensitive_schema_objects(
         raise ProtectedMemoryLeakGateError(
             "schema scan requires a regular SQLite database"
         )
-    connection = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         rows = connection.execute(
             "SELECT type,name,sql FROM sqlite_master "
