@@ -70,6 +70,22 @@ class InterruptedReplyTest {
         assertEquals(InterruptedReply.Ending("", interrupted = false, failed = false), InterruptedReply.ending("\uD83D\uDE42", false, clean))
     }
 
+    /** A stop is the user's own act; everything else keeps its own sentence. */
+    @Test
+    fun aStopBeforeTheFirstWordIsNoLostConnection() {
+        val other = { e: Throwable -> "fejl: ${e.message}" }
+        val stop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
+        val cancelled = java.io.IOException("Canceled")
+        assertEquals("nothing was stopped", "fejl: Canceled", InterruptedReply.failedText(stop.stopped, cancelled, other))
+        stop.stop()
+        val thrown = runCatching { stop.check() }.exceptionOrNull()!!
+        for (e in listOf(cancelled, thrown, java.net.SocketException("Socket closed"), java.net.SocketTimeoutException("x"))) {
+            assertEquals("$e", InterruptedReply.STOPPED, InterruptedReply.failedText(stop.stopped, e, other))
+        }
+        val gone = dk.ternedal.modelrig.net.ConversationGoneException()
+        assertEquals("the rig did answer", "fejl: ${gone.message}", InterruptedReply.failedText(stop.stopped, gone, other))
+    }
+
     /** The screen: both endings keep the line beside the text, and the bubble shows the two together. */
     @Test
     fun theChatScreenNeverPutsTheLineInTheText() {
@@ -78,7 +94,7 @@ class InterruptedReplyTest {
         for (line in listOf(
             "val ending = dk.ternedal.modelrig.logic.InterruptedReply.ending(raw, failure = err != null, clean = ::stripEmojis)",
             "val cancelled = ending.interrupted", "val finalText = ending.text",
-            "ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))",
+            "ending.failed -> cur.copy(streaming = false, error = true, text = dk.ternedal.modelrig.logic.InterruptedReply.failedText(turnStop.stopped, err!!) { friendlyError(it) })",
         )) assertEquals("send and retry: $line", 2, lines.count { it == line })
         assertEquals(2, lines.count { it == "else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)" })
         val drawn = lines.indexOf("itemsIndexed(messages) { i, saved ->")

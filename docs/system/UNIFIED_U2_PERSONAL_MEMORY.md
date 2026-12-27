@@ -1,0 +1,257 @@
+# Unified U2: personal memory
+
+Milestone U2-M1 (#2655) under #2264; execution annex #2541 (G18, journey J3). It reuses Memory 4
+([closure](../memory/MEMORY_4_CLOSURE.md)) and adds no second store. Every memory flag is off by
+default, and nothing here changes that. All data in tests is synthetic.
+
+## 1. Audit (M1a), on `main` `c9c3eaa7`
+
+| Question | Answer in the code |
+|---|---|
+| Is there a durable store with provenance and versions? | Yes: `worker/app/agent3/memory.py`, and an encrypted variant. Correction makes a new version and supersedes the old one. |
+| Does chat read and write it? | Yes, behind four flags, all off: `memory4_chat.go`, `memory4_chat_write.go`, `context_mount.py`, `write_mount.py`. |
+| Which turns? | Only `POST /api/v1/chat`. Tool, document and voice turns neither read nor write memory. |
+| Who does a memory belong to? | **Nobody.** A record has a subject, not an owner. `person_id` in this repository is Kaliv's persona, never the user. |
+| Who could use it? | Before section 2: with the flags on, **every paired device**. |
+| Does the cloud get it? | No. Every record from chat is `private`, and a cloud target excludes those. |
+| Can the user correct and forget? | Before M1c-2: only through Agent 3's administration routes, which need Agent 3 switched on. |
+
+## 2. Slice M1b-1: the per-device grant
+
+The same model as the conversations grant (O1, #2541): one installation, one owner, and an explicit
+grant per device, default deny. Person-bound records stay the long-term goal.
+
+- **The grant** is the fixed name `personal_memory` (`store.SetPersonalMemoryGrant`). No device has it,
+  and no other grant implies it.
+- **Scope: the Memory 4 chat path** (`POST /api/v1/chat`) and the routes in M1c-2, and only those. See the
+  activation stops below.
+- **Who.** The device comes from the bearer token, never from the request, and the grant is read from the
+  device store at the moment of use. An unpaired device or a rotated token counts as no grant.
+  So does a grant given again: a turn belongs to the grant it was authenticated under, and a new one covers
+  only turns that begin after it.
+- **Boundary for reading.** The turn carries its original body through every check that waits for
+  something (the worker, the egress lock, the proof that the model is local). Memory is attached after the
+  last of them, right before the request is handed to the model's HTTP client, and only if the grant still
+  holds. A revocation that has returned by then means no memory is sent. What was already handed over
+  cannot be called back, and the answer to it is delivered.
+- **Boundary for writing.** The worker first proposes what to remember, which takes a model call and stores
+  nothing. The commit is a second, short call made under the grant. **When revoking the grant, unpairing
+  the device or rotating its token has succeeded, nothing more from that device's earlier access is stored.**
+  - A commit is over only when the worker says so. A timeout or a broken connection proves nothing, so the
+    backend then asks `settle-prepared-turn` until it answers. The worker answers when the commit has ended,
+    whatever came of it, or drops the proposal if it was not begun, so a late commit finds nothing.
+  - Ending the access waits up to 20 seconds for that. If it is still not known, a revocation and an
+    unpairing have taken effect, but the answer is an error that says so, not success; a rotation has not
+    happened. Asking again waits again. Only the device in question waits.
+  - The backend writes the commit's ticket in its device store before it begins, so a restart of the backend
+    does not forget it. A power cut is another matter: the file is not flushed to disk (activation stop 5).
+  - A restarted worker has no tickets, so its answer is only good if the old one has ended (stop 5).
+- **Without the grant** the device gets the ordinary chat with the request it sent; Memory 4 neither
+  reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
+  handles the request separately and may change it.) If access ends while the context is fetched, that is
+  also so when the fetch fails.
+- **Administration (M1b-2).** `PUT` / `DELETE /api/v1/admin/devices/{id}/grants/personal-memory`, decided by
+  Anders on 24/12 (#2541 comment 8027589411) to work like the conversations grant: mounted only on exactly
+  `KALIV_PERSONAL_MEMORY_GRANT_ADMIN=1`, loopback callers only, `X-Admin-Key` against `MODELRIG_ADMIN_KEY`,
+  never Bearer, every attempt audited. Independent of the memory flags. Recorded in
+  [its DC-L16 transition](../devcontrol/dc-l16/personal-memory-grant-admin-route-transition.json).
+
+On the rig itself (PowerShell; the backend needs the switch and the key when it starts):
+
+```powershell
+$h = @{ 'X-Admin-Key' = $env:MODELRIG_ADMIN_KEY }
+Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:8080/api/v1/admin/devices/<device-id>/grants/personal-memory" -Headers $h
+```
+
+Revoking is the same with `-Method Delete`. When it has answered with success, nothing more from the
+device's earlier access is stored. It can take up to 20 seconds. If a memory write is still not known to have
+ended, it answers 503: the grant is gone, but ask again. The route reaches the worker, on this machine, for one
+thing only: whether a write left from before a restart of the backend is over.
+
+### Activation stops
+
+Personal memory must not be switched on for real data until each of these is closed:
+
+1. **Other ways into the same store.** The grant does not cover Agent 3's memory administration (off by
+   default: `agent3.go`, `production_mount.py`), nor Consciousness Core's own memory write
+   (`experience.py`, off by default). With those on, a paired device reaches the store without it.
+2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
+   own grant. A device that may read conversations but not memory can read it there. To be decided.
+3. **Retention and backup** (O4).
+4. A physical run on Windows and Android.
+5. **One writer at a time, and a durable device store.** Shown on the rig: when a worker or a backend is
+   restarted, the old process has ended and cannot store anything more before the new one answers. The
+   device store, which holds the revocations and the tickets, survives a power cut.
+6. **Stores used before this.** An earlier version could leave erased text in unused parts of the database
+   file, depending on how SQLite was built. Such a store is vacuumed once before use, or not used. And there
+   is a decided way to forget public and operational memories in the encrypted store.
+
+## 3. The journey today
+
+`tests/worker_memory4_personal_journey.py` runs it through the mounted worker routes on the real store,
+with a new app on the same file for each restart. It asserts the context the model would get.
+
+| Step | Result |
+|---|---|
+| Remember, then ask in a request with no history | works, by record id |
+| Restart, ask again | works |
+| Say it twice | one record |
+| Cloud target | gets nothing |
+| Correct | only the current version is eligible |
+| Forget | the model gets nothing, also after a restart |
+
+### Forget (M1c-1)
+
+- **The whole chain.** Forgetting a memory erases every version it replaced, in one transaction, in the
+  plain and the encrypted store: text, source, subject and predicate (a model chooses those, and may put
+  the memory itself in them). Erasing an old version alone leaves the current one. What is left is a
+  tombstone with ids, times, kind, sensitivity, source type and confidence.
+- **The encrypted store's exact-match index** loses the forgotten fingerprints in the same transaction.
+  Before, they stayed, and the stale index then refused every later memory until it was repaired.
+- **What an earlier version left.** It kept the labels of what was forgotten and the text of the versions a
+  forgotten one had replaced. Opening a store for writing erases all of that first. If it cannot, for
+  instance because someone else is writing, the store is not opened, and whatever needed it does not start.
+  Every forget also covers the whole store. The encrypted store's reader cannot erase, so until it is done
+  it refuses to get, list and show history; chat context only ever holds active memories.
+- **A write that fails** leaves nothing behind: its transaction is ended before anyone else gets the store. If
+  SQLite cannot end it, the store closes itself for good, and memory is refused until the worker has been
+  restarted, rather than showing something that was never stored.
+- **Mixed sensitivity.** The authority is the one over the memory named. A public or operational version it
+  replaced is erased with it. A public or operational memory named by itself is still refused by the
+  encrypted store's writer (stop 6).
+- **Forgotten is not yet gone from the files.** The forget is done when it is committed: the memory is no
+  longer given to anyone who asks after that. Both stores ask SQLite to overwrite erased text, but the
+  write-ahead log keeps the old pages until it is emptied, and a connection in the middle of a read (which
+  also still sees its old snapshot) prevents that. The store then tries again, after 1 second and up to
+  every minute, for as long as it is open, and once when it is opened. `erasure_pending` says whether text
+  may still be in the log.
+- **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
+  completed turn gets its own random `source_ref` and is sent once.
+- **Not covered:** backups made before the forget (O4), the conversation itself (deleted on its own), and
+  copies outside SQLite's files (the disk, the file system).
+
+### See, correct and forget from a device (M1c-2, the rig)
+
+Three Bearer routes for a device that holds `personal_memory` (decided by Anders, #2541 comment 8027589411;
+accepted: a lost phone with the grant can see the memories until it is unpaired). They are there only with
+`KALIV_PERSONAL_MEMORY_API=1`, exactly, for both the backend and the worker, and the worker's need its memory
+write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write memory for them to work. Recorded in
+[their DC-L16 transition](../devcontrol/dc-l16/personal-memory-device-routes-transition.json).
+
+| Route | What it does |
+|---|---|
+| `POST /api/v1/memories/list` | `{"cursor"}`, empty for the first page. Every memory in force, newest first, 50 at a time; `next_cursor` is empty on the last page |
+| `POST /api/v1/memories/correct` | `{"id", "version", "value"}`; answers with the memory as it is now |
+| `POST /api/v1/memories/forget` | `{"id", "version"}`; forgets it, and every version it replaced |
+
+- **`version` is the memory as the device saw it.** If it has changed since, nothing happens and the answer is
+  409 `memory_changed`. Naming a version that has been replaced does nothing either, so nobody forgets the old
+  text and believes that the current one is gone. The store decides that in the transaction that changes it.
+- **The grant** is checked before the worker is asked and again right before a memory is returned. A change
+  is prepared and committed in two steps, with the same tickets as a chat turn, so ending the device's access
+  waits for it, and nothing is changed for the device after that has succeeded. An answer that has been
+  handed over when the access ends cannot be called back.
+- **No answer is not "no".** If the worker's answer to a change is lost, the device is told
+  `memory_change_unknown`, and should look again. If its access ends while a change is carried out, it is told
+  `memory_changed_access_ended`: the change was made. 404 `memory_gone` means that there is no such memory.
+- **What is shown:** also memories that have expired, because they are still stored; they can be forgotten but
+  not corrected. Not shown: secret memories, where a memory came from, and the versions a correction has
+  replaced. **Those are still stored** until the memory is forgotten, so a correction does not erase the old text.
+- **What cannot be changed:** public and operational memories in the encrypted store (stop 6). They are shown
+  with `can_correct` and `can_forget` false. Chat only makes private ones.
+- **A correction** is at most 4,000 characters, as long as a memory from chat can be, keeps the memory's expiry,
+  and now also updates the encrypted store's exact-match index, in the same transaction. Before, a correction
+  left the index stale, and every later turn was refused until it was repaired.
+- **The log** names the device, the action and the result, never the memory or its id. That is why the id is in
+  the body: the backend's ordinary request log writes the address of every request.
+
+### Two devices on one rig (M1d)
+
+`tests/backend_personal_memory_journey.py` runs J3 through the backend's binary and the whole worker, on the
+same files, restarted between the steps, with a scripted Ollama that writes down what the model was sent. The
+components had been tested one by one; this found two faults that only the whole showed:
+
+- **A rig that had never remembered anything did not start.** The worker opened the store to read before the
+  writer had made it. The writer is now mounted first. With reading on and writing off there must still be a
+  store, and the worker does not start without one.
+- **An answer was not over until the rig had remembered.** That takes a whole model call, and the apps read an
+  answer to the end of the connection, so it would look unfinished; and an app that left made the rig forget. The
+  rig now remembers after the answer is over. The grant decides at the commit, as before, so nothing is stored
+  once the access has ended. A backend that stops in between can lose that turn.
+
+Work that goes on after the answer needs rules that a request gave for free:
+
+- **What was forgotten or corrected does not come back by itself.** A turn begun before a memory was corrected or
+  forgotten from a device is not stored after it, whatever it says: the backend compares when the proposal is
+  there, and the worker when it stores, so there is no moment in between. The cost is that such a turn is lost
+  whole, also if it said something else. Said again afterwards, it is a new statement. This does not cover Agent 3's
+  administration of the same store (stop 1).
+- **It cannot pile up.** At most four turns are remembered at once, and a place is given back when nothing more of
+  the turn can be stored, also if its commit ends in a panic after it was sent. One more is not remembered. The
+  worker has the same bound for itself, because a model call goes on when the backend has stopped waiting. No
+  answer waits for either; they still share the model and the machine with the next one.
+- **It says what came of it.** One line in the backend's log for each turn that was admitted
+  (`audit=personal_memory_turn`) names the device and the result, never what was said. `stored` means that at least
+  one memory is new. A backend that stops takes the line with it.
+
+The physical run is planned in [RIGDAG_HUKOMMELSE.md](../RIGDAG_HUKOMMELSE.md). It has not been made.
+
+## 4. Open
+
+- The physical run on Windows and Android, on one SHA with the rig's part and both screens.
+- **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
+  forget still hold the text; what should happen to them is O4.
+
+## 5. Evidence
+
+Go, through the real route table: a granted device, ungranted devices (no grant, other grants, near-miss
+names), and a grant revoked, a grant revoked and given again, a device unpaired and a token rotated at each of five steps: while the context
+is fetched, while it fails, while the model is proved local, while the model answers, and while the turn is
+read for memories. A revocation waits for a commit under way, also when the client has gone, and after a
+commit without an answer it waits for the worker's word (four ways to lose the answer, seven that are not
+its word). The journey test holds the real database's write lock while a commit is asked for: the caller
+gives up, nothing says the commit is over, and it is in fact stored once the lock is gone. The Go tests see
+that a commit is asked for; that it is durable is shown by the journey test, with a scripted extractor and
+no real model. Mutants: 14 of 14 caught before, 17 of 17 for the boundary for writing, 5 of 5 for the grant's generation and the worker's waiting. Not physical; nothing is activated.
+
+Changed after ChatGPT review 6493077622 on `c252a70e` (NO ACCEPT: P2.1a, P2.1b, P2.2) and
+6494955288 on `9d65fa21` (NO ACCEPT: P2.1b; N5) and 6495639660 on `50f4115c` (NO ACCEPT: P2.1c).
+
+Forget: `tests/worker_memory_forget_chain.py`, both stores: a chain of three, a version that cannot be
+erased (nothing is forgotten), a neighbour with its own history, an old version alone, a store from an earlier
+version (also one that is busy when opened, and one only read), a transaction that cannot begin or commit
+(other threads go on) or cannot be ended (the store is closed), a store closed while a write is on its way, a migrated chain of mixed sensitivity, a reader that closes
+while the store stays open, and a log left by a process that ended. The exact-match index has its own test,
+with a rollback of both. Mutants: 29 of 29 caught.
+
+Changed after ChatGPT review 6496452957 on `f1cabceb` (NO ACCEPT: P2.1, P2.2, P2.3) and 6496942619 on
+`770f9ebf` (NO ACCEPT: P2.1a, P2.2a) and 6497354383 on `3dc8ab82` (NO ACCEPT: P2.2a, P2.2b).
+
+Administration: `personal_memory_admin_test.go` (seven near-miss switches; grant, use, revoke, no use through the
+real routes; six refusals from both states with their audit reason) and the DC-L16 contract; a revocation
+after a restart with a write that is not known to have ended. Mutants: 12 of 12.
+
+From a device: `personal_memory_api_test.go` (the switch, the grant, access ended at each step in four ways, a
+change under way or without an answer, every outcome) and `tests/worker_memory4_manage.py` through the mounted worker routes,
+on the plain store, the encrypted one and the encrypted one with its index. Mutants: 41 of 41. The backend and
+the worker's memory routes were also run together once, as two processes, on Linux. Not physical.
+
+Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1-N4).
+
+Two devices: the journey above (54 checks), which follows each turn to its own end and holds the model back for the
+orders that matter; `memory4_after_answer_test.go` (access ended in four ways after the answer, a revocation that
+waits for a commit, the bound, a panic after the commit was sent, a change since the turn began, what the log says);
+`worker_memory4_manage.py` (the worker alone behind a real server: both routes that store a turn, with the proposal
+or the body held back while a memory is corrected or forgotten, and the bound when the callers have left).
+`scripts/personal_memory_trial.py` starts both the journey and the physical run, the latter from the commit itself,
+commit, folders and files each checked against their names in Git, with none of the window's Git, Go, proxy or product settings and on ports
+of its own. It asks the backend and the worker nothing unless the system's list of listeners says that its own process
+is alone on the port, and looks again a few times a second from when the worker is ready; the backend's own calls to
+the worker in between are not checked. `workflow_personal_memory_trial.py` tests what it refuses and one whole run. The journey was only seen not to change the files of a pretended real rig; that they
+were not read is not shown. `personal-memory-trial-windows` runs all of it on
+Windows in CI, the journey from the commit too. Not physical.
+
+Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and 6516995586 on `1885e53d`
+(NO ACCEPT: P2.1a, P2.3a-c, P2.4a) and 6517567408 on `73f11005` (NO ACCEPT: P2.3a.1-3,
+P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
+DC-L16 record; the sealed `server.go` is as it was.

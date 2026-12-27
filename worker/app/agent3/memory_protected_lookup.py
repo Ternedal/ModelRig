@@ -9,7 +9,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from ..memory.extraction import VERBATIM_USER_PREDICATE, VERBATIM_USER_SUBJECT
 from .memory_protection import (
@@ -221,6 +221,43 @@ class ProtectedMemoryVerbatimLookup:
     def _require_open(self) -> None:
         if self._closed:
             raise ProtectedMemoryLookupError("protected verbatim lookup is closed")
+
+
+def index_correction_locked(
+    conn: sqlite3.Connection,
+    codec: MemoryProtectionCodec,
+    *,
+    old_id: str,
+    new_id: str,
+    fields: dict[str, Any],
+    indexed_at: float,
+) -> None:
+    """Keep the index in step with a correction, in the correction's own transaction.
+
+    Without this the index went stale and refused every later memory until it was repaired
+    (U2-M1c-2, #2655). A store without the index has nothing to update, and one whose index is
+    still being built is completed by its migrator, which finds both rows itself.
+    """
+    if not conn.execute(f"PRAGMA table_info({_MIGRATION_TABLE})").fetchall():
+        return
+    _require_schema(conn)
+    row = conn.execute(
+        f"SELECT * FROM {_MIGRATION_TABLE} WHERE id=?", (LOOKUP_MIGRATION_ID,)
+    ).fetchone()
+    if row is None or row["state"] != "completed":
+        return
+    conn.execute(f"DELETE FROM {_INDEX_TABLE} WHERE memory_id=?", (old_id,))
+    with ProtectedMemoryVerbatimLookup.load_locked(conn, codec) as lookup:
+        lookup.index_created_locked(
+            conn,
+            memory_id=new_id,
+            subject=fields["subject"],
+            predicate=fields["predicate"],
+            value=fields["value"],
+            sensitivity=fields["sensitivity"],
+            review_status=fields["review_status"],
+            indexed_at=indexed_at,
+        )
 
 
 class ProtectedMemoryVerbatimLookupMigrator:

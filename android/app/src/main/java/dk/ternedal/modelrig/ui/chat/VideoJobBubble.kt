@@ -185,7 +185,7 @@ private fun VideoJobBubblePlayer(
     held: Boolean = false,
     onOpen: () -> Unit,
 ) {
-    val maxWidth = (LocalConfiguration.current.screenWidthDp * 0.78f).dp
+    val maxWidth = ReadingColumn.bubble(LocalConfiguration.current.screenWidthDp)
     var playbackError by remember(playable.item.id) { mutableStateOf<String?>(null) }
     Column(modifier = modifier.widthIn(max = maxWidth).padding(top = 8.dp).testTag("video-job-bubble")) {
         val error = playbackError

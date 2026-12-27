@@ -232,6 +232,39 @@ class ConversationClientTest {
         }
     }
 
+    /** Only the authority's own answers settle a deletion; everything else is tried again later. */
+    @Test
+    fun deletingBelievesOnlyTheAuthority() {
+        val d = ConversationClient.Deletion.DELETED
+        val n = ConversationClient.Deletion.NOT_THERE
+        val f = ConversationClient.Deletion.FAILED
+        val answers = listOf(
+            Triple(200, """{"deleted":true,"purged":true,"already_deleted":false}""", d),
+            Triple(200, """{"deleted":true,"purged":false,"already_deleted":true}""", d),
+            Triple(404, """{"error":"unknown conversation"}""", n),
+            Triple(404, "404 page not found\n", f), // the switch is off: no such route
+            Triple(404, """{"error":"not found"}""", f),
+            Triple(200, "", f), Triple(200, "<html>", f), Triple(200, "{}", f), Triple(200, """{"deleted":"true"}""", f),
+            Triple(204, "", f), Triple(401, "{}", f), Triple(403, """{"reason":"conversations_grant_required"}""", f),
+            Triple(503, """{"deleted":true}""", f), Triple(410, GONE, f),
+        )
+        for ((code, body, want) in answers) {
+            enqueue(code, body)
+            assertEquals("$code $body", want, client().delete(conv))
+            val sent = server.takeRequest()
+            assertEquals("DELETE /api/v1/conversations/$conv", "${sent.method} ${sent.path}")
+            assertEquals("Bearer device-token", sent.getHeader("Authorization"))
+        }
+        val other = MockWebServer().apply { start(); enqueue(MockResponse().setBody("""{"deleted":true}""")) }
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/x")))
+        assertEquals("a redirect's answer is somebody else's", f, client().delete(conv))
+        other.shutdown()
+        val asked = server.requestCount
+        assertEquals("not an id", f, client().delete("../devices/x"))
+        assertEquals(asked, server.requestCount)
+        assertEquals("unreachable", f, ConversationClient("http://127.0.0.1:1", "t").delete(conv))
+    }
+
     // U1-S3c (P2.5 on #2629): a page is read strictly; anything else is not a page.
     @Test
     fun aConversationListPageIsReadStrictly() {

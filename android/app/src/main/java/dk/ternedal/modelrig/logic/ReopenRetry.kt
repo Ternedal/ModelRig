@@ -51,6 +51,7 @@ object ReopenRetry {
         val clientMessageId: String?,
         val error: Boolean = false,
         val note: String? = null,
+        val cloud: CloudAnswer? = null,
     )
 
     /**
@@ -67,7 +68,7 @@ object ReopenRetry {
     ): List<Restored> = stored.map { m ->
         val (text, note) = InterruptedReply.split(m.role, m.content, m.provisional)
         Restored(
-            m.role, if (m.role == "assistant") clean(text) else text, m.mediaJobs, note = note,
+            m.role, if (m.role == "assistant") clean(text) else text, m.mediaJobs, note = note, cloud = m.cloud,
             clientMessageId = if (m.role == "user" && m.repeatable) m.clientId else null,
         )
     } + if (offers(stored.map { it.role }, busy, rigDeleted, stored.lastOrNull()?.takeIf { it.role == "user" && it.repeatable }?.clientId)) listOf(Restored("assistant", TEXT, emptyList(), null, error = true)) else emptyList()

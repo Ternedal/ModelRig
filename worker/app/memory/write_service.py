@@ -129,6 +129,14 @@ class MemoryCompletedTurnWriteService:
         self,
         turn: CompletedMemoryTurn,
     ) -> CompletedTurnWriteReceipt:
+        return await self.commit_prepared(await self.prepare(turn))
+
+    async def prepare(self, turn: CompletedMemoryTurn) -> tuple[MemoryCandidate, ...]:
+        """Everything before storage: extraction (a model call) and every check of it.
+
+        Stores nothing. A caller whose authority can end meanwhile checks it again
+        between this and [commit_prepared].
+        """
         if not isinstance(turn, CompletedMemoryTurn):
             raise MemoryTurnWriteError("completed turn has invalid type")
 
@@ -172,7 +180,13 @@ class MemoryCompletedTurnWriteService:
         # custom/faulty extractor from replaying another turn's source_ref or from
         # manufacturing a canonical-looking confirmed statement for different text.
         self._validate_candidate_binding(candidates, bounded_turn)
+        return candidates
 
+    async def commit_prepared(
+        self,
+        candidates: tuple[MemoryCandidate, ...],
+    ) -> CompletedTurnWriteReceipt:
+        """Store exactly what [prepare] returned. No model call; only the database."""
         if not candidates:
             return CompletedTurnWriteReceipt(
                 schema=TURN_WRITE_RECEIPT_SCHEMA,

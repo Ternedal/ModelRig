@@ -10,12 +10,14 @@ from typing import Any
 from fastapi import FastAPI
 
 from .extraction import CompletedMemoryTurn, MemoryCandidate
-from .write_api import LoopbackPolicy, build_memory4_write_router
+from .write_api import LoopbackPolicy, PreparedTurns, build_memory4_write_router
 from .write_service import MemoryCompletedTurnWriteService
 
 
 MEMORY4_WRITE_FLAG = "KALIV_MEMORY4_WRITE_ENABLED"
 MEMORY4_WRITE_INDEXED_PROTECTED_FLAG = "KALIV_MEMORY4_WRITE_INDEXED_PROTECTED"
+# See, correct and forget (U2-M1c-2). The backend's routes have the same switch.
+PERSONAL_MEMORY_API_FLAG = "KALIV_PERSONAL_MEMORY_API"
 _MEMORY4_DB_DEFAULT = "./kaliv-agent3-memory.db"
 _MEMORY4_DB_ENV = "KALIV_AGENT3_MEMORY_DB"
 _MOUNTED_STATE = "memory4_write_mounted"
@@ -34,6 +36,10 @@ def memory4_write_enabled() -> bool:
 
 def memory4_write_indexed_protected_enabled() -> bool:
     return os.getenv(MEMORY4_WRITE_INDEXED_PROTECTED_FLAG, "").strip() == "1"
+
+
+def personal_memory_api_enabled() -> bool:
+    return os.getenv(PERSONAL_MEMORY_API_FLAG, "") == "1"
 
 
 def close_memory4_write(app: FastAPI) -> None:
@@ -171,7 +177,18 @@ def mount_memory4_write(
             if not callable(loopback_allowed):
                 raise RuntimeError("Memory 4 write loopback policy must be callable")
             router_kwargs["loopback_allowed"] = loopback_allowed
-        app.include_router(build_memory4_write_router(service, **router_kwargs))
+        prepared = PreparedTurns()
+        app.include_router(build_memory4_write_router(service, prepared=prepared, **router_kwargs))
+        if personal_memory_api_enabled():
+            from .manage import MemoryManager, plain_substrate, protected_substrate
+            from .manage_api import build_memory_manage_router
+
+            manageable = plain_substrate if mode == "legacy" else protected_substrate
+            app.include_router(
+                build_memory_manage_router(
+                    MemoryManager(manageable(substrate)), prepared, **router_kwargs
+                )
+            )
 
         setattr(app.state, _SUBSTRATE_STATE, substrate)
         setattr(app.state, _SERVICE_STATE, service)

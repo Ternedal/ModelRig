@@ -2,13 +2,9 @@ package dk.ternedal.modelrig.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,13 +37,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dk.ternedal.modelrig.R
 import dk.ternedal.modelrig.net.PairingLink
-import dk.ternedal.modelrig.net.QrDecoder
 import dk.ternedal.modelrig.ui.chat.ConversationsTopBar
 import dk.ternedal.modelrig.ui.components.kalivScreenInsets
 import dk.ternedal.modelrig.ui.theme.KalivTheme
 import dk.ternedal.modelrig.ui.theme.KalivTokens
 import dk.ternedal.modelrig.ui.theme.KalivType
-import java.util.concurrent.Executors
 
 /**
  * QR-skanner til parring.
@@ -56,13 +50,16 @@ import java.util.concurrent.Executors
  * skanneren og lander i parringskortets bekræftelse, hvor værten står
  * skrevet ud og et tryk stadig mangler. Se PairingLink for hvorfor.
  *
- * Kameraet ejes af CameraX og bindes til skærmens livscyklus; billederne
+ * Kameraet ejes af [QrCameraSession] og afleveres, når skærmen forlades; billederne
  * afkodes af QrDecoder, som ikke rører Android og derfor er enhedstestet.
  * Frames der ikke indeholder en kode er normaltilstanden — de kastes væk
  * uden støj, og først et link der PARSER som vores form afslutter skanningen.
  */
 @Composable
-fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) {
+fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) = QrScanScreen(onBack, onLink, CameraXSource)
+
+@Composable
+internal fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit, camera: QrCameraSource) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnLink by rememberUpdatedState(onLink)
@@ -74,7 +71,6 @@ fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) {
         )
     }
     var error by remember { mutableStateOf<String?>(null) }
-    var handled by remember { mutableStateOf(false) }
 
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPermission = granted
@@ -82,8 +78,20 @@ fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) {
     }
     LaunchedEffect(Unit) { if (!hasPermission) ask.launch(Manifest.permission.CAMERA) }
 
-    val executor = remember { Executors.newSingleThreadExecutor() }
-    DisposableEffect(Unit) { onDispose { executor.shutdown() } }
+    val session = remember {
+        QrCameraSession(
+            main = ContextCompat.getMainExecutor(context),
+            onLink = { latestOnLink(it) },
+            onError = { error = "Kameraet kunne ikke startes." },
+        )
+    }
+    // Closed at the press itself: until the screen is really gone a frame or a late camera could
+    // still get in between.
+    val leave = { session.close(); onBack() }
+    // Android's own Back too. From Android 12 it may only put the app away, and nothing is disposed.
+    BackHandler(onBack = leave)
+    // Anything else that takes the scanner away.
+    DisposableEffect(Unit) { onDispose { session.close() } }
 
     Column(
         Modifier
@@ -91,7 +99,7 @@ fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) {
             .background(KalivTheme.colors.background)
             .kalivScreenInsets(),
     ) {
-        ConversationsTopBar(title = "Skan QR", onBack = onBack)
+        ConversationsTopBar(title = "Skan QR", onBack = leave)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -109,33 +117,7 @@ fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize().padding(1.dp),
                     factory = { ctx ->
-                        val view = PreviewView(ctx)
-                        val providerFuture = ProcessCameraProvider.getInstance(ctx)
-                        providerFuture.addListener({
-                            val provider = runCatching { providerFuture.get() }.getOrNull()
-                            if (provider == null) {
-                                error = "Kameraet kunne ikke startes."
-                                return@addListener
-                            }
-                            val preview = Preview.Builder().build()
-                                .also { it.surfaceProvider = view.surfaceProvider }
-                            val analysis = ImageAnalysis.Builder()
-                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                .build()
-                            analysis.setAnalyzer(executor) { image -> scan(image, handled) { link ->
-                                if (!handled) {
-                                    handled = true
-                                    latestOnLink(link)
-                                }
-                            } }
-                            runCatching {
-                                provider.unbindAll()
-                                provider.bindToLifecycle(
-                                    lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis,
-                                )
-                            }.onFailure { error = "Kameraet kunne ikke startes." }
-                        }, ContextCompat.getMainExecutor(ctx))
-                        view
+                        PreviewView(ctx).also { session.start(ctx, camera, lifecycleOwner, it.surfaceProvider) }
                     },
                 )
             } else {
@@ -170,24 +152,5 @@ fun QrScanScreen(onBack: () -> Unit, onLink: (PairingLink) -> Unit) {
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 4.dp),
         )
         Spacer(Modifier.height(14.dp))
-    }
-}
-
-/**
- * Én frame: tag Y-planet, afkod, og lever KUN videre hvis teksten parser
- * som et parringslink. En fremmed QR (en billet, et wifi-netværk) er ikke
- * en fejl — den ignoreres, og skanneren kører videre.
- */
-private inline fun scan(image: ImageProxy, alreadyHandled: Boolean, onFound: (PairingLink) -> Unit) {
-    try {
-        if (alreadyHandled) return
-        val plane = image.planes.firstOrNull() ?: return
-        val buffer = plane.buffer
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        val text = QrDecoder.decodeLuminance(bytes, image.width, image.height) ?: return
-        PairingLink.parse(text)?.let(onFound)
-    } finally {
-        image.close()
     }
 }
