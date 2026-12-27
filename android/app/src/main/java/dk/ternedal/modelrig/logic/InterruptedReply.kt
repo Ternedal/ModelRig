@@ -28,6 +28,17 @@ object InterruptedReply {
         return Ending(if (failure && !kept) "" else text, interrupted = kept, failed = failure && !kept)
     }
 
+    /** Stop was pressed before Kaliv said anything. */
+    const val STOPPED = "Stoppet, før der kom et svar."
+
+    /**
+     * What a turn that gave no words says. A stop cancels the call, and that comes back as a lost
+     * connection ([java.io.IOException]): the user did it, so neither the rig nor the net is blamed.
+     * An answer that was a refusal is still shown as one, also when Stop was pressed.
+     */
+    fun failedText(stopped: Boolean, err: Throwable, otherwise: (Throwable) -> String): String =
+        if (stopped && err is java.io.IOException) STOPPED else otherwise(err)
+
     /** The text with its line under it, as it is shown, shared and exported. */
     fun shown(text: String, note: String?): String = if (note == null) text else "$text\n\n$note"
 

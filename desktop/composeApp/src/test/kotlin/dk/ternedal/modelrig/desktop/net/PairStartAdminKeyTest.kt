@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  * wording changes. The real client against a local HTTP server.
  */
 class PairStartAdminKeyTest {
-    private class Fake(private val status: Int, private val body: String) : AutoCloseable {
+    private class Fake(private val status: Int, private val body: String, private val claimStatus: Int = status) : AutoCloseable {
         val paths = mutableListOf<String>()
         val adminKeys = mutableListOf<String?>()
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -29,7 +29,7 @@ class PairStartAdminKeyTest {
                 adminKeys += exchange.requestHeaders.getFirst("X-Admin-Key")
                 exchange.requestBody.readAllBytes()
                 val bytes = body.toByteArray()
-                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.sendResponseHeaders(if (exchange.requestURI.path.endsWith("/claim")) claimStatus else status, bytes.size.toLong())
                 exchange.responseBody.use { it.write(bytes) }
             }
             start()
@@ -55,10 +55,24 @@ class PairStartAdminKeyTest {
         val text = ToolsClientErrors.PAIR_START_NEEDS_ADMIN_KEY
         assertTrue(text.contains("MODELRIG_ADMIN_KEY"))
         assertTrue(text.contains("modelrig-server -pair"))
-        assertFalse(text.contains("401"), "apiErrorHint reads any 401 as a missing or expired pairing")
+        assertFalse(text.contains("401"), "apiErrorHint reads (401) as refused access")
         assertFalse(text.contains("(403)"), "apiErrorHint reads (403) as the tool layer being off")
         assertFalse(text.contains("udløbet"))
         assertEquals(text, ClientErrorCopy.safeOrNull(text), "the text passes the copy allowlist as is")
+    }
+
+    /** start gives a code, claim refuses it: about the code, not about this desktop's access. */
+    @Test
+    fun aRefusedClaimIsAboutTheCodeAllTheWayToTheScreen() {
+        val said = mapOf(401 to ToolsClientErrors.PAIR_CLAIM_REFUSED, 429 to ToolsClientErrors.PAIR_CLAIM_THROTTLED,
+            400 to ToolsClientErrors.PAIR_CLAIM_FAILED, 500 to ToolsClientErrors.PAIR_CLAIM_FAILED, 503 to ToolsClientErrors.PAIR_CLAIM_FAILED)
+        for ((status, text) in said) {
+            Fake(200, """{"code":"ABCD-1234"}""", claimStatus = status).use { rig ->
+                val e = assertFailsWith<ToolsException> { rig.client.pair("desktop") }
+                assertEquals(listOf("/api/v1/pair/start", "/api/v1/pair/claim"), rig.paths)
+                assertEquals(text, dk.ternedal.modelrig.desktop.apiErrorHint(e.message), "$status, as the settings screen shows it")
+            }
+        }
     }
 
     @Test

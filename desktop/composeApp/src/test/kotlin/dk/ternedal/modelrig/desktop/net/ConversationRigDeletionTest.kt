@@ -49,8 +49,11 @@ class ConversationRigDeletionTest {
 
     private class FakeLocal(val bound: MutableMap<String, String>) : ConversationSync.Local {
         val deleted = mutableSetOf<String>()
+        val removed = mutableSetOf<String>()
+        var unreadable: Exception? = null
+        override fun removedHere(ref: String): Boolean { unreadable?.let { throw it }; return ref in removed }
         override fun rigSeq(ref: String, rigKey: String): Long? =
-            if (ref in deleted || (bound[ref] != null && bound[ref] != rigKey)) null else 0L
+            if (ref in removed || ref in deleted || (bound[ref] != null && bound[ref] != rigKey)) null else 0L
         override fun applyFromRig(
             conv: ConversationClient.RemoteConversation, rigKey: String,
             messages: List<ConversationClient.RemoteMessage>, lastSeq: Long,
@@ -196,6 +199,154 @@ class ConversationRigDeletionTest {
             assertEquals(setOf(b), local.deleted)
             assertFalse(rig.seen.any { it == "GET /api/v1/conversations/$a" }, "a listed one is not asked: ${rig.seen}")
         }
+    }
+
+    /** Anders 24/12: what was removed on the computer is deleted on the rig, also one tried in vain before. */
+    @Test
+    fun aConversationRemovedHereIsDeletedOnTheRig() {
+        val held = Collections.synchronizedSet(linkedSetOf(a, b))
+        var up = false
+        Rig { m, p ->
+            val id = p.substringAfterLast('/')
+            when {
+                m == "DELETE" && !up -> ok(503)
+                m == "DELETE" -> { held.remove(id); ok(200, """{"deleted":true,"purged":true,"already_deleted":false}""") }
+                p.startsWith("/api/v1/conversations?") -> ok(200, held.joinToString(",", """{"conversations":[""", """],"has_more":false,"next_cursor":""}""") {
+                    """{"id":"$it","title":"T","source":"rig","model":"q","last_seq":0}""" })
+                else -> ok(404)
+            }
+        }.use { rig ->
+            val local = FakeLocal(mutableMapOf(b to keyA)).apply { removed.add(a) }
+            fun pull(key: String = keyA) = ConversationSync.pull(ConversationClient(rig.base, "t"), local, key).deletedOnRig
+            fun asked() = rig.seen.filter { it.startsWith("DELETE") }
+            assertEquals(0, pull())
+            up = true
+            assertEquals(1, pull("paired-again"), "the same rig under a new pairing still gets it")
+            assertEquals(setOf(b), held.toSet(), "and only that one")
+            assertEquals(0, pull())
+            assertEquals(List(2) { "DELETE /api/v1/conversations/$a" }, asked(), "settled: not asked again")
+        }
+    }
+
+    /** A conversation the rig cannot give does not keep the removed ones there. */
+    @Test
+    fun aFailedPullStillDeletesWhatWasRemoved() {
+        fun item(id: String) = """{"id":"$id","title":"T","source":"rig","model":"q","last_seq":1}"""
+        Rig { m, p ->
+            when {
+                m == "DELETE" -> ok(200, """{"deleted":true}""")
+                p.contains("/messages") -> ok(503, """{"error":"conversation log unavailable"}""")
+                p.contains("cursor=p2") -> ok(200, """{"conversations":[${item(a)}],"has_more":false,"next_cursor":""}""")
+                p.startsWith("/api/v1/conversations?") -> ok(200, """{"conversations":[${item(b)}],"has_more":true,"next_cursor":"p2"}""")
+                else -> ok(404)
+            }
+        }.use { rig ->
+            val local = FakeLocal(mutableMapOf(b to keyA)).apply { removed.add(a) }
+            assertFailsWith<OllamaException> { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
+            assertEquals(listOf("DELETE /api/v1/conversations/$a"), rig.seen.filter { it.startsWith("DELETE") }, "on a page the pull never came to")
+            // P2.1 on 80906718: the database fails too, on the way out. The first failure is the one given.
+            val second = IllegalStateException("database is locked")
+            local.unreadable = second
+            val first = assertFailsWith<OllamaException> { ConversationSync.pull(ConversationClient(rig.base, "t"), local, keyA) }
+            assertEquals(listOf<Throwable>(second), first.suppressed.toList())
+        }
+    }
+
+    /** The rig deletes it, but its answer is lost: not confirmed, and the next sync has nothing left to do. */
+    @Test
+    fun aLostAnswerIsNotAConfirmation() {
+        val held = Collections.synchronizedSet(linkedSetOf(a))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            if (ex.requestMethod == "DELETE") {
+                held.remove(ex.requestURI.toString().substringAfterLast('/'))
+                ex.close() // no answer
+            } else {
+                val out = held.joinToString(",", """{"conversations":[""", """],"has_more":false,"next_cursor":""}""") {
+                    """{"id":"$it","title":"T","source":"rig","model":"q","last_seq":1}""" }.toByteArray()
+                ex.sendResponseHeaders(200, out.size.toLong())
+                ex.responseBody.use { it.write(out) }
+            }
+        }
+        server.start()
+        try {
+            val client = ConversationClient("http://127.0.0.1:${server.address.port}", "t")
+            assertFalse(ConversationSync.deletedNow(client, ConversationSync.Removed(a, keyA), keyA))
+            assertTrue(held.isEmpty(), "control: the rig did delete it")
+            assertEquals(ConversationSync.Result(0, 0), ConversationSync.pull(client, FakeLocal(mutableMapOf()).apply { removed.add(a) }, keyA))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    /** "I never had it" settles it only from the rig that is known to have it. */
+    @Test
+    fun onlyTheConversationsOwnRigCanSayItIsNotThere() {
+        val removed = ConversationSync.Removed(a, keyA)
+        fun now(status: Int, body: String, key: String?) =
+            Rig { _, _ -> ok(status, body) }.use { ConversationSync.deletedNow(ConversationClient(it.base, "t"), removed, key) }
+        val unknown = """{"error":"unknown conversation"}"""
+        assertTrue(now(404, unknown, keyA))
+        assertFalse(now(404, unknown, "rig-b"))
+        assertFalse(now(404, unknown, null))
+        assertTrue(now(200, """{"deleted":true}""", "paired-again"))
+        assertFalse(now(503, "{}", keyA))
+        assertFalse(ConversationSync.deletedNow(null, removed, keyA))
+    }
+
+    @Test
+    fun deletingBelievesOnlyTheAuthority() {
+        val d = ConversationClient.Deletion.DELETED
+        val n = ConversationClient.Deletion.NOT_THERE
+        val f = ConversationClient.Deletion.FAILED
+        for ((status, body, want) in listOf(
+            Triple(200, """{"deleted":true,"purged":false,"already_deleted":true}""", d),
+            Triple(404, """{"error":"unknown conversation"}""", n),
+            Triple(404, "404 page not found", f), Triple(404, """{"error":"not found"}""", f),
+            Triple(200, "", f), Triple(200, "[]", f), Triple(200, "{}", f), Triple(200, """{"deleted":"true"}""", f), Triple(200, """{"deleted":false}""", f),
+            Triple(401, "{}", f), Triple(403, "{}", f), Triple(503, """{"deleted":true}""", f), Triple(410, gone, f),
+        )) {
+            Rig { _, _ -> ok(status, body) }.use { rig ->
+                assertEquals(want, ConversationClient(rig.base, "t").delete(a), "$status $body")
+                assertEquals(listOf("DELETE /api/v1/conversations/$a"), rig.seen.toList())
+                assertEquals(f, ConversationClient(rig.base, "t").delete("../devices/x"))
+                assertEquals(1, rig.seen.size)
+            }
+        }
+        assertEquals(f, ConversationClient("http://127.0.0.1:1", "t").delete(a))
+    }
+
+    /** Anders 24/12: opening the panel removes what the rig said is deleted, after the sync, never during a turn. */
+    @Test
+    fun openingThePanelRemovesWhatTheRigDeleted() {
+        val ui = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
+        assertEquals(1, Regex("""removeDeletedOnRig""").findAll(ui).count())
+        val panel = ui.substring(ui.indexOf("private fun ConversationsPanel("))
+        val steps = listOf("val pulled = if (client == null || key == null) null else", "ConversationSync.pull(client, db.syncLocal(), key)",
+            "RemovalOnOpening.run(mayChange, db::removeDeletedOnRig)", "removal.ids.forEach(onDeleted)",
+            "listState = loadConversationList", "removedNotice = removal.notice", "removal.error?.let { panelError = it }", "val convos = listState.conversations")
+        var at = 0
+        for (step in steps) { val i = panel.indexOf(step, at); assertTrue(i >= at, step); at = i }
+        assertTrue("val mayChange by rememberUpdatedState(presentation.contextMutationEnabled)" in panel)
+    }
+
+    /** The panel: only the dialog's answer deletes, then the rig is asked, and a failure is said. */
+    @Test
+    fun theDialogsAnswerAlsoAsksTheRig() {
+        val ui = java.io.File("src/main/kotlin/dk/ternedal/modelrig/desktop/App.kt").readText()
+        assertEquals(1, Regex("""db\.deleteConversation\(""").findAll(ui).count())
+        val panel = ui.substring(ui.indexOf("private fun ConversationsPanel("))
+        val answer = panel.substring(panel.indexOf("confirmButton = {"))
+        val steps = listOf("deletingId = null", "val onRig = db.deleteConversation(c.id)", "if (onRig != null) rigScope.launch {",
+            "ConversationSync.deletedNow(syncClient, onRig, syncRigKey)", "if (!gone) {", "panelError = DeleteConversationText.RIG_LATER", "}.onFailure {")
+        assertEquals(steps.map { answer.indexOf(it) }.sorted(), steps.map { answer.indexOf(it) })
+        assertTrue(steps.all { it in answer })
+        val said = dk.ternedal.modelrig.desktop.DeleteConversationText
+        for (words in listOf("fra computeren.", "Har riggen den også", "når riggen kan nås", "når de hører det fra riggen", "ældre app", "parret på ny", "kan ikke fortrydes")) {
+            assertTrue(words in said.body("Ferie", false), words)
+        }
+        assertTrue("allerede slettet på riggen" in said.body("Ferie", true) && "fra riggen" !in said.body("Ferie", true))
+        assertTrue("ikke bekræftet" in said.RIG_LATER && "ikke slettet" !in said.RIG_LATER, "a lost answer is not a refusal")
     }
 
     @Test
