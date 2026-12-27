@@ -599,6 +599,7 @@ with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-protected-") as raw:
 with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-semantic-") as raw:
     db = Path(raw) / "memory.db"
     seed_r04(db)
+    claim(db, PERSONAL, said_by_operator=True)
     semantic_calls: list[str] = []
 
     async def fake_local_embed(text: str) -> list[float]:
