@@ -456,6 +456,24 @@ def main():
                 check(False, "plans in the memory store are refused")
         except RuntimeError:
             check(not worker.db.exists(), "plans in the memory store are refused, before either is made")
+        # With only the managing switched on nobody opens the store at the start, so nobody else would notice.
+        for what in ("KALIV_AGENT3_PLAN_DB", "KALIV_AGENT3_TASK_PLAN_DB", "KALIV_AGENT3_MEMORY_GRANT_DB"):
+            folder = base / f"linked-{what}"
+            folder.mkdir()
+            remember(folder / "memory.db", "ordet er Solsikke")
+            claim(folder / "memory.db", PERSONAL, said_by_operator=True)
+            os.link(folder / "memory.db", folder / "second.db")
+            before = (folder / "memory.db").read_bytes()
+            worker = Worker(folder, "KALIV_PERSONAL_MEMORY_API")
+            os.environ[what] = str(folder / "second.db")
+            try:
+                with worker:
+                    check(False, f"{what} as a hard link to the memory store is refused")
+            except RuntimeError as refused:
+                check("files of their own" in str(refused) and (folder / "memory.db").read_bytes() == before,
+                      f"{what} as a hard link to the memory store is refused, and the store is as it was", refused)
+            finally:
+                os.environ.pop(what, None)
 
         # As a program that was cut off leaves it: opening it for writing would carry its log into the file.
         busy = base / "busy.db"

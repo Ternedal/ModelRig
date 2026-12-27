@@ -58,6 +58,12 @@ _CLEAR_STATE_NAMES = _RESOURCE_STATE_NAMES + (
 )
 
 
+def _same_file(one: Path | str, other: Path | str) -> bool:
+    """By name, or, when both are there, by what is on the disk: a hard link is one file with two names."""
+    one, other = Path(one).resolve(), Path(other).resolve()
+    return one == other or (one.exists() and other.exists() and one.samefile(other))
+
+
 def _task_workers() -> int:
     raw = os.getenv("KALIV_AGENT3_TASK_WORKERS", "2")
     try:
@@ -183,8 +189,9 @@ def mount_agent3(
             "./kaliv-agent3-task-plans.db", env="KALIV_AGENT3_TASK_PLAN_DB"
         )
 
-        if Path(memory_path).resolve() in {Path(plan_path).resolve(), Path(task_plan_path).resolve()}:
-            raise RuntimeError("Agent 3's plans and the memory store must be files of their own")
+        for other in (plan_path, task_plan_path, memory_grant_path):
+            if _same_file(memory_path, other):
+                raise RuntimeError("Agent 3's plans and the memory store must be files of their own")
 
         memory_surface = mount_memory_surface(
             app,
