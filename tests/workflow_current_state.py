@@ -109,6 +109,13 @@ check("KALIV_AGENT3_PILOT_REPORT" in _names
       and "KALIV_AGENT3_PILOT_MAX_AGE_HOURS" in _names,
       "the configured pilot evidence inputs are visible in generated state")
 
+# A switch that is read by a name for it (FLAG = "KALIV_X", getenv(FLAG) == "1") is no less a switch.
+for _switch in ("KALIV_MEMORY4_WRITE_ENABLED", "KALIV_MEMORY4_CONTEXT_ENABLED", "KALIV_PERSONAL_MEMORY_API",
+                "KALIV_CONVERSATIONS_API", "KALIV_COMPUTER_USE_SCREEN", "KALIV_CONSCIOUSNESS_CONTINUOUS_LOOP_ENABLED"):
+    check(_switch in _names, f"{_switch}, read by a name for it, is on the page")
+check(not _names & {"KALIV_MEDIA_JOB_DB", "KALIV_TOOL_ACTOR_SECRET", "KALIV_AGENT3_MEMORY_DB"},
+      "and a path or a secret read that way is still not taken for a switch")
+
 # Drive it: a Go switch that does not exist must not appear.
 check("KALIV_NOT_A_REAL_SWITCH" not in _names,
       "self-test: the scanner reports what is in the code, not what it hopes")

@@ -96,6 +96,13 @@ def _switches() -> list[tuple[str, str]]:
             r'\s*(?:,\s*"([^"]*)")?'
         ),
     )
+    # The same switch read by a name for it: FLAG = "KALIV_X", then getenv(FLAG) == "1". Only what is
+    # compared with "1" counts; a path or a model that is named that way is a setting.
+    by_name: set[str] = set()
+    named_python = re.compile(
+        r'\b(?:getenv|(?:env|environ|src|source)\.get)\(\s*(\w+)\s*(?:,\s*"[^"]*")?\s*\)+(?:\.(?:strip|lower)\(\))*'
+        r'\s*(?:[!=]=\s*"1"|in\s*[({]\s*"1")'
+    )
     for py in sorted((ROOT / "worker").rglob("*.py")):
         text = py.read_text(encoding="utf-8", errors="replace")
         for pattern in python_patterns:
@@ -104,16 +111,24 @@ def _switches() -> list[tuple[str, str]]:
                     m.group(1),
                     m.group(2) if m.group(2) is not None else "(unset)",
                 )
+        names = dict(re.findall(r'^(\w+)\s*(?::\s*\w+\s*)?=\s*"(KALIV_[A-Z0-9_]+)"', text, re.MULTILINE))
+        by_name.update(names[m.group(1)] for m in named_python.finditer(text) if m.group(1) in names)
     # os.Getenv("X") == "1" is unambiguous: off unless someone sets it to 1.
     # Only that pattern is listed -- a key or a path read from the Go
     # environment is a setting, and padding a switch table with settings is how
     # a table stops being read.
     go = re.compile(r'os\.Getenv\(\s*"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"\s*\)\s*==\s*"1"')
+    named_go = re.compile(r'os\.Getenv\(\s*([A-Za-z_]\w*)\s*\)\s*[!=]=\s*"1"')
     for src in sorted((ROOT / "backend").rglob("*.go")):
         if src.name.endswith("_test.go"):
             continue
-        for m in go.finditer(src.read_text(encoding="utf-8", errors="replace")):
+        text = src.read_text(encoding="utf-8", errors="replace")
+        for m in go.finditer(text):
             found.setdefault(m.group(1), "0")
+        names = dict(re.findall(r'^\s*(?:const\s+)?(\w+)\s*=\s*"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"', text, re.MULTILINE))
+        by_name.update(names[m.group(1)] for m in named_go.finditer(text) if m.group(1) in names)
+    for name in by_name:
+        found.setdefault(name, "0")
     return sorted(found.items())
 
 
