@@ -698,16 +698,23 @@ class ChatOnThisMachineTests(unittest.TestCase):
             url=url, **kwargs)
 
     def test_proof_and_chat_go_to_the_same_loopback_address_and_nothing_is_cut(self) -> None:
+        from app import ollama_client
+
         answer, sent, _ = self.call()
         self.assertEqual(answer, "SVAR")
         self.assertEqual([target for _, target, _ in sent], [
             "http://127.0.0.1:11434/api/tags", "http://127.0.0.1:11434/api/show",
             "http://127.0.0.1:11434/api/chat"])
-        body = sent[-1][2]
-        self.assertIs(body["truncate"], False)
-        self.assertIs(body["shift"], False)
-        self.assertEqual(body["options"], {"num_ctx": 12288})
-        self.assertEqual(body["format"], {"type": "object"})
+        self.assertEqual(sent[-1][2], {
+            "model": "m",
+            "messages": [{"role": "user", "content": "PRIVAT"}],
+            "stream": False,
+            "keep_alive": ollama_client.KEEP_ALIVE,
+            "format": {"type": "object"},
+            "options": {"num_ctx": 12288},
+            "truncate": False,
+            "shift": False,
+        })
 
     def test_any_other_address_is_refused_before_anything_is_sent(self) -> None:
         from app import ollama_client
@@ -768,6 +775,37 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 self.assertEqual(sent[-1][1], "http://127.0.0.1:11434/api/chat", "the answer was asked for")
                 self.assertIsNone(proposal)
                 self.assertIsNotNone(exc)
+
+    def test_a_finished_answer_is_refused_for_its_status_or_its_size_alone(self) -> None:
+        """The body is the accepted one here, so only the one check can refuse it (review 6522646029)."""
+        from app import ollama_client
+
+        finished = json.dumps(self.FINISHED).encode()
+        self.assertEqual(self.call(raw=finished)[0], "SVAR")
+        for status in (201, 204, 206, 302, 400, 413, 500, 503):
+            with self.subTest(status=status):
+                answer, sent, exc = self.call(status=status, raw=finished)
+                self.assertIsNone(answer)
+                self.assertEqual(str(exc), f"the local chat was refused ({status})")
+                self.assertEqual(sent[-1][1], "http://127.0.0.1:11434/api/chat", "asked once, not followed")
+        limit = ollama_client._PROOF_MAX_BYTES
+        self.assertEqual(self.call(raw=finished + b" " * (limit - len(finished)))[0], "SVAR")
+        answer, _, exc = self.call(raw=finished + b" " * (limit - len(finished) + 1))
+        self.assertIsNone(answer)
+        self.assertEqual(str(exc), "the local Ollama gave no finished answer")
+
+    def test_running_out_of_room_is_said_as_such(self) -> None:
+        cut = json.dumps({**self.FINISHED, "done_reason": "length"}).encode()
+        self.assertEqual(str(self.call(raw=cut)[2]), "the answer did not fit the model's window")
+
+    def test_a_model_that_is_not_proven_local_gets_no_words(self) -> None:
+        from app import ollama_client
+
+        answer, sent, exc = self.with_ollama(lambda: ollama_client.chat_on_this_machine(
+            [{"role": "user", "content": "PRIVAT"}], "unknown", format={"type": "object"}, num_ctx=12288))
+        self.assertIsNone(answer)
+        self.assertIsInstance(exc, ollama_client.ModelNotLocalError)
+        self.assertNotIn("PRIVAT", json.dumps(sent))
 
     def test_a_refusal_never_repeats_what_ollama_wrote(self) -> None:
         import traceback
