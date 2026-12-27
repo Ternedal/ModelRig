@@ -230,6 +230,17 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             self.assertEqual(it.ask("GET", "/healthz")[0], 200)
             it.stop()
 
+    def test_one_that_has_ended_is_not_ours_whoever_has_its_number_now(self):
+        for which in (0, 1):
+            it = self.trial().start()
+            with mock.patch.object(it, "who_listens", return_value="ours"):  # as if another process had got it
+                it.processes[which][0].kill()
+                it.processes[which][0].wait(10)
+                with self.assertRaises(trial.Refused):
+                    it.pairing_code()
+                self.wait_for(lambda: it.lost and not it.processes)
+            it.stop()
+
     def test_it_is_started_once(self):
         it = self.trial().start()
         both = list(it.processes)
