@@ -119,7 +119,8 @@ def mount_memory4_context(
         # Only what is personal already. One that is nobody's could become Agent 3's while it is open
         # here, and this side changes nothing, so it cannot claim it. The writer does, or the operator.
         memory_path = the_store(memory_path)
-        owner = owner_of(memory_path)
+        # One that is not there is refused by the reader below, as always.
+        owner = owner_of(memory_path) if memory_path.exists() else PERSONAL
         if owner != PERSONAL:
             raise RuntimeError(f"personal memory is read from a personal store only: this one is {owner}")
         if mode == "legacy":

@@ -547,6 +547,7 @@ with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-protected-") as raw:
         MemoryProtectionCodec(R04TestProtectionProvider()),
     ).migrate()
     check(migration.complete, "R04 protected fixture migration completes")
+    claim(db, PERSONAL, said_by_operator=True)
     grant_db = root / "grant-ledger-must-not-exist.db"
     with r04_configured(
         KALIV_MEMORY4_CONTEXT_ENABLED="1",
