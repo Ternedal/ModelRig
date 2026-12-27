@@ -131,6 +131,8 @@ check(memory_store_mode("legacy") == "legacy", "legacy mode is accepted")
 check(memory_store_mode("protected") == "protected", "protected mode is accepted")
 refused(lambda: memory_store_mode(" protected"), "non-canonical store mode is refused")
 refused(lambda: memory_store_mode("auto"), "unknown store mode is refused")
+for blank in (" ", "\t", "  \n"):
+    refused(lambda: memory_store_mode(blank), f"a store mode of nothing but space is refused, as in the backend ({blank!r})")
 check(protected_memory_secret(SECRET) == SECRET, "32+ byte gateway secret is accepted")
 refused(lambda: protected_memory_secret(b"short"), "short gateway secret is refused")
 

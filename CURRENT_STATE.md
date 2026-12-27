@@ -121,17 +121,18 @@ generator, and the test asks the code whether it is still so.
 
 | Env | Values | When nothing is set | Also |
 |---|---|---|---|
-| `KALIV_AGENT3_MEMORY_STORE` | `legacy`, `protected` | `legacy` | anything else stops Agent 3's mount |
+| `KALIV_AGENT3_MEMORY_STORE` | `legacy`, `protected` | `legacy` | anything else is refused, also a space: what needs the store does not start |
 | `KALIV_CONVERSATIONS_SCOPE` | `installation` | device grant | `installation` lets every paired device in; anything else is the grant |
 | `KALIV_OLLAMA_EGRESS_LOCK` | `off`, `required` | `off` or `required` | `required` when the lock's mark is on the machine or cannot be read, also if this says `off`; anything else is invalid |
 | `KALIV_TOOL_ACTOR_MODE` | `legacy`, `bound` | `legacy` | anything else is refused, or taken for `bound` |
-| `KALIV_TOOL_ISOLATION` | `process` | in the worker's own process | only for tools that say they can be isolated |
+| `KALIV_TOOL_ISOLATION` | `process`, `1`, `true` | in the worker's own process | only for tools that say they can be isolated; file capabilities need exactly `process` |
 
-## Every other name in the code
+## Every other name in the worker and the backend
 
 Settings: paths, addresses, limits, models, and where secrets are found. Only the names. A switch that the
 generator does not know as one stands here too. Not here are names that are put together while running: a
-read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF` and `_EXPIRES_AT`.
+read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF` and `_EXPIRES_AT`,
+and the old `ALVA_` names, which the voice still reads when the `KALIV_` one is not set.
 
 - `KALIV_AGENT3_APPROVAL_DB`
 - `KALIV_AGENT3_APPROVAL_SECRET`
@@ -235,6 +236,8 @@ read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF
 - `MODELRIG_PAIRING_TTL`
 - `MODELRIG_PORT`
 - `MODELRIG_VOICES_DIR`
+- `MODELRIG_WORKER_HOST`
+- `MODELRIG_WORKER_PORT`
 - `MODELRIG_WORKER_URL`
 
 ## Desktop credential storage

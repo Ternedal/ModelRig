@@ -80,13 +80,14 @@ _CONSTANT = re.compile(r'^(\w+)\s*(?::\s*\w+\s*)?=\s*\(?\s*"(KALIV_[A-Z0-9_]+)"'
 # What decides safety and is not on or off. Written here, and held to the code by
 # tests/workflow_current_state.py, which asks the code itself what each is when nothing is set.
 _MODES = (
-    ("KALIV_AGENT3_MEMORY_STORE", "`legacy`, `protected`", "`legacy`", "anything else stops Agent 3's mount"),
+    ("KALIV_AGENT3_MEMORY_STORE", "`legacy`, `protected`", "`legacy`", "anything else is refused, also a space: what needs the store does not start"),
     ("KALIV_CONVERSATIONS_SCOPE", "`installation`", "device grant",
      "`installation` lets every paired device in; anything else is the grant"),
     ("KALIV_OLLAMA_EGRESS_LOCK", "`off`, `required`", "`off` or `required`",
      "`required` when the lock's mark is on the machine or cannot be read, also if this says `off`; anything else is invalid"),
     ("KALIV_TOOL_ACTOR_MODE", "`legacy`, `bound`", "`legacy`", "anything else is refused, or taken for `bound`"),
-    ("KALIV_TOOL_ISOLATION", "`process`", "in the worker's own process", "only for tools that say they can be isolated"),
+    ("KALIV_TOOL_ISOLATION", "`process`, `1`, `true`", "in the worker's own process",
+     "only for tools that say they can be isolated; file capabilities need exactly `process`"),
 )
 
 
@@ -167,7 +168,7 @@ def _other_names() -> list[str]:
     """Every other name in the code. What the patterns above do not know as a switch is here: a list that
     cannot say what it has missed is how five of them stayed hidden."""
     named: set[str] = set()
-    for folder, ending in (("worker/app", "*.py"), ("backend", "*.go")):
+    for folder, ending in (("worker", "*.py"), ("backend", "*.go")):
         for file in (ROOT / folder).rglob(ending):
             if not file.name.endswith("_test.go"):
                 text = file.read_text(encoding="utf-8", errors="replace")
@@ -309,11 +310,12 @@ def render() -> str:
     for name, values, unset, also in _MODES:
         L.append(f"| `{name}` | {values} | {unset} | {also} |")
     L.append("")
-    L.append("## Every other name in the code")
+    L.append("## Every other name in the worker and the backend")
     L.append("")
     L.append("Settings: paths, addresses, limits, models, and where secrets are found. Only the names. A switch that the")
     L.append("generator does not know as one stands here too. Not here are names that are put together while running: a")
-    L.append("read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF` and `_EXPIRES_AT`.")
+    L.append("read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF` and `_EXPIRES_AT`,")
+    L.append("and the old `ALVA_` names, which the voice still reads when the `KALIV_` one is not set.")
     L.append("")
     for name in _other_names():
         L.append(f"- `{name}`")
