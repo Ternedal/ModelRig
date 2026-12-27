@@ -368,6 +368,8 @@ def main():
                            ("with a unique index by our name", instead(made(), "idx_agent_memories_updated", "CREATE UNIQUE INDEX idx_agent_memories_updated ON agent_memories(updated_at DESC)")),
                            ("with only our lookup", [step for step in made(encrypted=True) if LOOKUP in step]),
                            ("with a rule in our table", [step.replace("subject TEXT NOT NULL", "subject TEXT NOT NULL CHECK(subject<>'')") for step in made()]),
+                           ("that replaces on a conflict", [step.replace("id TEXT PRIMARY KEY", "id TEXT PRIMARY KEY ON CONFLICT REPLACE", 1) for step in made()]),
+                           ("that asks for its links late", [step.replace("REFERENCES agent_memories(id)", "REFERENCES agent_memories(id) DEFERRABLE INITIALLY DEFERRED") for step in made()]),
                            ("with another type in our table", [step.replace("confidence REAL", "confidence TEXT") for step in made()]),
                            ("with our mark and another's tables", [f"PRAGMA application_id={0x4B504D31}", "CREATE TABLE photos (id)"]),
                            ("with Agent 3's mark and another's tables", [f"PRAGMA application_id={0x4B414731}", "CREATE TABLE photos (id)"])):

@@ -279,7 +279,7 @@ Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and
 P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.
 
-One way in (U2-M1e): `worker_memory4_one_way_in.py` (172 checks) mounts the writer, the reader and Agent 3 as the
+One way in (U2-M1e): `worker_memory4_one_way_in.py` (178 checks) mounts the writer, the reader and Agent 3 as the
 worker does. It first shows the planner being told a private memory, and then that it is not: with each switch, after
 they are off, for what the real writer stored before there was an owner, when a backup from then is put back by
 `backup.py`, between two processes in either order, in the encrypted store, and for names and links that could lead
