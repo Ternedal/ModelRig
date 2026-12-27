@@ -29,6 +29,7 @@ if __name__ == "__main__" and not sys.flags.isolated:  # before any import that 
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -72,7 +73,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # the redirect is then the answer, as an HTTPError
 
 
-# For all that this script asks: straight to this machine, whatever proxy the window or Windows has.
+# For Ollama, and for the first question to each process: straight to this machine, whatever proxy the window or Windows has.
 _open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
 
 
@@ -359,17 +360,19 @@ class Trial:
 
     def ask(self, method, path, body=None, token=None, headers=None):
         self.may_be_asked()
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-            headers={**(headers or {}), **({"Authorization": f"Bearer {token}"} if token else {})})
+        # Not by urllib, which asks the backend to hang up at once: what it has then not read of a refused
+        # question makes Windows throw the answer away, now and then. This has no proxy and no redirects.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
-            with _open(request, timeout=60) as answer:
-                return answer.status, answer.read().decode()
-        except urllib.error.HTTPError as refused:
-            return refused.code, refused.read().decode()
+            connection.request(method, path, None if body is None else json.dumps(body).encode(),
+                               {**(headers or {}), **({"Authorization": f"Bearer {token}"} if token else {})})
+            answer = connection.getresponse()
+            return answer.status, answer.read().decode()
+        finally:
+            connection.close()
 
     def pairing_code(self):
-        status, body = self.ask("POST", "/api/v1/pair/start", {}, headers=self.admin)
+        status, body = self.ask("POST", "/api/v1/pair/start", headers=self.admin)
         if status != 200:
             raise Refused(f"Ingen parringskode ({status}).")
         return json.loads(body)["code"]
