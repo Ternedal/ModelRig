@@ -84,10 +84,11 @@ _MODES = (
     ("KALIV_CONVERSATIONS_SCOPE", "`installation`", "device grant",
      "`installation` lets every paired device in; anything else is the grant"),
     ("KALIV_OLLAMA_EGRESS_LOCK", "`off`, `required`", "`off` or `required`",
-     "`required` when the lock's mark is on the machine or cannot be read, also if this says `off`; anything else is invalid"),
+     "`required` when the lock's mark is on the machine or cannot be read, also if this says `off`; anything else is invalid. Capitals and spaces around it do not count"),
     ("KALIV_TOOL_ACTOR_MODE", "`legacy`, `bound`", "`legacy`", "anything else is refused, or taken for `bound`"),
     ("KALIV_TOOL_ISOLATION", "`process`, `1`, `true`", "in the worker's own process",
-     "only for tools that say they can be isolated; file capabilities need exactly `process`"),
+     "only for tools that say they can be isolated; file capabilities need `process`. Capitals and spaces around it do not "
+     "count, and anything else is as nothing set"),
 )
 
 

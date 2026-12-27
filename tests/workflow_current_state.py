@@ -157,6 +157,18 @@ with _mock.patch.dict(_os.environ):
     for _blank in (" ", "\t"):
         _os.environ["KALIV_AGENT3_MEMORY_STORE"] = _blank
         check(_closed(_gateway.memory_store_mode), f"nor does a memory store of nothing but space ({_blank!r})")
+    from app import file_capabilities as _files
+    _os.environ["KALIV_TOOL_ISOLATION"] = " PROCESS "
+    _files._require_process_isolation()
+    check(type(_tools._select_executor()).__name__ == "ProcessExecutor" and "Capitals and spaces" in _modes["KALIV_TOOL_ISOLATION"][2],
+          "capitals and spaces around process do not count, for tools or for files")
+    for _value in ("1", "true", "nonsense"):
+        _os.environ["KALIV_TOOL_ISOLATION"] = _value
+        check(_closed(_files._require_process_isolation), f"{_value} is not enough for file capabilities")
+    check(type(_tools._select_executor()).__name__ == "InProcessExecutor", "and a value that nobody knows leaves tools in the worker's process")
+    _os.environ["KALIV_OLLAMA_EGRESS_LOCK"] = " REQUIRED "
+    check(_lock._mode_for(("absent", None)) == "required" and "Capitals and spaces" in _modes["KALIV_OLLAMA_EGRESS_LOCK"][2],
+          "nor do they for the egress lock")
     for _value in ("process", "1", "true"):
         _os.environ["KALIV_TOOL_ISOLATION"] = _value
         check(type(_tools._select_executor()).__name__ == "ProcessExecutor" and f"`{_value}`" in _modes["KALIV_TOOL_ISOLATION"][0].split(", "),
