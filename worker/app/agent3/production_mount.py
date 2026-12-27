@@ -8,6 +8,7 @@ migration and no protected-to-legacy fallback.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -181,6 +182,9 @@ def mount_agent3(
         task_plan_path = _paths.resolve(
             "./kaliv-agent3-task-plans.db", env="KALIV_AGENT3_TASK_PLAN_DB"
         )
+
+        if Path(memory_path).resolve() in {Path(plan_path).resolve(), Path(task_plan_path).resolve()}:
+            raise RuntimeError("Agent 3's plans and the memory store must be files of their own")
 
         memory_surface = mount_memory_surface(
             app,

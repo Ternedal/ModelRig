@@ -15,6 +15,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "worker"), str(ROOT / "tests")]
@@ -27,6 +28,7 @@ from app.agent3.memory import MemoryStore  # noqa: E402
 from app.agent3.production_mount import close_agent3, mount_agent3  # noqa: E402
 from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectionCodec  # noqa: E402
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
+from app.agent3.memory_protected_lookup import ProtectedMemoryVerbatimLookupMigrator  # noqa: E402
 from app.memory.context_mount import close_memory4_context, mount_memory4_context  # noqa: E402
 from app import backup  # noqa: E402
 from app.memory import ownership  # noqa: E402
@@ -67,9 +69,28 @@ class Provider:
         return bytes(b ^ 0x5A for b in ciphertext[6:])
 
 
-with closing(sqlite3.connect(":memory:")) as _made:
-    OURS = "CREATE TABLE agent_memories (id TEXT PRIMARY KEY, " + ", ".join(sorted(ownership._PLAIN - {"id"})) + ")"
-    _made.execute(OURS)
+def made(*more, encrypted=False):
+    """The steps to a store by the code that makes them, not by the list that they are compared with."""
+    folder = Path(tempfile.mkdtemp())
+    MemoryStore(str(folder / "m.db")).close()
+    if encrypted:
+        codec = MemoryProtectionCodec(Provider())
+        assert MemoryProtectionMigrator(folder / "m.db", codec).migrate().complete
+        assert ProtectedMemoryVerbatimLookupMigrator(folder / "m.db", codec).migrate().complete
+    with closing(sqlite3.connect(folder / "m.db")) as store:
+        steps = [sql for [sql] in store.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type DESC")]
+    shutil.rmtree(folder)
+    return [*steps, *more]
+
+
+def instead(steps, name, *new):
+    """The same store with something else by the name of [name]."""
+    kept = [step for step in steps if name not in step.split("(")[0] and f"ON {name}(" not in step]
+    assert len(kept) < len(steps)
+    return [*kept, *new]
+
+
+LOOKUP, INDEXED, MIGRATED = "agent_memory_protected_verbatim_lookup", "agent_memory_protected_lookup_migrations", "agent_memory_protection_migrations"
 TRIGGER = "CREATE TRIGGER t AFTER INSERT ON agent_memories BEGIN DELETE FROM agent_memories; END"
 
 
@@ -335,9 +356,18 @@ def main():
                            ("marked, with a table of our name", ["PRAGMA application_id=77", "CREATE TABLE agent_memories (id)"]),
                            ("with a name that looks like SQLite's", ["CREATE TABLE sqliteX (id)"]),
                            ("with an empty table of our name", ["CREATE TABLE agent_memories (id INTEGER PRIMARY KEY, note)"]),
-                           ("with our table and another", [OURS, "CREATE TABLE photos (id)"]), ("with our table and a trigger", [OURS, TRIGGER]),
-                           ("with our table and a view", [OURS, "CREATE VIEW v AS SELECT 1"]), ("with our table and an index", [OURS, "CREATE INDEX mine ON agent_memories(kind)"]),
-                           ("with our columns and one more", [OURS, "ALTER TABLE agent_memories ADD COLUMN stars"]),
+                           ("with our table and another", made("CREATE TABLE photos (id)")), ("with our table and a trigger", made(TRIGGER)),
+                           ("with our table and a view", made("CREATE VIEW v AS SELECT 1")), ("with our table and an index", made("CREATE INDEX mine ON agent_memories(kind)")),
+                           ("with our columns and one more", made("ALTER TABLE agent_memories ADD COLUMN stars")),
+                           ("with another table by the name of the lookup", instead(made(encrypted=True), LOOKUP, f"CREATE TABLE {LOOKUP} (memory_id TEXT PRIMARY KEY, note TEXT)",
+                                                                                      f"INSERT INTO {LOOKUP} VALUES ('m1','not ours')")),
+                           ("with the lookup beside a plain store", made(f"CREATE TABLE {LOOKUP} (memory_id TEXT PRIMARY KEY, note TEXT)", f"INSERT INTO {LOOKUP} VALUES ('m1','not ours')")),
+                           ("with another table by the name of the migrations", instead(made(encrypted=True), MIGRATED, f"CREATE TABLE {MIGRATED} (id TEXT PRIMARY KEY)")),
+                           ("with another table by the name of the lookup's migrations", instead(made(encrypted=True), INDEXED, f"CREATE TABLE {INDEXED} (id TEXT PRIMARY KEY)")),
+                           ("with another index by our name", instead(made(), "idx_agent_memories_updated", "CREATE INDEX idx_agent_memories_updated ON agent_memories(created_at)")),
+                           ("with a unique index by our name", instead(made(), "idx_agent_memories_updated", "CREATE UNIQUE INDEX idx_agent_memories_updated ON agent_memories(updated_at DESC)")),
+                           ("with a rule in our table", [step.replace("subject TEXT NOT NULL", "subject TEXT NOT NULL CHECK(subject<>'')") for step in made()]),
+                           ("with another type in our table", [step.replace("confidence REAL", "confidence TEXT") for step in made()]),
                            ("with our mark and another's tables", [f"PRAGMA application_id={0x4B504D31}", "CREATE TABLE photos (id)"]),
                            ("with Agent 3's mark and another's tables", [f"PRAGMA application_id={0x4B414731}", "CREATE TABLE photos (id)"])):
             for how, switches in (("Agent 3", ()), ("the writer", (WRITE,)), ("the reader", (READ,))):
@@ -354,6 +384,78 @@ def main():
                 except NotAMemoryStore:
                     check((folder / "memory.db").read_bytes() == before and [f.name for f in folder.glob("memory*")] == ["memory.db"],
                           f"a database {name}: {how} does not start, and leaves it as it was")
+        print("and every store that we have made is known, also one that was cut off")
+        for name, steps in (("plain", made()), ("encrypted, with its lookup", made(encrypted=True)), ("without its indexes yet", [s for s in made() if "INDEX" not in s]),
+                            ("encrypted, without its lookup yet", [s for s in made(encrypted=True) if LOOKUP not in s and INDEXED not in s]),
+                            ("encrypted, the receipt not made yet", [s for s in made(encrypted=True) if LOOKUP not in s and INDEXED not in s and MIGRATED not in s])):
+            file = base / f"{name}.db"
+            with closing(sqlite3.connect(file)) as store:
+                for step in steps:
+                    store.execute(step)
+                store.commit()
+            check(owner_of(file) == NEW, f"{name}")
+
+        print("the reproduction: a row of somebody else's by the id of a memory that is forgotten")
+        erased = base / "erased"
+        erased.mkdir()
+        store = MemoryStore(str(erased / "memory.db"))
+        gone = store.create(subject="user", predicate="said", value="ordet er Solsikke", sensitivity="private")
+        store.delete(gone.id, expected_updated_at=gone.updated_at)
+        store.close()
+        with closing(sqlite3.connect(erased / "memory.db")) as store:
+            store.execute(f"CREATE TABLE {LOOKUP} (memory_id TEXT PRIMARY KEY, note TEXT)")
+            store.execute(f"INSERT INTO {LOOKUP} VALUES (?,'not ours')", (gone.id,))
+            store.commit()
+        before = (erased / "memory.db").read_bytes()
+        for how, switches in (("Agent 3", ()), ("the writer", (WRITE,)), ("the reader", (READ,))):
+            try:
+                with Worker(erased, *switches):
+                    check(False, f"{how} does not start on it")
+            except NotAMemoryStore:
+                check((erased / "memory.db").read_bytes() == before, f"{how} does not start on it, and the row is still there")
+
+        print("what was opened is asked, wherever it is opened")
+        for store in ("legacy", "protected"):
+            for how, switches, owner, places in (("Agent 3", (), AGENT3, ("app.agent3.memory_surface.MemoryStore", "app.agent3.memory_surface.ProtectedMemoryWriter")),
+                                                 ("the writer", (WRITE,), PERSONAL, ("app.agent3.memory.MemoryStore", "app.agent3.memory_protected_writer.ProtectedMemoryWriter")),
+                                                 ("the reader", (READ,), PERSONAL, ("app.agent3.memory_legacy_reader.LegacyMemoryReader", "app.agent3.memory_protected_reader.ProtectedMemoryReader"))):
+                folder = base / f"asked {store} {how}"
+                folder.mkdir()
+                for name, whose in (("memory.db", owner), ("other.db", PERSONAL if owner == AGENT3 else AGENT3)):
+                    remember(folder / name, "ordet er Solsikke")
+                    if store == "protected":
+                        assert MemoryProtectionMigrator(folder / name, MemoryProtectionCodec(Provider())).migrate().complete
+                    claim(folder / name, whose, said_by_operator=True)
+                place, name = places[store == "protected"].rsplit(".", 1)
+                real, opened = getattr(sys.modules[place], name), []
+
+                def another(_path, *args, **more):
+                    opened.append(real(folder / "other.db", *args, **more))
+                    return opened[-1]
+                worker = Worker(folder, *switches, store=store)
+                with mock.patch(f"{place}.{name}", another):
+                    try:
+                        with worker:
+                            check(False, f"{store}: {how} does not use another store than it looked at")
+                    except NotAMemoryStore:
+                        paths = [p for p in worker.app.openapi()["paths"] if "memory" in p]
+                        closed = []
+                        for one_opened in opened:
+                            try:
+                                one_opened._conn.execute("SELECT 1")
+                            except Exception:
+                                closed.append(one_opened)
+                        check(opened and paths == [] and closed == opened, f"{store}: {how} does not use another store than it looked at", (paths, len(opened), len(closed)))
+        os.environ["KALIV_AGENT3_PLAN_DB"] = str(base / "shared" / "memory.db")
+        (base / "shared").mkdir()
+        try:
+            worker = Worker(base / "shared")
+            os.environ["KALIV_AGENT3_PLAN_DB"] = str(worker.db)
+            with worker:
+                check(False, "plans in the memory store are refused")
+        except RuntimeError:
+            check(not worker.db.exists(), "plans in the memory store are refused, before either is made")
+
         # As a program that was cut off leaves it: opening it for writing would carry its log into the file.
         busy = base / "busy.db"
         with closing(sqlite3.connect(busy)) as store:
