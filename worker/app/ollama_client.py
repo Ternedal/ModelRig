@@ -213,18 +213,14 @@ async def require_local_model(model: str) -> None:
 
 
 async def chat(messages: list[dict], model: str | None = None,
-               format: dict | None = None, num_ctx: int | None = None) -> str:
+               format: dict | None = None) -> str:
     """One non-streamed chat. ``format`` is Ollama's structured output: a JSON
-    schema the answer is constrained to. ``num_ctx`` is the model's window in
-    tokens; past it Ollama drops prompt text without an error. Both are left out
-    of the request when None."""
+    schema the answer is constrained to. Left out of the request when None."""
     model = model or GEN_MODEL
     await require_local_model(model)
     body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE}
     if format is not None:
         body["format"] = format
-    if num_ctx is not None:
-        body["options"] = {"num_ctx": num_ctx}
     try:
         async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/chat", json=body)
@@ -233,6 +229,49 @@ async def chat(messages: list[dict], model: str | None = None,
     if r.status_code != 200:
         raise OllamaError(f"chat failed ({r.status_code}): {r.text[:200]}")
     return r.json().get("message", {}).get("content", "")
+
+
+class NotThisMachineError(OllamaError):
+    """The configured Ollama is not a loopback address; nothing was sent to it."""
+
+
+async def chat_on_this_machine(messages: list[dict], model: str, *,
+                               format: dict, num_ctx: int) -> str:
+    """One chat that must stay on this machine and must be read whole.
+
+    For what Kaliv holds in mind: the user's words, what the camera reported,
+    memory. ``chat`` proves that the *model* is local to the daemon it asks;
+    where that daemon is comes from MODELRIG_OLLAMA_URL. Here the address must
+    also be a loopback IPv4 literal, the rule the egress barrier uses, and it is
+    checked before anything is sent, the model's name included. The model proof
+    and the barrier's admission then run as for every local call, and proof and
+    chat go to the same address, without proxies or redirects.
+
+    Ollama's default is to drop text from a prompt that is too long, and to
+    drop the start again while it answers. Both are switched off: it refuses the
+    prompt (413), counted with the model's own tokenizer and template, or ends
+    the answer. An answer that ended for lack of room is refused here.
+
+    Errors say what failed and never repeat what Ollama wrote back, which can
+    hold the prompt.
+    """
+    if ollama_egress_lock.canonical_endpoint(OLLAMA_URL) is None:
+        raise NotThisMachineError(
+            "the configured Ollama address is not an IPv4 loopback address; nothing was sent")
+    await require_local_model(model)
+    body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE,
+            "format": format, "options": {"num_ctx": num_ctx}, "truncate": False, "shift": False}
+    try:
+        async with _local_client(TIMEOUT) as c:
+            r = await c.post(f"{OLLAMA_URL}/api/chat", json=body)
+    except httpx.HTTPError as e:
+        raise OllamaError(f"cannot reach the local Ollama ({type(e).__name__})") from None
+    if r.status_code != 200:
+        raise OllamaError(f"the local chat was refused ({r.status_code})")
+    answer = r.json()
+    if answer.get("done_reason") == "length":
+        raise OllamaError("the answer did not fit the model's window")
+    return answer.get("message", {}).get("content", "")
 
 
 def _validate_cloud_url(base_url: str) -> None:

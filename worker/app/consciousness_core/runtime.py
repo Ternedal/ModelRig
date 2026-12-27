@@ -104,7 +104,10 @@ def compose_runtime(
             # Structured output: Ollama constrains the answer to the proposal's
             # content schema. Without it a real model does not know the fields
             # and every proposal fails validation (#2592).
-            return await ollama_client.chat(
+            #
+            # What Kaliv holds in mind goes in the prompt, so the call must stay
+            # on this machine and be read whole.
+            return await ollama_client.chat_on_this_machine(
                 messages, model, format=content_schema, num_ctx=CONTEXT_WINDOW_TOKENS
             )
 

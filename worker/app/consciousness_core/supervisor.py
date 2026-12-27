@@ -23,6 +23,7 @@ from .cycle import (
     CognitiveCycleCoordinator,
     CognitiveCycleResult,
     CognitiveWorkspace,
+    ReplyTarget,
     RuntimeWorldState,
     WorkspaceCandidate,
     build_workspace,
@@ -571,6 +572,17 @@ class CognitionSupervisorKernel:
         if oriented_state.last_experience_ref != state.last_experience_ref:
             raise SupervisorContractError("supervisor orientation changed memory binding")
 
+        # The turn the model answers is the turn C23-A binds the answer to: the
+        # one user turn this plan selected. Newer words may already be in the
+        # world while they wait for their own cycle. With none or several
+        # selected there is nothing to answer, as in build_response_guidance.
+        user_turns = [item for item in selected if item.kind == "user_turn"]
+        reply_to = (
+            ReplyTarget(source_ref=user_turns[0].source_ref, text=user_turns[0].summary)
+            if len(user_turns) == 1
+            else None
+        )
+
         cycle_result = await self._cycle.run(
             state=oriented_state,
             world=current_world,
@@ -584,6 +596,7 @@ class CognitionSupervisorKernel:
             present_context=present_context,
             retired_continuity_state=retired_continuity_state,
             retired_continuity_orientation=retired_continuity_orientation,
+            reply_to=reply_to,
             requested_reasoning_mode="normal",
         )
         reduction = reduce_post_cycle(

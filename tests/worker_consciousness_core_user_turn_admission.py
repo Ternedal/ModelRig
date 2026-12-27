@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 import json
 import os
 import sys
@@ -92,30 +93,8 @@ class BlockingEngine(Engine):
 
 
 def deterministic_clock():
-    wall = iter(
-        [
-            1_700_000_000_000_000_000,
-            1_700_000_001_000_000_000,
-            1_700_000_002_000_000_000,
-            1_700_000_003_000_000_000,
-            1_700_000_004_000_000_000,
-            1_700_000_005_000_000_000,
-            1_700_000_006_000_000_000,
-            1_700_000_007_000_000_000,
-        ]
-    )
-    mono = iter(
-        [
-            10_000_000_000,
-            11_000_000_000,
-            12_000_000_000,
-            13_000_000_000,
-            14_000_000_000,
-            15_000_000_000,
-            16_000_000_000,
-            17_000_000_000,
-        ]
-    )
+    wall = itertools.count(1_700_000_000_000_000_000, 1_000_000_000)
+    mono = itertools.count(10_000_000_000, 1_000_000_000)
     return TrustedRuntimeClock(
         wall_time_ns=lambda: next(wall),
         monotonic_ns=lambda: next(mono),
@@ -254,37 +233,98 @@ class UserTurnAdmissionTests(unittest.TestCase):
         self.assertEqual(observation.confidence, 1.0)
         self.assertIn("backend-chat:req-001", observation.source_refs)
 
-    def test_the_model_reads_each_spoken_turn_and_its_answer_becomes_the_reply(self):
-        """From the admitted words to the reply, with only the model call faked."""
+    def answering_session(self, prompts):
+        """A session where only the model call is faked: it answers what it is told to answer."""
         from app.consciousness_core import OllamaThoughtEngine, ThoughtProposal
 
-        prompts = []
-
         async def chat(messages, model):
-            prompts.append(json.loads(messages[1]["content"]))
-            said = [
-                item["proposition"]
-                for item in prompts[-1]["context"]["world_state"]["observations"]
-                if item["subject_ref"] == "actor:user"
-            ]
+            prompts.append(json.loads(messages[1]["content"])["context"])
+            target = prompts[-1].get("reply_to")
             answer = {
                 key: value
                 for key, value in FIXTURES["thought_proposal"].items()
-                if key in ThoughtProposal.model_fields
-                and key not in {"proposal_id", "request_id"}
+                if key in ThoughtProposal.model_fields and key not in {"proposal_id", "request_id"}
             }
-            return json.dumps({**answer, "attention_suggestions": [], "response_intent": "Svar på: " + said[-1]})
+            return json.dumps({
+                **answer,
+                "attention_suggestions": [],
+                "response_intent": "Svar på: " + target["text"] if target else "UOPFORDRET",
+            })
 
-        session, _ = self.session(OllamaThoughtEngine(chat))
+        return self.session(OllamaThoughtEngine(chat))[0]
+
+    def say(self, session, number, words):
+        return session.submit_reported_user_turn(
+            turn_id=f"req-{number}", user_text=words, source_ref=f"voice-asr:req-{number}"
+        ).cognition_event.event_id
+
+    def wide_profile(self):
+        return self.profile().model_copy(update={"context_capacity_tokens": 32768})
+
+    def test_the_model_reads_each_spoken_turn_and_its_answer_becomes_the_reply(self):
+        """From the admitted words to the reply, with only the model call faked."""
+        prompts = []
+        session = self.answering_session(prompts)
         for number, words in enumerate(("Hvad hedder hovedstaden i Frankrig?", "Og hvor mange bor der?")):
-            admitted = session.submit_reported_user_turn(
-                turn_id=f"req-{number}", user_text=words, source_ref=f"voice-asr:req-{number}"
-            )
-            event_id = admitted.cognition_event.event_id
-            run(session.step(profile=self.profile(), required_event_id=event_id))
+            event_id = self.say(session, number, words)
+            run(session.step(profile=self.wide_profile(), required_event_id=event_id))
             guidance = session.consume_response_guidance(user_turn_event_id=event_id)
             self.assertEqual(guidance.text, "Svar på: " + words)
         self.assertEqual(len(prompts), 2)
+        heard = [o["proposition"] for o in prompts[1]["world_state"]["observations"]]
+        self.assertIn("Hvad hedder hovedstaden i Frankrig?", heard, "the first turn is background for the second")
+
+    def test_the_answer_belongs_to_the_turn_the_plan_chose_not_to_the_newest(self):
+        """#2746 review P2.1: four events a cycle; a second turn is in the world but waits."""
+        from app.consciousness_core import WorldEvidenceEvent
+
+        prompts = []
+        session = self.answering_session(prompts)
+        first = self.say(session, 1, "Første spørgsmål")
+        for number in range(3):
+            session.submit_world_evidence(
+                WorldEvidenceEvent(
+                    schema="kaliv-consciousness-core/world-evidence-event/v1",
+                    event_id="wevt-" + str(number) * 32,
+                    subject_ref="scene:room",
+                    proposition=f"Kamera {number}",
+                    confidence=1.0,
+                    epistemic_status="observed",
+                    source_refs=[f"camera:{number}"],
+                    observed_sequence=1,
+                    production_activation=False,
+                ),
+                attention_salience=1.0,
+            )
+        second = self.say(session, 5, "Andet spørgsmål")
+        step = run(session.step(profile=self.wide_profile(), required_event_id=first))
+        chosen = step.supervisor_step.plan.selected_event_ids
+        self.assertIn(first, chosen)
+        self.assertNotIn(second, chosen, "the setup must leave the second turn waiting")
+        self.assertIn("Andet spørgsmål", json.dumps(prompts[0], ensure_ascii=False))
+        self.assertEqual(prompts[0]["reply_to"]["text"], "Første spørgsmål")
+        self.assertEqual(
+            session.consume_response_guidance(user_turn_event_id=first).text, "Svar på: Første spørgsmål"
+        )
+
+    def test_the_same_words_twice_are_two_turns(self):
+        prompts = []
+        session = self.answering_session(prompts)
+        for number in (1, 2):
+            event_id = self.say(session, number, "Hvad nu?")
+            run(session.step(profile=self.wide_profile(), required_event_id=event_id))
+            self.assertIsNotNone(session.consume_response_guidance(user_turn_event_id=event_id))
+        self.assertNotEqual(prompts[0]["reply_to"]["source_ref"], prompts[1]["reply_to"]["source_ref"])
+
+    def test_two_turns_in_one_cycle_give_no_target_and_no_reply(self):
+        prompts = []
+        session = self.answering_session(prompts)
+        events = [self.say(session, n, f"Spørgsmål {n}") for n in (1, 2)]
+        step = run(session.step(profile=self.wide_profile()))
+        self.assertEqual(set(step.supervisor_step.plan.selected_event_ids), set(events))
+        self.assertNotIn("reply_to", prompts[0])
+        for event_id in events:
+            self.assertIsNone(session.consume_response_guidance(user_turn_event_id=event_id))
 
     def test_two_new_user_turns_get_monotonic_source_sequence(self):
         session, _ = self.session()

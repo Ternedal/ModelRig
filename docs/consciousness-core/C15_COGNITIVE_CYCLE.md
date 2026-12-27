@@ -46,21 +46,39 @@ bounded materialized state it is supposed to reason about, not only opaque hashe
 ### What the model reads
 
 `OllamaThoughtEngine` puts the packet in the prompt as `context`. Until
-27 December 2026 it received the packet and left it out: the model saw hashes
-only, and on the rig three of four spoken turns gave no reply.
+27 December 2026 it received the packet and left it out, so the model saw refs
+and hashes only.
 
-- The model reads a copy. The packet and the refs bound to it are unchanged.
-- Only selected workspace candidates are shown, and observations without their
-  ids and source refs.
-- The local call asks for a window of 8192 tokens. If the context is too long,
-  the oldest observations are left out first, never the user's latest words,
-  then the least salient workspace entries. What still does not fit is refused
-  before the model is called.
-- The size is an estimate (two characters for each token), not a tokenizer.
-- The prompt says that the context is data and not instructions. That is
-  guidance to a model, not a control. What limits the model is the authority
-  below.
-- The model call requires a proven local model, as before.
+- **One turn to answer.** When the plan selected exactly one user turn, the
+  packet carries it as `reply_to` (words and evidence ref). It is the turn C23-A
+  binds the answer to. Newer words that wait for their own cycle are background.
+  With none or several user turns selected there is no `reply_to`, and no
+  guidance is created.
+- **A copy, without what only Kaliv can use.** Unselected workspace candidates,
+  ids and the reference-only request are left out. The packet and the refs bound
+  to it are unchanged.
+- **Size.** The call asks for a window of 12288 tokens, or less if the profile
+  says less. 2048 are kept for the answer and 256 for the template. The rest is
+  counted in UTF-8 bytes, because a token stands for at least one byte in the
+  tokenizers local models use. Too much context loses, in this order: the episode
+  outline, the oldest observations, the least salient workspace entries, the
+  present context, continuity, self state. `reply_to` is never left out; if it
+  does not fit, the call is refused before the model is asked.
+- **Ollama does not cut the prompt either.** The call sends `truncate: false` and
+  `shift: false`. Ollama 0.40.16 then refuses a prompt that is too long, counted
+  with the model's own tokenizer and template. An answer that runs out of room is
+  refused. An Ollama that does not know these fields ignores them; then the
+  byte count is what holds.
+- **Profiles.** With `context_capacity_tokens` below about 5700 a cycle cannot
+  run: the instructions alone take more. At 8192 little background fits. Use
+  12288 or more, for both profiles in a model swap.
+- **On this machine.** The call is refused unless the configured Ollama is
+  `http://127.0.0.1:<port>`, checked before anything is sent, and then the model
+  must be proven local. This applies also when the egress lock is off. It does not
+  show that nothing behind that port forwards the text; that is what the model
+  proof and the egress barrier are for.
+- **Not a control.** The prompt says that the context is data. What limits the
+  model is the authority below.
 
 ## Authority
 
