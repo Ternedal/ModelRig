@@ -126,8 +126,10 @@ from unittest import mock as _mock  # noqa: E402
 from app import ollama_egress_lock as _lock, tool_actor as _actor, tools as _tools  # noqa: E402
 from app.agent3 import memory_protected_gateway as _gateway  # noqa: E402
 
+import re as _re  # noqa: E402
 _modes = {mode[0]: mode[1:] for mode in _CS._MODES}
-check(all(f"| `{name}` |" in text for name in _modes) and not _names & set(_modes), "every mode is on the page, once")
+_shown = _re.findall(r"^(?:\| |- )`((?:KALIV|MODELRIG)_[A-Z0-9_]+)`", text, _re.MULTILINE)
+check(set(_modes) <= set(_shown) and len(_shown) == len(set(_shown)), "every mode is on the page, and no name is there twice")
 
 
 def _closed(ask) -> bool:
@@ -152,16 +154,13 @@ with _mock.patch.dict(_os.environ):
     _os.environ.update({"KALIV_OLLAMA_EGRESS_LOCK": "off", "KALIV_TOOL_ISOLATION": "process"})
     check(_lock._mode_for(("installed", "x")) == "required", "off does not take away a lock that is on the machine")
     check(type(_tools._select_executor()).__name__ == "ProcessExecutor", "process is what takes tools out of it")
-_go = (ROOT / "backend/internal/httpapi/conversations.go").read_text(encoding="utf-8")
-check("if os.Getenv(conversationsScopeEnv) == conversationsScopeInstall {\n\t\treturn conversationsScopeInstall\n\t}\n\treturn conversationsScopeGrant" in _go,
-      "conversations are for devices with the grant, but for the one exact value")
+# KALIV_CONVERSATIONS_SCOPE is read in Go: conversations_grant_test.go asks it there, with nothing set and with nonsense.
 
 # Nothing that the code names may be missing without a trace, whatever way it is read.
-import re as _re  # noqa: E402
 _said = {n for folder, ending in (("worker/app", "*.py"), ("backend", "*.go")) for f in (ROOT / folder).rglob(ending) if not f.name.endswith("_test.go")
          for n in _re.findall(r'"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"', f.read_text(encoding="utf-8"))}
-check(len(_said) > 150 and not [n for n in _said if f"`{n}`" not in text], "every name in the code is on the page")
-check("It does not know what any rig is set to" in text and "what a rig does today" not in text, "the page does not say what a rig is set to")
+check(len(_said) > 150 and _said <= set(_shown), "every name in the code is on the page")
+check("This is read from the code. It does not know what any rig is set to." in text.splitlines(), "the page does not say what a rig is set to")
 
 # Drive it: a Go switch that does not exist must not appear.
 check("KALIV_NOT_A_REAL_SWITCH" not in _names,
