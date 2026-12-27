@@ -366,6 +366,7 @@ def main():
                            ("with another table by the name of the lookup's migrations", instead(made(encrypted=True), INDEXED, f"CREATE TABLE {INDEXED} (id TEXT PRIMARY KEY)")),
                            ("with another index by our name", instead(made(), "idx_agent_memories_updated", "CREATE INDEX idx_agent_memories_updated ON agent_memories(created_at)")),
                            ("with a unique index by our name", instead(made(), "idx_agent_memories_updated", "CREATE UNIQUE INDEX idx_agent_memories_updated ON agent_memories(updated_at DESC)")),
+                           ("with only our lookup", [step for step in made(encrypted=True) if LOOKUP in step]),
                            ("with a rule in our table", [step.replace("subject TEXT NOT NULL", "subject TEXT NOT NULL CHECK(subject<>'')") for step in made()]),
                            ("with another type in our table", [step.replace("confidence REAL", "confidence TEXT") for step in made()]),
                            ("with our mark and another's tables", [f"PRAGMA application_id={0x4B504D31}", "CREATE TABLE photos (id)"]),
