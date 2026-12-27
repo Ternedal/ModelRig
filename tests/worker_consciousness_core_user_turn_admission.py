@@ -254,6 +254,38 @@ class UserTurnAdmissionTests(unittest.TestCase):
         self.assertEqual(observation.confidence, 1.0)
         self.assertIn("backend-chat:req-001", observation.source_refs)
 
+    def test_the_model_reads_each_spoken_turn_and_its_answer_becomes_the_reply(self):
+        """From the admitted words to the reply, with only the model call faked."""
+        from app.consciousness_core import OllamaThoughtEngine, ThoughtProposal
+
+        prompts = []
+
+        async def chat(messages, model):
+            prompts.append(json.loads(messages[1]["content"]))
+            said = [
+                item["proposition"]
+                for item in prompts[-1]["context"]["world_state"]["observations"]
+                if item["subject_ref"] == "actor:user"
+            ]
+            answer = {
+                key: value
+                for key, value in FIXTURES["thought_proposal"].items()
+                if key in ThoughtProposal.model_fields
+                and key not in {"proposal_id", "request_id"}
+            }
+            return json.dumps({**answer, "attention_suggestions": [], "response_intent": "Svar på: " + said[-1]})
+
+        session, _ = self.session(OllamaThoughtEngine(chat))
+        for number, words in enumerate(("Hvad hedder hovedstaden i Frankrig?", "Og hvor mange bor der?")):
+            admitted = session.submit_reported_user_turn(
+                turn_id=f"req-{number}", user_text=words, source_ref=f"voice-asr:req-{number}"
+            )
+            event_id = admitted.cognition_event.event_id
+            run(session.step(profile=self.profile(), required_event_id=event_id))
+            guidance = session.consume_response_guidance(user_turn_event_id=event_id)
+            self.assertEqual(guidance.text, "Svar på: " + words)
+        self.assertEqual(len(prompts), 2)
+
     def test_two_new_user_turns_get_monotonic_source_sequence(self):
         session, _ = self.session()
         first = session.submit_reported_user_turn(

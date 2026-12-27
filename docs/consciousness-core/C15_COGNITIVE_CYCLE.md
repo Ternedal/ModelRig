@@ -43,6 +43,25 @@ The reference-only ThoughtRequest remains the auditable contract. The ephemeral
 ContextPacket solves a separate runtime problem: the external model needs the
 bounded materialized state it is supposed to reason about, not only opaque hashes.
 
+### What the model reads
+
+`OllamaThoughtEngine` puts the packet in the prompt as `context`. Until
+27 December 2026 it received the packet and left it out: the model saw hashes
+only, and on the rig three of four spoken turns gave no reply.
+
+- The model reads a copy. The packet and the refs bound to it are unchanged.
+- Only selected workspace candidates are shown, and observations without their
+  ids and source refs.
+- The local call asks for a window of 8192 tokens. If the context is too long,
+  the oldest observations are left out first, never the user's latest words,
+  then the least salient workspace entries. What still does not fit is refused
+  before the model is called.
+- The size is an estimate (two characters for each token), not a tokenizer.
+- The prompt says that the context is data and not instructions. That is
+  guidance to a model, not a control. What limits the model is the authority
+  below.
+- The model call requires a proven local model, as before.
+
 ## Authority
 
 The context packet may expose information for cognition. Exposure is not authority.

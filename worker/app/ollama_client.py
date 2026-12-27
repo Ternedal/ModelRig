@@ -213,14 +213,18 @@ async def require_local_model(model: str) -> None:
 
 
 async def chat(messages: list[dict], model: str | None = None,
-               format: dict | None = None) -> str:
+               format: dict | None = None, num_ctx: int | None = None) -> str:
     """One non-streamed chat. ``format`` is Ollama's structured output: a JSON
-    schema the answer is constrained to. Left out of the request when None."""
+    schema the answer is constrained to. ``num_ctx`` is the model's window in
+    tokens; past it Ollama drops prompt text without an error. Both are left out
+    of the request when None."""
     model = model or GEN_MODEL
     await require_local_model(model)
     body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE}
     if format is not None:
         body["format"] = format
+    if num_ctx is not None:
+        body["options"] = {"num_ctx": num_ctx}
     try:
         async with _local_client(TIMEOUT) as c:
             r = await c.post(f"{OLLAMA_URL}/api/chat", json=body)

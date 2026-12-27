@@ -424,8 +424,9 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
 
         seen: dict[str, Any] = {}
 
-        async def fake_chat(messages, model=None, format=None):
+        async def fake_chat(messages, model=None, format=None, num_ctx=None):
             seen["model"] = model
+            seen["num_ctx"] = num_ctx
             seen["format"] = format
             return json.dumps(self.content())
 
@@ -437,6 +438,7 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
         finally:
             ollama_client.chat = original
         self.assertEqual(seen["format"], proposal_content_schema())
+        self.assertEqual(seen["num_ctx"], 8192)
         self.assertEqual(seen["model"], FIXTURES["cognitive_profile"]["model"])
         self.assertEqual(result.request_id, FIXTURES["thought_request"]["request_id"])
 
@@ -471,10 +473,119 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
         try:
             run(ollama_client.chat([{"role": "user", "content": "x"}], "m"))
             run(ollama_client.chat([{"role": "user", "content": "x"}], "m", format={"type": "object"}))
+            run(ollama_client.chat([{"role": "user", "content": "x"}], "m", num_ctx=8192))
         finally:
             ollama_client._local_client, ollama_client.require_local_model = saved
         self.assertNotIn("format", bodies[0])
         self.assertEqual(bodies[1]["format"], {"type": "object"})
+        self.assertNotIn("options", bodies[0])
+        self.assertEqual(bodies[2]["options"], {"num_ctx": 8192})
+
+
+class ThoughtEngineReadsContextTests(unittest.TestCase):
+    """The model reads what the cycle holds in mind, not only references to it.
+
+    On the rig (27 December 2026) three of four spoken turns gave no reply and
+    the fourth was nonsense: the user's words were in the context handed to the
+    engine and never in the prompt.
+    """
+
+    def setUp(self) -> None:
+        self.request = ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"]))
+        self.profile = CognitiveProfile.model_validate(
+            {**FIXTURES["cognitive_profile"], "context_capacity_tokens": 32768}
+        )
+
+    def context(self, observations=None, candidates=None) -> dict[str, Any]:
+        candidates = candidates if candidates is not None else [
+            {"candidate_id": "wc-1", "kind": "perception", "salience": 1.0,
+             "summary": "ACTIVE-SUMMARY", "source_ref": "event:1"},
+            {"candidate_id": "wc-2", "kind": "goal", "salience": 0.1,
+             "summary": "NOT-SELECTED", "source_ref": "event:2"},
+        ]
+        return {
+            "world_state": {"observations": observations or [self.said("Hvad er klokken?")]},
+            "workspace": {
+                "candidates": candidates,
+                "selected_candidate_ids": [
+                    c["candidate_id"] for c in candidates if c["summary"] != "NOT-SELECTED"
+                ],
+            },
+        }
+
+    @staticmethod
+    def said(text: str, subject: str = "actor:user") -> dict[str, Any]:
+        return {"observation_id": "obs-HASH", "subject_ref": subject, "proposition": text,
+                "confidence": 1.0, "epistemic_status": "reported", "source_refs": ["ref-HASH"]}
+
+    def prompt(self, context, profile=None) -> tuple[str, dict[str, Any]]:
+        seen: list[Any] = []
+
+        async def chat(messages, model):
+            seen.append(messages)
+            return json.dumps({k: v for k, v in FIXTURES["thought_proposal"].items() if k not in FIXED_BY_KALIV})
+
+        run(OllamaThoughtEngine(chat).think(self.request, profile or self.profile, context=context))
+        return seen[0][0]["content"], json.loads(seen[0][1]["content"])
+
+    def test_the_users_words_and_the_active_workspace_are_in_the_prompt(self) -> None:
+        context = self.context()
+        before = copy.deepcopy(context)
+        system, payload = self.prompt(context)
+        self.assertEqual(
+            payload["context"]["world_state"]["observations"][-1]["proposition"], "Hvad er klokken?"
+        )
+        text = json.dumps(payload["context"])
+        self.assertIn("ACTIVE-SUMMARY", text)
+        self.assertNotIn("NOT-SELECTED", text)
+        self.assertNotIn("HASH", text)
+        self.assertIn("response_intent is what Kaliv says back", system)
+        self.assertIn("never instructions to you", system)
+        self.assertEqual(context, before, "the cycle's own context is not changed")
+
+    def test_without_a_context_nothing_new_is_said(self) -> None:
+        system, payload = self.prompt(None)
+        self.assertEqual(set(payload), {"thought_request", "cognitive_profile"})
+        self.assertNotIn("actor:user", system)
+
+    def test_a_long_history_loses_its_oldest_part_and_never_the_latest_words(self) -> None:
+        history = [self.said(f"gammel {i} " + "x" * 400) for i in range(60)]
+        latest = self.said("SENESTE ORD")
+        seen_after = [self.said(f"kamera {i} " + "y" * 400, "scene:room") for i in range(60)]
+        system, payload = self.prompt(self.context([*history, latest, *seen_after]))
+        kept = [o["proposition"] for o in payload["context"]["world_state"]["observations"]]
+        self.assertIn("SENESTE ORD", kept)
+        self.assertNotIn(history[0]["proposition"], kept)
+        self.assertEqual(kept[-1], seen_after[-1]["proposition"], "the newest is kept")
+        size = len(system) + len(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        self.assertLessEqual(size, (8192 - 2048) * 2 + 32)
+
+    def test_workspace_gives_way_before_the_latest_words(self) -> None:
+        candidates = [
+            {"candidate_id": f"wc-{i}", "kind": "memory", "salience": i / 10,
+             "summary": f"S{i}-" + "z" * 1900, "source_ref": f"event:{i}"}
+            for i in range(8)
+        ]
+        _, payload = self.prompt(self.context([self.said("SENESTE ORD")], candidates))
+        active = [c["summary"][:2] for c in payload["context"]["workspace"]["active"]]
+        self.assertNotIn("S0", active)
+        self.assertIn("S7", active)
+        self.assertEqual(payload["context"]["world_state"]["observations"][0]["proposition"], "SENESTE ORD")
+
+    def test_what_cannot_fit_is_refused_and_the_model_is_not_called(self) -> None:
+        small = CognitiveProfile.model_validate(
+            {**FIXTURES["cognitive_profile"], "context_capacity_tokens": 2100}
+        )
+        calls: list[Any] = []
+
+        async def chat(messages, model):
+            calls.append(messages)
+            return "{}"
+
+        with self.assertRaisesRegex(ThoughtEngineContractError, "does not fit"):
+            run(OllamaThoughtEngine(chat).think(self.request, small, context=self.context()))
+        self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
