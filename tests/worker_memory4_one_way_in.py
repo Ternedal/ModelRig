@@ -415,6 +415,7 @@ def main():
         except OSError:
             print("  (no links here)")
         else:
+            check(ownership.the_store(linked / "other" / "memory.db") == (linked / "memory.db").resolve(), "a link is opened by the name of the file itself")
             with Other(linked, WRITE, READ) as person, Other(linked / "other") as agent:
                 check(person.ask("say", "Husk, at ordet er Solsikke") == 200 and agent.started == {"routes": False}, "by a link it is the same store", (person.started, agent.started))
                 check(agent.ask("plan") == [*WITHHELD[:2], []], "and Agent 3 is told nothing")
