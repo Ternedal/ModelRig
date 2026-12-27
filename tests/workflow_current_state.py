@@ -111,10 +111,57 @@ check("KALIV_AGENT3_PILOT_REPORT" in _names
 
 # A switch that is read by a name for it (FLAG = "KALIV_X", getenv(FLAG) == "1") is no less a switch.
 for _switch in ("KALIV_MEMORY4_WRITE_ENABLED", "KALIV_MEMORY4_CONTEXT_ENABLED", "KALIV_PERSONAL_MEMORY_API",
-                "KALIV_CONVERSATIONS_API", "KALIV_COMPUTER_USE_SCREEN", "KALIV_CONSCIOUSNESS_CONTINUOUS_LOOP_ENABLED"):
-    check(_switch in _names, f"{_switch}, read by a name for it, is on the page")
+                "KALIV_CONVERSATIONS_API", "KALIV_COMPUTER_USE_SCREEN", "KALIV_CONSCIOUSNESS_CONTINUOUS_LOOP_ENABLED",
+                # named in one file of a Go package and read in another; handed to a helper; written over two lines
+                "KALIV_AGENT4_GRANT_ADMIN", "KALIV_HOME_ASSISTANT_ALLOW_INSECURE_HTTP", "KALIV_RIGGATE_ALLOW_INSECURE_HTTP",
+                "KALIV_CONSCIOUSNESS_QUALIFICATION_EVIDENCE_ENABLED", "KALIV_CONSCIOUSNESS_EPISODE_REVIEW_RUNTIME_ENABLED"):
+    check(dict(_CS._switches()).get(_switch) == "0", f"{_switch}, read by a name for it, is on the page, and off")
 check(not _names & {"KALIV_MEDIA_JOB_DB", "KALIV_TOOL_ACTOR_SECRET", "KALIV_AGENT3_MEMORY_DB"},
       "and a path or a secret read that way is still not taken for a switch")
+
+# What decides safety without being on or off is written by hand, so the code is asked whether it is so.
+_sys.path.insert(0, str(ROOT / "worker"))
+import os as _os  # noqa: E402
+from unittest import mock as _mock  # noqa: E402
+from app import ollama_egress_lock as _lock, tool_actor as _actor, tools as _tools  # noqa: E402
+from app.agent3 import memory_protected_gateway as _gateway  # noqa: E402
+
+_modes = {mode[0]: mode[1:] for mode in _CS._MODES}
+check(all(f"| `{name}` |" in text for name in _modes) and not _names & set(_modes), "every mode is on the page, once")
+
+
+def _closed(ask) -> bool:
+    try:
+        return ask() == "invalid"
+    except Exception:
+        return True
+
+
+with _mock.patch.dict(_os.environ):
+    for _name in _modes:
+        _os.environ.pop(_name, None)
+    check((_lock._mode_for(("absent", None)), _lock._mode_for(("installed", "x")), _lock._mode_for(("error", None))) == ("off", "required", "required")
+          and "`off` or `required`" == _modes["KALIV_OLLAMA_EGRESS_LOCK"][1], "the egress lock with nothing set is what the machine's mark says")
+    check(_actor.mode() == _gateway.memory_store_mode() == "legacy"
+          and _modes["KALIV_TOOL_ACTOR_MODE"][1] == _modes["KALIV_AGENT3_MEMORY_STORE"][1] == "`legacy`", "the actor's and the memory's modes with nothing set are legacy")
+    check(type(_tools._select_executor()).__name__ == "InProcessExecutor", "tools with nothing set run in the worker's own process")
+    for _name in _modes:
+        _os.environ[_name] = "nonsense"
+    check(_closed(lambda: _lock._mode_for(("absent", None))) and _closed(_actor.mode) and _actor.bound() and _closed(_gateway.memory_store_mode),
+          "and a value that nobody knows opens nothing")
+    _os.environ.update({"KALIV_OLLAMA_EGRESS_LOCK": "off", "KALIV_TOOL_ISOLATION": "process"})
+    check(_lock._mode_for(("installed", "x")) == "required", "off does not take away a lock that is on the machine")
+    check(type(_tools._select_executor()).__name__ == "ProcessExecutor", "process is what takes tools out of it")
+_go = (ROOT / "backend/internal/httpapi/conversations.go").read_text(encoding="utf-8")
+check("if os.Getenv(conversationsScopeEnv) == conversationsScopeInstall {\n\t\treturn conversationsScopeInstall\n\t}\n\treturn conversationsScopeGrant" in _go,
+      "conversations are for devices with the grant, but for the one exact value")
+
+# Nothing that the code names may be missing without a trace, whatever way it is read.
+import re as _re  # noqa: E402
+_said = {n for folder, ending in (("worker/app", "*.py"), ("backend", "*.go")) for f in (ROOT / folder).rglob(ending) if not f.name.endswith("_test.go")
+         for n in _re.findall(r'"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"', f.read_text(encoding="utf-8"))}
+check(len(_said) > 150 and not [n for n in _said if f"`{n}`" not in text], "every name in the code is on the page")
+check("It does not know what any rig is set to" in text and "what a rig does today" not in text, "the page does not say what a rig is set to")
 
 # Drive it: a Go switch that does not exist must not appear.
 check("KALIV_NOT_A_REAL_SWITCH" not in _names,

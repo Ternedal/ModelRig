@@ -28,7 +28,9 @@ are the same versioned values validated by worker, backend and clients.
 | `tool:pull_model` | `kaliv-capability/v2` | write | admin | operational | no | no | configured_service | cooperative | no |
 | `tool:rig_status` | `kaliv-capability/v2` | read | read | operational | no | yes | none | none | yes |
 
-## Switches (default = what a rig does today)
+## Switches (default = what the code does when nothing is set)
+
+This is read from the code. It does not know what any rig is set to.
 
 | Env | Default |
 |---|---|
@@ -40,6 +42,7 @@ are the same versioned values validated by worker, backend and clients.
 | `KALIV_AGENT3_TASK_WORKERS` | `2` |
 | `KALIV_AGENT3_VALIDATION_MAX_AGE_HOURS` | `(unset)` |
 | `KALIV_AGENT3_VALIDATION_REPORT` | `(unset)` |
+| `KALIV_AGENT4_GRANT_ADMIN` | `0` |
 | `KALIV_AGENT4_OPERATOR_API` | `0` |
 | `KALIV_ALLOW_RAG_CLOUD` | `` |
 | `KALIV_BODY_CUES` | `0` |
@@ -54,11 +57,13 @@ are the same versioned values validated by worker, backend and clients.
 | `KALIV_CONSCIOUSNESS_CONTINUOUS_LOOP_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_CORE_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_EPISODE_REVIEW_ENABLED` | `0` |
+| `KALIV_CONSCIOUSNESS_EPISODE_REVIEW_RUNTIME_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_EVENT_CHECKPOINT_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_EVENT_STEP_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_GUIDANCE_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_POLICY_CHECKPOINT_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_PROFILE_FILE` | `./kaliv-consciousness-profile.json` |
+| `KALIV_CONSCIOUSNESS_QUALIFICATION_EVIDENCE_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_REPLY_GUIDANCE_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_SELF_STATE_CHECKPOINT_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_SLEEP_LIFECYCLE_ENABLED` | `0` |
@@ -76,6 +81,7 @@ are the same versioned values validated by worker, backend and clients.
 | `KALIV_EGRESS_GATE` | `` |
 | `KALIV_FILE_CAPABILITIES_ENABLED` | `0` |
 | `KALIV_GITHUB_CONNECTOR_PILOT` | `0` |
+| `KALIV_HOME_ASSISTANT_ALLOW_INSECURE_HTTP` | `0` |
 | `KALIV_HOME_RIG_PILOT` | `0` |
 | `KALIV_IMAGE_TOOL_ENABLED` | `` |
 | `KALIV_MAX_UPLOAD_MB` | `25` |
@@ -94,19 +100,142 @@ are the same versioned values validated by worker, backend and clients.
 | `KALIV_PERSONAL_MEMORY_GRANT_ADMIN` | `0` |
 | `KALIV_PULL_READ_TIMEOUT_S` | `600` |
 | `KALIV_READ_CONNECTOR_PILOT` | `0` |
+| `KALIV_RIGGATE_ALLOW_INSECURE_HTTP` | `0` |
 | `KALIV_SCHEDULER` | `` |
 | `KALIV_SCHEDULER_API` | `0` |
 | `KALIV_SCHEDULER_POLL_S` | `` |
 | `KALIV_TIMER_TOOL_ENABLED` | `0` |
 | `KALIV_TOOLS_DIR` | `(unset)` |
 | `KALIV_TOOLS_ENABLED` | `0` |
-| `KALIV_TOOL_ISOLATION` | `` |
 | `KALIV_VIDEO_TOOL_ENABLED` | `0` |
 | `KALIV_VISIONRIG_SENSOR_CONTROL` | `0` |
 | `KALIV_VISIONRIG_URL` | `http://127.0.0.1:8110` |
 | `KALIV_VISION_MODEL` | `(unset)` |
 | `KALIV_WEB_RESEARCH_ENABLED` | `` |
 | `KALIV_WORKER_ALLOW_LAN` | `0` |
+
+## Modes that decide safety
+
+They are not on or off. What a rig is really in can only be asked on the rig. This table is written in the
+generator, and the test asks the code whether it is still so.
+
+| Env | Values | When nothing is set | Also |
+|---|---|---|---|
+| `KALIV_AGENT3_MEMORY_STORE` | `legacy`, `protected` | `legacy` | anything else stops Agent 3's mount |
+| `KALIV_CONVERSATIONS_SCOPE` | `installation` | device grant | `installation` lets every paired device in; anything else is the grant |
+| `KALIV_OLLAMA_EGRESS_LOCK` | `off`, `required` | `off` or `required` | `required` when the lock's mark is on the machine or cannot be read, also if this says `off`; anything else is invalid |
+| `KALIV_TOOL_ACTOR_MODE` | `legacy`, `bound` | `legacy` | anything else is refused, or taken for `bound` |
+| `KALIV_TOOL_ISOLATION` | `process` | in the worker's own process | only for tools that say they can be isolated |
+
+## Every other name in the code
+
+Settings: paths, addresses, limits, models, and where secrets are found. Only the names. A switch that the
+generator does not know as one stands here too. Not here are names that are put together while running: a
+read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF` and `_EXPIRES_AT`.
+
+- `KALIV_AGENT3_APPROVAL_DB`
+- `KALIV_AGENT3_APPROVAL_SECRET`
+- `KALIV_AGENT3_DB`
+- `KALIV_AGENT3_MAX_REPLANS`
+- `KALIV_AGENT3_MEMORY_API_SECRET`
+- `KALIV_AGENT3_MEMORY_DB`
+- `KALIV_AGENT3_MEMORY_GRANT_DB`
+- `KALIV_AGENT3_PLAN_DB`
+- `KALIV_AGENT3_REPLAN_DB`
+- `KALIV_AGENT3_REPLAN_OBSERVATION_CHARS`
+- `KALIV_AGENT3_REPLAN_PREVIEW_DB`
+- `KALIV_AGENT3_REPLAN_PREVIEW_TTL`
+- `KALIV_AGENT3_REVIEW_DB`
+- `KALIV_AGENT3_TASK_PLAN_DB`
+- `KALIV_AGENT4_DATA_ROOT`
+- `KALIV_ASR_COMPUTE`
+- `KALIV_ASR_DEVICE`
+- `KALIV_ASR_MODEL`
+- `KALIV_ASR_PREWARM`
+- `KALIV_ASR_PREWARM_WAIT_S`
+- `KALIV_AUDIT_DB`
+- `KALIV_BODY_STORE`
+- `KALIV_CAPABILITY_TIMEOUT_S`
+- `KALIV_CAPABILITY_TTL_S`
+- `KALIV_COMFY_DIR`
+- `KALIV_COMFY_HOST_MEMORY_GIB`
+- `KALIV_COMFY_MAIN`
+- `KALIV_COMFY_PYTHON`
+- `KALIV_COMFY_TEMPLATE_DIR`
+- `KALIV_COMFY_WEIGHTS_CACHE`
+- `KALIV_CONSCIOUSNESS_LIVENESS_STATE`
+- `KALIV_CONSCIOUSNESS_SELF_STATE`
+- `KALIV_CONSCIOUSNESS_SLEEP_STATE`
+- `KALIV_DATA_SHARING_DB`
+- `KALIV_DESKTOP_ALLOWLIST_FILE`
+- `KALIV_E2E_LATENCY_CANDIDATE_GIT_SHA`
+- `KALIV_E2E_LATENCY_EVIDENCE_ROOT`
+- `KALIV_FILE_WORKSPACE_ID`
+- `KALIV_FILE_WORKSPACE_ROOT`
+- `KALIV_GITHUB_ACCOUNT`
+- `KALIV_GITHUB_CONNECTOR_AUDIT_DB`
+- `KALIV_GITHUB_CONNECTOR_DB`
+- `KALIV_GITHUB_TOKEN_FILE`
+- `KALIV_GPU_DEVICE_UUIDS`
+- `KALIV_GPU_LEASE_DIR`
+- `KALIV_HOME_ASSISTANT_ORIGIN`
+- `KALIV_HOME_ASSISTANT_TOKEN_FILE`
+- `KALIV_HOME_RIG_AUDIT_DB`
+- `KALIV_HOME_RIG_GRANTS_DB`
+- `KALIV_IMAGE_TOOL_PROFILE`
+- `KALIV_MEDIA_EXECUTOR_APP_DIR`
+- `KALIV_MEDIA_EXECUTOR_DEVICES`
+- `KALIV_MEDIA_EXECUTOR_PYTHON`
+- `KALIV_MEDIA_IDLE_UNLOAD_S`
+- `KALIV_MEDIA_INTERNAL_SECRET`
+- `KALIV_MEDIA_JOB_DB`
+- `KALIV_MEDIA_PROFILES_ENABLED`
+- `KALIV_MEDIA_PROFILE_DIR`
+- `KALIV_MEDIA_ROOT`
+- `KALIV_MEDIA_TRANSLATE_MODEL`
+- `KALIV_MEDIA_TRANSLATE_TIMEOUT_S`
+- `KALIV_MEDIA_TRANSLATE_URL`
+- `KALIV_MEDIA_VOLUME_ID`
+- `KALIV_MEDIA_VOLUME_ROOT`
+- `KALIV_MEDIA_WORK_ROOT`
+- `KALIV_NEXUS_CATALOG_DB`
+- `KALIV_OLLAMA_EGRESS_ATTESTATION`
+- `KALIV_PERSONS_STORE`
+- `KALIV_READ_CONNECTOR_AUDIT_DB`
+- `KALIV_READ_CONNECTOR_GRANTS_DB`
+- `KALIV_RESIDENT_TOKEN`
+- `KALIV_RIGGATE_ORIGIN`
+- `KALIV_RIGGATE_TOKEN_FILE`
+- `KALIV_SCHEDULER_APPROVAL_SECRET`
+- `KALIV_SCHEDULER_PILOT_BARRIER_DIR`
+- `KALIV_SCHEDULES_DB`
+- `KALIV_TOOLS_STATE`
+- `KALIV_TOOL_ACTOR_ACTIVATION_REPORT`
+- `KALIV_TOOL_ACTOR_GRANT_DB`
+- `KALIV_TOOL_ACTOR_SECRET`
+- `KALIV_TTS_VOICE`
+- `KALIV_TTS_VOICES_DIR`
+- `KALIV_VIDEO_TOOL_PROFILE`
+- `MODELRIG_ADMIN_KEY`
+- `MODELRIG_CLAIM_MAX`
+- `MODELRIG_CONFIG`
+- `MODELRIG_CONVERSATIONS_DIR`
+- `MODELRIG_DATA`
+- `MODELRIG_DB`
+- `MODELRIG_DEVCONTROL`
+- `MODELRIG_EMBED_BATCH`
+- `MODELRIG_EMBED_MODEL`
+- `MODELRIG_GEN_MODEL`
+- `MODELRIG_HOST`
+- `MODELRIG_JOBS_DB`
+- `MODELRIG_OLLAMA_KEEP_ALIVE`
+- `MODELRIG_OLLAMA_KEY`
+- `MODELRIG_OLLAMA_TIMEOUT`
+- `MODELRIG_OLLAMA_URL`
+- `MODELRIG_PAIRING_TTL`
+- `MODELRIG_PORT`
+- `MODELRIG_VOICES_DIR`
+- `MODELRIG_WORKER_URL`
 
 ## Desktop credential storage
 
