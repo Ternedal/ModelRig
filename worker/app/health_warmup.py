@@ -1,0 +1,65 @@
+"""Does the slow part of /health/full once, right after the worker has started.
+
+The first call hashed the whole packed worker (over 1 GiB) and imported the speech
+libraries. On the rig that took 5.5 to 5.9 s after every worker start, and a caller with a
+5 s limit saw a healthy rig as broken (#2275, 8101138727). Every later call is quick, so
+the work is only moved to a time when nobody waits for it. A failure here changes nothing:
+the health call does the work itself and reports what it finds.
+"""
+from __future__ import annotations
+
+import contextlib
+import functools
+import logging
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+log = logging.getLogger("modelrig.worker")
+
+
+def _steps() -> list[tuple[str, Callable[[], object]]]:
+    from . import build_identity, main_impl, voice_asr, voice_tts
+
+    return [
+        ("identity", build_identity.describe),
+        ("asr", voice_asr.status),
+        ("tts", voice_tts.status),
+        ("capabilities", main_impl._capabilities),
+    ]
+
+
+def run() -> None:
+    """Every step, each on its own: one that fails does not stop the next."""
+    took = []
+    for name, step in _steps():
+        began = time.perf_counter()
+        try:
+            step()
+            word = ""
+        except Exception as exc:  # noqa: BLE001 - /health/full meets it again and reports it
+            word = f"({type(exc).__name__})"
+        took.append(f"{name}_ms={int((time.perf_counter() - began) * 1000)}{word}")
+    log.info("level=info health_warmup=done %s", " ".join(took))
+
+
+def compose_health_warmup_lifespan(inner_lifespan: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """Production lifespan hook: start the warm-up after the inner startup, never wait for it.
+
+    ``__wrapped__`` keeps pointing at the innermost owner, as in compose_asr_prewarm_lifespan.
+    """
+    owner = getattr(inner_lifespan, "__wrapped__", inner_lifespan)
+
+    @functools.wraps(inner_lifespan)
+    @contextlib.asynccontextmanager
+    async def composed(app: Any):
+        async with inner_lifespan(app) as state:
+            try:
+                threading.Thread(target=run, name="health-warmup", daemon=True).start()
+            except RuntimeError:
+                log.warning("level=warn health_warmup=not_started")
+            yield state
+
+    composed.__wrapped__ = owner  # type: ignore[attr-defined]
+    return composed

@@ -391,6 +391,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_guard_refusal_status.py`
 - `tests/worker_hardening.py`
 - `tests/worker_hardening_stream_disconnect.py`
+- `tests/worker_health_warmup.py`
 - `tests/worker_home_rig_e2e_fixture.py`
 - `tests/worker_home_rig_runtime.py`
 - `tests/worker_image_generate_tool.py`
