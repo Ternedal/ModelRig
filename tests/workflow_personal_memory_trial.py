@@ -365,7 +365,7 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             it.ask("GET", "/healthz")
 
     def test_a_port_in_use_stops_it_before_anything_is_started(self):
-        for host in ("127.0.0.1", "0.0.0.0"):
+        for host in ("127.0.0.1", "127.0.0.2"):  # on whichever address it is
             for which in ("port", "worker_port"):
                 with socket.socket() as taken, mock.patch.object(subprocess, "Popen") as popen:
                     taken.bind((host, 0))
