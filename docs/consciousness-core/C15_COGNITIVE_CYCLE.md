@@ -67,8 +67,10 @@ and hashes only.
   does not fit, the call is refused before the model is asked.
 - **Ollama does not cut the prompt either.** The call sends `truncate: false` and
   `shift: false`. Ollama 0.40.16 then refuses a prompt that is too long, counted
-  with the model's own tokenizer and template. An answer that runs out of room is
-  refused. This was read in the source of 0.40.16. For an Ollama that ignores
+  with the model's own tokenizer and template. An answer counts as finished only
+  if `done` is true and `done_reason` is `"stop"`: `"length"` means that the room
+  ran out, and a missing reason that the connection to the model was lost. A key
+  that appears twice is refused. This was read in the source of 0.40.16. For an Ollama that ignores
   these fields there is no such guarantee: the byte count is a careful estimate,
   since a tokenizer may rewrite the text first and make it longer. Check the
   version on the rig before private use, and that Ollama's own request log is

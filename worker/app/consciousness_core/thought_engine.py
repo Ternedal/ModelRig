@@ -49,7 +49,7 @@ def _strict_json_object(raw: str) -> dict[str, Any]:
     valid = True
     try:
         payload = json.loads(value, object_pairs_hook=_reject_duplicate_json_keys)
-    except (json.JSONDecodeError, _DuplicateJsonKeyError, TypeError):
+    except (ValueError, TypeError, RecursionError):  # duplicates and number limits too
         valid = False
     if not valid:
         # Raised out here so that nothing keeps the parser's error: it holds the

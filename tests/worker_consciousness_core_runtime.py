@@ -654,53 +654,48 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
 
 
 class ChatOnThisMachineTests(unittest.TestCase):
-    """The call that carries what Kaliv holds in mind (#2746 review P2.2, P2.3)."""
+    """The call that carries what Kaliv holds in mind (#2746 reviews 6521010770, 6522397380)."""
 
-    def call(self, url: str = "http://127.0.0.1:11434", status: int = 200, body=None):
+    FINISHED = {"message": {"content": "SVAR"}, "done": True, "done_reason": "stop"}
+
+    def with_ollama(self, use, *, url="http://127.0.0.1:11434", status=200, raw: bytes | None = None,
+                    lost: bool = False):
+        """Run ``use()`` against the real client code; only the network is replaced."""
+        import httpx
+
         from app import ollama_client
 
         sent: list[tuple[str, str, Any]] = []
         record = {"name": "m:latest", "size": 1, "details": {"format": "gguf"}, "modelfile": "FROM x"}
 
-        class Response:
-            def __init__(self, code, value):
-                self.status_code, self.value = code, value
-                self.content = json.dumps(value, default=str).encode()
-                self.text = self.content.decode()
-
-            def json(self):
-                if isinstance(self.value, ValueError):
-                    raise self.value
-                return self.value
-
-        class Client:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
-
-            async def get(self, target):
-                sent.append(("GET", target, None))
-                return Response(200, {"models": [record]})
-
-            async def post(self, target, json):
-                sent.append(("POST", target, json))
-                if target.endswith("/api/show"):
-                    return Response(200, record)
-                return Response(status, body if body is not None else {"message": {"content": "SVAR"}, "done": True})
+        def handler(request):
+            sent.append((request.method, str(request.url), json.loads(request.content or b"null")))
+            path = request.url.path
+            if path == "/api/tags":
+                return httpx.Response(200, json={"models": [
+                    record, {**record, "name": FIXTURES["cognitive_profile"]["model"] + ":latest"}]})
+            if path == "/api/show":
+                return httpx.Response(200, json=record)
+            if lost:
+                raise httpx.ReadTimeout("PRIVAT", request=request)
+            return httpx.Response(status, content=raw if raw is not None else json.dumps(self.FINISHED).encode())
 
         saved = (ollama_client._local_client, ollama_client.OLLAMA_URL)
-        ollama_client._local_client = lambda timeout: Client()
+        ollama_client._local_client = lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(handler))
         ollama_client.OLLAMA_URL = url
         try:
-            answer = run(ollama_client.chat_on_this_machine(
-                [{"role": "user", "content": "PRIVAT"}], "m", format={"type": "object"}, num_ctx=12288))
-            return answer, sent, None
-        except ollama_client.OllamaError as exc:
+            return run(use()), sent, None
+        except (ollama_client.OllamaError, ThoughtEngineContractError) as exc:
             return None, sent, exc
         finally:
             ollama_client._local_client, ollama_client.OLLAMA_URL = saved
+
+    def call(self, url: str = "http://127.0.0.1:11434", **kwargs):
+        from app import ollama_client
+
+        return self.with_ollama(lambda: ollama_client.chat_on_this_machine(
+            [{"role": "user", "content": "PRIVAT"}], "m", format={"type": "object"}, num_ctx=12288),
+            url=url, **kwargs)
 
     def test_proof_and_chat_go_to_the_same_loopback_address_and_nothing_is_cut(self) -> None:
         answer, sent, _ = self.call()
@@ -725,22 +720,83 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 self.assertIsInstance(exc, ollama_client.NotThisMachineError)
                 self.assertEqual((answer, sent), (None, []))
 
-    def test_a_refusal_or_a_cut_answer_is_an_error_without_the_text(self) -> None:
-        for status, body in (
-            (400, {"error": {"type": "exceed_context_size_error", "message": "PRIVAT"}}),
-            (413, {"error": "too long: PRIVAT"}), (500, {"error": "PRIVAT"}),
-            (200, {"message": {"content": "{\"PRIVAT"}, "done": True, "done_reason": "length"}),
-            (200, {"message": {"content": "PRIVAT"}, "done": False}),
-            (200, {"message": {"content": "PRIVAT"}}),
-            (200, {"message": {"content": ["PRIVAT"]}, "done": True}),
-            (200, {"message": "PRIVAT", "done": True}),
-            (200, ["PRIVAT"]),
-            (200, ValueError("PRIVAT")),
-        ):
-            with self.subTest(status=status, body=body):
-                answer, _, exc = self.call(status=status, body=body)
+    # Every way an envelope can fail to say that the model itself stopped. The
+    # content is a valid proposal, so nothing after the client can catch it.
+    @staticmethod
+    def unfinished(content: str) -> dict[str, bytes]:
+        message = json.dumps({"content": content})
+        return {
+            "length": f'{{"message": {message}, "done": true, "done_reason": "length"}}'.encode(),
+            "no reason": f'{{"message": {message}, "done": true}}'.encode(),
+            "empty reason": f'{{"message": {message}, "done": true, "done_reason": ""}}'.encode(),
+            "null reason": f'{{"message": {message}, "done": true, "done_reason": null}}'.encode(),
+            "reason of the wrong type": f'{{"message": {message}, "done": true, "done_reason": ["stop"]}}'.encode(),
+            "unknown reason": f'{{"message": {message}, "done": true, "done_reason": "load"}}'.encode(),
+            "not done": f'{{"message": {message}, "done": false, "done_reason": "stop"}}'.encode(),
+            "done missing": f'{{"message": {message}, "done_reason": "stop"}}'.encode(),
+            "done as a number": f'{{"message": {message}, "done": 1, "done_reason": "stop"}}'.encode(),
+            "done twice": f'{{"message": {message}, "done": false, "done": true, "done_reason": "stop"}}'.encode(),
+            "reason twice": f'{{"message": {message}, "done": true, "done_reason": "length", "done_reason": "stop"}}'.encode(),
+            "message twice": f'{{"message": {{}}, "message": {message}, "done": true, "done_reason": "stop"}}'.encode(),
+            "content twice": f'{{"message": {{"content": "", "content": {json.dumps(content)}}}, "done": true, "done_reason": "stop"}}'.encode(),
+            "two documents": f'{{"message": {message}, "done": true, "done_reason": "stop"}}{{}}'.encode(),
+            "not json": b'{"message": ' + message.encode(),
+            "too deep": b"[" * 200_000,
+            "not utf-8": b'{"message": "\xff"}',
+            "a list": b"[" + message.encode() + b"]",
+            "message is text": b'{"message": "PRIVAT", "done": true, "done_reason": "stop"}',
+            "content is a list": b'{"message": {"content": ["PRIVAT"]}, "done": true, "done_reason": "stop"}',
+        }
+
+    def test_only_an_answer_the_model_finished_becomes_a_proposal(self) -> None:
+        """Through the runtime Kaliv composes and the real client, with a valid proposal inside."""
+        content = json.dumps({
+            key: value for key, value in FIXTURES["thought_proposal"].items() if key not in FIXED_BY_KALIV})
+        request = ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"]))
+        profile = CognitiveProfile.model_validate(copy.deepcopy(FIXTURES["cognitive_profile"]))
+
+        def think():
+            return compose_runtime(env={"KALIV_CONSCIOUSNESS_CORE_ENABLED": "1"}).think(request, profile)
+
+        finished = json.dumps({"message": {"content": content}, "done": True, "done_reason": "stop"}).encode()
+        proposal, _, exc = self.with_ollama(think, raw=finished)
+        self.assertIsNone(exc)
+        self.assertEqual(proposal.request_id, request.request_id)
+        for name, raw in self.unfinished(content).items():
+            with self.subTest(name):
+                proposal, sent, exc = self.with_ollama(think, raw=raw)
+                self.assertEqual(sent[-1][1], "http://127.0.0.1:11434/api/chat", "the answer was asked for")
+                self.assertIsNone(proposal)
+                self.assertIsNotNone(exc)
+
+    def test_a_refusal_never_repeats_what_ollama_wrote(self) -> None:
+        import traceback
+
+        private = "-".join(("det", "private"))
+        cases = [(200, raw) for raw in self.unfinished(private).values()]
+        cases += [(status, json.dumps({"error": private}).encode()) for status in (400, 413, 500)]
+        for status, raw in cases:
+            with self.subTest(status=status, raw=raw[:60]):
+                answer, _, exc = self.call(status=status, raw=raw)
                 self.assertIsNone(answer)
-                self.assertNotIn("PRIVAT", str(exc))
+                self.assertNotIn(private, "".join(traceback.format_exception(exc)))
+                self.assertIsNone(exc.__context__)
+
+    def test_a_lost_connection_does_not_keep_the_request(self) -> None:
+        answer, _, exc = self.call(lost=True)
+        self.assertIsNone(answer)
+        self.assertEqual(str(exc), "cannot reach the local Ollama (ReadTimeout)")
+        self.assertIsNone(exc.__context__)
+
+    def test_numbers_past_the_parsers_limit_are_a_contract_error(self) -> None:
+        async def chat(messages, model):
+            return '{"confidence": ' + "9" * 5000 + "}"
+
+        with self.assertRaises(ThoughtEngineContractError) as caught:
+            run(OllamaThoughtEngine(chat).think(
+                ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"])),
+                CognitiveProfile.model_validate(copy.deepcopy(FIXTURES["cognitive_profile"]))))
+        self.assertIsNone(caught.exception.__context__)
 
 
 if __name__ == "__main__":
