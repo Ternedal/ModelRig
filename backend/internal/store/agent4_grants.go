@@ -59,6 +59,10 @@ func (s *Store) setFixedGrant(deviceID, grant string, enabled bool) (Device, boo
 			s.d.Devices[i].Grants = oldGrants
 			return Device{}, true, false, err
 		}
+		if grant == PersonalMemoryGrant {
+			s.memoryGenerations++
+			s.d.Devices[i].memoryGeneration = s.memoryGenerations
+		}
 		return cloneDevice(s.d.Devices[i]), true, true, nil
 	}
 

@@ -40,7 +40,7 @@ internal enum class WorkspacePage(val title: String, val icon: StudioIcon) {
 internal fun KalivNavRail(
     page: WorkspacePage, status: KalivSidebarStatus,
     onSelect: (WorkspacePage) -> Unit, canStart: Boolean, onNew: () -> Unit,
-    onAudit: () -> Unit, onControl: () -> Unit, onTheme: () -> Unit,
+    onMemories: () -> Unit, onAudit: () -> Unit, onControl: () -> Unit, onTheme: () -> Unit,
     presence: KalivPresence, motion: Boolean,
 ) {
     val c = KalivTheme.colors
@@ -63,6 +63,7 @@ internal fun KalivNavRail(
             StudioAction(target.title, target.icon, wide, active = target == page) { onSelect(target) }
         }
         Spacer(Modifier.weight(1f).heightIn(min = 16.dp))
+        StudioAction(PersonalMemoryText.TITLE, StudioIcon.Memory, wide, onClick = onMemories)
         StudioAction("Handlingslog", StudioIcon.Log, wide, onClick = onAudit)
         StudioAction("Kontrolcenter", StudioIcon.Control, wide, onClick = onControl)
         StudioAction("Indstillinger", StudioIcon.Settings, wide, active = page == WorkspacePage.Settings) {
@@ -222,7 +223,7 @@ internal fun ChatComposer(
             }
         }
         .clip(shape).background(c.Surface).border(1.5.dp, rim, shape).padding(13.dp)) {
-        if (readOnly) Text("Samtalen er slettet på riggen og kan kun læses her.", color = c.Warning,
+        if (readOnly) Text("Samtalen er slettet på riggen. Computeren fjerner den herfra, når samtalerne åbnes, og Kaliv ikke er i gang med et svar.", color = c.Warning,
             modifier = Modifier.padding(8.dp))
         BasicTextField(
             value = value, onValueChange = onValue, enabled = enabled, maxLines = 5,

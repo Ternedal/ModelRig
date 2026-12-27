@@ -51,7 +51,22 @@ data class ConvRowUi(
     val active: Boolean,
     // U1-S3c: deleted on the rig, kept here read-only.
     val rigDeleted: Boolean = false,
-)
+    // U5-V6a: a saved answer is marked as the cloud's; [cloud] alone is only how it is registered.
+    val cloudAnswered: Boolean = false,
+    // U5-V6c: the line that matched a search, instead of [preview] and beside [rigDeleted].
+    val match: String? = null,
+) {
+    /**
+     * What a screen reader hears for the icon. Without a marked answer it says only how the
+     * conversation is registered. That is neither who answered nor what was chosen: a rig turn
+     * that fell back can register it as the cloud's on the rig, and another phone takes that over.
+     */
+    val origin: String get() = when {
+        cloudAnswered -> "Cloud har svaret i samtalen"
+        cloud -> "Registreret som cloud-samtale"
+        else -> "Registreret som rig-samtale"
+    }
+}
 
 @Composable
 fun ConversationsTopBar(
@@ -208,7 +223,16 @@ private fun ConvRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else if (r.preview.isNotEmpty()) {
+                }
+                if (r.match != null) {
+                    Spacer(Modifier.height(2.dp))
+                    // Never cut: the line is short but for the match itself, which must be seen.
+                    Text(
+                        r.match,
+                        style = TextStyle(fontFamily = KalivType.Inter, fontSize = 14.sp),
+                        color = KalivTheme.colors.textMuted,
+                    )
+                } else if (!r.rigDeleted && r.preview.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         r.preview,
@@ -223,7 +247,7 @@ private fun ConvRow(
             Column(horizontalAlignment = Alignment.End) {
                 Icon(
                     painterResource(if (r.cloud) R.drawable.ic_kaliv_cloud else R.drawable.ic_kaliv_rig_simple),
-                    contentDescription = if (r.cloud) "Cloud" else "Rig",
+                    contentDescription = r.origin,
                     tint = if (r.active) KalivTokens.Gold.fill else KalivTheme.colors.faint,
                     modifier = Modifier.size(18.dp),
                 )

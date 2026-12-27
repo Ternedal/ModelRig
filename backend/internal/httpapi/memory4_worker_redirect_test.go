@@ -83,8 +83,8 @@ func TestMemory4CompletedTurnRedirectNeverReplaysPrivateTurnAndChatStaysSuccessf
 	var workerHits atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
-		if r.URL.Path != memory4CompletedTurnWritePath {
-			t.Errorf("worker path=%q want=%q", r.URL.Path, memory4CompletedTurnWritePath)
+		if r.URL.Path != memory4PrepareTurnPath {
+			t.Errorf("worker path=%q want=%q", r.URL.Path, memory4PrepareTurnPath)
 		}
 		w.Header().Set("Location", redirectTarget.URL+"/leak-target")
 		w.WriteHeader(http.StatusTemporaryRedirect)

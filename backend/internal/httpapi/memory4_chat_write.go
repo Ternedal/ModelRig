@@ -2,26 +2,52 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"modelrig/internal/store"
 )
 
 const (
 	memory4ChatWriteFlag              = "KALIV_MEMORY4_CHAT_WRITE_ENABLED"
-	memory4CompletedTurnWritePath     = "/experimental/memory4/commit-completed-turn"
+	memory4PrepareTurnPath            = "/experimental/memory4/prepare-completed-turn"
+	memory4CommitPreparedPath         = "/experimental/memory4/commit-prepared-turn"
+	memory4SettlePreparedPath         = "/experimental/memory4/settle-prepared-turn"
+	memory4SettledTurnSchema          = "kaliv-memory-settled-turn/v1"
+	memory4PreparedTurnSchema         = "kaliv-memory-prepared-turn/v1"
 	memory4TurnWriteReceiptSchema     = "kaliv-memory-completed-turn-write-receipt/v1"
 	memory4MaxCompletedTurnCharacters = 16_000
 	memory4MaxWriteResponseBytes      = 64 << 10
 	memory4MaxObservedFrameBytes      = 256 << 10
 	memory4MaxDurableIDBytes          = 100
+)
+
+// How long the backend waits for one answer, no proof of anything: the worker may still
+// be storing when it runs out. Only its own answer ends the use of the grant.
+var (
+	memory4CommitTimeout = 15 * time.Second
+	memory4SettleTimeout = 5 * time.Second
+	memory4SettlePause   = 250 * time.Millisecond // doubled up to memory4SettleTimeout
+)
+
+// Turns that are being remembered after their answer, until nothing more of them can be
+// stored, and the corrections and forgettings asked for. They belong to the process: it
+// serves one rig, with one memory behind it.
+var (
+	memory4TurnsUnderWay atomic.Int32
+	memory4Changes       atomic.Int64
 )
 
 type memory4CompletedTurnWriteRequest struct {
@@ -31,19 +57,19 @@ type memory4CompletedTurnWriteRequest struct {
 }
 
 type memory4CompletedTurnWriteReceipt struct {
-	Schema           string   `json:"schema"`
-	CandidateCount   int      `json:"candidate_count"`
-	ConsideredCount  int      `json:"considered_count"`
-	CreatedCount     int      `json:"created_count"`
-	SupersededCount  int      `json:"superseded_count"`
-	DedupedCount     int      `json:"deduped_count"`
-	SkippedCount     int      `json:"skipped_count"`
-	CreatedIDs       []string `json:"created_ids"`
-	SupersededIDs    []string `json:"superseded_ids"`
-	SupersedingIDs   []string `json:"superseding_ids"`
-	DedupedIDs       []string `json:"deduped_ids"`
-	Replayed         bool     `json:"replayed"`
-	SentToStore      bool     `json:"sent_to_store"`
+	Schema          string   `json:"schema"`
+	CandidateCount  int      `json:"candidate_count"`
+	ConsideredCount int      `json:"considered_count"`
+	CreatedCount    int      `json:"created_count"`
+	SupersededCount int      `json:"superseded_count"`
+	DedupedCount    int      `json:"deduped_count"`
+	SkippedCount    int      `json:"skipped_count"`
+	CreatedIDs      []string `json:"created_ids"`
+	SupersededIDs   []string `json:"superseded_ids"`
+	SupersedingIDs  []string `json:"superseding_ids"`
+	DedupedIDs      []string `json:"deduped_ids"`
+	Replayed        bool     `json:"replayed"`
+	SentToStore     bool     `json:"sent_to_store"`
 }
 
 type memory4OllamaChatFrame struct {
@@ -57,11 +83,20 @@ type memory4OllamaChatFrame struct {
 
 // handleMemory4ChatWrite preserves the existing R05/read handler as the owner of
 // model request semantics. It only probes the original bounded request to retain
-// the current user text, then observes the already-streamed model response. The
-// W04-A call happens synchronously after a valid terminal frame so there is no
-// background authority, queue or retry path. Any memory failure is secondary and
-// cannot rewrite an HTTP response that the chat path already emitted.
+// the current user text, then observes the already-streamed model response. Any
+// memory failure is secondary and cannot rewrite an HTTP response that the chat
+// path already emitted.
+//
+// U2-M1d: the W04-A call is made after a valid terminal frame, but not on the
+// client's time. It takes a whole model call, and the clients read an answer to
+// the end of the connection: they would show it as unfinished until then, and one
+// that left would have made the rig forget. There is still one try, no queue and
+// no retry, and the grant decides at the commit, as before. At most
+// memory4MaxTurnsUnderWay are remembered at once; one more is not remembered, and
+// the log says so. A turn that was begun before a memory was corrected or forgotten
+// is not remembered after it: what was taken away does not come back by itself.
 func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) {
+	changes := memory4Changes.Load()
 	originalLength := r.ContentLength
 	probe, err := io.ReadAll(io.LimitReader(r.Body, memory4MaxChatProbeBytes+1))
 	if err != nil {
@@ -88,18 +123,96 @@ func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if !s.memory4Allowed(r) { // revoked while the model answered: the worker is not told of the turn
+		return
+	}
 	sourceRef, err := memory4NewChatSourceRef()
 	if err != nil {
 		return
 	}
-	_ = s.requestMemory4CompletedTurnWrite(
-		r,
-		memory4CompletedTurnWriteRequest{
-			UserText:      userText,
-			AssistantText: assistantText,
-			SourceRef:     sourceRef,
-		},
-	)
+	turn := memory4CompletedTurnWriteRequest{
+		UserText:      userText,
+		AssistantText: assistantText,
+		SourceRef:     sourceRef,
+	}
+	if memory4TurnsUnderWay.Add(1) > memory4MaxTurnsUnderWay {
+		memory4TurnsUnderWay.Add(-1)
+		auditMemory4Turn(r, "too_many_under_way")
+		return
+	}
+	// Only what it needs of the request: who asked, and the id that ties the logs together.
+	after := (&http.Request{Header: http.Header{"X-Request-Id": r.Header.Values("X-Request-ID")}}).
+		WithContext(context.WithValue(context.Background(), deviceKey, r.Context().Value(deviceKey)))
+	memory4AfterAnswer(func() {
+		result := "failed"
+		defer func() { auditMemory4Turn(after, result) }()
+		result = s.rememberMemory4Turn(after, turn, changes)
+	})
+}
+
+// memory4MaxTurnsUnderWay bounds what can pile up behind quick questions: a model call each,
+// and the turn's text. The worker has its own bound, for calls the backend no longer waits for.
+const memory4MaxTurnsUnderWay = 4
+
+// rememberMemory4Turn takes one admitted turn to its end and says what came of it. Its place
+// is given back when nothing more of it can be stored, which can be after this returns.
+func (s *server) rememberMemory4Turn(r *http.Request, turn memory4CompletedTurnWriteRequest, changes int64) string {
+	over := sync.OnceFunc(func() { memory4TurnsUnderWay.Add(-1) })
+	// From the commit on, the place is the commit's to give back, also if it panics: what
+	// was sent can still be stored.
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			over()
+		}
+	}()
+	if !s.memory4Allowed(r) {
+		return "access_ended"
+	}
+	ticket, err := s.prepareMemory4Turn(r, turn)
+	if err != nil {
+		return "not_proposed"
+	}
+	if ticket == "" {
+		return "nothing_to_remember"
+	}
+	// One asked for from here on finds this turn at the worker, which makes the same
+	// comparison when it stores.
+	if memory4Changes.Load() != changes {
+		return "memories_changed_since"
+	}
+	receipt, allowed, err := s.commitMemory4Turn(r, ticket, func() func() { handedOver = true; return over })
+	switch {
+	case !allowed:
+		return "access_ended"
+	case err != nil:
+		return "not_known_to_be_stored"
+	case receipt.CreatedCount > 0:
+		return "stored"
+	case receipt.DedupedCount > 0:
+		return "already_known"
+	}
+	return "not_accepted"
+}
+
+// auditMemory4Turn is the only word there is about what came of a turn that was admitted. It
+// names neither the turn nor a memory.
+func auditMemory4Turn(r *http.Request, result string) {
+	dv, _ := r.Context().Value(deviceKey).(store.Device)
+	log.Printf("level=info audit=personal_memory_turn req=%q device=%q result=%q", r.Header.Get("X-Request-ID"), dv.ID, result)
+}
+
+// memory4AfterAnswer runs what is left of a turn when the client has its answer. A panic
+// there ends that turn, as net/http does for a request, not the backend.
+var memory4AfterAnswer = func(rest func()) {
+	go func() {
+		defer func() {
+			if recover() != nil {
+				log.Printf("memory completed-turn write ended in a panic")
+			}
+		}()
+		rest()
+	}()
 }
 
 func memory4RestorePartialProbe(r *http.Request, probe []byte, originalLength int64) {
@@ -274,64 +387,178 @@ func (o *memory4ChatWriteObserver) completedAssistant() (string, bool) {
 	return assistant, true
 }
 
-func (s *server) requestMemory4CompletedTurnWrite(
-	r *http.Request,
-	turn memory4CompletedTurnWriteRequest,
-) error {
+// A finished turn is stored in two steps. First the worker proposes what to remember, which
+// takes a model call and stores nothing. Then the proposal is committed under the device's
+// grant. This is the authority boundary for writing memory: ending the device's access
+// succeeds only when the worker has said that the commit is over, so nothing more from that
+// device is stored after it has.
+func (s *server) prepareMemory4Turn(r *http.Request, turn memory4CompletedTurnWriteRequest) (ticket string, err error) {
 	if s.Worker == nil || !scheduleWorkerIsLoopback(s.Worker.BaseURL) {
-		return errors.New("memory completed-turn write requires loopback worker")
+		return "", errors.New("memory completed-turn write requires loopback worker")
 	}
-	payload, err := json.Marshal(turn)
-	if err != nil {
-		return err
+	timeout := s.Cfg.RequestTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
 	}
-	req, err := http.NewRequestWithContext(
-		r.Context(),
-		http.MethodPost,
-		s.Worker.BaseURL+memory4CompletedTurnWritePath,
-		bytes.NewReader(payload),
-	)
+	body, err := s.postMemory4Worker(r.Context(), r, memory4PrepareTurnPath, turn, timeout)
 	if err != nil {
-		return err
+		return "", err
+	}
+	return memory4PreparedTicket(body)
+}
+
+// commitMemory4Turn stores what is prepared under ticket; see commitMemory4Ticket.
+func (s *server) commitMemory4Turn(r *http.Request, ticket string, begin func() (over func())) (receipt memory4CompletedTurnWriteReceipt, allowed bool, err error) {
+	body, allowed, err := s.commitMemory4Ticket(r, memory4CommitPreparedPath, ticket, begin)
+	if !allowed || err != nil {
+		return receipt, allowed, err
+	}
+	receipt, err = readMemory4WriteReceipt(body)
+	return receipt, true, err
+}
+
+func readMemory4WriteReceipt(body []byte) (receipt memory4CompletedTurnWriteReceipt, err error) {
+	if err := requireMemory4WriteReceiptFields(body); err != nil {
+		return receipt, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&receipt); err != nil {
+		return receipt, err
+	}
+	if err := ensureMemory4JSONEOF(dec); err != nil {
+		return receipt, err
+	}
+	return receipt, validateMemory4WriteReceipt(receipt)
+}
+
+// commitMemory4Ticket has the worker carry out what it prepared under ticket, and gives its
+// answer; allowed is false when the device's access had ended, and then nothing was asked for.
+// An error is no answer: what was asked for may have been done, or be done still, and the use
+// of the grant lasts until the worker has said that it is over. begin is called before
+// anything is sent, and what it returns when nothing more of the ticket can be stored.
+func (s *server) commitMemory4Ticket(r *http.Request, path, ticket string, begin func() (over func())) (body []byte, allowed bool, err error) {
+	allowed = s.whileMemory4Allowed(r, ticket, func(letGo func()) {
+		over := begin()
+		ended := func() { letGo(); over() }
+		answered := false
+		defer func() {
+			if answered {
+				ended()
+				return
+			}
+			timeout, pause := memory4SettleTimeout, memory4SettlePause
+			go func() {
+				s.settleMemory4Turn(r, ticket, timeout, pause)
+				ended()
+			}()
+		}()
+		// Not the client's context: if it left now, the worker could still commit after
+		// the grant was let go.
+		body, err = s.postMemory4Worker(context.WithoutCancel(r.Context()), r, path, map[string]string{"ticket": ticket}, memory4CommitTimeout)
+		answered = err == nil
+	})
+	return body, allowed, err
+}
+
+// settleMemory4Turn returns when the worker has said that nothing more of the ticket can be
+// stored: its commit is over, whatever came of it, or can no longer begin. A timeout, a
+// refused connection or any other answer proves neither, so it asks again. It can take as
+// long as the worker is away; the device's access is already closed to new writes when ended.
+func (s *server) settleMemory4Turn(r *http.Request, ticket string, timeout, pause time.Duration) {
+	for {
+		body, err := s.postMemory4Worker(context.WithoutCancel(r.Context()), r, memory4SettlePreparedPath, map[string]string{"ticket": ticket}, timeout)
+		if err == nil && memory4Settled(body, ticket) {
+			return
+		}
+		time.Sleep(pause)
+		pause = min(2*pause, timeout)
+	}
+}
+
+// settleEarlierMemory4Writes takes up what a previous process of the backend did not see the
+// end of. Called before a device's access is ended, which waits for them.
+func (s *server) settleEarlierMemory4Writes(r *http.Request, deviceID string) {
+	if s.Worker == nil || !scheduleWorkerIsLoopback(s.Worker.BaseURL) {
+		return // nobody to ask: the end of access says that it is not known
+	}
+	timeout, pause := memory4SettleTimeout, memory4SettlePause
+	for ticket, ended := range s.Store.EarlierMemoryWrites(deviceID) {
+		go func() {
+			s.settleMemory4Turn(r, ticket, timeout, pause)
+			ended()
+		}()
+	}
+}
+
+func memory4Settled(body []byte, ticket string) bool {
+	var settled struct {
+		Schema string `json:"schema"`
+		Ticket string `json:"ticket"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	return dec.Decode(&settled) == nil && ensureMemory4JSONEOF(dec) == nil &&
+		settled.Schema == memory4SettledTurnSchema && settled.Ticket == ticket
+}
+
+func (s *server) postMemory4Worker(ctx context.Context, r *http.Request, path string, payload any, timeout time.Duration) ([]byte, error) {
+	return s.postMemory4WorkerUpTo(ctx, r, path, payload, timeout, memory4MaxWriteResponseBytes)
+}
+
+func (s *server) postMemory4WorkerUpTo(ctx context.Context, r *http.Request, path string, payload any, timeout time.Duration, most int64) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Worker.BaseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if rid := r.Header.Get("X-Request-ID"); rid != "" {
 		req.Header.Set("X-Request-ID", rid)
 	}
-
-	timeout := s.Cfg.RequestTimeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
 	resp, err := memory4WorkerHTTPClient(timeout).Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return errors.New("memory completed-turn write worker refused request")
+		return nil, errors.New("memory completed-turn write worker refused request")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, memory4MaxWriteResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(body) > memory4MaxWriteResponseBytes {
-		return errors.New("memory completed-turn write response exceeds bound")
+	if int64(len(body)) > most {
+		return nil, errors.New("memory completed-turn write response exceeds bound")
 	}
-	if err := requireMemory4WriteReceiptFields(body); err != nil {
-		return err
+	return body, nil
+}
+
+// memory4PreparedTicket reads the worker's answer to a prepared turn: the ticket that
+// commits it, or "" when there is nothing to store.
+func memory4PreparedTicket(body []byte) (string, error) {
+	var prepared struct {
+		Schema         string `json:"schema"`
+		CandidateCount int    `json:"candidate_count"`
+		Ticket         string `json:"ticket"`
 	}
-	var receipt memory4CompletedTurnWriteReceipt
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&receipt); err != nil {
-		return err
+	if err := dec.Decode(&prepared); err != nil {
+		return "", err
 	}
 	if err := ensureMemory4JSONEOF(dec); err != nil {
-		return err
+		return "", err
 	}
-	return validateMemory4WriteReceipt(receipt)
+	if prepared.Schema != memory4PreparedTurnSchema || prepared.CandidateCount < 0 ||
+		(prepared.CandidateCount == 0) != (prepared.Ticket == "") || len(prepared.Ticket) > memory4MaxDurableIDBytes {
+		return "", errors.New("memory prepared-turn answer is invalid")
+	}
+	return prepared.Ticket, nil
 }
 
 func requireMemory4WriteReceiptFields(raw []byte) error {
