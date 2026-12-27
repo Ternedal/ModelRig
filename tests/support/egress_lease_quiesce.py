@@ -12,6 +12,7 @@ baseline, and the answer is the first attestation that differs from that baselin
 from __future__ import annotations
 
 import calendar
+import json
 import re
 import time
 from typing import Callable, TypeVar
@@ -196,6 +197,37 @@ def run_one_pass(
     if (code == 0) != (got.get("state") == "locked"):
         raise RuntimeError(f"exit code {code} does not fit the attested state {got.get('state')!r}")
     return got
+
+
+def logged_since(
+    read: Callable[[], str],
+    *words: str,
+    since: float,
+    sleep: Callable[[float], object],
+    attempts: int = 60,
+) -> list[dict]:
+    """The log entries that hold all `words` and were checked at `since` or later; [] when none came.
+
+    A pass moves its attestation into place first and adds its log line second. Whoever has
+    just read the attestation must therefore wait for the line, and may see half of it."""
+    for left in range(attempts - 1, -1, -1):
+        found = []
+        try:
+            lines = read().splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            if all(word in line for word in words):
+                try:
+                    entry = json.loads(line)
+                    if utc(entry["checked_at"]) >= since:
+                        found.append(entry)
+                except (ValueError, KeyError, TypeError):
+                    continue
+        if found or not left:
+            return found
+        sleep(0.5)
+    return []
 
 
 def run_isolated_pass(

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -597,6 +598,42 @@ for label, kwargs, want in [
 ]:
     got, err, done = owner_attempt(**kwargs)
     check(got is None and want in (err or "") and "restore" in done, f"{label}: a failure, not 'unsupported', and the restore is tried ({err})")
+
+# The attestation is in place before the log line is (#2747, job 161249331465: "logged 0").
+EXPIRED = 1_767_225_600.0  # 2026-01-01T00:00:00Z
+
+
+def log_line(second: int, action: str = "reapplied", why: str = "lease expired") -> str:
+    return json.dumps({"action": action, "reason": why, "checked_at": f"2026-01-01T00:00:{second:02d}Z"}, separators=(",", ":"))
+
+
+def read_log(*versions: object) -> tuple[list[dict], int]:
+    """What logged_since returns when the log reads as `versions`, one after the other."""
+    slept: list[float] = []
+
+    def read() -> str:
+        now = versions[min(len(slept), len(versions) - 1)]
+        if isinstance(now, Exception):
+            raise now
+        return str(now)
+
+    return q.logged_since(read, '"reapplied"', "lease expired", since=EXPIRED, sleep=slept.append, attempts=5), len(slept)
+
+
+OLD = json.dumps({"action": "reapplied", "reason": "lease expired", "checked_at": "2025-12-31T23:59:00Z"}, separators=(",", ":"))
+for label, versions, want, waits in [
+    ("the line is there", (log_line(7),), 1, 0),
+    ("checked in the very second it ran out", (log_line(0),), 1, 0),
+    ("the line comes after the attestation", ("", "", log_line(7)), 1, 2),
+    ("half a line first", (log_line(7)[:-3], log_line(7)), 1, 1),
+    ("the log is busy or not there yet", (PermissionError("busy"), FileNotFoundError("no log"), log_line(7)), 1, 2),
+    ("only an earlier expiry", (OLD,), 0, 4),
+    ("another action", (log_line(7, action="none"),), 0, 4),
+    ("another reason", (log_line(7, why="rules missing"),), 0, 4),
+    ("a line without a time", ('{"action":"reapplied","reason":"lease expired"}',), 0, 4),
+]:
+    entries, slept = read_log(*versions)
+    check(len(entries) == want and slept == waits, f"log: {label} ({len(entries)} found, {slept} waits)")
 
 source_text = contract_path.read_text(encoding="utf-8")
 outside = changes_outside_a_pause(source_text)

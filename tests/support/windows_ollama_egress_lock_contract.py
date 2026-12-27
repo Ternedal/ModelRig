@@ -1459,8 +1459,9 @@ try:
           f"({wrong or r.get('checked_at', '') + ' < ' + left_behind['expires_at']})")
     time.sleep(max(0, runs_out + 5 - time.time()))  # the lease's own expiry, not an estimate
     r = until_state("locked")
-    log = (watch_dir / "watch.jsonl").read_text(encoding="utf-8-sig").splitlines()
-    relock = [json.loads(x) for x in log if '"reapplied"' in x and "lease expired" in x]
+    relock = lease_quiesce.logged_since(  # the line comes after the attestation that until_state saw
+        lambda: (watch_dir / "watch.jsonl").read_text(encoding="utf-8-sig"),
+        '"reapplied"', "lease expired", since=runs_out, sleep=time.sleep)
     check(r.get("state") == "locked" and relock and len(rule_names()) > 0 and admitted()[0]
           and not (watch_dir / "maintenance.json").exists(),
           f"after the expiry a pass removes the lease and re-locks (logged {len(relock)}), Kaliv is admitted ({r.get('state')})")
