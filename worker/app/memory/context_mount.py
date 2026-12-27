@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 
 from .context_api import LoopbackPolicy, build_memory4_context_router
 from .context_service import MemoryContextForTurnService
-from .ownership import AGENT3, owner_of
+from .ownership import PERSONAL, must_be, owner_of, the_store
 from .semantic import HybridMemoryRetriever, SemanticMemoryConfig
 from .storage import SharedMemoryReader
 
@@ -116,8 +116,12 @@ def mount_memory4_context(
     substrate: Any = None
     route_count = len(app.router.routes)
     try:
-        if owner_of(memory_path) == AGENT3:
-            raise RuntimeError("personal memory needs a store of its own: this one is agent3's")
+        # Only what is personal already. One that is nobody's could become Agent 3's while it is open
+        # here, and this side changes nothing, so it cannot claim it. The writer does, or the operator.
+        memory_path = the_store(memory_path)
+        owner = owner_of(memory_path)
+        if owner != PERSONAL:
+            raise RuntimeError(f"personal memory is read from a personal store only: this one is {owner}")
         if mode == "legacy":
             substrate = LegacyMemoryReader(memory_path)
             read_context = substrate.context_records
@@ -139,6 +143,7 @@ def mount_memory4_context(
         else:  # memory_store_mode is fail-closed, keep this defensive boundary.
             raise RuntimeError("unsupported Memory 4 storage mode")
 
+        must_be(PERSONAL, substrate)
         shared_reader = SharedMemoryReader(mode=mode, read_context=read_context)
         semantic = memory4_semantic_enabled()
         embed = None

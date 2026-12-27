@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +29,7 @@ from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectio
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
 from app.memory.context_mount import close_memory4_context, mount_memory4_context  # noqa: E402
 from app import backup  # noqa: E402
+from app.memory import ownership  # noqa: E402
 from app.memory.ownership import AGENT3, NEW, PERSONAL, UNKNOWN, NotAMemoryStore, claim, owner_of  # noqa: E402
 from app.memory import MemoryCandidateExtractor  # noqa: E402
 from app.memory.write_mount import close_memory4_write, mount_memory4_write  # noqa: E402
@@ -66,9 +67,15 @@ class Provider:
         return bytes(b ^ 0x5A for b in ciphertext[6:])
 
 
+with closing(sqlite3.connect(":memory:")) as _made:
+    OURS = "CREATE TABLE agent_memories (id TEXT PRIMARY KEY, " + ", ".join(sorted(ownership._PLAIN - {"id"})) + ")"
+    _made.execute(OURS)
+TRIGGER = "CREATE TRIGGER t AFTER INSERT ON agent_memories BEGIN DELETE FROM agent_memories; END"
+
+
 class Worker:
-    def __init__(self, folder, *switches, store="legacy"):
-        self.db = Path(folder) / "memory.db"
+    def __init__(self, folder, *switches, store="legacy", name="memory.db"):
+        self.db = Path(folder) / name
         for name in list(os.environ):
             if name.startswith(("KALIV_", "MODELRIG_")):
                 del os.environ[name]
@@ -107,6 +114,11 @@ class Worker:
         check(self.plan(use_memory=False)[::2] == (422, [""]), f"{what}: and plans without memory as before", self.plan(use_memory=False))
 
 
+    def recall(self, about):
+        """What the model would be given for a question."""
+        got = self.http.post("/experimental/memory4/context-for-turn", json={"query": about, "target": "local"})
+        return got.json()["context"] if got.status_code == 200 else str(got.status_code) + got.text
+
     def says(self, text):
         """A person's own words, through the route the backend uses."""
         return self.http.post("/experimental/memory4/commit-completed-turn", json={"user_text": text, "assistant_text": "Okay.", "source_ref": "chat:1"}).status_code
@@ -131,10 +143,15 @@ class Other:
         self.started = self.read()
 
     def read(self):
-        while line := self.process.stdout.readline():
-            if line.startswith("> "):
-                return json.loads(line[2:])
-        return None
+        deadline = threading.Timer(60, self.process.kill)  # a worker that hangs ends the test, not CI
+        deadline.start()
+        try:
+            while line := self.process.stdout.readline():
+                if line.startswith("> "):
+                    return json.loads(line[2:])
+            return None
+        finally:
+            deadline.cancel()
 
     def ask(self, *what):
         self.process.stdin.write(json.dumps(what) + "\n")
@@ -198,16 +215,23 @@ def main():
                 with Worker(own, *switches):
                     check(False, f"personal memory does not start on it {switches}")
             except RuntimeError as why:
-                check("agent3's" in str(why), f"personal memory does not start on it {switches}", why)
+                check("agent3" in str(why), f"personal memory does not start on it {switches}", why)
         check((own / "memory.db").read_bytes() == before, "and leaves it as it was")
 
         for name, switches in (("write", (WRITE,)), ("read", (READ,)), ("all", (WRITE, READ, MANAGE)), ("the admin route alone", (MANAGE,))):
             folder = base / name.replace(" ", "-")
             folder.mkdir()
             remember(folder / "memory.db", "ordet er Solsikke")
+            if name == "read":
+                try:
+                    with Worker(folder, READ):
+                        check(False, "the reader alone does not start on a store that is nobody's")
+                except RuntimeError as why:
+                    check("unknown" in str(why) and owner_of(folder / "memory.db") == UNKNOWN, "the reader alone does not start on a store that is nobody's", why)
+                claim(folder / "memory.db", PERSONAL, said_by_operator=True)
             with Worker(folder, *switches) as worker:
                 worker.closed(f"switched on ({name})")
-            check(owner_of(folder / "memory.db") == (PERSONAL if WRITE in switches else UNKNOWN), f"{name}: the writer alone makes it personal")
+            check(owner_of(folder / "memory.db") == (UNKNOWN if switches == (MANAGE,) else PERSONAL), f"{name}: whose it is then")
 
         print("and when personal memory is switched off again, what was remembered is still there")
         marked = base / "all"
@@ -308,7 +332,14 @@ def main():
             worker.closed("new")
         check(owner_of(base / "none.db") == NEW and not (base / "none.db").exists(), "asking makes no file")
         for name, fill in (("marked as another program's", ["PRAGMA application_id=77"]), ("with other tables", ["CREATE TABLE photos (id)", "INSERT INTO photos VALUES (1)"]),
-                           ("marked, with a table of our name", ["PRAGMA application_id=77", "CREATE TABLE agent_memories (id)"])):
+                           ("marked, with a table of our name", ["PRAGMA application_id=77", "CREATE TABLE agent_memories (id)"]),
+                           ("with a name that looks like SQLite's", ["CREATE TABLE sqliteX (id)"]),
+                           ("with an empty table of our name", ["CREATE TABLE agent_memories (id INTEGER PRIMARY KEY, note)"]),
+                           ("with our table and another", [OURS, "CREATE TABLE photos (id)"]), ("with our table and a trigger", [OURS, TRIGGER]),
+                           ("with our table and a view", [OURS, "CREATE VIEW v AS SELECT 1"]), ("with our table and an index", [OURS, "CREATE INDEX mine ON agent_memories(kind)"]),
+                           ("with our columns and one more", [OURS, "ALTER TABLE agent_memories ADD COLUMN stars"]),
+                           ("with our mark and another's tables", [f"PRAGMA application_id={0x4B504D31}", "CREATE TABLE photos (id)"]),
+                           ("with Agent 3's mark and another's tables", [f"PRAGMA application_id={0x4B414731}", "CREATE TABLE photos (id)"])):
             for how, switches in (("Agent 3", ()), ("the writer", (WRITE,)), ("the reader", (READ,))):
                 folder = base / f"{name} {how}".replace(" ", "-").replace("'", "")
                 folder.mkdir()
@@ -344,9 +375,59 @@ def main():
         empty = base / "empty"
         empty.mkdir()
         MemoryStore(str(empty / "memory.db")).close()
-        with Worker(empty, READ) as worker:
-            worker.closed("an empty store that the reader has open")
-            check(owner_of(worker.db) == NEW, "and it is not taken for Agent 3")
+        with Other(empty, READ) as reader, Other(empty) as agent:
+            check("refused" in reader.started and agent.started == {"routes": True}, "the reader alone does not open an empty store, that another may take", (reader.started, agent.started))
+        with Worker(empty, MANAGE) as worker:
+            worker.closed("Agent 3's own store while a switch is on")
+        check(owner_of(empty / "memory.db") == AGENT3, "and it is still Agent 3's")
+
+        print("one file, one name")
+        for store in ("legacy", "protected"):
+            # What SQLite would open by the second name, if it were put into an address as it is.
+            for personal, agents in (("a", "a#b.db"), ("xA.db", "x%41.db"), ("q", "q%23r")):
+                folder = base / f"names {store} {personal}"
+                folder.mkdir()
+                for name, text, owner in ((personal, "ordet er Solsikke", PERSONAL), (agents, "ordet er Rose", AGENT3)):
+                    remember(folder / name, text)
+                    if store == "protected":
+                        assert MemoryProtectionMigrator(folder / name, MemoryProtectionCodec(Provider())).migrate().complete
+                    claim(folder / name, owner, said_by_operator=True)
+                with Worker(folder, store=store, name=agents) as worker:
+                    heard = "".join(worker.plan()[2])
+                    check("Rose" in heard and "Solsikke" not in heard, f"{store}, {agents}: Agent 3 reads the store it was given", heard)
+                with Worker(folder, WRITE, READ, store=store, name=personal) as worker:
+                    got = worker.recall("Hvad er ordet?")
+                    check("Solsikke" in got and "Rose" not in got, f"{store}, {personal}: and so does personal memory", got)
+                with Worker(folder, WRITE, READ, store=store, name="ny#1.db") if store == "legacy" else nullcontext() as worker:
+                    if worker:
+                        check(worker.says("Husk, at ordet er Lilje") == 200 and "Lilje" in worker.recall("ordet") and not (folder / "ny").exists(),
+                              f"{store}: what is written is what is read")
+        linked = base / "linked"
+        linked.mkdir()
+        (linked / "other").mkdir()
+        MemoryStore(str(linked / "memory.db")).close()
+        os.link(linked / "memory.db", linked / "other" / "memory.db")
+        with Other(linked, WRITE) as person, Other(linked / "other") as agent:
+            check("refused" in person.started and "refused" in agent.started, "a file with two names is opened by neither", (person.started, agent.started))
+        (linked / "other" / "memory.db").unlink()
+        try:
+            (linked / "other" / "memory.db").symlink_to(linked / "memory.db")
+        except OSError:
+            print("  (no links here)")
+        else:
+            with Other(linked, WRITE, READ) as person, Other(linked / "other") as agent:
+                check(person.ask("say", "Husk, at ordet er Solsikke") == 200 and agent.started == {"routes": False}, "by a link it is the same store", (person.started, agent.started))
+                check(agent.ask("plan") == [*WITHHELD[:2], []], "and Agent 3 is told nothing")
+        swapped = base / "swapped"
+        swapped.mkdir()
+        old_store = MemoryStore(str(swapped / "memory.db"))
+        for owner in (PERSONAL, AGENT3):
+            try:
+                ownership.must_be(owner, old_store)
+                check(False, f"what was opened must be {owner}'s")
+            except NotAMemoryStore:
+                check(True, f"what was opened must be {owner}'s")
+        old_store.close()
         (base / "broken.db").write_bytes(b"not a database, but long enough to be looked at" * 40)
         try:
             check(False, "a file that is no database is no answer", owner_of(base / "broken.db"))

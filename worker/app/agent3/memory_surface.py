@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..memory import SharedMemoryReader
-from ..memory.ownership import AGENT3, PERSONAL, UNKNOWN, claim, personal_memory_is_on
+from ..memory.ownership import AGENT3, PERSONAL, UNKNOWN, claim, must_be, personal_memory_is_on, the_store
 from .memory import MemoryStore
 from .memory_api import build_memory_router
 from .memory_protected_api import build_protected_memory_router
@@ -177,10 +177,10 @@ def mount_memory_surface(
     # with memory. The rest of Agent 3 is as it was. Another program's file raises, unchanged.
     if personal_memory_is_on():
         owner = PERSONAL
-    elif mode == "legacy" or memory.exists():
-        owner = claim(memory, AGENT3)
     else:
-        owner = AGENT3  # an encrypted store that is not there: refused below, as always
+        memory = the_store(memory)
+        # An encrypted store that is not there is refused below, as always.
+        owner = claim(memory, AGENT3) if mode == "legacy" or memory.exists() else AGENT3
     if owner != AGENT3:
         log.warning(
             "Agent 3 has no memory: %s",
@@ -201,6 +201,11 @@ def mount_memory_surface(
 
     if mode == "legacy":
         store = MemoryStore(str(memory))
+        try:
+            must_be(AGENT3, store)
+        except BaseException:
+            store.close()
+            raise
         app.include_router(build_memory_router(store))
         return Agent3MemorySurface(
             mode="legacy",
@@ -236,6 +241,7 @@ def mount_memory_surface(
         # matching provider/key scope. No migrator is imported or invoked here.
         reader = ProtectedMemoryReader(memory, codec)
         writer = ProtectedMemoryWriter(memory, codec)
+        must_be(AGENT3, reader, writer)
         planner_context_provider = ProtectedPlannerMemoryContextProvider(reader)
         shared_reader = _protected_shared_reader(reader)
         authorizer = GatewayProtectedMemoryAuthorizer(
