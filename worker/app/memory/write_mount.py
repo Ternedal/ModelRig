@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .extraction import CompletedMemoryTurn, MemoryCandidate
+from .ownership import PERSONAL, claim, must_be, the_store
 from .write_api import LoopbackPolicy, PreparedTurns, build_memory4_write_router
 from .write_service import MemoryCompletedTurnWriteService
 
@@ -129,6 +130,14 @@ def mount_memory4_write(
         if not callable(extractor):
             raise RuntimeError("Memory 4 completed-turn extractor must be callable")
 
+        # Before anything opens the store: from here on it is personal, and Agent 3 stays out of it
+        # (U2-M1e). An encrypted one that is not there is left for the writer below to refuse.
+        memory_path = the_store(memory_path)
+        if mode == "legacy" or memory_path.exists():
+            owner = claim(memory_path, PERSONAL)
+            if owner != PERSONAL:
+                raise RuntimeError(f"personal memory needs a store of its own: this one is {owner}'s")
+
         if mode == "legacy":
             if indexed_protected:
                 raise RuntimeError(
@@ -168,6 +177,7 @@ def mount_memory4_write(
         else:
             raise RuntimeError("unsupported Memory 4 storage mode")
 
+        must_be(PERSONAL, substrate)
         service = MemoryCompletedTurnWriteService(
             extract=extractor,
             commit=commit,

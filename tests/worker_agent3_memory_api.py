@@ -20,6 +20,7 @@ from app.agent3.memory_legacy_reader import LegacyMemoryReadError, LegacyMemoryR
 from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectionCodec
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator
 from app.memory import HybridMemoryRetriever, SharedMemoryReader
+from app.memory.ownership import PERSONAL, claim
 from app.memory.context_api import build_memory4_context_router
 from app.memory.context_mount import (
     MEMORY4_CONTEXT_FLAG,
@@ -478,6 +479,8 @@ with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-life-") as raw:
         KALIV_AGENT3_MEMORY_DB=str(db),
         KALIV_AGENT3_MEMORY_STORE="legacy",
     ):
+        # The reader opens a personal store only, and this one was not made by the writer.
+        claim(db, PERSONAL, said_by_operator=True)
         r04_app = FastAPI()
         check(
             mount_memory4_context(r04_app),
@@ -544,6 +547,7 @@ with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-protected-") as raw:
         MemoryProtectionCodec(R04TestProtectionProvider()),
     ).migrate()
     check(migration.complete, "R04 protected fixture migration completes")
+    claim(db, PERSONAL, said_by_operator=True)
     grant_db = root / "grant-ledger-must-not-exist.db"
     with r04_configured(
         KALIV_MEMORY4_CONTEXT_ENABLED="1",
@@ -595,6 +599,7 @@ with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-protected-") as raw:
 with tempfile.TemporaryDirectory(prefix="kaliv-memory4-r04-semantic-") as raw:
     db = Path(raw) / "memory.db"
     seed_r04(db)
+    claim(db, PERSONAL, said_by_operator=True)
     semantic_calls: list[str] = []
 
     async def fake_local_embed(text: str) -> list[float]:

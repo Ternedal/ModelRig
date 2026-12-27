@@ -72,9 +72,31 @@ thing only: whether a write left from before a restart of the backend is over.
 
 Personal memory must not be switched on for real data until each of these is closed:
 
-1. **Other ways into the same store.** The grant does not cover Agent 3's memory administration (off by
-   default: `agent3.go`, `production_mount.py`), nor Consciousness Core's own memory write
-   (`experience.py`, off by default). With those on, a paired device reaches the store without it.
+1. **Other ways into the same store.** Handled in the worker (U2-M1e), not tried on the rig; open until the
+   change has landed and been tried there. Agent 3's memory administration, and its planner (`use_memory`),
+   reached the store without the grant, and a plan could take private memories from the plain store to the cloud.
+   - **A store has one owner**, personal memory or Agent 3, written in the file's header before the store is
+     opened, in one step that only one process can win. It is never changed, so nobody who has a store open can
+     have it become somebody else's. Personal memory does not start on Agent 3's store, and Agent 3 gets no
+     memory from a personal one. The reader alone (`KALIV_MEMORY4_CONTEXT_ENABLED` without the writer) claims
+     nothing, so it only starts on a store that is personal already.
+   - **It is the same file for all.** A file with more than one hard link is refused, links are followed to the
+     one name, and what has been opened is asked for its owner before any route exists. A hard link that is made
+     while the worker runs is not noticed. This is promised for a local file; network shares, bind mounts and
+     Windows' short names are not tried.
+   - **An older store with something in it has no owner written**, also when a backup from before is put back.
+     It is closed to Agent 3 until the operator has said that it is Agent 3's
+     (`python -m app.memory.ownership agent3 <file>`, from the worker's folder, with the rig stopped; `show` first). Personal memory may take it.
+     This is a promise by the operator that nothing personal is in it; the file cannot tell.
+   - **Another program's database** is refused by both. Every table and index in a store is as we define it, compared as
+     SQLite understands it (columns, types, keys, indexes), or it is not taken for one. The database and its log are not changed; SQLite can leave an `-shm`
+     file beside them. A new table, column or index in a store must be added to `ownership.py`.
+   - While a switch for personal memory is on, that worker's Agent 3 has no memory at all, whatever the file.
+   - The owner follows a consistent snapshot, or a copy of a closed database, not a raw copy of one in use. It
+     protects against another way in through the worker, not against somebody who opens the files.
+   - What Agent 3 took into plans and runs before this is not taken back.
+   - Consciousness Core's bridge (`experience.py`) is not connected to the store anywhere in the worker; whoever
+     connects it must close this again.
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
    own grant. A device that may read conversations but not memory can read it there. To be decided.
 3. **Retention and backup** (O4).
@@ -184,8 +206,7 @@ Work that goes on after the answer needs rules that a request gave for free:
 - **What was forgotten or corrected does not come back by itself.** A turn begun before a memory was corrected or
   forgotten from a device is not stored after it, whatever it says: the backend compares when the proposal is
   there, and the worker when it stores, so there is no moment in between. The cost is that such a turn is lost
-  whole, also if it said something else. Said again afterwards, it is a new statement. This does not cover Agent 3's
-  administration of the same store (stop 1).
+  whole, also if it said something else. Said again afterwards, it is a new statement.
 - **It cannot pile up.** At most four turns are remembered at once, and a place is given back when nothing more of
   the turn can be stored, also if its commit ends in a panic after it was sent. One more is not remembered. The
   worker has the same bound for itself, because a model call goes on when the backend has stopped waiting. No
@@ -255,3 +276,13 @@ Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and
 (NO ACCEPT: P2.1a, P2.3a-c, P2.4a) and 6517567408 on `73f11005` (NO ACCEPT: P2.3a.1-3,
 P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.
+
+One way in (U2-M1e): `worker_memory4_one_way_in.py` (169 checks) mounts the writer, the reader and Agent 3 as the
+worker does. It first shows the planner being told a private memory, and then that it is not: with each switch, after
+they are off, for what the real writer stored before there was an owner, when a backup from then is put back by
+`backup.py`, between two processes in either order, in the encrypted store, and for names and links that could lead
+to another file. A foreign database is byte for byte
+the same after each refused start. Not physical.
+
+Changed after ChatGPT review 6521085061 on `a502db08` (NO ACCEPT: P2.1-P2.3) and 6521452012 on `2e624806`
+(NO ACCEPT: P2.2a-c, P2.3) and 6521940701 on `29a0bb0b` (NO ACCEPT: P2.3a).
