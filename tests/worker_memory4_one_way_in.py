@@ -4,11 +4,15 @@
 Mounted as app/entrypoint.py does it: the writer, the reader, Agent 3. The model is not asked; what
 the planner would have been told is written down instead.
 """
+import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -24,7 +28,9 @@ from app.agent3.production_mount import close_agent3, mount_agent3  # noqa: E402
 from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectionCodec  # noqa: E402
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
 from app.memory.context_mount import close_memory4_context, mount_memory4_context  # noqa: E402
-from app.memory.ownership import PERSONAL, is_personal, make_personal  # noqa: E402
+from app import backup  # noqa: E402
+from app.memory.ownership import AGENT3, NEW, PERSONAL, UNKNOWN, NotAMemoryStore, claim, owner_of  # noqa: E402
+from app.memory import MemoryCandidateExtractor  # noqa: E402
 from app.memory.write_mount import close_memory4_write, mount_memory4_write  # noqa: E402
 
 MEMORY = "/experimental/agent3/memory"
@@ -72,7 +78,7 @@ class Worker:
 
     def __enter__(self):
         self.app = FastAPI()
-        mount_memory4_write(self.app, loopback_allowed=lambda _r: True, protected_provider_factory=Provider)
+        mount_memory4_write(self.app, extract_candidates=extract, loopback_allowed=lambda _r: True, protected_provider_factory=Provider)
         mount_memory4_context(self.app, loopback_allowed=lambda _r: True, protected_provider_factory=Provider)
         mount_agent3(self.app, protected_provider_factory=Provider)
         gate = self.app.state.agent3_orchestrator.executor.__self__.tools.GATE
@@ -101,6 +107,71 @@ class Worker:
         check(self.plan(use_memory=False)[::2] == (422, [""]), f"{what}: and plans without memory as before", self.plan(use_memory=False))
 
 
+    def says(self, text):
+        """A person's own words, through the route the backend uses."""
+        return self.http.post("/experimental/memory4/commit-completed-turn", json={"user_text": text, "assistant_text": "Okay.", "source_ref": "chat:1"}).status_code
+
+
+async def _propose(turn):
+    return json.dumps({"schema": "kaliv-memory-candidates/v1", "candidates": [{
+        "subject": "user", "predicate": "statement", "value": turn.user_text, "kind": "note",
+        "sensitivity": "private", "source_type": "user_explicit", "confidence": 1.0,
+        "evidence": turn.user_text}]})
+
+
+extract = MemoryCandidateExtractor(extract=_propose).extract
+
+
+class Other:
+    """The same worker in a process of its own."""
+
+    def __init__(self, folder, *switches):
+        self.process = subprocess.Popen([sys.executable, __file__, "worker", str(folder), *switches], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        self.started = self.read()
+
+    def read(self):
+        while line := self.process.stdout.readline():
+            if line.startswith("> "):
+                return json.loads(line[2:])
+        return None
+
+    def ask(self, *what):
+        self.process.stdin.write(json.dumps(what) + "\n")
+        self.process.stdin.flush()
+        return self.read()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.process.stdin.close()
+        self.process.wait(20)
+
+
+def as_worker(folder, *switches):
+    def say(what):
+        print("> " + json.dumps(what), flush=True)
+    try:
+        with Worker(folder, *switches) as worker:
+            say({"routes": bool(worker.routes())})
+            for line in sys.stdin:
+                do, *more = json.loads(line)
+                say(worker.plan() if do == "plan" else worker.says(*more))
+    except RuntimeError as why:
+        say({"refused": str(why)})
+
+
+def old_personal(folder, text):
+    """What the version before this left: written by the real writer, with no owner in the file."""
+    folder.mkdir()
+    with Worker(folder, WRITE) as worker:
+        assert worker.says(text) == 200
+    with closing(sqlite3.connect(folder / "memory.db")) as store:
+        store.execute("PRAGMA application_id=0")
+        store.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
 def remember(db, text):
     store = MemoryStore(str(db))
     store.create(subject="user", predicate="said", value=text, sensitivity="private")
@@ -113,13 +184,22 @@ def main():
         print("what is closed: Agent 3 alone reads its own store")
         own = base / "own"
         own.mkdir()
+        with Worker(own) as worker:
+            check(worker.routes() and owner_of(worker.db) == AGENT3, "a new store becomes its own")
         remember(own / "memory.db", "ordet er Solsikke")
         with Worker(own) as worker:
             status, _, heard = worker.plan()
             check(worker.routes() and status == 422 and "Solsikke" in "".join(heard), "it lists it, and the planner is told", (status, heard))
             status, _, heard = worker.plan(mode="cloud", cloud_ready=True, allow_private_cloud=True)
             check("Solsikke" in "".join(heard), "in the plain store also for a plan that may use the cloud", (status, heard))
-        check(not is_personal(own / "memory.db"), "and its store is not marked")
+        before = (own / "memory.db").read_bytes()
+        for switches in ((WRITE,), (READ,), (WRITE, READ, MANAGE)):
+            try:
+                with Worker(own, *switches):
+                    check(False, f"personal memory does not start on it {switches}")
+            except RuntimeError as why:
+                check("agent3's" in str(why), f"personal memory does not start on it {switches}", why)
+        check((own / "memory.db").read_bytes() == before, "and leaves it as it was")
 
         for name, switches in (("write", (WRITE,)), ("read", (READ,)), ("all", (WRITE, READ, MANAGE)), ("the admin route alone", (MANAGE,))):
             folder = base / name.replace(" ", "-")
@@ -127,7 +207,7 @@ def main():
             remember(folder / "memory.db", "ordet er Solsikke")
             with Worker(folder, *switches) as worker:
                 worker.closed(f"switched on ({name})")
-            check(is_personal(folder / "memory.db") == (WRITE in switches), f"{name}: the store is marked by the writer alone")
+            check(owner_of(folder / "memory.db") == (PERSONAL if WRITE in switches else UNKNOWN), f"{name}: the writer alone makes it personal")
 
         print("and when personal memory is switched off again, what was remembered is still there")
         marked = base / "all"
@@ -142,9 +222,62 @@ def main():
             worker.closed("a backup")
         with closing(sqlite3.connect(marked / "memory.db")) as store:
             store.execute("VACUUM")
-        check(is_personal(marked / "memory.db"), "a vacuum keeps the mark")
+        check(owner_of(marked / "memory.db") == PERSONAL, "a vacuum keeps the mark")
         with closing(sqlite3.connect(marked / "memory.db")) as store:
             check(store.execute("SELECT count(*) FROM agent_memories").fetchone()[0] == 1, "and nothing was lost by it")
+
+        print("a store from before this says nothing, and that is no yes")
+        old = base / "old"
+        old_personal(old, "Husk, at ordet er Solsikke")
+        check(owner_of(old / "memory.db") == UNKNOWN, "it is known to be unknown")
+        with Worker(old) as worker:
+            worker.closed("what a person said before this, switched off")
+        archive = backup.create(str(base / "archives"))
+        with Worker(old, WRITE) as worker:
+            check(owner_of(worker.db) == PERSONAL, "personal memory takes it over")
+        backup.restore(archive, force=True)
+        check(owner_of(old / "memory.db") == UNKNOWN, "a backup from before is put back over it")
+        with Worker(old) as worker:
+            worker.closed("a backup from before")
+
+        print("the operator can say that an old one is Agent 3's, and nothing else")
+        for file, want, code, owner in ((old / "memory.db", "show", 0, UNKNOWN), (old / "memory.db", "agent3", 0, AGENT3), (old / "memory.db", "personal", 1, AGENT3),
+                                        (marked / "memory.db", "agent3", 1, PERSONAL), (base / "none.db", "agent3", 1, NEW), (old / "memory.db", "other", 2, AGENT3)):
+            done = subprocess.run([sys.executable, "-m", "app.memory.ownership", want, str(file)], cwd=ROOT / "worker", capture_output=True, text=True)
+            check((done.returncode, owner_of(file)) == (code, owner), f"{want} on {file.parent.name}: {code}", (done.returncode, owner_of(file), done.stderr[-200:]))
+        with Worker(old) as worker:
+            check(worker.routes() and "Solsikke" in "".join(worker.plan()[2]), "then Agent 3 has it as before")
+
+        print("two workers at once, with different switches")
+        for name, first, second in (("Agent 3 first", (), (WRITE, READ)), ("personal first", (WRITE, READ), ())):
+            folder = base / name.replace(" ", "-")
+            folder.mkdir()
+            with Other(folder, *first) as one, Other(folder, *second) as two:
+                agent, person = (one, two) if not first else (two, one)
+                if not first:
+                    check(agent.started == {"routes": True} and "refused" in person.started, f"{name}: personal memory does not start", (one.started, two.started))
+                    check(owner_of(folder / "memory.db") == AGENT3, f"{name}: and it stays Agent 3's")
+                else:
+                    check(person.ask("say", "Husk, at ordet er Solsikke") == 200 and agent.started == {"routes": False}, f"{name}: Agent 3 starts without", agent.started)
+                    check(agent.ask("plan") == [*WITHHELD[:2], []], f"{name}: and is told nothing")
+        lost = base / "overlap"
+        old_personal(lost, "Husk, at ordet er Rose")
+        with Other(lost) as agent, Other(lost, WRITE, READ) as person:
+            check((agent.started, person.ask("say", "Husk, at ordet er Solsikke")) == ({"routes": False}, 200), "an old store: Agent 3 is there first, and has nothing")
+            check(agent.ask("plan") == [*WITHHELD[:2], []], "and nothing either when personal memory has taken it")
+        for n in range(20):
+            file, go = base / "race" / f"{n}.db", threading.Barrier(2)
+
+            def take(owner):
+                go.wait()
+                return claim(file, owner)
+            with ThreadPoolExecutor(2) as both:
+                got = list(both.map(take, (PERSONAL, AGENT3)))
+            if got[0] != got[1] or got[0] != owner_of(file):
+                check(False, "both are told the same owner", got)
+                break
+        else:
+            check(True, "of two at once one wins, and both are told who")
 
         print("the same for the encrypted store")
         sealed = base / "sealed"
@@ -152,8 +285,15 @@ def main():
         remember(sealed / "memory.db", "ordet er Solsikke")
         assert MemoryProtectionMigrator(sealed / "memory.db", MemoryProtectionCodec(Provider())).migrate().complete
         with Worker(sealed, store="protected") as worker:
+            worker.closed("encrypted, from before this")
+        claim(sealed / "memory.db", AGENT3, said_by_operator=True)
+        with Worker(sealed, store="protected") as worker:
             status, _, heard = worker.plan()
             check(worker.routes() and "Solsikke" in "".join(heard), "before: it has routes, and the planner is told", (status, heard))
+        sealed = base / "sealed-personal"
+        sealed.mkdir()
+        remember(sealed / "memory.db", "ordet er Solsikke")
+        assert MemoryProtectionMigrator(sealed / "memory.db", MemoryProtectionCodec(Provider())).migrate().complete
         with Worker(sealed, WRITE, READ, MANAGE, store="protected") as worker:
             worker.closed("encrypted, switched on")
         for store in ("protected", "legacy"):
@@ -164,21 +304,30 @@ def main():
         new = base / "new"
         new.mkdir()
         with Worker(new, WRITE) as worker:
-            check(is_personal(worker.db), "a new store is personal before anything is stored")
+            check(owner_of(worker.db) == PERSONAL, "a new store is personal before anything is stored")
             worker.closed("new")
-        check(not is_personal(base / "none.db") and not (base / "none.db").exists(), "asking makes no file")
-        with closing(sqlite3.connect(base / "other.db")) as store:
-            store.execute("PRAGMA application_id=77")
-        for wrong, ask in (("another program's file is not taken over", make_personal), ("a file that is no database is no 'no'", is_personal)):
-            file = base / "other.db" if ask is make_personal else base / "broken.db"
-            if ask is is_personal:
-                file.write_bytes(b"not a database, but long enough to be looked at" * 40)
-            try:
-                ask(file)
-                check(False, wrong)
-            except (RuntimeError, sqlite3.DatabaseError):
-                check(True, wrong)
-        check(PERSONAL < 2**31, "the mark fits the field")
+        check(owner_of(base / "none.db") == NEW and not (base / "none.db").exists(), "asking makes no file")
+        for name, fill in (("marked as another program's", ["PRAGMA application_id=77"]), ("with other tables", ["CREATE TABLE photos (id)", "INSERT INTO photos VALUES (1)"]),
+                           ("marked, with a table of our name", ["PRAGMA application_id=77", "CREATE TABLE agent_memories (id)"])):
+            for how, switches in (("Agent 3", ()), ("the writer", (WRITE,)), ("the reader", (READ,))):
+                folder = base / f"{name} {how}".replace(" ", "-").replace("'", "")
+                folder.mkdir()
+                with closing(sqlite3.connect(folder / "memory.db")) as store:
+                    for step in fill:
+                        store.execute(step)
+                    store.commit()
+                before = (folder / "memory.db").read_bytes()
+                try:
+                    with Worker(folder, *switches):
+                        check(False, f"a database {name}: {how} does not start")
+                except NotAMemoryStore:
+                    check((folder / "memory.db").read_bytes() == before and [f.name for f in folder.glob("memory*")] == ["memory.db"],
+                          f"a database {name}: {how} does not start, and leaves it as it was")
+        (base / "broken.db").write_bytes(b"not a database, but long enough to be looked at" * 40)
+        try:
+            check(False, "a file that is no database is no answer", owner_of(base / "broken.db"))
+        except sqlite3.DatabaseError:
+            check(True, "a file that is no database is no answer")
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"\n{passed} passed, {failed} failed")
@@ -186,4 +335,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(as_worker(*sys.argv[2:]) if sys.argv[1:2] == ["worker"] else main())

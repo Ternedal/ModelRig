@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..memory import SharedMemoryReader
-from ..memory.ownership import is_personal, personal_memory_is_on
+from ..memory.ownership import AGENT3, PERSONAL, UNKNOWN, claim, personal_memory_is_on
 from .memory import MemoryStore
 from .memory_api import build_memory_router
 from .memory_protected_api import build_protected_memory_router
@@ -172,11 +172,22 @@ def mount_memory_surface(
     mode = memory_store_mode()
     memory = Path(memory_path)
 
-    if personal_memory_is_on() or is_personal(memory):
-        # Personal memory is given to one device at a time, and nothing here asks for that. So no
-        # route and nothing for the planner, which then refuses a plan with memory. The rest of
-        # Agent 3 is as it was.
-        log.warning("Agent 3 has no memory: the store is for personal memory")
+    # Personal memory is given to one device at a time, and nothing here asks for that. So unless the
+    # store is Agent 3's own, there is no route and nothing for the planner, which then refuses a plan
+    # with memory. The rest of Agent 3 is as it was. Another program's file raises, unchanged.
+    if personal_memory_is_on():
+        owner = PERSONAL
+    elif mode == "legacy" or memory.exists():
+        owner = claim(memory, AGENT3)
+    else:
+        owner = AGENT3  # an encrypted store that is not there: refused below, as always
+    if owner != AGENT3:
+        log.warning(
+            "Agent 3 has no memory: %s",
+            "nobody has said whose the store is (see app/memory/ownership.py)"
+            if owner == UNKNOWN
+            else "the store is for personal memory",
+        )
         return Agent3MemorySurface(
             mode="withheld",
             legacy_store=None,

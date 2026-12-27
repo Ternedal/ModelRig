@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 
 from .context_api import LoopbackPolicy, build_memory4_context_router
 from .context_service import MemoryContextForTurnService
+from .ownership import AGENT3, owner_of
 from .semantic import HybridMemoryRetriever, SemanticMemoryConfig
 from .storage import SharedMemoryReader
 
@@ -115,6 +116,8 @@ def mount_memory4_context(
     substrate: Any = None
     route_count = len(app.router.routes)
     try:
+        if owner_of(memory_path) == AGENT3:
+            raise RuntimeError("personal memory needs a store of its own: this one is agent3's")
         if mode == "legacy":
             substrate = LegacyMemoryReader(memory_path)
             read_context = substrate.context_records

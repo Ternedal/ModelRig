@@ -72,14 +72,24 @@ thing only: whether a write left from before a restart of the backend is over.
 
 Personal memory must not be switched on for real data until each of these is closed:
 
-1. **Other ways into the same store.** Closed in the worker (U2-M1e), not tried on the rig. Agent 3's memory
-   administration, and its planner (`use_memory`), reached the store without the grant, and a plan could take
-   private memories from the plain store to the cloud. Now a store is either Agent 3's or personal. The writer
-   marks it as personal in the file's header before anything is stored, and Agent 3 gets no memory from such a
-   store, nor while a switch for personal memory is on. The mark follows a copy and is not taken back when
-   personal memory is switched off. The cost: both use the same file, so a rig cannot have both, and Agent 3
-   must be given another file to have memory again. Consciousness Core's bridge (`experience.py`) is not
-   connected to the store anywhere in the worker; whoever connects it must close this again.
+1. **Other ways into the same store.** Handled in the worker (U2-M1e), not tried on the rig; open until the
+   change has landed and been tried there. Agent 3's memory administration, and its planner (`use_memory`),
+   reached the store without the grant, and a plan could take private memories from the plain store to the cloud.
+   - **A store has one owner**, personal memory or Agent 3, written in the file's header before the store is
+     opened, in one step that only one process can win. It is never changed, so nobody who has a store open can
+     have it become somebody else's. Personal memory does not start on Agent 3's store, and Agent 3 gets no
+     memory from a personal one.
+   - **An older store with something in it has no owner written**, also when a backup from before is put back.
+     It is closed to Agent 3 until the operator has said that it is Agent 3's
+     (`python -m app.memory.ownership agent3 <file>`, from the worker's folder). Personal memory may take it.
+     This is a promise by the operator that nothing personal is in it; the file cannot tell.
+   - **Another program's database** is refused by both, unchanged.
+   - While a switch for personal memory is on, that worker's Agent 3 has no memory at all, whatever the file.
+   - The owner follows a consistent snapshot, or a copy of a closed database, not a raw copy of one in use. It
+     protects against another way in through the worker, not against somebody who opens the files.
+   - What Agent 3 took into plans and runs before this is not taken back.
+   - Consciousness Core's bridge (`experience.py`) is not connected to the store anywhere in the worker; whoever
+     connects it must close this again.
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
    own grant. A device that may read conversations but not memory can read it there. To be decided.
 3. **Retention and backup** (O4).
@@ -260,6 +270,10 @@ Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and
 P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.
 
-One way in (U2-M1e): `worker_memory4_one_way_in.py` (37 checks) mounts the writer, the reader and Agent 3 as the
-worker does. It first shows the planner being told a private memory, and then that it is not, with each switch, after
-they are off, in a backup and in the encrypted store. Not physical.
+One way in (U2-M1e): `worker_memory4_one_way_in.py` (71 checks) mounts the writer, the reader and Agent 3 as the
+worker does. It first shows the planner being told a private memory, and then that it is not: with each switch, after
+they are off, for what the real writer stored before there was an owner, when a backup from then is put back by
+`backup.py`, between two processes in either order, and in the encrypted store. A foreign database is byte for byte
+the same after each refused start. Not physical.
+
+Changed after ChatGPT review 6521085061 on `a502db08` (NO ACCEPT: P2.1-P2.3).
