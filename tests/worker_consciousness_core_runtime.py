@@ -578,6 +578,66 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
         active = [c["summary"][:2] for c in payload["context"]["workspace"]["active"]]
         self.assertEqual(active, ["S5", "S6", "S7"])
 
+    PARTS = ("personality_snapshot", "episode", "present_context", "continuity", "self_state")
+
+    def whole_context(self) -> dict[str, Any]:
+        """Every part the cycle can send, each marked so that it can be seen or missed."""
+        return {**self.context("Hej", [self.said("GAMMEL"), self.said("NY")]),
+                **{part: {"note": part + "-" + "p" * 300} for part in self.PARTS}}
+
+    def test_the_two_messages_are_exactly_these(self) -> None:
+        context = self.whole_context()
+        messages = self.ask(context)[0][0]
+        self.assertEqual([message["role"] for message in messages], ["system", "user"])
+        shown = {"confidence": 1.0, "epistemic_status": "reported", "subject_ref": "actor:user"}
+        self.assertEqual(json.loads(messages[1]["content"]), {
+            "requested_reasoning_mode": self.request.requested_reasoning_mode,
+            "context": {
+                "reply_to": {"source_ref": "event:1", "text": "Hej"},
+                "workspace": {"active": [{"kind": "perception", "salience": 1.0,
+                                          "summary": "ACTIVE-SUMMARY", "source_ref": "event:1"}]},
+                "world_state": {"observations": [{**shown, "proposition": "GAMMEL"}, {**shown, "proposition": "NY"}]},
+                **{part: context[part] for part in self.PARTS if part != "personality_snapshot"},
+            },
+        })
+
+    def test_parts_are_left_out_in_the_documented_order(self) -> None:
+        """Less and less room, down to the turn to answer alone (C15, Size)."""
+        context = self.whole_context()
+        context["workspace"]["candidates"] = [
+            {"candidate_id": "wc-low", "kind": "memory", "salience": 0.2, "summary": "LAV", "source_ref": "event:3"},
+            {"candidate_id": "wc-high", "kind": "memory", "salience": 0.9, "summary": "HØJ", "source_ref": "event:4"},
+        ][::-1]
+        context["workspace"]["selected_candidate_ids"] = ["wc-low", "wc-high"]
+        marks = ["episode-", "GAMMEL", "NY", "LAV", "HØJ", "present_context-", "continuity-", "self_state-"]
+        seen: list[tuple[str, ...]] = []
+        for capacity in range(12288, 4000, -7):
+            try:
+                messages = self.ask(context, capacity=capacity)[0][0]
+            except ThoughtEngineContractError:
+                break
+            left = tuple(mark for mark in marks if mark in messages[1]["content"])
+            self.assertIn('"text": "Hej"', messages[1]["content"])
+            if not seen or seen[-1] != left:
+                seen.append(left)
+        else:
+            self.fail("the smallest profile was not refused")
+        self.assertEqual(seen, [tuple(marks[i:]) for i in range(len(marks) + 1)])
+
+    def test_an_answer_that_is_not_one_plain_object_is_refused(self) -> None:
+        for raw, why in (("", "one raw JSON object"), ("```json\n{}\n```", "one raw JSON object"),
+                         ("[]", "must be one JSON object"), ("{} {}", "valid unambiguous JSON"),
+                         ("[" * 200_000, "valid unambiguous JSON")):
+            async def chat(messages, model, raw=raw):
+                return raw
+
+            with self.subTest(raw[:12]), self.assertRaisesRegex(ThoughtEngineContractError, why):
+                run(OllamaThoughtEngine(chat).think(self.request, self.profile(), context=self.context()))
+
+    def test_an_answer_bound_to_another_request_is_refused(self) -> None:
+        with self.assertRaisesRegex(ThoughtEngineContractError, "bound to the wrong request"):
+            self.ask(self.context(), answer={"request_id": "thought-" + "0" * 32})
+
     def test_the_limit_holds_in_bytes_for_text_of_any_kind(self) -> None:
         import random
 
@@ -657,10 +717,23 @@ class ChatOnThisMachineTests(unittest.TestCase):
     """The call that carries what Kaliv holds in mind (#2746 reviews 6521010770, 6522397380)."""
 
     FINISHED = {"message": {"content": "SVAR"}, "done": True, "done_reason": "stop"}
+    # Every call, in order: the proof, then one chat.
+    ASKED_ONCE = [
+        ("GET", "http://127.0.0.1:11434/api/tags"),
+        ("POST", "http://127.0.0.1:11434/api/show"),
+        ("POST", "http://127.0.0.1:11434/api/chat"),
+    ]
 
     def with_ollama(self, use, *, url="http://127.0.0.1:11434", status=200, raw: bytes | None = None,
                     lost: bool = False):
-        """Run ``use()`` against the real client code; only the network is replaced."""
+        """Run ``use()`` against the real client code; only the network is replaced.
+
+        The client is the one the worker builds, with a proxy in the environment and
+        a redirect on offer, so its own settings are what keeps the text here.
+        """
+        import os
+        from unittest import mock
+
         import httpx
 
         from app import ollama_client
@@ -678,13 +751,26 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 return httpx.Response(200, json=record)
             if lost:
                 raise httpx.ReadTimeout("PRIVAT", request=request)
-            return httpx.Response(status, content=raw if raw is not None else json.dumps(self.FINISHED).encode())
+            if path != "/api/chat":
+                return httpx.Response(200, content=json.dumps(self.FINISHED).encode())
+            return httpx.Response(status, headers={"location": "http://127.0.0.1:11434/elsewhere"},
+                                  content=raw if raw is not None else json.dumps(self.FINISHED).encode())
 
         saved = (ollama_client._local_client, ollama_client.OLLAMA_URL)
-        ollama_client._local_client = lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        def client(timeout):
+            built = saved[0](timeout)
+            self.assertEqual(built.timeout, httpx.Timeout(timeout))
+            self.assertIs(built.follow_redirects, False)
+            built._transport = httpx.MockTransport(handler)
+            return built
+
+        ollama_client._local_client = client
         ollama_client.OLLAMA_URL = url
+        proxies = {name: "http://127.0.0.1:9" for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")}
         try:
-            return run(use()), sent, None
+            with mock.patch.dict(os.environ, {**proxies, "NO_PROXY": "", "no_proxy": ""}):
+                return run(use()), sent, None
         except (ollama_client.OllamaError, ThoughtEngineContractError) as exc:
             return None, sent, exc
         finally:
@@ -702,10 +788,9 @@ class ChatOnThisMachineTests(unittest.TestCase):
 
         answer, sent, _ = self.call()
         self.assertEqual(answer, "SVAR")
-        self.assertEqual([target for _, target, _ in sent], [
-            "http://127.0.0.1:11434/api/tags", "http://127.0.0.1:11434/api/show",
-            "http://127.0.0.1:11434/api/chat"])
-        self.assertEqual(sent[-1][2], {
+        self.assertEqual([(method, target) for method, target, _ in sent], self.ASKED_ONCE)
+        # As text: in Python False == 0 and 12288 == 12288.0, in the request they differ.
+        self.assertEqual(json.dumps(sent[-1][2], sort_keys=True), json.dumps({
             "model": "m",
             "messages": [{"role": "user", "content": "PRIVAT"}],
             "stream": False,
@@ -714,7 +799,7 @@ class ChatOnThisMachineTests(unittest.TestCase):
             "options": {"num_ctx": 12288},
             "truncate": False,
             "shift": False,
-        })
+        }, sort_keys=True))
 
     def test_any_other_address_is_refused_before_anything_is_sent(self) -> None:
         from app import ollama_client
@@ -778,8 +863,6 @@ class ChatOnThisMachineTests(unittest.TestCase):
 
     def test_a_finished_answer_is_refused_for_its_status_or_its_size_alone(self) -> None:
         """The body is the accepted one here, so only the one check can refuse it (review 6522646029)."""
-        from app import ollama_client
-
         finished = json.dumps(self.FINISHED).encode()
         self.assertEqual(self.call(raw=finished)[0], "SVAR")
         for status in (201, 204, 206, 302, 400, 413, 500, 503):
@@ -787,12 +870,22 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 answer, sent, exc = self.call(status=status, raw=finished)
                 self.assertIsNone(answer)
                 self.assertEqual(str(exc), f"the local chat was refused ({status})")
-                self.assertEqual(sent[-1][1], "http://127.0.0.1:11434/api/chat", "asked once, not followed")
-        limit = ollama_client._PROOF_MAX_BYTES
+                self.assertEqual([(method, target) for method, target, _ in sent], self.ASKED_ONCE,
+                                 "asked once, and the redirect is not followed")
+        limit = 4_194_304  # written out: read from the code it would move with the code
         self.assertEqual(self.call(raw=finished + b" " * (limit - len(finished)))[0], "SVAR")
         answer, _, exc = self.call(raw=finished + b" " * (limit - len(finished) + 1))
         self.assertIsNone(answer)
         self.assertEqual(str(exc), "the local Ollama gave no finished answer")
+
+    def test_a_finished_answer_is_refused_for_one_bad_byte(self) -> None:
+        finished = json.dumps(self.FINISHED).encode()
+        broken = finished.replace(b"SVAR", b"SV\xffAR")
+        self.assertEqual(self.call(raw=finished.replace(b"SVAR", "SVÆR".encode()))[0], "SVÆR")
+        answer, _, exc = self.call(raw=broken)
+        self.assertIsNone(answer)
+        self.assertEqual(str(exc), "the local Ollama gave no finished answer")
+        self.assertIsNone(exc.__context__)
 
     def test_running_out_of_room_is_said_as_such(self) -> None:
         cut = json.dumps({**self.FINISHED, "done_reason": "length"}).encode()
