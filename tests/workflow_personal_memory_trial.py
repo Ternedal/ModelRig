@@ -392,6 +392,18 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             self.assertEqual(stranger.asked, [], which)
             self.assertTrue(all(p.poll() is not None for p in begun))
 
+    def test_a_question_does_not_ask_the_other_to_hang_up_at_once(self):
+        """Or Windows loses the answer when the backend has not read all of what it refuses."""
+        it = self.trial().start()
+        stranger, seen = Stranger(), []
+        self.addCleanup(stranger.close)
+        handler, answer = stranger.server.RequestHandlerClass, stranger.server.RequestHandlerClass.do_GET
+        handler.do_POST = lambda h: (seen.append((h.headers.get("Connection"), h.headers.get("Content-Length"))), answer(h))
+        with mock.patch.object(it, "port", stranger.server.server_port), mock.patch.object(it, "may_be_asked"):
+            self.assertEqual(it.pairing_code(), "NOT-OURS")
+            self.assertEqual(it.ask("POST", "/x", {"a": 1})[0], 200)
+        self.assertEqual(seen, [(None, "0"), (None, "8")])
+
     def test_every_line_that_both_write_is_kept(self):
         it, much = self.trial(), "import sys\nfor n in range(400): print(sys.argv[1], n, flush=True)\n"
         it.commands = lambda: [([trial.sys._base_executable, "-c", much + SERVER, str(p), "-"], p, it.env) for p in (it.worker_port, it.port)]
@@ -426,7 +438,7 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             it = self.trial().start()
             both = [p for p, _ in it.processes]
             with mock.patch.object(it, "who_listens", return_value=says):
-                with mock.patch.object(trial, "_open") as asked, self.assertRaises(trial.Refused):
+                with mock.patch.object(trial.http.client, "HTTPConnection") as asked, self.assertRaises(trial.Refused):
                     it.pairing_code()
                 asked.assert_not_called()
                 self.wait_for(lambda: it.lost and not it.processes)

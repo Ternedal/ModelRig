@@ -32,6 +32,7 @@ from app.agent3.memory_protection import (  # noqa: E402
 )
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
 from app.agent3.production_mount import close_agent3, mount_agent3  # noqa: E402
+from app.memory.ownership import AGENT3, claim  # noqa: E402
 from app.memory import MemoryReadRequest, SharedMemoryReadError  # noqa: E402
 
 SIGNING_MATERIAL = b"t033-protected-memory-gateway-test-signing-material-0123456789"
@@ -210,6 +211,11 @@ with tempfile.TemporaryDirectory(prefix="kaliv-t033-selection-protected-") as ra
         MemoryProtectionCodec(TestAeadProvider()),
     ).migrate()
     check(summary.complete, "protected selection fixture migration completes")
+    # An older store with something in it is Agent 3's only when the operator has said so.
+    check(
+        claim(memory_path, AGENT3, said_by_operator=True) == AGENT3,
+        "protected selection fixture is said to be Agent 3's",
+    )
 
     with configured(tmp, mode="protected"):
         app = FastAPI()
@@ -364,6 +370,7 @@ with tempfile.TemporaryDirectory(prefix="kaliv-t033-selection-incomplete-") as r
         )
     finally:
         legacy.close()
+    claim(tmp / "memory.db", AGENT3, said_by_operator=True)  # so that it is the migration that is missing
     with configured(tmp, mode="protected"):
         app = FastAPI()
         before_routes = tuple(app.routes)
