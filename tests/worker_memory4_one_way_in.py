@@ -323,6 +323,30 @@ def main():
                 except NotAMemoryStore:
                     check((folder / "memory.db").read_bytes() == before and [f.name for f in folder.glob("memory*")] == ["memory.db"],
                           f"a database {name}: {how} does not start, and leaves it as it was")
+        # As a program that was cut off leaves it: opening it for writing would carry its log into the file.
+        busy = base / "busy.db"
+        with closing(sqlite3.connect(busy)) as store:
+            store.execute("PRAGMA journal_mode=WAL")
+            store.execute("CREATE TABLE photos (id)")
+            store.commit()
+            for how, switches in (("Agent 3", ()), ("the writer", (WRITE,)), ("the reader", (READ,))):
+                folder = base / f"cut off {how}".replace(" ", "-")
+                folder.mkdir()
+                for end in ("", "-wal"):
+                    shutil.copy(f"{busy}{end}", folder / f"memory.db{end}")
+                before = [(folder / f"memory.db{end}").read_bytes() for end in ("", "-wal")]
+                try:
+                    with Worker(folder, *switches):
+                        check(False, f"a cut off foreign database: {how} does not start")
+                except NotAMemoryStore:
+                    after = [f.read_bytes() if (f := folder / f"memory.db{end}").exists() else None for end in ("", "-wal")]
+                    check(after == before and before[1], f"a cut off foreign database: {how} does not start, and leaves it as it was")
+        empty = base / "empty"
+        empty.mkdir()
+        MemoryStore(str(empty / "memory.db")).close()
+        with Worker(empty, READ) as worker:
+            worker.closed("an empty store that the reader has open")
+            check(owner_of(worker.db) == NEW, "and it is not taken for Agent 3")
         (base / "broken.db").write_bytes(b"not a database, but long enough to be looked at" * 40)
         try:
             check(False, "a file that is no database is no answer", owner_of(base / "broken.db"))
