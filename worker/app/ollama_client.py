@@ -249,8 +249,9 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
 
     Ollama's default is to drop text from a prompt that is too long, and to
     drop the start again while it answers. Both are switched off: it refuses the
-    prompt (413), counted with the model's own tokenizer and template, or ends
-    the answer. An answer that ended for lack of room is refused here.
+    prompt, counted with the model's own tokenizer and template, or ends the
+    answer. Any status but 200 is refused here, and so is an answer that is not
+    finished, ended for lack of room, or is not the document Ollama promises.
 
     Errors say what failed and never repeat what Ollama wrote back, which can
     hold the prompt.
@@ -268,10 +269,17 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
         raise OllamaError(f"cannot reach the local Ollama ({type(e).__name__})") from None
     if r.status_code != 200:
         raise OllamaError(f"the local chat was refused ({r.status_code})")
-    answer = r.json()
+    try:
+        answer = r.json()
+    except ValueError:
+        answer = None  # refused below; the parser's error would hold the raw answer
+    message = answer.get("message") if isinstance(answer, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or answer.get("done") is not True:
+        raise OllamaError("the local Ollama gave no finished answer")
     if answer.get("done_reason") == "length":
         raise OllamaError("the answer did not fit the model's window")
-    return answer.get("message", {}).get("content", "")
+    return content
 
 
 def _validate_cloud_url(base_url: str) -> None:

@@ -46,12 +46,15 @@ def _strict_json_object(raw: str) -> dict[str, Any]:
     value = raw.strip()
     if not value or value.startswith("```"):
         raise ThoughtEngineContractError("ThoughtEngine must return one raw JSON object")
+    valid = True
     try:
         payload = json.loads(value, object_pairs_hook=_reject_duplicate_json_keys)
-    except (json.JSONDecodeError, _DuplicateJsonKeyError, TypeError) as exc:
-        raise ThoughtEngineContractError(
-            "ThoughtEngine did not return valid unambiguous JSON"
-        ) from exc
+    except (json.JSONDecodeError, _DuplicateJsonKeyError, TypeError):
+        valid = False
+    if not valid:
+        # Raised out here so that nothing keeps the parser's error: it holds the
+        # whole answer, and that can hold the user's words.
+        raise ThoughtEngineContractError("ThoughtEngine did not return valid unambiguous JSON")
     if not isinstance(payload, dict):
         raise ThoughtEngineContractError("ThoughtEngine output must be one JSON object")
     return payload
@@ -178,11 +181,11 @@ def _json(value: Any) -> str:
 
 
 def _size(text: str) -> int:
-    """UTF-8 bytes: never fewer than the tokens, whatever the language.
+    """UTF-8 bytes: a careful estimate of the tokens, whatever the language.
 
-    A token stands for at least one byte of text in the tokenizers local models
-    use, byte fallback included. Characters give no such limit: one character
-    can be several tokens.
+    A token stands for at least one byte of the text the tokenizer reads. It may
+    rewrite the text first, so this is not a proof; Ollama's own refusal is.
+    Characters are no estimate at all: one can be several tokens.
     """
     return len(text.encode("utf-8", "surrogatepass"))
 
@@ -300,14 +303,15 @@ class OllamaThoughtEngine:
             cognitive_profile.model,
         )
         parsed = _complete_proposal(_strict_json_object(raw), request)
+        proposal: ThoughtProposal | None = None
         try:
             proposal = ThoughtProposal.model_validate(parsed)
         except ValidationError:
-            # Not chained: pydantic's text repeats the model's answer, and that
-            # can hold the user's words.
-            raise ThoughtEngineContractError(
-                "ThoughtEngine proposal failed strict validation"
-            ) from None
+            pass
+        if proposal is None:
+            # Raised out here, as in _strict_json_object: pydantic's error repeats
+            # the model's answer.
+            raise ThoughtEngineContractError("ThoughtEngine proposal failed strict validation")
         if proposal.request_id != request.request_id:
             raise ThoughtEngineContractError(
                 "ThoughtEngine proposal is bound to the wrong request"

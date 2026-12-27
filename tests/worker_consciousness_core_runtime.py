@@ -641,8 +641,16 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
             self.ask(self.context(), answer={"uncertainty": private})
         except ThoughtEngineContractError as exc:
             self.assertNotIn(private, "".join(traceback.format_exception(exc)))
+            self.assertIsNone(exc.__context__, "the error that holds the answer is not kept")
         else:
             self.fail("an answer of the wrong type was accepted")
+
+        async def broken(messages, model):
+            return '{"uncertainty": "' + private
+
+        with self.assertRaises(ThoughtEngineContractError) as caught:
+            run(OllamaThoughtEngine(broken).think(self.request, self.profile(), context=self.context()))
+        self.assertIsNone(caught.exception.__context__)
 
 
 class ChatOnThisMachineTests(unittest.TestCase):
@@ -657,10 +665,12 @@ class ChatOnThisMachineTests(unittest.TestCase):
         class Response:
             def __init__(self, code, value):
                 self.status_code, self.value = code, value
-                self.content = json.dumps(value).encode()
+                self.content = json.dumps(value, default=str).encode()
                 self.text = self.content.decode()
 
             def json(self):
+                if isinstance(self.value, ValueError):
+                    raise self.value
                 return self.value
 
         class Client:
@@ -678,7 +688,7 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 sent.append(("POST", target, json))
                 if target.endswith("/api/show"):
                     return Response(200, record)
-                return Response(status, body if body is not None else {"message": {"content": "SVAR"}})
+                return Response(status, body if body is not None else {"message": {"content": "SVAR"}, "done": True})
 
         saved = (ollama_client._local_client, ollama_client.OLLAMA_URL)
         ollama_client._local_client = lambda timeout: Client()
@@ -716,9 +726,18 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 self.assertEqual((answer, sent), (None, []))
 
     def test_a_refusal_or_a_cut_answer_is_an_error_without_the_text(self) -> None:
-        for status, body in ((413, {"error": "too long: PRIVAT"}), (500, {"error": "PRIVAT"}),
-                             (200, {"message": {"content": "{\"PRIVAT"}, "done_reason": "length"})):
-            with self.subTest(status=status):
+        for status, body in (
+            (400, {"error": {"type": "exceed_context_size_error", "message": "PRIVAT"}}),
+            (413, {"error": "too long: PRIVAT"}), (500, {"error": "PRIVAT"}),
+            (200, {"message": {"content": "{\"PRIVAT"}, "done": True, "done_reason": "length"}),
+            (200, {"message": {"content": "PRIVAT"}, "done": False}),
+            (200, {"message": {"content": "PRIVAT"}}),
+            (200, {"message": {"content": ["PRIVAT"]}, "done": True}),
+            (200, {"message": "PRIVAT", "done": True}),
+            (200, ["PRIVAT"]),
+            (200, ValueError("PRIVAT")),
+        ):
+            with self.subTest(status=status, body=body):
                 answer, _, exc = self.call(status=status, body=body)
                 self.assertIsNone(answer)
                 self.assertNotIn("PRIVAT", str(exc))
