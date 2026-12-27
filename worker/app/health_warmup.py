@@ -5,6 +5,9 @@ libraries. On the rig that took 5.5 to 5.9 s after every worker start, and a cal
 5 s limit saw a healthy rig as broken (#2275, 8101138727). Every later call is quick, so
 the work is only moved to a time when nobody waits for it. A failure here changes nothing:
 the health call does the work itself and reports what it finds.
+
+Only what this process can keep is done here: its own hash and its own imports. Nothing is
+asked of another process. Whether VoiceRig or Ollama answers is found out when somebody asks.
 """
 from __future__ import annotations
 
@@ -20,20 +23,26 @@ log = logging.getLogger("modelrig.worker")
 
 
 def _steps() -> list[tuple[str, Callable[[], object]]]:
-    from . import build_identity, main_impl, voice_asr, voice_tts
+    from . import build_identity, rag_docx, rag_pdf, rag_pptx, voice_asr, voice_tts
 
     return [
         ("identity", build_identity.describe),
-        ("asr", voice_asr.status),
-        ("tts", voice_tts.status),
-        ("capabilities", main_impl._capabilities),
+        ("asr", voice_asr.is_available),
+        ("cuda", voice_asr.cuda_available),
+        ("piper", voice_tts._piper_available),  # not status(): that asks VoiceRig
+        ("documents", lambda: (rag_pdf.is_available(), rag_docx.is_available(), rag_pptx.is_available())),
     ]
 
 
 def run() -> None:
     """Every step, each on its own: one that fails does not stop the next."""
     took = []
-    for name, step in _steps():
+    try:
+        steps = _steps()
+    except Exception as exc:  # noqa: BLE001 - as below
+        log.warning("level=warn health_warmup=not_loaded error=%s", type(exc).__name__)
+        return
+    for name, step in steps:
         began = time.perf_counter()
         try:
             step()

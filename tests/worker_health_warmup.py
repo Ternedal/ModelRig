@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -162,12 +163,48 @@ with packed() as content:
     real_run()
     done = [x for x in lines.said if "health_warmup=done" in x]
     check(build_identity._artifact_cached == hashlib.sha256(content).hexdigest(), "afterwards the exe's hash is ready")
-    check(len(done) == 1 and all(f"{x}_ms=" in done[0] for x in ("identity", "asr", "tts", "capabilities")), f"and the log says what each part took ({done})")
-with patch.object(build_identity, "describe", side_effect=RuntimeError("no stamp")), patch.object(voice_asr, "status", side_effect=OSError("dll")):
+    check(len(done) == 1 and all(f"{x}_ms=" in done[0] for x in ("identity", "asr", "cuda", "piper", "documents")), f"and the log says what each part took ({done})")
+with patch.object(build_identity, "describe", side_effect=RuntimeError("no stamp")), patch.object(voice_asr, "is_available", side_effect=OSError("dll")):
     lines.said.clear()
     real_run()
     done = [x for x in lines.said if "health_warmup=done" in x]
-    check(len(done) == 1 and "(RuntimeError)" in done[0] and "(OSError)" in done[0] and "tts_ms=" in done[0], "a part that fails is named, and the rest is still done")
+    check(len(done) == 1 and "(RuntimeError)" in done[0] and "(OSError)" in done[0] and "documents_ms=" in done[0], "a part that fails is named, and the rest is still done")
+
+print("\n-- startup asks nobody; the health call does (review 6524010631)")
+asked: list[str] = []
+
+
+class VoiceRig(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        asked.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"ok": true, "voice": "stand-in"}')
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+
+rig = ThreadingHTTPServer(("127.0.0.1", 0), VoiceRig)
+threading.Thread(target=rig.serve_forever, daemon=True).start()
+voices = tempfile.mkdtemp()
+Path(voices, "kaliv.mrvoice").write_bytes(b"x")
+for provider in ("voicerig", "auto"):
+    with patch.dict(os.environ, {"TTS_PROVIDER": provider, "MODELRIG_VOICES_DIR": voices,
+                                 "VOICERIG_TTS_URL": f"http://127.0.0.1:{rig.server_port}"}):
+        asked.clear()
+        with patch("socket.socket.connect", side_effect=AssertionError("startup opened a connection")) as opened:
+            real_run()
+        check(asked == [] and not opened.called, f"{provider}: the warm-up opens no connection ({asked})")
+        body = asyncio.run(get("/health/full")).json()
+        check(asked == ["/api/tts/status"] * 2 and body["checks"]["tts"]["provider"] == "voicerig", f"{provider}: the health call asks VoiceRig, as before ({len(asked)})")
+        asyncio.run(get("/health/full"))
+        check(len(asked) == 4, f"{provider}: and asks again the next time")
+rig.shutdown()
+with patch.object(health_warmup, "_steps", side_effect=ImportError("broken")):
+    lines.said.clear()
+    real_run()
+    check(any("health_warmup=not_loaded" in x for x in lines.said), "a module that cannot be loaded is said in the log")
 
 print("\n-- the production entrypoint starts it")
 ran = threading.Event()
