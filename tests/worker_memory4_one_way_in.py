@@ -6,6 +6,7 @@ the planner would have been told is written down instead.
 """
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -25,7 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import app.agent3.planner as planner  # noqa: E402
 from app.agent3.memory import MemoryStore  # noqa: E402
-from app.agent3.production_mount import close_agent3, mount_agent3  # noqa: E402
+from app.agent3.production_mount import _AGENT3_FILES, close_agent3, mount_agent3  # noqa: E402
 from app.agent3.memory_protection import KEY_SCOPE_CURRENT_USER, MemoryProtectionCodec  # noqa: E402
 from app.agent3.memory_protection_migration import MemoryProtectionMigrator  # noqa: E402
 from app.agent3.memory_protected_lookup import ProtectedMemoryVerbatimLookupMigrator  # noqa: E402
@@ -459,23 +460,41 @@ def main():
         except RuntimeError:
             check(not worker.db.exists(), "plans in the memory store are refused, before either is made")
         # With only the managing switched on nobody opens the store at the start, so nobody else would notice.
-        for what in ("KALIV_AGENT3_PLAN_DB", "KALIV_AGENT3_TASK_PLAN_DB", "KALIV_AGENT3_MEMORY_GRANT_DB"):
-            folder = base / f"linked-{what}"
+        agent3 = {name for file in (ROOT / "worker/app/agent3").rglob("*.py") for name in re.findall(r"KALIV_AGENT3_(?:[A-Z0-9_]+_)?DB\b", file.read_text(encoding="utf-8"))}
+        named = {env for _default, env in _AGENT3_FILES}
+        check(named == agent3 - {"KALIV_AGENT3_MEMORY_DB"} and len(named) == 8, "every file that Agent 3 can be given is asked about", named ^ agent3)
+        for what in sorted(named):
+            for how in ("the same name", "a hard link", "a symbolic link", "the same name, nothing there yet"):
+                folder = base / f"{what}-{how}".replace(" ", "-").replace(",", "")
+                folder.mkdir()
+                there = "nothing" not in how
+                if there:
+                    remember(folder / "memory.db", "ordet er Solsikke")
+                    claim(folder / "memory.db", PERSONAL, said_by_operator=True)
+                second = folder / ("second.db" if "link" in how else "memory.db")
+                try:
+                    if "hard" in how:
+                        os.link(folder / "memory.db", second)
+                    elif "symbolic" in how:
+                        os.symlink(folder / "memory.db", second)
+                except OSError:
+                    continue  # Windows without the right to make one
+                before = {f.name: f.read_bytes() for f in folder.iterdir()}
+                worker = Worker(folder, MANAGE)
+                os.environ[what] = str(second)
+                try:
+                    with worker:
+                        check(False, f"{what} as the memory store by {how} is refused")
+                except RuntimeError as refused:
+                    check(what in str(refused) and {f.name: f.read_bytes() for f in folder.iterdir()} == before,
+                          f"{what} as the memory store by {how} is refused, and nothing is made or changed", refused)
+                finally:
+                    os.environ.pop(what, None)
+        for name, switches in (("nothing switched on", ()), ("the managing", (MANAGE,))):
+            folder = base / f"first start {name}".replace(" ", "-")
             folder.mkdir()
-            remember(folder / "memory.db", "ordet er Solsikke")
-            claim(folder / "memory.db", PERSONAL, said_by_operator=True)
-            os.link(folder / "memory.db", folder / "second.db")
-            before = (folder / "memory.db").read_bytes()
-            worker = Worker(folder, "KALIV_PERSONAL_MEMORY_API")
-            os.environ[what] = str(folder / "second.db")
-            try:
-                with worker:
-                    check(False, f"{what} as a hard link to the memory store is refused")
-            except RuntimeError as refused:
-                check("files of their own" in str(refused) and (folder / "memory.db").read_bytes() == before,
-                      f"{what} as a hard link to the memory store is refused, and the store is as it was", refused)
-            finally:
-                os.environ.pop(what, None)
+            with Worker(folder, *switches):
+                check((folder / "kaliv-agent3.db").exists(), f"a first start with {name} is as before")
 
         # As a program that was cut off leaves it: opening it for writing would carry its log into the file.
         busy = base / "busy.db"

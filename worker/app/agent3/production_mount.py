@@ -64,6 +64,27 @@ def _same_file(one: Path | str, other: Path | str) -> bool:
     return one == other or (one.exists() and other.exists() and one.samefile(other))
 
 
+# Every file that Agent 3 makes tables in, but for the memory store. A new one must be added here.
+_AGENT3_FILES = (
+    ("./kaliv-agent3.db", "KALIV_AGENT3_DB"),
+    ("./kaliv-agent3-read-reviews.db", "KALIV_AGENT3_REVIEW_DB"),
+    ("./kaliv-agent3-replans.db", "KALIV_AGENT3_REPLAN_DB"),
+    ("./kaliv-agent3-replan-previews.db", "KALIV_AGENT3_REPLAN_PREVIEW_DB"),
+    ("./kaliv-agent3-approvals.db", "KALIV_AGENT3_APPROVAL_DB"),
+    ("./kaliv-agent3-memory-grants.db", "KALIV_AGENT3_MEMORY_GRANT_DB"),
+    ("./kaliv-agent3-plans.db", "KALIV_AGENT3_PLAN_DB"),
+    ("./kaliv-agent3-task-plans.db", "KALIV_AGENT3_TASK_PLAN_DB"),
+)
+
+
+def _memory_has_a_file_of_its_own() -> None:
+    """Asked before any of them is opened: each makes its tables in the file it is given."""
+    memory = _paths.resolve("./kaliv-agent3-memory.db", env="KALIV_AGENT3_MEMORY_DB")
+    for default, env in _AGENT3_FILES:
+        if _same_file(memory, _paths.resolve(default, env=env)):
+            raise RuntimeError(f"Agent 3's own files and the memory store must be files of their own: {env}")
+
+
 def _task_workers() -> int:
     raw = os.getenv("KALIV_AGENT3_TASK_WORKERS", "2")
     try:
@@ -164,6 +185,8 @@ def mount_agent3(
     middleware_before = list(app.user_middleware)
     app.state.agent3_resources_closed = False
     try:
+        if os.getenv("KALIV_AGENT3_ENABLED", "0") == "1":
+            _memory_has_a_file_of_its_own()
         if not _mount_agent3_core(app):
             return False
 
@@ -188,10 +211,6 @@ def mount_agent3(
         task_plan_path = _paths.resolve(
             "./kaliv-agent3-task-plans.db", env="KALIV_AGENT3_TASK_PLAN_DB"
         )
-
-        for other in (plan_path, task_plan_path, memory_grant_path):
-            if _same_file(memory_path, other):
-                raise RuntimeError("Agent 3's plans and the memory store must be files of their own")
 
         memory_surface = mount_memory_surface(
             app,

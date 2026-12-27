@@ -94,8 +94,8 @@ Personal memory must not be switched on for real data until each of these is clo
    - While a switch for personal memory is on, that worker's Agent 3 has no memory at all, whatever the file.
    - The owner follows a consistent snapshot, or a copy of a closed database, not a raw copy of one in use. It
      protects against another way in through the worker, not against somebody who opens the files.
-   - Agent 3's plans, task plans and grants may not be in the store's file, by name or by hard link. It is asked
-     at the start only.
+   - None of Agent 3's eight own databases may be the store's file, by name or by link. It is asked at the start,
+     before any of them is opened. The worker's other databases (documents, audit, jobs, schedules) are not asked about.
    - What Agent 3 took into plans and runs before this is not taken back.
    - Consciousness Core's bridge (`experience.py`) is not connected to the store anywhere in the worker; whoever
      connects it must close this again.
@@ -279,7 +279,7 @@ Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and
 P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.
 
-One way in (U2-M1e): `worker_memory4_one_way_in.py` (178 checks) mounts the writer, the reader and Agent 3 as the
+One way in (U2-M1e): `worker_memory4_one_way_in.py` (210 checks) mounts the writer, the reader and Agent 3 as the
 worker does. It first shows the planner being told a private memory, and then that it is not: with each switch, after
 they are off, for what the real writer stored before there was an owner, when a backup from then is put back by
 `backup.py`, between two processes in either order, in the encrypted store, and for names and links that could lead
