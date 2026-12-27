@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start ModelRig for the trial of personal memory, apart from everything that is real (U2-M1d).
 
-    python scripts/personal_memory_trial.py --sha <full SHA> --model <a model from "ollama list">
+    python -I scripts/personal_memory_trial.py --sha <full SHA> --model <a model from "ollama list">
 
 What runs is taken out of that commit, not from the files that happen to lie in the folder, and is
 built without the window's Git and Go settings. Everything it stores goes into a new, empty folder, on
@@ -11,13 +11,22 @@ Ollama does not have the model. This script says nothing to the backend or the w
 system's own list of listeners says that the process it started is the only one on that port. The list
 is looked at again a few times a second from the moment the worker is there, and if it changes, or can
 no longer be read, both processes are stopped. What the backend itself says to the worker in between is
-not checked, and Ollama is the rig's own. It stops only what it started, and deletes only the folder it made. It switches nothing
-on for the rig itself. The plan is docs/RIGDAG_HUKOMMELSE.md.
+not checked, and Ollama is the rig's own. It stops only what it started, and deletes only the folder it
+made, and not while a process it started there lives. It switches nothing on for the rig itself. The plan
+is docs/RIGDAG_HUKOMMELSE.md.
+
+-I is not optional: without it Python looks for its own modules in this folder first, and a file here
+that Git does not mention would run before anything is checked.
 
 It protects against mistakes and other programs' settings, not against a compromised machine.
 
 tests/backend_personal_memory_journey.py starts the two processes through this file as well.
 """
+import sys
+
+if __name__ == "__main__" and not sys.flags.isolated:  # before any import that a file here could answer
+    sys.exit("STOPPET: Start med: python -I scripts/personal_memory_trial.py --sha <SHA> --model <model>")
+
 import argparse
 import hashlib
 import json
@@ -27,11 +36,11 @@ import secrets
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import types
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -73,14 +82,50 @@ def new_folder(base=None):
     return folder
 
 
+_living = {}  # every process that was started and not yet seen to end, and the folders it needs
+
+
+def end(process):
+    """Raises if it could not be seen to end. Then it is still in [_living]."""
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(15)
+    _living.pop(process, None)
+
+
 def delete_folder(folder):
-    """Only one that [new_folder] made, and that is still where it was made."""
+    """Only one that [new_folder] made, that is still where it was made, and that nothing we started still uses."""
     folder = Path(folder)
     marker = folder / MARKER
     if (folder.is_symlink() or not folder.name.startswith(PREFIX) or not marker.is_file()
             or marker.read_text(encoding="utf-8") != str(folder.resolve())):
         raise Refused(f"{folder} er ikke lavet af denne prøve og bliver ikke slettet.")
+    for process, used in list(_living.items()):
+        if any(path.is_relative_to(folder.resolve()) for path in used):
+            raise Refused(f"Proces {process.pid} lever stadig i {folder}. Den bliver ikke slettet.")
     shutil.rmtree(folder)
+
+
+def clean_up(*folders):
+    """Whether all is gone. What is not is named, with its process, so that it can be ended by hand."""
+    gone = True
+    for process in list(_living):  # once more, if ending it failed before
+        try:
+            end(process)
+        except Exception as why:
+            gone = False
+            print(f"ADVARSEL: Proces {process.pid} kunne ikke stoppes ({why}).", file=sys.stderr)
+    for folder in folders:
+        try:
+            delete_folder(folder)
+        except (Refused, OSError) as why:
+            gone = False
+            print(f"ADVARSEL: Mappen {folder} er ikke slettet: {why}", file=sys.stderr)
+    return gone
 
 
 def free_port(besides=()):
@@ -128,13 +173,17 @@ class Trial:
     LOGS = ("worker.log", "backend.log")
 
     def __init__(self, folder, backend, *, model, admin_key, source=REPO, ollama=OLLAMA, host="127.0.0.1", port=PORT, worker_port=None, memory=True):
-        self.folder, self.backend, self.port, self.worker_port = Path(folder), backend, port, worker_port or free_port({port})
-        if self.port == self.worker_port or {self.port, self.worker_port} & NOT_OURS:
+        self.folder, self.backend, self.port, self.worker_port = Path(folder), backend, port, free_port({port}) if worker_port is None else worker_port
+        if (not all(type(p) is int and 0 < p < 65536 for p in (self.port, self.worker_port))
+                or self.port in NOT_OURS or self.worker_port in {*NOT_OURS, PORT, self.port}):
             raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
         self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
+        self._uses = [Path(path).resolve() for path in (folder, source, backend)]
         # All that were started and not yet seen to end, and those of them that have been found alone on their port.
         self.processes, self._approved = [], []
-        self._changing, self._stopped, self._watcher = threading.RLock(), threading.Event(), None
+        # [_life] is held for the whole of a start and the whole of an ending, so a stop is over only when a
+        # start it met is too. [_changing] is for the list of processes, which the watch may end as well.
+        self._life, self._changing, self._ending, self._watcher = threading.Lock(), threading.RLock(), threading.Event(), None
         inside = lambda name: str(self.folder / name)  # noqa: E731
         self.env = surroundings(**{
             # Every file of the worker without a name of its own lands in the data root.
@@ -175,48 +224,68 @@ class Trial:
         return "nobody" if not found else "ours" if all(one in own for one in found) else "others"
 
     def start(self):
+        if not self._life.acquire(blocking=False):
+            raise Refused("Prøven er ved at starte eller stoppe.")
+        try:
+            if self.processes or self._watcher:
+                raise Refused("Prøven er allerede startet.")
+            self.lost, self._approved, self._ending = None, [], threading.Event()
+            try:
+                self._begin()
+            except BaseException:
+                self._finish()
+                raise
+        finally:
+            self._life.release()
+        return self
+
+    def _begin(self):
         for port in (self.worker_port, self.port):
             if self.who_listens(port) != "nobody":
                 raise Refused(f"Noget lytter allerede på port {port}. Intet er startet.")
-        self.lost, self._approved, self._stopped = None, [], threading.Event()
         apart = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-        try:
-            # The trial's folder is also where they stand, for whatever has a path of its own idea.
-            # A log each: on Windows two processes with one file write over each other's lines.
-            for (command, port, env), name in zip(self.commands(), self.LOGS):
-                with self._changing, open(self.folder / name, "a", encoding="utf-8") as log:
-                    self._must_be_ours()  # the worker, still, when it is the backend's turn
-                    process = subprocess.Popen(command, cwd=self.folder, env=env, stdin=subprocess.DEVNULL,
-                                               stdout=log, stderr=subprocess.STDOUT, **apart)
-                    self.processes.append((process, port))
-                self._wait_for(process, port, name)
-                self._approved.append((process, port))
-                if not self._watcher:
-                    self._watcher = threading.Thread(target=self._watch, args=(self._stopped,), daemon=True)
-                    self._watcher.start()
-            self._must_be_ours()
-        except BaseException:
-            self.stop()
-            raise
-        return self
+        # The trial's folder is also where they stand, for whatever has a path of its own idea.
+        # A log each: on Windows two processes with one file write over each other's lines.
+        for (command, port, env), name in zip(self.commands(), self.LOGS):
+            with self._changing, open(self.folder / name, "a", encoding="utf-8") as log:
+                self._must_go_on()  # the worker, still, when it is the backend's turn
+                process = subprocess.Popen(command, cwd=self.folder, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=subprocess.STDOUT, **apart)
+                _living[process] = self._uses
+                self.processes.append((process, port))
+            self._wait_for(process, port, name)
+            self._approved.append((process, port))
+            if not self._watcher:
+                watcher = threading.Thread(target=self._watch, args=(self._ending,), daemon=True)
+                watcher.start()
+                self._watcher = watcher
+        self.may_be_asked()
 
     def _wrong(self):
         for process, port in list(self._approved):
-            if process.poll() is not None:
+            alone = self.who_listens(port, process.pid) == "ours"
+            if process.poll() is not None:  # after the look: until here its number cannot have been given to another
                 return "En af prøvens egne processer er stoppet."
-            if self.who_listens(port, process.pid) != "ours":
+            if not alone:
                 return f"Port {port} hører ikke længere kun til prøvens egen proces."
         return None
 
-    def _must_be_ours(self):
-        wrong = self.lost or self._wrong()
+    def _must_go_on(self):
+        wrong = (self.lost or ("Prøven er stoppet." if self._ending.is_set() else None)
+                 or ("Overvågningen er stoppet." if self._watcher and not self._watcher.is_alive() else None) or self._wrong())
         if wrong:
             raise Refused(wrong)
+
+    def may_be_asked(self):
+        """Before anything at all is sent to the backend, by whoever sends it."""
+        self._must_go_on()
+        if len(self._approved) != 2 or not self._watcher:
+            raise Refused("Prøven kører ikke.")
 
     def _wait_for(self, process, port, log):
         until = time.monotonic() + 90
         while time.monotonic() < until:
-            self._must_be_ours()  # those that were approved before
+            self._must_go_on()  # and those that were approved before
             if process.poll() is not None:
                 raise Refused("Prøvens egen proces stoppede:\n" + self.written(log)[-3000:])
             who = self.who_listens(port, process.pid)
@@ -231,18 +300,18 @@ class Trial:
             time.sleep(0.1)
         raise Refused("Den svarer ikke:\n" + self.written(log)[-3000:])
 
-    def _watch(self, stopped):
+    def _watch(self, ending):
         """The backend must not go on when its worker has gone, when someone shares a port, or when
-        nobody can see whether that is so: whatever ends this, but [stop], ends both processes."""
+        nobody can see whether that is so: whatever ends this, but an ending, ends both processes."""
         try:
             wrong = None
             while not wrong:
-                if stopped.wait(0.25):
+                if ending.wait(0.25):
                     return
                 wrong = self._wrong()
-        except Exception as why:
+        except BaseException as why:
             wrong = f"Det kan ikke længere ses, hvem der lytter ({type(why).__name__}: {why})."
-        if stopped.is_set():
+        if ending.is_set():
             return
         self.lost = wrong + " Prøven er slut."
         try:
@@ -256,29 +325,28 @@ class Trial:
         left = []
         with self._changing:
             for entry in reversed(list(self.processes)):
-                process = entry[0]
                 try:
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        process.wait(15)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(15)
+                    end(entry[0])
                     self.processes.remove(entry)
-                except (OSError, subprocess.SubprocessError) as why:
-                    left.append(f"Proces {process.pid} kunne ikke stoppes ({why}).")
+                except Exception as why:
+                    left.append(f"Proces {entry[0].pid} kunne ikke stoppes ({why}).")
         if left:
             raise Refused(" ".join(left))
 
-    def stop(self):
-        self._stopped.set()
+    def _finish(self):
+        self._ending.set()
         try:
             self._end()
         finally:
             if self._watcher:
-                self._watcher.join()
+                self._watcher.join()  # it never waits for [_life], and [_changing] is free
                 self._watcher = None
+
+    def stop(self):
+        """When this returns, nothing that was started lives, nor will anything of a start that was under way."""
+        self._ending.set()
+        with self._life:
+            self._finish()
 
     __enter__ = start
 
@@ -290,9 +358,7 @@ class Trial:
         return "".join(f.read_text(encoding="utf-8", errors="replace") for f in files if f.exists())
 
     def ask(self, method, path, body=None, token=None, headers=None):
-        self._must_be_ours()
-        if len(self._approved) != 2 or self._stopped.is_set():
-            raise Refused("Prøven kører ikke.")
+        self.may_be_asked()
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
             headers={**(headers or {}), **({"Authorization": f"Bearer {token}"} if token else {})})
@@ -330,6 +396,62 @@ def _word(repo, *args):
     return _git(repo, *args).decode("utf-8").strip()
 
 
+def _objects(repo, kind, names):
+    """The content of each, if it is what its name says: a name is the hash of kind, length and content."""
+    names = list(dict.fromkeys(names))
+    out, at, found = _git(repo, "cat-file", "--batch", send="".join(name + "\n" for name in names).encode()), 0, {}
+    for name in names:
+        head, _, _ = out[at:at + 200].partition(b"\n")
+        said = head.decode("ascii", "replace").split()
+        if len(said) != 3 or said[:2] != [name, kind] or not said[2].isdigit():
+            raise Refused(f"Git har ikke {kind} {name}.")
+        begin = at + len(head) + 1
+        content, at = out[begin:begin + int(said[2])], begin + int(said[2]) + 1
+        if hashlib.sha1(f"{kind} {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest() != name:
+            raise Refused(f"Indholdet af {kind} {name} er ikke det, navnet siger.")
+        found[name] = content
+    return found
+
+
+def _entries(tree):
+    at = 0
+    while at < len(tree):
+        space, zero = tree.index(b" ", at), tree.index(b"\0", at)
+        yield tree[at:space], tree[space + 1:zero].decode("utf-8"), tree[zero + 1:zero + 21].hex()
+        at = zero + 21
+
+
+# Names that Windows does not keep as they are, or that mean something else there.
+_ODD = re.compile(r'[<>:"/\\|?*\x00-\x1f]|[. ]$|~\d|^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)', re.IGNORECASE)
+
+
+def files_of(sha, repo):
+    """Path to blob, for all but the apps, from the commit down: commit and folders are checked against
+    their names too, so nothing but what the SHA stands for can say which files there are."""
+    [commit] = _objects(repo, "commit", [sha]).values()
+    first = commit.split(b"\n", 1)[0].decode("ascii", "replace").split()
+    if len(first) != 2 or first[0] != "tree":
+        raise Refused(f"{sha} er ikke en commit.")
+    files, spelled, folders = {}, {}, [("", first[1])]
+    while folders:
+        trees, deeper = _objects(repo, "tree", [name for _, name in folders]), []
+        for folder, tree in folders:
+            for mode, part, name in _entries(trees[tree]):
+                path = folder + part
+                if path in APPS:
+                    continue
+                if not part or part == ".." or _ODD.search(part) or mode not in (b"40000", b"100644", b"100755"):
+                    raise Refused(f"{path} i den SHA er ikke en almindelig fil eller mappe.")
+                if spelled.setdefault(unicodedata.normalize("NFC", path).casefold(), path) != path or path in files:
+                    raise Refused(f"{path} i den SHA er den samme som en anden på Windows.")
+                if mode == b"40000":
+                    deeper.append((path + "/", name))
+                else:
+                    files[path] = name
+        folders = deeper
+    return files
+
+
 def check_checkout(sha, repo=REPO):
     if not os.path.samefile(_word(repo, "rev-parse", "--show-toplevel"), repo):
         raise Refused(f"{repo} er ikke roden af et checkout.")
@@ -338,36 +460,24 @@ def check_checkout(sha, repo=REPO):
         raise Refused(f"Mappen står på {head}, ikke på {sha}.")
     if _word(repo, "status", "--porcelain"):
         raise Refused("Mappen har ændringer, der ikke er i den SHA. Brug et rent checkout.")
+    this = f"scripts/{Path(__file__).name}"
+    blob = files_of(head, repo).get(this)
+    if not blob or _objects(repo, "blob", [blob])[blob] != (Path(repo) / this).read_bytes().replace(b"\r\n", b"\n"):
+        raise Refused("Dette script er ikke det, der er i den SHA.")
 
 
 def take_out(sha, folder, repo=REPO):
-    """Writes all but the apps, object by object as the commit names them, and checks each against its name.
-
-    So no ignored, hidden or changed file comes along, none is missing, and no attribute or filter of
-    the checkout has a say, as it has with git archive.
-    """
-    source, wanted = Path(folder) / "source", []
-    for line in _git(repo, "ls-tree", "-r", "-z", "--full-tree", sha).split(b"\0")[:-1]:
-        (mode, kind, name), path = line.split(b"\t")[0].split(), line.split(b"\t", 1)[1].decode("utf-8")
-        parts = path.split("/")
-        if parts[0] in APPS:
-            continue
-        if mode not in (b"100644", b"100755") or kind != b"blob" or {"", ".", ".."} & set(parts) or set(path) & set('\\:'):
-            raise Refused(f"{path} i den SHA er ikke en almindelig fil.")
-        wanted.append((name, source.joinpath(*parts)))
-    objects, at = _git(repo, "cat-file", "--batch", send=b"".join(name + b"\n" for name, _ in wanted)), 0
-    for name, file in wanted:
-        end = objects.index(b"\n", at)
-        size = int(objects[at:end].split()[2])
-        content, at = objects[end + 1:end + 1 + size], end + size + 2
-        if hashlib.new("sha256" if len(name) == 64 else "sha1", b"blob %d\0" % size + content).hexdigest().encode() != name:
-            raise Refused(f"{file.relative_to(source)} er ikke, hvad den SHA siger.")
+    """Writes all but the apps as the commit has it. So no ignored, hidden or changed file comes along, none
+    is missing, and no attribute or filter of the checkout has a say, as it has with git archive."""
+    source, files = Path(folder) / "source", files_of(sha.lower(), repo)
+    content = _objects(repo, "blob", files.values())
+    for path, name in files.items():
+        file = source / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        with open(file, "xb") as new:  # two names that are one to Windows are not both written
-            new.write(content)
-    this = Path("scripts", Path(__file__).name)
-    if (source / this).read_bytes() != (Path(repo) / this).read_bytes().replace(b"\r\n", b"\n"):
-        raise Refused("Dette script er ikke det, der er i den SHA.")
+        with open(file, "xb") as new:
+            new.write(content[name])
+    if {f.relative_to(source).as_posix() for f in source.rglob("*") if not f.is_dir()} != set(files):
+        raise Refused("Det, der blev skrevet, er ikke det, der er i den SHA.")
     return source
 
 
@@ -412,10 +522,10 @@ def at_the_rig(trial, say=print, read=input):
             word, _, name = read("prøve> ").strip().partition(" ")
         except (EOFError, KeyboardInterrupt):
             return
-        if word == "stop":
-            return
-        elif trial.lost:
+        if trial.lost:
             raise Refused(trial.lost)
+        elif word == "stop":
+            return
         elif word == "par":
             say(f"  Kode: {trial.pairing_code()}")
         elif word == "enheder":
@@ -444,7 +554,7 @@ def main(argv=None):
     parser.add_argument("--sha", required=True)
     parser.add_argument("--model", required=True)
     options = parser.parse_args(argv)
-    trial = folder = None
+    trial, folder, status = None, None, 1
     try:
         check_checkout(options.sha)
         check_model(options.model)
@@ -455,24 +565,23 @@ def main(argv=None):
         trial.start()
         print(f"Kører {options.sha} med {options.model} på port {trial.port}. Alt ligger i {folder}")
         at_the_rig(trial)
-        return 0
+        status = 0
     except (Refused, OSError) as why:
         print(f"STOPPET: {why}", file=sys.stderr)
-        return 1
-    finally:
-        stopped = True
-        if trial:
-            try:
+    finally:  # and only then is it known how it went
+        try:
+            if trial:
                 trial.stop()
-            except Refused as why:
-                stopped = False
-                print(f"ADVARSEL: {why} Mappen {folder} er ikke slettet.", file=sys.stderr)
-        if folder and stopped:
-            try:
-                delete_folder(folder)
+                status = status or bool(trial.lost)
+        except Refused as why:
+            status = 1
+            print(f"ADVARSEL: {why}", file=sys.stderr)
+        if folder:
+            if clean_up(folder):
                 print("Prøvens egne processer er stoppet, og dens mappe er slettet.")
-            except (Refused, OSError) as why:
-                print(f"Processerne er stoppet, men mappen {folder} blev ikke slettet helt: {why}", file=sys.stderr)
+            else:
+                status = 1
+    return int(status)
 
 
 if __name__ == "__main__":

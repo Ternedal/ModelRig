@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from personal_memory_trial import REPO, Trial, build, check_checkout, delete_folder, new_folder, take_out  # noqa: E402
+from personal_memory_trial import REPO, Trial, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
 
 BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
 SOURCE = REPO  # with KALIV_JOURNEY_SHA, both processes come from that commit instead, as at the rig
@@ -41,12 +41,6 @@ def check(condition, name, detail=""):
     passed += bool(condition)
     failed += not condition
     print(f"  {'PASS' if condition else 'FAIL'}: {name}" + ("" if condition else f"  {detail!r}"), flush=True)
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Ollama(BaseHTTPRequestHandler):
@@ -99,7 +93,7 @@ class Rig(Trial):
 
     def __init__(self, folder, ollama, memory=True):
         super().__init__(folder, BIN, source=SOURCE, model=MODEL, admin_key=ADMIN_KEY, ollama=ollama,
-                         port=free_port(), worker_port=free_port(), memory=memory)
+                         port=free_port(), memory=memory)
 
     def came_of(self, turn):
         """What the rig says came of one turn after its answer; waits until it is over."""
@@ -127,6 +121,7 @@ class Rig(Trial):
         """One turn from an app that closes the connection the moment the answer is complete."""
         body = json.dumps({"model": MODEL, "stream": True, "messages": [{"role": "user", "content": text}]}).encode()
         self.turn = f"turn-{secrets.token_hex(8)}"
+        self.may_be_asked()  # as for all the others
         with socket.create_connection(("127.0.0.1", self.port), 20) as s:
             s.sendall((f"POST /api/v1/chat HTTP/1.1\r\nHost: rig\r\nAuthorization: Bearer {token}\r\nX-Request-ID: {self.turn}\r\n"
                        f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
@@ -338,10 +333,9 @@ def main():
         check(len(Ollama.proposals) == asked and rig.results() == over, "and nothing was proposed for memory")
     finally:
         Ollama.may_propose.set()
-        delete_folder(folder)
-        delete_folder(made)
+        check(clean_up(folder, made), "both processes have ended, and what they had is deleted")
         server.shutdown()
-    check(everything_in(real) == before, "nothing of the real rig was read into or written", everything_in(real))
+    check(everything_in(real) == before, "nothing of the real rig is changed", everything_in(real))
     print(f"\n===== personal memory journey: {passed} passed, {failed} failed =====")
     return failed
 

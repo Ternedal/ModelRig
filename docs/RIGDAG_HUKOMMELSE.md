@@ -19,8 +19,10 @@ med workerens pakker):
 
 ```powershell
 ollama list
-python scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fra listen>
+python -I scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fra listen>
 ```
+
+`-I` skal med: ellers kan en fil i mappen, som Git ikke nævner, køre før kontrollen. Scriptet nægter uden.
 
 Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang <navn>`,
 `fratag <navn>`, `genstart`, `husket` og `stop`. Det
@@ -32,7 +34,8 @@ Scriptet tager koden ud af selve committen, bygger backenden, starter begge proc
 - spørger kun backend og worker om noget, når Windows selv siger, at scriptets egen proces er den eneste, der
   lytter på porten. Det ser efter igen nogle gange i sekundet, fra workeren er klar. Ændrer det sig, eller kan det
   ikke længere ses, stopper det begge processer og skriver `STOPPET`. Så skal prøven startes forfra;
-- stopper kun sine egne processer og sletter kun sin egen mappe, når du skriver `stop`.
+- stopper kun sine egne processer og sletter kun sin egen mappe, når du skriver `stop`. Kan en proces ikke stoppes,
+  bliver mappen liggende, og scriptet skriver procesnummeret, så du kan stoppe den i Jobliste.
 
 Lukkes vinduet på krydset, kan processer og mappe blive liggende. Mappen hedder `kaliv-hukommelse-…` og ligger i
 Windows' midlertidige mappe.

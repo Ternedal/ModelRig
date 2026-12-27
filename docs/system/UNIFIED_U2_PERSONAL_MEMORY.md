@@ -238,13 +238,13 @@ the worker's memory routes were also run together once, as two processes, on Lin
 
 Changed after ChatGPT review 6501797281 on `f2d123f8` (NO ACCEPT: P2.1, P2.2; N1-N4).
 
-Two devices: the journey above (53 checks), which follows each turn to its own end and holds the model back for the
+Two devices: the journey above (54 checks), which follows each turn to its own end and holds the model back for the
 orders that matter; `memory4_after_answer_test.go` (access ended in four ways after the answer, a revocation that
 waits for a commit, the bound, a panic after the commit was sent, a change since the turn began, what the log says);
 `worker_memory4_manage.py` (the worker alone behind a real server: both routes that store a turn, with the proposal
 or the body held back while a memory is corrected or forgotten, and the bound when the callers have left).
 `scripts/personal_memory_trial.py` starts both the journey and the physical run, the latter from the commit itself,
-each file checked against its name in Git, with none of the window's Git, Go, proxy or product settings and on ports
+commit, folders and files each checked against their names in Git, with none of the window's Git, Go, proxy or product settings and on ports
 of its own. It asks the backend and the worker nothing unless the system's list of listeners says that its own process
 is alone on the port, and looks again a few times a second from when the worker is ready; the backend's own calls to
 the worker in between are not checked. `workflow_personal_memory_trial.py` tests what it refuses and one whole run. The journey was only seen not to change the files of a pretended real rig; that they
@@ -252,5 +252,6 @@ were not read is not shown. `personal-memory-trial-windows` runs all of it on
 Windows in CI, the journey from the commit too. Not physical.
 
 Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and 6516995586 on `1885e53d`
-(NO ACCEPT: P2.1a, P2.3a-c, P2.4a) and 6517567408 on `73f11005` (NO ACCEPT: P2.3a.1-3, P2.3c.1-2). The two functions of the device routes that changed are registered again in the
+(NO ACCEPT: P2.1a, P2.3a-c, P2.4a) and 6517567408 on `73f11005` (NO ACCEPT: P2.3a.1-3,
+P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.

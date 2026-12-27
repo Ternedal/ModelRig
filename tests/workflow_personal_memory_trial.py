@@ -2,6 +2,7 @@
 """scripts/personal_memory_trial.py refuses what it must (U2-M1d). Starting and isolating the two
 processes is tested by tests/backend_personal_memory_journey.py, which starts them through it."""
 import importlib.util
+import io
 import os
 import shutil
 import socket
@@ -138,7 +139,8 @@ class Start(unittest.TestCase):
         with mock.patch.object(trial.socket, "socket", Socket):
             it = trial.Trial(self.folder, "backend", model="m", admin_key="k", port=50001)
         self.assertEqual(it.worker_port, 50002)
-        for wrong in ({"port": 8080}, {"port": 8099}, {"worker_port": 8099}, {"worker_port": 11434}, {"port": 50001, "worker_port": 50001}):
+        for wrong in ({"port": 8080}, {"port": 8099}, {"worker_port": 8099}, {"worker_port": 11434}, {"port": 50001, "worker_port": 50001},
+                      {"port": 50001, "worker_port": trial.PORT}, {"port": 11434}, {"worker_port": 0}, {"worker_port": 65536}, {"port": "8180"}):
             with self.assertRaises(trial.Refused, msg=str(wrong)):
                 trial.Trial(self.folder, "backend", model="m", admin_key="k", **wrong)
 
@@ -189,8 +191,71 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             it.start()
         self.assertEqual(it.processes, [])
 
+    def test_a_stop_that_meets_a_start_is_over_only_when_nothing_of_it_is_left(self):
+        for held in ("commands", "_wait_for"):  # before anything is started, and while the first gets ready
+            it, there, go, came = self.trial(), threading.Event(), threading.Event(), []
+            real, begun, popen = getattr(it, held), [], subprocess.Popen
+
+            def wait(*args):
+                there.set()
+                go.wait(20)
+                return real(*args)
+
+            def start():
+                try:
+                    came.append(it.start())
+                except trial.Refused as why:
+                    came.append(str(why))
+            setattr(it, held, wait)
+            with mock.patch.object(subprocess, "Popen", lambda *a, **k: begun.append(popen(*a, **k)) or begun[-1]):
+                starting = threading.Thread(target=start)
+                starting.start()
+                self.assertTrue(there.wait(20))
+                with self.assertRaises(trial.Refused):
+                    it.start()  # one at a time
+                stopping = threading.Thread(target=it.stop)
+                stopping.start()
+                self.wait_for(it._ending.is_set)
+                stopping.join(0.3)
+                self.assertTrue(stopping.is_alive(), "it cannot say that all is over yet")
+                go.set()
+                stopping.join(30)
+                self.assertFalse(stopping.is_alive())
+                left = [p for p in begun if p.poll() is None]
+                starting.join(30)
+            self.assertEqual((left, it.processes, it._watcher, came), ([], [], None, ["Prøven er stoppet."]), held)
+            self.assertEqual(len(begun), 0 if held == "commands" else 1)
+            setattr(it, held, real)
+            it.start()  # and it can be started again
+            self.assertEqual(it.ask("GET", "/healthz")[0], 200)
+            it.stop()
+
+    def test_it_is_started_once(self):
+        it = self.trial().start()
+        both = list(it.processes)
+        with self.assertRaises(trial.Refused):
+            it.start()
+        self.assertEqual((it.processes, it.ask("GET", "/healthz")[0]), (both, 200))
+
+    def test_stop_and_start_while_the_watch_ends_it(self):
+        it = self.trial().start()
+        for _ in range(6):
+            both = [p for p, _ in it.processes]
+            both[0].kill()
+            time.sleep(0.02 * _ * 5)  # before, during and after the watch has seen it
+            it.stop()
+            self.assertTrue(all(p.poll() is not None for p in both))
+            it.start()
+            self.assertEqual((it.lost, it.ask("GET", "/healthz")[0]), (None, 200))
+
+    def test_it_is_not_called_started_without_a_watch(self):
+        it = self.trial()
+        with mock.patch.object(it, "_watch", lambda _ending: None), self.assertRaisesRegex(trial.Refused, "Overvågningen"):
+            it.start()
+        self.assertEqual(it.processes, [])
+
     def test_a_watch_that_fails_in_any_way_stops_both(self):
-        for why in (SyntaxError("half a file"), AttributeError("x"), RuntimeError("x"), OSError("x")):
+        for why in (SyntaxError("half a file"), AttributeError("x"), OSError("x"), SystemExit(0), KeyboardInterrupt()):
             it = self.trial().start()
             both = [p for p, _ in it.processes]
             with mock.patch.object(it, "who_listens", side_effect=why):
@@ -207,10 +272,72 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
         with mock.patch.object(backend, "terminate", side_effect=PermissionError("no")), self.assertRaises(trial.Refused):
             it.stop()
         self.assertEqual(([p for p, _ in it.processes], worker.poll() is None), ([backend], False))
+        with mock.patch.object(backend, "terminate", side_effect=PermissionError("no")):  # whoever asks for it
+            self.assertFalse(trial.clean_up(self.folder))
+            with self.assertRaises(trial.Refused):
+                trial.delete_folder(self.folder)
+        self.assertTrue((self.folder / "backend.log").is_file())
+        with self.assertRaises(trial.Refused):
+            it.start()  # not beside the one that is left
         with self.assertRaises(trial.Refused):
             it.pairing_code()
         it.stop()
         self.assertEqual((it.processes, backend.poll() is None), ([], False))
+        self.assertTrue(trial.clean_up(self.folder))
+        self.assertFalse(self.folder.exists())
+
+    def test_how_it_went_is_said_when_it_is_over(self):
+        """main() as at the rig, with processes of our own in the place of the real ones."""
+        real = subprocess.Popen
+
+        def run(typed, before_end=lambda it: None):
+            it = self.trial()
+            it.folder = trial.new_folder()
+            it._uses = [it.folder]
+
+            def read(_prompt):
+                word = next(typed)
+                before_end(it)
+                return word
+            typed = iter(typed)
+            with (mock.patch.object(trial, "check_checkout"), mock.patch.object(trial, "check_model"), mock.patch.object(trial, "take_out"),
+                  mock.patch.object(trial, "build"), mock.patch.object(trial, "new_folder", lambda: it.folder), mock.patch.object(trial, "Trial", lambda *a, **k: it),
+                  mock.patch("builtins.input", read), mock.patch.object(trial.sys, "stdout", io.TextIOWrapper(io.BytesIO())),
+                  mock.patch.object(trial.sys, "stderr", io.TextIOWrapper(io.BytesIO()))):
+                rig = trial.at_the_rig
+                with mock.patch.object(trial, "at_the_rig", lambda t: rig(t, say=lambda _t: None, read=read)):
+                    return trial.main(["--sha", "x", "--model", "m"]), it
+        self.assertIs(subprocess.Popen, real)
+        status, it = run(["stop"])
+        self.assertEqual((status, it.folder.exists()), (0, False))
+
+        def dies(it):
+            it.processes[0][0].kill()
+            self.wait_for(lambda: it.lost and not it.processes)
+        status, it = run(["stop"], dies)  # stopped by the watch, and then by the person
+        self.assertEqual((status, it.folder.exists()), (1, False))
+
+        def stays(it):
+            it.processes[1][0].terminate = mock.Mock(side_effect=PermissionError("no"))
+        status, it = run(["stop"], stays)
+        [(backend, _)] = it.processes
+        self.assertEqual((status, it.folder.exists(), backend.poll()), (1, True, None))
+        del backend.terminate
+        it.stop()
+        self.assertTrue(trial.clean_up(it.folder))
+
+    def test_the_journeys_own_connection_asks_first(self):
+        sys.path.insert(0, str(REPO / "tests"))
+        import backend_personal_memory_journey as journey
+        stranger = Stranger()
+        self.addCleanup(stranger.close)
+        rig = journey.Rig(self.folder, "http://127.0.0.1:9")
+        for lost in (None, "lost"):
+            rig.port, rig.lost = stranger.server.server_port, lost
+            with mock.patch.object(journey.socket, "create_connection") as connect, self.assertRaises(trial.Refused):
+                rig.hang_up("token", "text")
+            connect.assert_not_called()
+        self.assertEqual(stranger.asked, [])
 
     def test_its_own_two_are_started_asked_and_stopped(self):
         it = self.trial().start()
@@ -421,8 +548,68 @@ class Checks(unittest.TestCase):
     def test_content_that_is_not_what_its_name_says_is_refused(self):
         repo, sha = repo_with("1")
         real = trial._git
-        with mock.patch.object(trial, "_git", lambda *a, **k: real(*a, **k).replace(b"\n1\n", b"\n2\n")), self.assertRaises(trial.Refused):
-            trial.take_out(sha, tempfile.mkdtemp(), repo)
+        for change in (lambda out: out.replace(b"\n1\n", b"\n2\n"), lambda out: out[:-3], lambda out: b"", lambda out: out.replace(b" blob ", b" tree ")):
+            with mock.patch.object(trial, "_git", lambda *a, **k: change(real(*a, **k))), self.assertRaises(trial.Refused):
+                trial.take_out(sha, tempfile.mkdtemp(), repo)
+
+    def test_which_files_there_are_is_what_the_commit_says(self):
+        """A folder, or the commit, whose content was exchanged for another's under the same name."""
+        def loose(repo, name):
+            return repo / ".git" / "objects" / name[:2] / name[2:]
+        for what in ("HEAD:backend", "HEAD^{tree}", "HEAD"):
+            repo, sha = repo_with("1")
+            name = git(repo, "rev-parse", what)
+            (repo / "backend" / "a").write_text("substituted")
+            git(repo, "commit", "-qam", "two")
+            other = loose(repo, git(repo, "rev-parse", what)).read_bytes()
+            git(repo, "checkout", "-q", sha)
+            trial.check_checkout(sha, repo)
+            (repo / "backend" / "a").write_text("substituted")
+            git(repo, "add", ".")
+            loose(repo, name).chmod(0o644)
+            loose(repo, name).write_bytes(other)
+            for ask in (lambda: trial.check_checkout(sha, repo), lambda: trial.take_out(sha, tempfile.mkdtemp(), repo)):
+                with self.assertRaises(trial.Refused, msg=what):
+                    ask()
+            loose(repo, name).unlink()
+            with self.assertRaises(trial.Refused, msg=what):
+                trial.take_out(sha, tempfile.mkdtemp(), repo)
+
+    def test_names_that_windows_reads_as_something_else_are_refused(self):
+        repo, _ = repo_with("1")
+        blob = git(repo, "rev-parse", "HEAD:backend/a")
+
+        def commit(*paths, mode="100644"):
+            git(repo, "read-tree", "HEAD")
+            for path in paths:
+                git(repo, "-c", "core.protectNTFS=false", "-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}")
+            tree = git(repo, "write-tree")
+            return git(repo, "commit-tree", tree, "-m", "x")
+        self.assertIn("worker/app/ok.py", trial.files_of(commit("worker/app/ok.py", "android/con", "android/A", "android/a"), repo))
+        for paths in (["worker/app/A.py", "Worker/app/B.py"], ["worker/x.py", "worker/X.py"], ["worker/\u00e5", "worker/a\u030a"], ["worker/con"], ["worker/NUL.txt"],
+                      ["worker/com1/x"], ["worker/x."], ["worker/x /y"], ["worker/PROGRA~1"], ["worker/x:y"], ["worker/x\\y"], ["worker/a?"]):
+            with self.assertRaises(trial.Refused, msg=str(paths)):
+                trial.files_of(commit(*paths), repo)
+        for mode in ("120000", "160000"):
+            with self.assertRaises(trial.Refused, msg=mode):
+                trial.files_of(commit("worker/link", mode=mode), repo)
+
+    def test_no_file_beside_the_script_runs_before_it_has_looked(self):
+        repo, sha = repo_with("1")
+        script, mark = repo / "scripts" / "personal_memory_trial.py", repo.parent / f"{repo.name}-ran"
+        (repo / ".git" / "info" / "exclude").write_text("*.py\n__pycache__\n")
+        for name in ("secrets", "argparse", "hashlib", "os", "re", "json"):
+            (repo / "scripts" / f"{name}.py").write_text(f"open({str(mark)!r}, 'w'); raise SystemExit(0)\n")
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
+        for flags, says in ((["-I"], "ikke på"), ([], "python -I")):
+            for more in ({}, {"PYTHONPATH": str(repo / "scripts")}):
+                if more and not flags:
+                    continue  # then Python itself has read them, before any script; -I is the answer to that
+                done = subprocess.run([sys.executable, *flags, str(script), "--sha", "0" * 40, "--model", "m"], cwd=repo / "scripts",
+                                      env={**trial.surroundings(PYTHONUTF8="1"), **more}, capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual((done.returncode, mark.exists()), (1, False), done.stderr)
+                self.assertIn(says, done.stderr)
+        self.assertNotEqual(sha, "0" * 40)
 
     def test_the_list_of_listeners_is_read_as_it_is_in_the_commit_and_only_once(self):
         helper = "worker/app/ollama_egress_probe_windows.py"
@@ -455,7 +642,7 @@ class Checks(unittest.TestCase):
         git(repo, "update-index", "--assume-unchanged", "scripts/personal_memory_trial.py")
         (repo / "scripts" / "personal_memory_trial.py").write_text("another script")
         with self.assertRaises(trial.Refused):
-            trial.take_out(sha, tempfile.mkdtemp(), repo)
+            trial.check_checkout(sha, repo)
 
     def test_the_model_must_be_there(self):
         class Tags(BaseHTTPRequestHandler):
@@ -510,10 +697,10 @@ class Whole(unittest.TestCase):
         proxy = Stranger()
         self.addCleanup(proxy.close)
         before = set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*"))
-        begin = ("import sys; sys.path.insert(0, sys.argv[1]); import personal_memory_trial as t; "
+        begin = ("import sys; sys.path.append(sys.argv[1]); import personal_memory_trial as t; "
                  "t.check_model.__defaults__ = (sys.argv[2],); t.Trial.__init__.__kwdefaults__.update(ollama=sys.argv[2], port=t.free_port()); "
                  "sys.exit(t.main(sys.argv[3:]))")
-        done = subprocess.run([sys.executable, "-c", begin, str(repo / "scripts"), ollama.url, "--sha", sha, "--model", "m"],
+        done = subprocess.run([sys.executable, "-I", "-c", begin, str(repo / "scripts"), ollama.url, "--sha", sha, "--model", "m"],
                               input="par\nenheder\ngenstart\npar\nhusket\nstop\n", capture_output=True, text=True, encoding="utf-8", timeout=900,
                               env={**os.environ, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "GOFLAGS": "-overlay=/not/there",
                                    "GOWORK": "/not/there", "HTTP_PROXY": proxy.url, "http_proxy": proxy.url, "NO_PROXY": "", "no_proxy": ""})
