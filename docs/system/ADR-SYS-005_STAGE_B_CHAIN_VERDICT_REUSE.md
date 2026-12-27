@@ -1,6 +1,6 @@
 # ADR-SYS-005: Stage B-kædens verdikt genbruges på identisk input
 
-**Status:** UDKAST rev. 5, 25-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den. **Rev. 4** tilføjer trin 3 og 4 som kode på en stakket lokal gren (afsnit 12), D10 og Q8 til Q10, gør D7 og D8 konkrete og tilføjer optællingen af skyggeperioden (afsnit 11a). **Rev. 5** tilføjer D12, Q11 og trin 5 som kode (afsnit 13): et release-build må stå på en fuld kørsel af sin egen commit.
+**Status:** UDKAST rev. 6, 27-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den. **Rev. 4** tilføjer trin 3 og 4 som kode på en stakket lokal gren (afsnit 12), D10 og Q8 til Q10, gør D7 og D8 konkrete og tilføjer optællingen af skyggeperioden (afsnit 11a). **Rev. 5** tilføjer D12, Q11 og trin 5 som kode (afsnit 13): et release-build må stå på en fuld kørsel af sin egen commit. **Rev. 6** flytter grenene til `main` @ `786285f3` efter V1 og tilføjer målingen fra 20/12 til 27/12 (afsnit 14).
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -365,3 +365,34 @@ Hver gang havde commit'en altså en grøn `exact-head-qualification` på `main` 
 - Et release-build, der genbruger, har ingen Stage B-shards i sin egen kørsel. Beviset er kørslen på `main`, som notitsen nævner, og den skal læses dér.
 
 **Fravalgt:** at spørge GitHubs API, om commit'ens `exact-head-qualification` har de ni kædejobs grønne. Det ville ikke afhænge af cachen, men det kræver `actions: read` i release-workflowet, og miljøet ville ikke indgå.
+
+## 14. Målt efter V1, 27/12
+
+V1-manifestet for 2.0.23 blev kvalificeret 27/12 kl. 11:00, og `main` er siden flyttet to gange (#2744 og #2745). Udkastets grene er lagt om på `main` @ `786285f3e804bb8e715c97626482b34050aee3c3` uden ændringer i indholdet.
+
+**Samme liste lagt over alle færdige kørsler med Stage B fra 20/12 til 27/12** (GitHubs kørsler og Git-objekter, læst 27/12 kl. 22:45; tiderne i tabellerne er UTC):
+
+| | Kørsler | Jobminutter i shards | Ventetid på Stage B |
+|---|---|---|---|
+| Alle med Stage B | 92 | 51.602 | |
+| Heraf med kædeinput, der allerede var grønt på `main` | 77 (84 %) | 43.722 (85 %) | 11.126 minutter, 185 timer |
+
+Reglen: en grøn kørsel på `main` med samme kædeinput har afsluttet sin sidste shard, før kørslen starter. Regnet med workflowets egne tider (opslag ca. 50 sekunder inde i kørslen, verdikt gemt ca. et minut efter sidste shard) bliver tallet det samme.
+
+De 15, der ikke ville have genbrugt: 5 ligger før periodens første færdige kørsel på `main` (tællingen starter uden verdikter), 2 er dependabot-PR'er, der ændrer `worker/requirements.txt` og derfor har deres eget kædeinput, og 8 ligger omkring de to landinger, der ændrede kædens input (20/12 og 27/12).
+
+**Dagen efter V1 viser grænsen for genbrug.** 27/12 havde fem kørsler samme kædeinput:
+
+| Start (UTC) | Kørsel | Ville den have genbrugt? |
+|---|---|---|
+| 10:31 | #2744, PR | Nej. Toget ændrede kædens input (`docs/devcontrol/**`), så det var første gang, det blev set |
+| 14:52 | `main` efter #2744 | Nej. Der fandtes ingen verdikt fra `main` for det nye input |
+| 15:40 | #2745, PR | Nej. Kørslen på `main` var ikke færdig |
+| 17:43 | `main` efter #2745 | Nej, med under et minut. #2745 landede 17:42:57, dens kørsel startede 17:43:00, og opslaget ville ligge ca. 17:43:50. Kørslen på `main` efter #2744 sluttede sin sidste shard 17:43:21 og `stage-b-verdict` 17:43:34, og skyggejobbet gemmer først verdikten derefter |
+| 19:36 | #2746, PR | Ja. Kørslen var ikke færdig ved læsningen og er ikke talt med ovenfor |
+
+Efter en landing, der ændrer kædens input, findes der altså ingen verdikt, før kørslen på `main` er færdig, to en halv til tre timer senere. Kørsler, der starter i det vindue, kører kæden fuldt. Det følger af D5 og er ikke en fejl. I perioden skete det to gange.
+
+**Kørslen på `main` efter en landing gentager PR'ens kørsel på et identisk træ.** I 19 af periodens 22 kørsler på `main` har commit'en præcis samme træ som et PR-head, der allerede havde en færdig grøn kørsel. Når landingen ikke ændrer kædens input, dækker trin 3 det: kørslen på `main` genbruger. Når den gør, kører `main` kæden én gang til på samme træ, og det er den kørsel, de næste venter på.
+
+**Muligt senere trin, ikke foreslået nu:** lade kørslen på `main` stå på PR'ens kørsel, når træet er identisk. Lagt over samme periode giver det 83 af 92 i stedet for 77: seks kørsler mere (tre på `main`, tre PR'er), 2.606 jobminutter og 685 minutters ventetid, heraf 1.802 jobminutter om eftermiddagen 27/12. Det kræver, at `main` læser PR'ens kørsel gennem GitHubs API (`actions: read`), fordi en cache fra en PR ikke kan hentes fra `main`, og at en kørsel på `main` må stå på en PR-kørsel. Gevinsten er 5 % af jobminutterne oven på trin 3's 85 %, så trinnet er noteret her og ikke bygget.
