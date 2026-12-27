@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..memory import SharedMemoryReader
+from ..memory.ownership import is_personal, personal_memory_is_on
 from .memory import MemoryStore
 from .memory_api import build_memory_router
 from .memory_protected_api import build_protected_memory_router
@@ -32,6 +34,8 @@ from .memory_protection import (
 )
 
 
+log = logging.getLogger(__name__)
+
 PROTECTED_MEMORY_MOUNT_CONTRACT = "kaliv-agent3-protected-memory-mount/v1"
 PROTECTED_PLANNER_MOUNT_CONTRACT = "kaliv-agent3-protected-planner-mount/v1"
 AUTOMATIC_MIGRATION = False
@@ -51,7 +55,7 @@ class Agent3MemorySurface:
     legacy_store: MemoryStore | None
     protected_reader: ProtectedMemoryReader | None
     protected_writer: ProtectedMemoryWriter | None
-    shared_reader: SharedMemoryReader
+    shared_reader: SharedMemoryReader | None
     planner_memory_store: MemoryStore | None
     planner_context_provider: ProtectedPlannerMemoryContextProvider | None
     grant_db_path: Path | None
@@ -167,6 +171,22 @@ def mount_memory_surface(
 
     mode = memory_store_mode()
     memory = Path(memory_path)
+
+    if personal_memory_is_on() or is_personal(memory):
+        # Personal memory is given to one device at a time, and nothing here asks for that. So no
+        # route and nothing for the planner, which then refuses a plan with memory. The rest of
+        # Agent 3 is as it was.
+        log.warning("Agent 3 has no memory: the store is for personal memory")
+        return Agent3MemorySurface(
+            mode="withheld",
+            legacy_store=None,
+            protected_reader=None,
+            protected_writer=None,
+            shared_reader=None,
+            planner_memory_store=None,
+            planner_context_provider=None,
+            grant_db_path=None,
+        )
 
     if mode == "legacy":
         store = MemoryStore(str(memory))

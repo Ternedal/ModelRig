@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .extraction import CompletedMemoryTurn, MemoryCandidate
+from .ownership import make_personal
 from .write_api import LoopbackPolicy, PreparedTurns, build_memory4_write_router
 from .write_service import MemoryCompletedTurnWriteService
 
@@ -167,6 +168,9 @@ def mount_memory4_write(
 
         else:
             raise RuntimeError("unsupported Memory 4 storage mode")
+
+        # From here on the store is personal, and Agent 3 stays out of it (U2-M1e).
+        make_personal(memory_path)
 
         service = MemoryCompletedTurnWriteService(
             extract=extractor,

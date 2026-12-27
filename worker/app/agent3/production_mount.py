@@ -204,7 +204,7 @@ def mount_agent3(
         app.state.agent3_planner_memory_mode = (
             "protected-local"
             if memory_surface.planner_context_provider is not None
-            else "legacy"
+            else memory_surface.mode
         )
 
         plan_store = PlanStore(str(plan_path))

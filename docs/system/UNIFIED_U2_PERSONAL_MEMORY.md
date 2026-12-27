@@ -72,9 +72,14 @@ thing only: whether a write left from before a restart of the backend is over.
 
 Personal memory must not be switched on for real data until each of these is closed:
 
-1. **Other ways into the same store.** The grant does not cover Agent 3's memory administration (off by
-   default: `agent3.go`, `production_mount.py`), nor Consciousness Core's own memory write
-   (`experience.py`, off by default). With those on, a paired device reaches the store without it.
+1. **Other ways into the same store.** Closed in the worker (U2-M1e), not tried on the rig. Agent 3's memory
+   administration, and its planner (`use_memory`), reached the store without the grant, and a plan could take
+   private memories from the plain store to the cloud. Now a store is either Agent 3's or personal. The writer
+   marks it as personal in the file's header before anything is stored, and Agent 3 gets no memory from such a
+   store, nor while a switch for personal memory is on. The mark follows a copy and is not taken back when
+   personal memory is switched off. The cost: both use the same file, so a rig cannot have both, and Agent 3
+   must be given another file to have memory again. Consciousness Core's bridge (`experience.py`) is not
+   connected to the store anywhere in the worker; whoever connects it must close this again.
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
    own grant. A device that may read conversations but not memory can read it there. To be decided.
 3. **Retention and backup** (O4).
@@ -184,8 +189,7 @@ Work that goes on after the answer needs rules that a request gave for free:
 - **What was forgotten or corrected does not come back by itself.** A turn begun before a memory was corrected or
   forgotten from a device is not stored after it, whatever it says: the backend compares when the proposal is
   there, and the worker when it stores, so there is no moment in between. The cost is that such a turn is lost
-  whole, also if it said something else. Said again afterwards, it is a new statement. This does not cover Agent 3's
-  administration of the same store (stop 1).
+  whole, also if it said something else. Said again afterwards, it is a new statement.
 - **It cannot pile up.** At most four turns are remembered at once, and a place is given back when nothing more of
   the turn can be stored, also if its commit ends in a panic after it was sent. One more is not remembered. The
   worker has the same bound for itself, because a model call goes on when the backend has stopped waiting. No
@@ -255,3 +259,7 @@ Changed after ChatGPT review 6516735243 on `5324172c` (NO ACCEPT: P2.1-P2.4) and
 (NO ACCEPT: P2.1a, P2.3a-c, P2.4a) and 6517567408 on `73f11005` (NO ACCEPT: P2.3a.1-3,
 P2.3c.1-2) and 6518318905 on `dd654f3a` (NO ACCEPT: P2.3a.1/2, P2.3a.2b, P2.3a.3, P2.3c.1b, P2.3c.2, P2.3d). The two functions of the device routes that changed are registered again in the
 DC-L16 record; the sealed `server.go` is as it was.
+
+One way in (U2-M1e): `worker_memory4_one_way_in.py` (37 checks) mounts the writer, the reader and Agent 3 as the
+worker does. It first shows the planner being told a private memory, and then that it is not, with each switch, after
+they are off, in a backup and in the encrypted store. Not physical.
