@@ -1,6 +1,6 @@
 # ADR-SYS-005: Stage B-kædens verdikt genbruges på identisk input
 
-**Status:** UDKAST rev. 6, 27-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den. **Rev. 4** tilføjer trin 3 og 4 som kode på en stakket lokal gren (afsnit 12), D10 og Q8 til Q10, gør D7 og D8 konkrete og tilføjer optællingen af skyggeperioden (afsnit 11a). **Rev. 5** tilføjer D12, Q11 og trin 5 som kode (afsnit 13): et release-build må stå på en fuld kørsel af sin egen commit. **Rev. 6** flytter grenene til `main` @ `786285f3` efter V1 og tilføjer målingen fra 20/12 til 27/12 (afsnit 14).
+**Status:** UDKAST rev. 7, 28-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den. **Rev. 4** tilføjer trin 3 og 4 som kode på en stakket lokal gren (afsnit 12), D10 og Q8 til Q10, gør D7 og D8 konkrete og tilføjer optællingen af skyggeperioden (afsnit 11a). **Rev. 5** tilføjer D12, Q11 og trin 5 som kode (afsnit 13): et release-build må stå på en fuld kørsel af sin egen commit. **Rev. 6** flytter grenene til `main` @ `786285f3` efter V1 og tilføjer målingen fra 20/12 til 27/12 (afsnit 14). **Rev. 7** flytter grenene til `main` @ `8c5bab24`, lægger trin 5 om, så release-generalprøvens læser (#2713) kender det, og tilføjer målingen 28/12 og Q12 (afsnit 15).
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -132,6 +132,7 @@ Rev. 2 havde listens bevis som et selvstændigt første trin via `workflow_dispa
 | Q9 | Skal en rød døgnkørsel stoppe genbruget (D10) | Ja. Prisen er fulde kørsler, til `main` er grøn igen, også når fejlen var en langsom runner (0,7 % af decembers fulde kørsler ramte en tidsgrænse) |
 | Q10 | Hvornår kører døgnkørslen | 03:17 UTC. Dens check-runs ligger på `main`s head, så gate 1 ser en igangværende eller rød døgnkørsel på en release-kandidat |
 | Q11 | Må release-buildet stå på en fuld kørsel af samme commit på `main` i stedet for at køre kæden igen (D12) | Ja. Kandidaten beholder sin fulde kørsel (Q3, D7); det er gentagelsen ved tagget, der falder væk. På de fire seneste releases var det 86 til 158 af de 112 til 233 minutter fra tag til udgivelse |
+| Q12 | Må en verdikt udstedes straks efter en landing, når commit'en på `main` har præcis samme træ som det PR-head, der lige er kvalificeret (afsnit 15) | Åbent, ikke bygget. De to dage efter V1 var det 279 af 906 minutters ventetid på PR-kørsler, næsten lige så meget som trin 3. Afgøres, når trin 1 har kørt i Actions |
 | Q7 | Runner-imagets version i nøglen | Nej. En PR, der ikke rører kædens input, kan ikke ødelægge kæden; drift i imaget fanges af døgnkørslen. Med ja falder genbruget i de dage, GitHub ruller et nyt image ud |
 
 ## 8. Hvad dokumentet bevidst ikke gør
@@ -345,7 +346,7 @@ Hver gang havde commit'en altså en grøn `exact-head-qualification` på `main` 
 - `exact-head-qualification.yml`: skyggejobbet gemmer hver fuld kørsel af en commit på `main` under commit'en: grøn, når kæden kørte i netop den kørsel, rød, når præfikset bestod og kørslen fejlede. En kørsel, der selv genbrugte, gemmer intet.
 - `stage-b-chain-daily.yml`: døgnkørslen gemmer sin post under commit'en også.
 - `_tests.yml` sender valget videre. `build-and-release.yml` slår det kun til, når `KALIV_STAGE_B_RELEASE_SAME_COMMIT` er `1`, og kun for et pushet tag.
-- `build-and-release.yml` får jobbet `server-tests-result`. Byggetrinnene starter kun, når `server-tests` melder `success`. Skulle et kaldt workflow med oversprungne jobs blive meldt som andet, ville de blive sprunget over, og kørslen ville ende grøn uden at udgive noget. Jobbet gør det tilfælde rødt og siger hvorfor. Intet venter på det.
+- `build-and-release.yml` får jobbet `server-tests-result`. Byggetrinnene starter kun, når `server-tests` melder `success`. Skulle et kaldt workflow med oversprungne jobs blive meldt som andet, ville de blive sprunget over, og kørslen ville ende grøn uden at udgive noget. Jobbet gør det tilfælde rødt og siger hvorfor. Intet venter på det. Siden rev. 7 har jobbet kun de job-nøgler, release-generalprøvens læser kender (afsnit 15).
 
 **Efterprøvet lokalt:** `tests/workflow_stage_b_chain_verdict.py` har 761 kontroller (591 før). Beslutningstrinnet køres, som runneren kører det, i begge tilstande: post for egen commit, post for en anden commit med samme input, verdikt der kun ligger under kædens input, ingen post, fejlpost, ulæselig, for gammel, andet miljø, og en kontakt, der ikke er præcis `true`. `server-tests-result` køres på samme måde med hvert udfald. 40 mutanter i værktøjets nye linjer og 49 håndlavede i værktøjet og de fem workflow-filer blev alle fanget. Hele workflow-suiten: 175 grønne og de samme 3 røde, som kræver `pwsh`, som på urørt `main`.
 
@@ -396,3 +397,50 @@ Efter en landing, der ændrer kædens input, findes der altså ingen verdikt, f�
 **Kørslen på `main` efter en landing gentager PR'ens kørsel på et identisk træ.** I 19 af periodens 22 kørsler på `main` har commit'en præcis samme træ som et PR-head, der allerede havde en færdig grøn kørsel. Når landingen ikke ændrer kædens input, dækker trin 3 det: kørslen på `main` genbruger. Når den gør, kører `main` kæden én gang til på samme træ, og det er den kørsel, de næste venter på.
 
 **Muligt senere trin, ikke foreslået nu:** lade kørslen på `main` stå på PR'ens kørsel, når træet er identisk. Lagt over samme periode giver det 83 af 92 i stedet for 77: seks kørsler mere (tre på `main`, tre PR'er), 2.606 jobminutter og 685 minutters ventetid, heraf 1.802 jobminutter om eftermiddagen 27/12. Det kræver, at `main` læser PR'ens kørsel gennem GitHubs API (`actions: read`), fordi en cache fra en PR ikke kan hentes fra `main`, og at en kørsel på `main` må stå på en PR-kørsel. Gevinsten er 5 % af jobminutterne oven på trin 3's 85 %, så trinnet er noteret her og ikke bygget.
+
+## 15. Efter #2713, og målt 28/12 (lokale grene, ikke pushet)
+
+**Grenene står på `main` @ `8c5bab243102924f0311d62feb7cd9b5036f30f9`.** Fire landinger er kommet til siden rev. 6: #2746, #2747 med #2723, #2754 og #2756. Hver gren gør samme ændring som før, bortset fra trin 5.
+
+**Trin 5 og release-generalprøven (#2713).** `tests/workflow_release_build_rehearsal.py` læser `build-and-release.yml` med en læser, der afviser alt, den ikke kender, og trin 5 ændrer netop den fil. Uændret fejlede testen på `with` under `server-tests`. To tilpasninger:
+
+- `server-tests-result` har kun job-nøgler, læseren kender: `needs`, `if`, `runs-on` og `steps`. Resultatet og tidsgrænsen står på trinnet. Jobbet har derfor workflowets rettigheder ligesom filens andre job (før: `permissions: {}`); det tjekker intet ud og kører én sammenligning.
+- Læseren kender én ting mere: et job, der kalder et andet workflow, må sende det input (`with`). Et job med egne trin må ikke, en blok under et input afvises, og nøglerne i de fire generalprøvede job er stadig låst hele. Tre nye mutationer i testen holder det.
+
+Den anden tilpasning ændrer Foundations test og skal ses af Foundation.
+
+**Efterprøvet lokalt 28/12:**
+
+- Generalprøvens test: 226 mutationer fanget (213 på `main`). Seks håndlavede brud på læserens nye linjer blev alle fanget.
+- `tests/workflow_stage_b_chain_verdict.py`: 770 kontroller. 11 håndlavede mutationer i `server-tests-result` og byggejobbenes betingelser og 39 i værktøjet og de fem workflow-filer blev alle fanget.
+- Alle syv grene lagt sammen: 188 af 191 workflow-tests grønne; urørt `main`: 183 af 186. De tre røde er de samme og kræver `pwsh`. Checkoutet er rent efter kørslen.
+- Intet er kørt i GitHub Actions.
+
+**Målt 28/12** (færdige kørsler med Stage B, læst kl. 21:15; tiderne er UTC):
+
+| Start | Kørsel | Ville den have genbrugt med trin 3? |
+|---|---|---|
+| 01:55 | `main` efter #2746 | Ja |
+| 06:50 | #2747, PR | Ja |
+| 10:07 | `main` efter #2747 | Ja |
+| 11:16 | #2754, PR (tog) | Nej. Toget ændrede kædens input (`worker/app/build_identity.py`) |
+| 14:39 | `main` efter #2754 | Nej. Ingen verdikt for det nye input; samme træ som toget |
+| 17:00 | #2756, PR (tog) | Nej. Startede tre minutter før, kørslen på `main` var færdig (17:03) |
+
+Mønstret fra 27/12 gentog sig: en landing ændrer kædens input, `main` gentager PR'ens kørsel på samme træ, og den næste PR starter, lige før verdikten findes. Kædens input har nu ændret sig på `main` tre gange på ni dage (20/12, 27/12 og 28/12).
+
+**Ventetiden på PR-kørslerne, 27/12 og 28/12.** Seks PR-kørsler ventede i alt 906 minutter på Stage B:
+
+| | PR-kørsler | Ventetid |
+|---|---|---|
+| PR'en ændrede selv kædens input; kan ikke genbruges | #2744, #2754 | 301 min |
+| Ville have genbrugt med trin 3 | #2746, #2747 | 326 min |
+| Ville kun have genbrugt, hvis `main` stod på PR'ens kørsel af samme træ | #2745, #2756 | 279 min |
+
+**Q12 (nyt, åbent).** Afsnit 14 målte "samme træ" i jobminutter over 20/12 til 27/12 og fandt 5 %. Den måling var domineret af 21/12 til 23/12, hvor kædens input ikke ændrede sig. Målt på de to dage efter V1, og på det, køen venter på, er gevinsten 279 af 906 minutter, næsten lige så meget som trin 3. Vurderingen i afsnit 14 ("ikke foreslået nu") er derfor ændret til et åbent valg.
+
+Skitse, ikke bygget: skyggejobbet på `main` ser, at commit'ens træ er det samme som dens anden forælders (PR-headet), finder PR-headets grønne kørsel gennem GitHubs API, kontrollerer, at kæden kørte i den, og udsteder verdikten med PR-kørslen som kilde. Kørslen på `main` kører stadig kæden fuldt og afgør bagefter (D10): bliver den rød, stopper genbruget.
+
+Hvad det koster: `actions: read` til skyggejobbet, en ny regel i verifikatoren, og at en verdikt i to en halv time hviler på en PR-kørsel i stedet for en kørsel på `main`. En PR-kørsel bruger PR'ens egne workflow-filer. Det gør kørslen på `main` efter landingen også, så i begge tilfælde er det review og klartegn, der bærer.
+
+Forslag: afgøres, når trin 1 har kørt i Actions, og skyggeperioden har vist, at mekanikken holder. Q6 (en PR venter på `main`s igangværende kørsel) ville have fanget #2756, som startede tre minutter for tidligt, men ikke #2745, som startede 48 minutter efter landingen og ville have ventet næsten to timer.
