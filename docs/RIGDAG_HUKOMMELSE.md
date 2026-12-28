@@ -35,7 +35,9 @@ Scriptet tager koden ud af selve committen, bygger backenden, starter begge proc
   lytter på porten. Det ser efter igen nogle gange i sekundet, fra workeren er klar. Ændrer det sig, eller kan det
   ikke længere ses, stopper det begge processer og skriver `STOPPET`. Så skal prøven startes forfra;
 - stopper kun sine egne processer og sletter kun sin egen mappe, når du skriver `stop`. Kan en proces ikke stoppes,
-  bliver mappen liggende, og scriptet skriver procesnummeret, så du kan stoppe den i Jobliste.
+  bliver mappen liggende, og scriptet skriver procesnummeret, så du kan stoppe den i Jobliste. Slut
+  altid med `stop`. Tryk ikke Ctrl+C, og luk ikke vinduet, mens prøven starter eller rydder op: så kan en proces
+  blive kørende. Er det sket, så se i Jobliste efter den.
 
 Lukkes vinduet på krydset, kan processer og mappe blive liggende. Mappen hedder `kaliv-hukommelse-…` og ligger i
 Windows' midlertidige mappe.
