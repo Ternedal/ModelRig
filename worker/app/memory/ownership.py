@@ -70,7 +70,7 @@ CREATE TABLE agent_memory_protected_verbatim_lookup (
   FOREIGN KEY(memory_id) REFERENCES agent_memories(id));
 CREATE INDEX idx_agent_memory_protected_verbatim_hmac ON agent_memory_protected_verbatim_lookup(value_hmac,memory_id);
 """
-_NEVER_OURS = re.compile(r"\b(check|collate|strict|without|autoincrement|unique|generated|virtual)\b", re.IGNORECASE)
+_NEVER_OURS = re.compile(r"\b(check|collate|strict|without|autoincrement|unique|generated|virtual|conflict|deferrable)\b", re.IGNORECASE)
 _SWITCHES = ("KALIV_MEMORY4_WRITE_ENABLED", "KALIV_MEMORY4_CONTEXT_ENABLED", "KALIV_PERSONAL_MEMORY_API")
 
 
