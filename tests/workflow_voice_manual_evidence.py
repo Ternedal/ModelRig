@@ -10,7 +10,6 @@ Run: python3 tests/workflow_voice_manual_evidence.py
 from __future__ import annotations
 
 import argparse
-import ast
 import contextlib
 import copy
 import importlib.util
@@ -243,6 +242,7 @@ GRADLE = 'versionName = "1.0.0"\nversionCode = 1\nimplementation("androidx.media
 FILES = {"android/app/build.gradle.kts": GRADLE, "android/gradle.properties": "a", "worker/requirements.txt": "a",
          "worker/requirements-release-voice.txt": "a", "backend/go.mod": "module modelrig\n\ngo 1.23\n",
          "scripts/voice_manual_evidence.py": "a", "scripts/evidence_age.py": "a",
+         "worker/app/local_model.py": "a", "worker/app/person_registry.py": "a",
          "android/app/src/main/Voice.kt": "a", "worker/app/voice_tts.py": "a", "scripts/voice_baseline.py": "a", "scripts/other.py": "a",
          "scripts/stage_a_voice_observations.py": "a", "eval/voice_baseline_manifest.v1.json": "a", "docs/x.md": "a", "VERSION": "1.0.0"}
 FINAL = receipts.SOURCES["stage_a"]
@@ -295,6 +295,9 @@ for text, voice, receipt, label in (
     check(got == (voice, receipt), f"build.gradle.kts, {label}: voice {got[0]}, Stage A receipt {got[1]}")
 for change, voice, receipt in (
     ("android/gradle.properties", "fail", NO),
+    # Reached by the voice chain only through other modules (review 6530220013).
+    ("worker/app/local_model.py", "fail", NO),
+    ("worker/app/person_registry.py", "fail", NO),
     ("worker/requirements.txt", "fail", NO),
     ("worker/requirements-release-voice.txt", "fail", NO),
     ("backend/go.mod", "fail", NO),
@@ -319,12 +322,8 @@ strict = lambda raw, *, now, max_age_hours: "are too old" if now - evidence.evid
 with patch.object(evidence.evidence_age, "problem", strict):
     check(carried("VERSION")[0] == "fail", "and by the age rule of today")
 SCOPES = receipts.proof_scope.PROOF_SCOPES
-for module in ("voice_pipeline", "voice_asr", "voice_tts"):
-    source = (ROOT / f"worker/app/{module}.py").read_text(encoding="utf-8")
-    uses = {f"worker/app/{name}.py" for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom) and node.level
-            for name in ([node.module] if node.module else [alias.name for alias in node.names])}
-    for name in ("voice", "voice_manual"):
-        check(uses <= set(SCOPES[name]), f"{name} depends on what {module} imports {sorted(uses - set(SCOPES[name]))}")
+for name in ("voice", "voice_manual"):
+    check("worker/app" in SCOPES[name], f"{name} depends on the whole worker, not on a list of its modules")
 for path in ("backend/go.mod", "backend/go.sum", "worker/requirements.txt"):
     without = [name for name, paths in SCOPES.items() if not any(path == p or path.startswith(p + "/") for p in paths)]
     check(not without, f"every proof depends on {path} {without}")

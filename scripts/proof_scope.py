@@ -80,17 +80,10 @@ _ANDROID_APP = (
     "android/gradle.properties",
     "android/gradle",
 )
-# Stemmen i workeren: kaeden, de moduler den selv henter, og pakkerne i den udgivne worker.
-_STEMME = (
-    "worker/app/voice_pipeline.py",
-    "worker/app/voice_asr.py",
-    "worker/app/voice_tts.py",
-    "worker/app/body_session.py",
-    "worker/app/person_runtime.py",
-    "worker/app/ollama_client.py",
-    "worker/app/env_compat.py",
-    "worker/requirements-release-voice.txt",
-)
+# Stemmen i workeren: hele worker/app. Lister over stemmens moduler har manglet noget hver gang,
+# senest local_model.py og person_registry.py, som kaeden naar gennem andre (#2751, review
+# 6530220013). Prisen er nye Pixel-forsoeg efter enhver aendring i workeren.
+_STEMME = ("worker/app", "worker/requirements-release-voice.txt")
 
 PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # Rig-parathed: hele kæden, fordi den måler den.
