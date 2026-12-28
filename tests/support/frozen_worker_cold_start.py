@@ -31,10 +31,9 @@ from typing import Any
 
 STOP_LIMIT_S = 30.0
 COLD_STOP_TRIES = 5
-# uvicorn shuts the application down, and then raises the same signal again with its default
-# action. The C runtime ends the process with 3 for that. abort() gives 3 as well, so the
-# number only counts together with uvicorn's own last lines.
-STOPPED_BY_SIGNAL = 3
+# run_worker.STOPPED_ON_REQUEST: the worker ends with it as its very last act, after uvicorn's
+# shutdown. No crash, abort() (3) or kill gives it, however late it comes.
+STOPPED_ON_REQUEST = 19287
 STARTED = "health_warmup=started"
 DONE = "health_warmup=done"
 UNFINISHED = "health_warmup=unfinished_at_stop"
@@ -45,8 +44,10 @@ NEVER_RAN = ("health_warmup=not_started", "health_warmup=not_loaded")
 class Stop:
     """How one boot ended, and everything it wrote."""
 
-    exit_code: int | None
-    forced: bool  # it did not end in time and was killed
+    exit_code: int | None  # of the exe that was started, the unpacker
+    worker_exit: int | None  # of the server process that uvicorn named, read from its own handle
+    took: float  # seconds from the signal until all of it was seen to be gone
+    forced: bool  # it was killed
     left: int  # processes of this boot that still ran afterwards
     seen: int  # processes this boot had in all: the unpacker and the worker itself
     said: str
@@ -56,9 +57,13 @@ def stop_problems(stop: Stop) -> list[str]:
     """Why this was not a stop that the worker carried out itself; empty when it was."""
     found = []
     if stop.forced:
-        found.append(f"it did not end within {STOP_LIMIT_S:.0f} s and was killed")
-    if stop.exit_code != STOPPED_BY_SIGNAL:
-        found.append(f"exit code {stop.exit_code}, not {STOPPED_BY_SIGNAL}")
+        found.append("it was killed")
+    if stop.took > STOP_LIMIT_S:  # also when only the last look was late: that proves nothing
+        found.append(f"not seen to end within {STOP_LIMIT_S:.0f} s ({stop.took:.1f} s)")
+    if stop.worker_exit != STOPPED_ON_REQUEST:
+        found.append(f"worker exit code {stop.worker_exit}, not {STOPPED_ON_REQUEST}")
+    if stop.exit_code != STOPPED_ON_REQUEST:
+        found.append(f"exit code {stop.exit_code}, not {STOPPED_ON_REQUEST}")
     if stop.left:
         found.append(f"{stop.left} of its processes still ran")
     if stop.seen < 2:
@@ -75,8 +80,15 @@ def stop_problems(stop: Stop) -> list[str]:
 
 
 def stopped_inside_the_warmup(said: str) -> bool:
-    """The worker itself said that the warm-up began, and that it still ran at the stop."""
-    return said.count(STARTED) == 1 and said.count(UNFINISHED) == 1 and said.index(STARTED) < said.index(UNFINISHED)
+    """The worker itself said that the warm-up began, and which step the stop cut short.
+
+    A step may still end during the rest of the shutdown, so `done` may follow. It may not
+    come first: then the work was over.
+    """
+    begun, cut = said.find(STARTED), re.search(UNFINISHED + r" step=(?!none\b)\w+", said)
+    if begun < 0 or cut is None or said.count(STARTED) != 1 or said.count(UNFINISHED) != 1:
+        return False
+    return begun < cut.start() and (DONE not in said or said.index(DONE) > cut.start())
 
 
 def warmup_problems(said: str) -> list[str]:
@@ -99,27 +111,66 @@ def cold_stop_problems(stops: list[Stop]) -> list[str]:
     return found
 
 
+class _Accounting(ctypes.Structure):
+    _fields_ = [("times", ctypes.c_int64 * 4), ("faults", ctypes.c_uint32), ("total", ctypes.c_uint32),
+                ("active", ctypes.c_uint32), ("terminated", ctypes.c_uint32)]
+
+
+class _Limits(ctypes.Structure):
+    """JOBOBJECT_EXTENDED_LIMIT_INFORMATION"""
+
+    _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", ctypes.c_uint32),
+                ("min_set", ctypes.c_size_t), ("max_set", ctypes.c_size_t), ("processes", ctypes.c_uint32),
+                ("affinity", ctypes.c_size_t), ("priority", ctypes.c_uint32), ("scheduling", ctypes.c_uint32),
+                ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+
+def _kernel() -> Any:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel.CreateJobObjectW.restype = kernel.OpenProcess.restype = ctypes.c_void_p
+    return kernel
+
+
+def _need(good: object, what: str) -> None:
+    if not good:
+        raise SystemExit(f"{what}: Windows error {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+
+
 class Job:
-    """A Windows job object: holds every process a boot starts, however it was started."""
+    """A Windows job object: holds every process a boot starts, however it was started.
 
-    class _Accounting(ctypes.Structure):
-        _fields_ = [("times", ctypes.c_int64 * 4), ("faults", ctypes.c_uint32), ("total", ctypes.c_uint32),
-                    ("active", ctypes.c_uint32), ("terminated", ctypes.c_uint32)]
+    Whatever is still in it is ended when this script ends, also by an exception.
+    """
 
-    def __init__(self, process: subprocess.Popen[bytes]) -> None:
-        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        self.kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    def __init__(self) -> None:
+        self.kernel = _kernel()
         self.handle = ctypes.c_void_p(self.kernel.CreateJobObjectW(None, None))
+        _need(self.handle, "job object")
+        limits = _Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
+        _need(self.kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)), "job limits")
+
+    def start(self, command: list[str], **how: Any) -> subprocess.Popen[bytes]:
+        """Started suspended, so that no child can be made before the process is in the job."""
+        process = subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | 0x4, **how)  # type: ignore[attr-defined]
         owned = ctypes.c_void_p(int(process._handle))  # type: ignore[attr-defined]
-        if not self.handle or not self.kernel.AssignProcessToJobObject(self.handle, owned):
-            raise SystemExit(f"job object: error {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+        try:
+            _need(self.kernel.AssignProcessToJobObject(self.handle, owned), "job assignment")
+            _need(ctypes.WinDLL("ntdll").NtResumeProcess(owned) == 0, "resume")  # type: ignore[attr-defined]
+        except SystemExit:
+            process.kill()
+            raise
+        return process
 
     def count(self) -> tuple[int, int]:
         """(processes that run now, processes there have been)"""
-        info = self._Accounting()
-        if not self.kernel.QueryInformationJobObject(self.handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
-            raise SystemExit(f"job object: error {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+        info = _Accounting()
+        _need(self.kernel.QueryInformationJobObject(self.handle, 1, ctypes.byref(info), ctypes.sizeof(info), None), "job count")
         return info.active, info.total
+
+    def holds(self, process: ctypes.c_void_p) -> bool:
+        inside = ctypes.c_int(0)
+        _need(self.kernel.IsProcessInJob(process, self.handle, ctypes.byref(inside)), "job membership")
+        return bool(inside.value)
 
     def end(self) -> None:
         self.kernel.TerminateJobObject(self.handle, 1)
@@ -136,10 +187,9 @@ class Boot:
         self.log = folder / "worker.log"
         env = {**os.environ, "PYTHONPATH": "", "MODELRIG_WORKER_HOST": "127.0.0.1", "MODELRIG_WORKER_PORT": str(port),
                "MODELRIG_OLLAMA_URL": stand_in, "TTS_PROVIDER": "voicerig", "VOICERIG_TTS_URL": stand_in}
+        self.job = Job()
         with self.log.open("wb") as out:
-            self.process = subprocess.Popen([str(exe)], cwd=folder, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)  # type: ignore[attr-defined]
-        self.job = Job(self.process)
+            self.process = self.job.start([str(exe)], cwd=folder, env=env, stdout=out, stderr=subprocess.STDOUT)
         until = time.monotonic() + 120
         while time.monotonic() < until and self.process.poll() is None:
             try:
@@ -148,29 +198,48 @@ class Boot:
                 time.sleep(0.02)
                 continue
             if f"Uvicorn running on {self.base}" in self.said():
-                return
-        self.job.end()
-        raise SystemExit(f"the packed worker did not answer (exit {self.process.poll()})\n{self.said()[-3000:]}")
+                break
+        else:
+            self.job.end()
+            raise SystemExit(f"the packed worker did not answer (exit {self.process.poll()})\n{self.said()[-3000:]}")
+        # The server process by its own handle: the exe that was started is only its unpacker.
+        pid = int(re.findall(r"Started server process \[(\d+)\]", self.said())[0])
+        self.worker = ctypes.c_void_p(self.job.kernel.OpenProcess(0x1000, False, pid))  # QUERY_LIMITED_INFORMATION
+        _need(self.worker, f"worker process {pid}")
+        _need(self.job.holds(self.worker), f"worker process {pid} is not of this boot")
 
     def said(self) -> str:
         return self.log.read_text(encoding="utf-8", errors="replace")
+
+    def until_said(self, *words: str, limit: float = 60.0) -> bool:
+        until = time.monotonic() + limit
+        while not any(word in self.said() for word in words):
+            if time.monotonic() > until:
+                return False
+            time.sleep(0.02)
+        return True
 
     def get(self, path: str, timeout: float) -> dict[str, Any]:
         with urllib.request.urlopen(self.base + path, timeout=timeout) as answer:
             return json.loads(answer.read())
 
-    def stop(self) -> tuple[Stop, float]:
-        """Ctrl+Break, as from a window, and how long it took until nothing of it was left."""
+    def worker_exit(self) -> int:
+        code = ctypes.c_uint32(0)
+        _need(self.job.kernel.GetExitCodeProcess(self.worker, ctypes.byref(code)), "worker exit code")
+        return code.value
+
+    def stop(self) -> Stop:
+        """Ctrl+Break, as from a window. The clock runs until all of it was seen to be gone."""
         began = time.monotonic()
         self.process.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
         while self.job.count()[0] and time.monotonic() - began < STOP_LIMIT_S:
             time.sleep(0.05)
-        took = time.monotonic() - began
         left, seen = self.job.count()
         if left:
             self.job.end()
         code = self.process.wait(30)
-        return Stop(code, bool(left), left, seen, self.said()), took
+        took = time.monotonic() - began
+        return Stop(code, self.worker_exit(), took, bool(left), left, seen, self.said())
 
 
 def main(exe: Path) -> int:
@@ -221,35 +290,35 @@ def main(exe: Path) -> int:
     unless(len(answers) == 4 and all(body["ok"] and body["build"]["artifact_sha256"] == expected and body["capabilities"]["asr"]
                                      and body["checks"]["tts"]["provider"] == "voicerig" for body in answers),
            f"all four are whole and name the exe's own hash ({took:.2f} s; slowest /healthz meanwhile {slowest:.2f} s)")
-    until = time.monotonic() + 60
-    while time.monotonic() < until and DONE not in boot.said():
-        time.sleep(0.1)
-    ended, took = boot.stop()
-    check([*stop_problems(ended), *warmup_problems(ended.said)], f"a stop when warm ({took:.1f} s, exit {ended.exit_code}, {ended.seen} processes)")
+    boot.until_said(DONE)
+    ended = boot.stop()
+    check([*stop_problems(ended), *warmup_problems(ended.said)], f"a stop when warm ({ended.took:.1f} s, exit {ended.worker_exit}, {ended.seen} processes)")
     print("        " + next((line.strip() for line in ended.said.splitlines() if DONE in line), "no line about the warm-up"))
 
     print("\n-- startup alone asks nobody")
     unless(at_start == [], f"before the first health call ({at_start})")
     asked.clear()
     boot = Boot(exe, stand_in)
-    until = time.monotonic() + 60
-    while time.monotonic() < until and DONE not in boot.said():
-        time.sleep(0.1)
-    unless(DONE in boot.said() and asked == [], f"the whole warm-up ({asked})")
+    unless(boot.until_said(DONE) and asked == [], f"the whole warm-up ({asked})")
     began = time.monotonic()
     body = boot.get("/health/full", 30)
     took = time.monotonic() - began
     unless(body["ok"] and "/api/tts/status" in asked and "/api/tags" in asked, f"the health call does ask ({took:.2f} s after the warm-up)")
-    ended, took = boot.stop()
-    check([*stop_problems(ended), *warmup_problems(ended.said)], f"and it stops ({took:.1f} s, exit {ended.exit_code})")
+    ended = boot.stop()
+    check([*stop_problems(ended), *warmup_problems(ended.said)], f"and it stops ({ended.took:.1f} s, exit {ended.worker_exit})")
 
     print("\n-- a stop in the middle of the warm-up")
     stops: list[Stop] = []
     while len(stops) < COLD_STOP_TRIES and not any(stopped_inside_the_warmup(stop.said) for stop in stops):
-        ended, took = Boot(exe, stand_in).stop()
+        boot = Boot(exe, stand_in)
+        boot.until_said(STARTED, *NEVER_RAN)  # a slow runner may answer before the warm-up has begun
+        ended = boot.stop()
         stops.append(ended)
-        print(f"        at the first answer: {'during' if stopped_inside_the_warmup(ended.said) else 'not during'} the warm-up; "
-              f"{took:.1f} s, exit {ended.exit_code}, {ended.seen} processes")
+        print(f"        {'during' if stopped_inside_the_warmup(ended.said) else 'not during'} the warm-up; "
+              f"{ended.took:.1f} s, exit {ended.worker_exit}, {ended.seen} processes")
+        for line in ended.said.splitlines():
+            if "health_warmup=" in line or "server process" in line or "shutdown complete" in line:
+                print(f"          | {line.strip()}")
     check(cold_stop_problems(stops), f"{len(stops)} stopped by themselves, and the last while the warm-up ran")
 
     print(f"\n===== FROZEN WORKER COLD START: {'passed' if not failed else str(len(failed)) + ' failed'} =====")
