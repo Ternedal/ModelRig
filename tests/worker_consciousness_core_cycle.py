@@ -280,6 +280,31 @@ class CognitiveCycleTests(unittest.TestCase):
             cognitive_profile_ref(self.profile()),
         )
 
+    def test_the_turn_to_answer_must_be_one_the_workspace_holds(self) -> None:
+        from app.consciousness_core.cycle import ReplyTarget
+
+        state, world, workspace, personality = self.context()
+
+        def cycle(reply_to):
+            engine = ContextAwareEngine()
+            result = run(
+                CognitiveCycleCoordinator(ConsciousnessCoreRuntime(engine)).run(
+                    state=state, world=world, workspace=workspace,
+                    personality_snapshot=personality, profile=self.profile(), reply_to=reply_to,
+                )
+            )
+            return engine, result
+
+        words, ref = "The user asked the Core to continue.", "event:user-turn"
+        engine, answered = cycle(ReplyTarget(source_ref=ref, text=words))
+        self.assertEqual(engine.context["reply_to"], {"source_ref": ref, "text": words})
+        engine, background = cycle(None)
+        self.assertNotIn("reply_to", engine.context)
+        self.assertNotEqual(answered.request.request_id, background.request.request_id)
+        for wrong in ((ref, "Something else"), ("event:other", words)):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "reply target"):
+                cycle(ReplyTarget(source_ref=wrong[0], text=wrong[1]))
+
     def test_cycle_receipt_proves_no_model_state_or_execution_authority(self) -> None:
         state, world, workspace, personality = self.context()
         before = state.model_dump(mode="json")
