@@ -56,9 +56,9 @@ check(
     ],
     "the guided flow preserves the exact versioned trigger matrix",
 )
-check(module._latency("0", allow_unknown=False) == 0, "zero-millisecond latency is typed and accepted")
-check(module._latency("30000", allow_unknown=False) == 30000, "the documented latency ceiling is accepted")
-for bad in ("-1", "30001", "175.5", "true"):
+check(module._latency("0", allow_unknown=False) == 0, "zero seconds is typed and accepted")
+check(module._latency("30", allow_unknown=False) == 30000, "the documented latency ceiling is accepted, in seconds")
+for bad in ("-1", "30,1", "175.5", "true"):
     try:
         module._latency(bad, allow_unknown=False)
     except module.ObservationError:

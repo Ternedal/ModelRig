@@ -43,6 +43,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 import proof_scope  # noqa: E402
+import voice_manual_evidence  # noqa: E402
 
 
 SCHEMA = "kaliv-physical-validation-campaign/v1"
@@ -568,6 +569,12 @@ def _validate_voice(
     manual = summary.get("manual")
     if not isinstance(manual, dict) or manual.get("provided") is not True or manual.get("passed") is not True:
         errors.append("voice manual stop/barge-in matrix is not present and passed")
+    # The report names the candidate; that says nothing about the trials inside it.
+    errors.extend(
+        f"voice manual trials: {problem}"
+        for problem in voice_manual_evidence.report_problems(
+            report, version=candidate["version"], git_sha=candidate["git_sha"])
+    )
     cancellation = summary.get("cancellation")
     if not isinstance(cancellation, dict):
         errors.append("voice cancellation summary is missing")

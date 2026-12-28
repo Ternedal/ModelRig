@@ -25,6 +25,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -33,6 +34,10 @@ import wave
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import voice_manual_evidence  # noqa: E402
 
 REPORT_SCHEMA = "kaliv-voice-baseline/v1"
 MANIFEST_SCHEMA = "kaliv-voice-baseline-manifest/v1"
@@ -720,20 +725,7 @@ def load_manual_observations(path: Path | None) -> dict[str, Any] | None:
     return value
 
 
-def _manual_trial_passes(trial: dict[str, Any]) -> bool:
-    latency = trial.get("stop_latency_ms")
-    latency_valid = (
-        isinstance(latency, (int, float))
-        and not isinstance(latency, bool)
-        and 0 <= float(latency) <= 30_000
-    )
-    return (
-        trial.get("recognized") is True
-        and trial.get("playback_stopped") is True
-        and trial.get("stale_audio_resumed") is False
-        and trial.get("ui_terminal_state") in {"cancelled", "idle"}
-        and latency_valid
-    )
+_manual_trial_passes = voice_manual_evidence.trial_passes
 
 
 def _manual_summary(value: dict[str, Any] | None) -> dict[str, Any]:
@@ -742,12 +734,17 @@ def _manual_summary(value: dict[str, Any] | None) -> dict[str, Any]:
             "provided": False,
             "trials": 0,
             "passed": None,
+            "observed_from": None,
+            "observed_to": None,
             "stop_latency_ms": summarize_numbers([]),
         }
     trials = value["trials"]
+    first, last = voice_manual_evidence.observed_between(value)
     return {
         "provided": True,
         "trials": len(trials),
+        "observed_from": first,
+        "observed_to": last,
         "passed": all(_manual_trial_passes(trial) for trial in trials),
         "stop_latency_ms": summarize_numbers(
             trial.get("stop_latency_ms")
@@ -764,6 +761,19 @@ def run_baseline(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     manifest = load_manifest(manifest_path)
     _, _, worker_url = parse_worker_url(args.worker_url)
     manual = load_manual_observations(args.manual_observations)
+    build = {
+        "version": (root / "VERSION").read_text(encoding="utf-8").strip(),
+        "git_sha": _git_sha(root),
+    }
+    if args.require_manual:
+        # Before the 45 runs, not after them.
+        problems = voice_manual_evidence.binding_problems(
+            manual, **build, made_by=datetime.now(timezone.utc))
+        if problems:
+            raise VoiceBaselineError(
+                "the manual trials are not from this candidate: " + "; ".join(problems[:4])
+                + ". Run START_STAGE_A_VOICE_TEST.cmd to make them again."
+            )
 
     turn_assets: dict[str, dict[str, Any]] = {}
     missing: list[str] = []
@@ -789,10 +799,7 @@ def run_baseline(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "path": manifest_display_path,
             "turns": len(manifest["turns"]),
         },
-        "build": {
-            "version": (root / "VERSION").read_text(encoding="utf-8").strip(),
-            "git_sha": _git_sha(root),
-        },
+        "build": build,
         "host": {
             "platform": platform.platform(),
             "python": platform.python_version(),
@@ -1069,6 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
             "gate": {"passed": False},
         }
         exit_code = 2
+        print(f"STOP: {report['error']}", file=sys.stderr)
     _write_json_atomic(args.report, report)
     print(f"report: {args.report}")
     return exit_code

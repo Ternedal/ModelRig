@@ -149,6 +149,15 @@ def valid_reports() -> dict[str, dict]:
                 "git_sha": CANDIDATE["git_sha"],
             },
             "gate": {"passed": True},
+            "manual_observations": {
+                "candidate": {"version": CANDIDATE["version"], "git_sha": CANDIDATE["git_sha"]},
+                "device": {"model": "Pixel 6a", "app_version": CANDIDATE["version"]},
+                "trials": [
+                    {"id": f"manual-0{number}", "observed_at": stamp, "recognized": True, "playback_stopped": True,
+                     "stale_audio_resumed": False, "ui_terminal_state": "idle", "stop_latency_ms": 250}
+                    for number in range(1, 6)
+                ],
+            },
             "summary": {
                 "completed": 40,
                 "errors": 0,

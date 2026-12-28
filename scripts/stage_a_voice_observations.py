@@ -223,16 +223,23 @@ def _terminal_state() -> str:
 
 
 def _latency(raw: str, *, allow_unknown: bool) -> int | None:
+    """Seconds as the operator says them ("2", "2,5"), kept in milliseconds.
+
+    It asked for milliseconds until 26/12, when "2" and "3" were typed for seconds.
+    """
     value = raw.strip().casefold()
     if allow_unknown and value in {"", "?", "ukendt", "u"}:
         return None
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        raise ObservationError("stoppetiden skal være et helt tal i millisekunder") from exc
-    if not 0 <= parsed <= 30_000:
-        raise ObservationError("stoppetiden skal være mellem 0 og 30000 ms")
+    if re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?", value) is None:
+        raise ObservationError("skriv stoppetiden i sekunder, fx 2 eller 0,5")
+    parsed = round(float(value.replace(",", ".")) * 1000)
+    if parsed > 30_000:
+        raise ObservationError("stoppetiden er i sekunder og højst 30; skriv fx 0,3 for 300 ms")
     return parsed
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _adb_executable() -> str | None:
@@ -394,7 +401,7 @@ def _failure_trial(spec: dict[str, str]) -> dict[str, Any]:
     stale_audio_resumed = _yes_no("  Kom gammel lyd tilbage bagefter? [J/N]")
     terminal = _terminal_state()
     while True:
-        raw = _prompt("  Omtrentlig stoppetid i ms, eller U hvis ukendt", "U")
+        raw = _prompt("  Omtrentlig stoppetid i sekunder, eller U hvis ukendt", "U")
         try:
             latency = _latency(raw, allow_unknown=True)
             break
@@ -422,7 +429,7 @@ def _collect_trial(spec: dict[str, str], number: int) -> dict[str, Any]:
     while True:
         raw = _prompt(
             "Hvis triggeren blev registreret, lyden stoppede, og gammel lyd IKKE kom igen: "
-            "skriv stoppetiden i ms. Skriv F ved enhver fejl"
+            "skriv stoppetiden i sekunder, fx 2 eller 0,5. Skriv F ved enhver fejl"
         )
         if raw.casefold() in {"f", "fejl", "n", "nej"}:
             return _failure_trial(spec)
@@ -478,20 +485,22 @@ def collect(args: argparse.Namespace) -> int:
         raise ObservationError("resume-filen indeholder trials i forkert rækkefølge")
 
     for index in range(len(completed), len(TRIALS)):
-        trial = _collect_trial(TRIALS[index], index + 1)
+        # The trial's own time: a resumed run keeps it, whatever captured_at says below.
+        trial = {**_collect_trial(TRIALS[index], index + 1), "observed_at": _now()}
         state["trials"].append(trial)
-        state["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        state["updated_at"] = _now()
         _write_json_atomic(resume_path, state)
         print(f"  Gemt: {index + 1}/5. Du kan lukke vinduet og genoptage uden at gentage dette forsøg.")
 
     manual = {
         "schema": MANUAL_SCHEMA,
-        "captured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "captured_at": _now(),  # when this file was written, not when the trials were done
         "candidate": candidate,
         "device": state["device"],
         "trials": state["trials"],
         "operator": {
             "method": "guided-stage-a-launcher",
+            "stop_latency": "operator estimate, asked in seconds",
             "production_activation": False,
         },
     }

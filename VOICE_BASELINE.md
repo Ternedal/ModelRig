@@ -70,7 +70,19 @@ med SHA-256 og varighed, så en senere optagelse ikke kan forveksles med baselin
 
 ## 2. Forbered manuel stop/barge-in-matrix
 
-Kopiér skabelonen:
+Brug den guidede test. Den spørger om hvert forsøg, gemmer undervejs og skriver filen:
+
+```text
+START_STAGE_A_VOICE_TEST.cmd
+```
+
+**Forsøgene gælder kun for den kandidat, de er lavet på.** `--require-manual` og
+Stage A's kampagne afviser filen, hvis `candidate` eller appens version ikke er
+kandidatens, eller hvis et forsøg mangler `observed_at`, tidspunktet det blev lavet.
+`captured_at` siger kun, hvornår filen blev skrevet. En gammel fil skal ikke rettes;
+forsøgene skal laves om.
+
+Skal filen undtagelsesvis udfyldes i hånden, så kopiér skabelonen:
 
 ```powershell
 Copy-Item `
@@ -78,7 +90,8 @@ Copy-Item `
   validation\voice-manual-observations.json
 ```
 
-Udfyld device/app-version. Kør de fem beskrevne trials på Pixel 6a og udfyld:
+Udfyld kandidat, device/app-version og hvert forsøgs `observed_at` (UTC, fx
+`2026-12-26T10:00:00Z`). Kør de fem beskrevne trials på Pixel 6a og udfyld:
 
 - `recognized`: blev stop/barge-in registreret?
 - `playback_stopped`: stoppede afspilningen faktisk?
@@ -88,7 +101,8 @@ Udfyld device/app-version. Kør de fem beskrevne trials på Pixel 6a og udfyld:
 
 Skabelonens `pending`/`false`-værdier kan ikke bestå en required-manual gate.
 Felterne skal være ægte JSON-booleans (`true`/`false` uden citationstegn), og
-`stop_latency_ms` skal være et tal mellem `0` og `30000`. Tekstværdier og `null`
+`stop_latency_ms` skal være et tal mellem `0` og `30000` (den guidede test spørger i
+sekunder og regner om). Tekstværdier og `null`
 kan ikke tælle som en bestået observation.
 
 ## 3. Cold-start-forudsætning
