@@ -42,12 +42,14 @@ TURNS = [
 LANGUAGE_RULE = (
     " Write every text field, interpretation and response_intent included, in the language "
     "of context.reply_to.text. A Danish text gets a Danish answer, an English text an English "
-    "one. These instructions being in English says nothing about the language to use."
+    "one. These instructions being in English says nothing about the language to use. "
+    "A statement is answered too, not only a question: with context.reply_to present, "
+    "response_intent is never null."
 )
 # name, reasoning switched off, language rule added
 VARIANTS = [
     ("A som nu", False, False),
-    ("B dansk-regel", False, True),
+    ("B svarregel", False, True),
     ("C uden overvejelse", True, False),
     ("D begge", True, True),
 ]
