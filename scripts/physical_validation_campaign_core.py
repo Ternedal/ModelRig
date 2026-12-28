@@ -42,6 +42,7 @@ from typing import Any, Callable
 _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
+import evidence_age  # noqa: E402
 import proof_scope  # noqa: E402
 import voice_manual_evidence  # noqa: E402
 
@@ -275,6 +276,16 @@ def _iso_datetime(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def _as_iso(value: Any) -> Any:
+    """The scheduler pilot writes its window's start as seconds since 1970."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _freshness(
     report: dict[str, Any],
     fields: tuple[tuple[str, ...], ...],
@@ -395,6 +406,7 @@ def _base_result(name: str, path: Path, raw: bytes) -> dict[str, Any]:
         "bytes": len(raw),
         "status": "pending",
         "age_hours": None,
+        evidence_age.FIELD: None,
         "errors": [],
         "warnings": [],
         "summary": {},
@@ -581,6 +593,11 @@ def _validate_voice(
         errors.append("voice cancellation summary is missing")
     elif cancellation.get("passed") != cancellation.get("probes"):
         errors.append("not every voice cancellation probe passed")
+    trials = _nested(report, "manual_observations", "trials")
+    result[evidence_age.FIELD] = evidence_age.oldest([
+        result.get(evidence_age.FIELD),
+        *(trial.get("observed_at") if isinstance(trial, dict) else None for trial in (trials if isinstance(trials, list) else [None])),
+    ])
     result["summary"] = {
         "completed": summary.get("completed"),
         "errors": summary.get("errors"),
@@ -1111,6 +1128,13 @@ def _validate_scheduler_pilot(
                       "judged the pilot as not holding")
 
 
+# When the thing was done, for the proofs where that is another time than the report's.
+OBSERVED_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "lifecycle": (("started_at",),),
+    "scheduler_pilot": (("pilot_window", "start"),),
+    "task_ui": (("physical_clients", "observed_at"),),
+}
+
 VALIDATORS: dict[
     str,
     tuple[
@@ -1226,6 +1250,12 @@ def validate_evidence(
         max_age_hours=max_age_hours,
     )
     result["age_hours"] = age_hours
+    # The report's own time, or the observation it is about when that is older. For voice the
+    # validator moves it back to the oldest trial.
+    result[evidence_age.FIELD] = evidence_age.oldest([
+        next((value for field in timestamp_fields if _iso_datetime(value := _nested(report, *field))), None),
+        *(_as_iso(_nested(report, *field)) for field in OBSERVED_FIELDS.get(name, ())),
+    ])
     if not fresh and freshness_error:
         result["errors"].append(freshness_error)
     try:
@@ -1234,6 +1264,9 @@ def validate_evidence(
         result["errors"].append(
             f"validator failed unexpectedly: {type(exc).__name__}: {str(exc)[:200]}"
         )
+    aged = evidence_age.problem(result[evidence_age.FIELD], now=now, max_age_hours=max_age_hours)
+    if aged and not result["errors"]:
+        result["errors"].append(f"the observations {aged}")
     if carried is not None:
         result["carried_forward"] = carried
         result["warnings"].append(

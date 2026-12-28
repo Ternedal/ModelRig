@@ -6,7 +6,7 @@ import importlib.util
 import json
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory(prefix="candidate-gate-") as directory:
             "schema": module.freeze.SCHEMA,
         },
         "proof_allowlist": list(module.PROOF_NAMES),
+        "evidence": {name: {"status": "pass", "evidence_from": now.isoformat()} for name in module.PROOF_NAMES},
         "summary": {
             "total": 6,
             "passed": list(module.PROOF_NAMES),
@@ -80,9 +81,9 @@ with tempfile.TemporaryDirectory(prefix="candidate-gate-") as directory:
     campaign_rel = Path("validation/physical-validation-candidate-campaign-latest.json")
     (root / campaign_rel).write_text(json.dumps(campaign), encoding="utf-8")
     attestation_rel = Path("validation/browser-peer-public-validation-physical-latest.json")
-    (root / attestation_rel).write_text("{}", encoding="utf-8")
+    (root / attestation_rel).write_text(json.dumps({"generated_at": now.isoformat()}), encoding="utf-8")
     browser_path = validation / "browser-peer-public-validation-latest.json"
-    browser_path.write_text("{}", encoding="utf-8")
+    browser_path.write_text(json.dumps({"generated_at": now.isoformat()}), encoding="utf-8")
 
     old_freeze = module.freeze.load_receipt
     old_browser = module.release_gate.validate_attestation
@@ -156,6 +157,7 @@ def _valid_campaign(candidate: dict, freeze_rel: Path, freeze_raw: bytes) -> dic
             "schema": module.freeze.SCHEMA,
         },
         "proof_allowlist": list(module.PROOF_NAMES),
+        "evidence": {name: {"status": "pass", "evidence_from": REJECTION_NOW.isoformat()} for name in module.PROOF_NAMES},
         "summary": {
             "total": len(module.PROOF_NAMES),
             "passed": list(module.PROOF_NAMES),
@@ -250,9 +252,9 @@ with tempfile.TemporaryDirectory(prefix="candidate-gate-reject-") as rej_dir:
     (rej_root / rej_freeze_rel).write_bytes(rej_freeze_raw)
     rej_campaign_rel = Path("validation/physical-validation-candidate-campaign-latest.json")
     rej_att_rel = Path("validation/browser-peer-public-validation-physical-latest.json")
-    (rej_root / rej_att_rel).write_text("{}", encoding="utf-8")
+    (rej_root / rej_att_rel).write_text(json.dumps({"generated_at": REJECTION_NOW.isoformat()}), encoding="utf-8")
     rej_browser = rej_root / "validation" / "browser-peer-public-validation-latest.json"
-    rej_browser.write_text("{}", encoding="utf-8")
+    rej_browser.write_text(json.dumps({"generated_at": REJECTION_NOW.isoformat()}), encoding="utf-8")
 
     old_freeze = module.freeze.load_receipt
     old_browser = module.release_gate.validate_attestation
@@ -282,6 +284,14 @@ with tempfile.TemporaryDirectory(prefix="candidate-gate-reject-") as rej_dir:
             baseline_code == 0 and baseline_report["gate"]["passed"] is True,
             "rejection matrix baseline: a valid campaign is promotable",
         )
+
+        for label, path in (("attestation", rej_root / rej_att_rel), ("receipt", rej_browser)):
+            for since, passes in ((REJECTION_NOW - timedelta(hours=167), True), (REJECTION_NOW - timedelta(hours=169), False)):
+                path.write_text(json.dumps({"generated_at": since.isoformat()}), encoding="utf-8")
+                aged, _code = evaluate(_valid_campaign(rej_candidate, rej_freeze_rel, rej_freeze_raw))
+                check(aged["gate"]["passed"] is passes and aged["evidence_from"] == since.isoformat(),
+                      f"the browser {label} of {since} sets the age of the verdict (passed={aged['gate']['passed']})")
+            path.write_text(json.dumps({"generated_at": REJECTION_NOW.isoformat()}), encoding="utf-8")
 
         for name, mutate, fragment in REJECTION_CASES:
             campaign = _valid_campaign(rej_candidate, rej_freeze_rel, rej_freeze_raw)

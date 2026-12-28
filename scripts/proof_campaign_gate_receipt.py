@@ -30,6 +30,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import evidence_age  # noqa: E402
 import proof_scope  # noqa: E402
 
 SCHEMA = "modelrig-proof-gate-receipt/v1"
@@ -56,7 +57,7 @@ SOURCES: dict[str, Path | None] = {
 T033_MAX_AGE_HOURS = 24.0
 #: The campaign's own limit for each report in Stage A. A receipt skips that campaign, and
 #: without a limit here it would carry the evidence past it.
-STAGE_A_MAX_AGE_HOURS = 168.0
+STAGE_A_MAX_AGE_HOURS = evidence_age.MAX_AGE_HOURS
 
 
 class ReceiptError(RuntimeError):
@@ -205,6 +206,11 @@ def _source_verdict(
         if _nested(report, "gate", "production_activation") is not False:
             raise ReceiptError("Stage A final report moved production activation")
         _require_fresh(report, now, "Stage A", STAGE_A_MAX_AGE_HOURS)
+        # And by the oldest observation behind it. A report from before this was recorded
+        # does not say, and is refused.
+        aged = evidence_age.problem(report.get(evidence_age.FIELD), now=now, max_age_hours=STAGE_A_MAX_AGE_HOURS)
+        if aged:
+            raise ReceiptError(f"the Stage A observations {aged}")
         actual_sha = _nested(report, "candidate", "git_sha")
     elif gate == "workflows":
         if report.get("schema") != "modelrig-workflow-proof/v1":

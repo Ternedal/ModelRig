@@ -359,13 +359,13 @@ def _load_or_create_state(
             and isinstance(value.get("trials"), list)
         ):
             now = datetime.now(timezone.utc)
-            if not any(voice_manual_evidence.too_old(trial, now=now, max_age_hours=voice_manual_evidence.MAX_AGE_HOURS)
-                       for trial in value["trials"]):
+            if all(voice_manual_evidence.resumable(trial, now=now, max_age_hours=voice_manual_evidence.MAX_AGE_HOURS)
+                   for trial in value["trials"]):
                 print(f"  Genoptager {len(value['trials'])}/5 gemte forsøg.")
                 return value
             # Resuming would hand back the same file that the baseline has just refused.
-            print(f"  De gemte forsøg er over {voice_manual_evidence.MAX_AGE_HOURS / 24:.0f} døgn gamle eller uden "
-                  "tidspunkt. De arkiveres, og alle fem laves om.")
+            print(f"  De gemte forsøg er over {voice_manual_evidence.MAX_AGE_HOURS / 24:.0f} døgn gamle, fra fremtiden "
+                  "eller uden tidspunkt. De arkiveres, og alle fem laves om.")
         _archive_stale(path)
     value = {
         "schema": STATE_SCHEMA,

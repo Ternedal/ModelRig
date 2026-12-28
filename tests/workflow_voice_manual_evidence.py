@@ -107,6 +107,7 @@ GOOD_ANSWERS = [word for _ in range(5) for word in ("", "1", "N")]
 for label, days, answers, times, want in (
     ("six days old: exported as they are, with no new trial", 6, [], [stamp(0)], "0"),
     ("43 days old, same candidate (review 6528080270): all five are done again", 43, GOOD_ANSWERS, [stamp(5)] * 11, "0"),
+    ("the clock was an hour ahead (review 6528728471, N3): all five are done again", -1 / 24, GOOD_ANSWERS, [stamp(5)] * 11, "0"),
     ("43 days old, and the operator walks away: nothing is exported", 43, [], [], "stopped"),
 ):
     with tempfile.TemporaryDirectory() as raw:
@@ -237,7 +238,9 @@ for label, value, why in (
     check(any(why in problem for problem in found), f"{label}: refused ({'; '.join(found)[:80]})")
 
 print("\n-- a proof is carried to another commit only when nothing it is about has changed")
-FILES = {"android/app/src/main/Voice.kt": "a", "worker/app/voice_tts.py": "a", "scripts/voice_baseline.py": "a", "scripts/other.py": "a",
+GRADLE = 'versionName = "1.0.0"\nversionCode = 1\nimplementation("androidx.media3:media3-exoplayer:1.11.1")\n'
+FILES = {"android/app/build.gradle.kts": GRADLE, "android/gradle.properties": "a", "worker/requirements.txt": "a",
+         "android/app/src/main/Voice.kt": "a", "worker/app/voice_tts.py": "a", "scripts/voice_baseline.py": "a", "scripts/other.py": "a",
          "scripts/stage_a_voice_observations.py": "a", "eval/voice_baseline_manifest.v1.json": "a", "docs/x.md": "a", "VERSION": "1.0.0"}
 FINAL = receipts.SOURCES["stage_a"]
 
@@ -247,14 +250,14 @@ def git(root: Path, *args: str) -> str:
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def carried(change: str) -> tuple[str, str]:
+def carried(change: str, after: str = "b") -> tuple[str, str]:
     """(the campaign's verdict on a voice report, the verdict on a Stage A receipt), both
     taken on one commit and asked about on the next, which changes only `change`."""
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw).resolve()
-        for name, text in FILES.items():
+        for name, first in FILES.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(text, encoding="utf-8")
+            (root / name).write_text(first, encoding="utf-8")
         (root / "validation").mkdir()
         git(root, "init", "-q")
         git(root, "add", "-A")
@@ -263,11 +266,11 @@ def carried(change: str) -> tuple[str, str]:
         manual = changed(lambda m: (m.update(candidate=old), m["device"].update(app_version="1.0.0")))
         value = {**report(manual), "build": old}
         (root / FINAL).write_text(json.dumps({
-            "schema": "kaliv-physical-validation-candidate-final/v1", "candidate": old, "generated_at": stamp(1),
+            "schema": "kaliv-physical-validation-candidate-final/v1", "candidate": old, "generated_at": stamp(1), "evidence_from": stamp(1),
             "gate": {"passed": True, "production_activation": False}}), encoding="utf-8")
         with patch.object(receipts, "ROOT", root):
             receipts.record("stage_a", old["git_sha"], "1.0.0", planner_model="m")
-            (root / change).write_text("b", encoding="utf-8")
+            (root / change).write_text(after, encoding="utf-8")
             git(root, "add", "--", change)
             git(root, "commit", "-qm", "next")
             new = {"version": "1.0.1", "git_sha": git(root, "rev-parse", "HEAD")}
@@ -280,7 +283,16 @@ def carried(change: str) -> tuple[str, str]:
 
 
 NO = "scope cannot be reused: False"
+for text, voice, receipt, label in (
+    (GRADLE.replace("1.11.1", "1.11.2"), "fail", NO, "another Media3 (review 6528728471)"),
+    (GRADLE.replace("1.0.0", "1.0.1").replace("= 1\n", "= 2\n"), "pass", "reused", "only the version"),
+    (GRADLE.replace("1.0.0", "1.0.1").replace("1.11.1", "1.11.2"), "fail", NO, "the version and Media3"),
+):
+    got = carried("android/app/build.gradle.kts", text)
+    check(got == (voice, receipt), f"build.gradle.kts, {label}: voice {got[0]}, Stage A receipt {got[1]}")
 for change, voice, receipt in (
+    ("android/gradle.properties", "fail", NO),
+    ("worker/requirements.txt", "fail", NO),
     ("android/app/src/main/Voice.kt", "fail", NO),
     ("worker/app/voice_tts.py", "fail", NO),
     ("scripts/voice_baseline.py", "fail", NO),
@@ -296,6 +308,77 @@ real = subprocess.run(["git", "ls-files", "scripts/physical_validation_campaign_
                       cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
 check(len(real) == 3 and "scripts" in receipts.proof_scope.PROOF_SCOPES["stage_a"], "the judges themselves lie in the receipt's scope")
 check(evidence.TRIGGERS == {trial["id"]: trial["trigger"] for trial in collector.TRIALS}, "the five trials are the collector's own")
+
+print("\n-- no report on the way starts the clock again (review 6528728471)")
+gate = load("physical_validation_candidate_gate")
+
+
+def journey(root: Path, item: dict[str, Any], candidate: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The real candidate gate on a campaign that holds this voice item. The freeze and the
+    browser proof are stand-ins; tests/workflow_candidate_gate.py is about them."""
+    frozen = root / "validation" / "freeze.json"
+    frozen.write_text("{}", encoding="utf-8")
+    new = {"generated_at": now.isoformat()}
+    names = list(gate.PROOF_NAMES)
+    files = {"campaign": {
+        "schema": gate.CAMPAIGN_SCHEMA, **new, "mode": "verify", "candidate": candidate, "proof_allowlist": names,
+        "freeze": {"path": "validation/freeze.json", "sha256": gate.hashlib.sha256(b"{}").hexdigest(), "schema": gate.freeze.SCHEMA},
+        "evidence": {**{name: {"status": "pass", "evidence_from": now.isoformat()} for name in names}, "voice": item},
+        "summary": {"total": len(names), "passed": names, "failed": [], "missing": [], "candidate_errors": []},
+        "gate": {"passed": True, "candidate_campaign_complete": True, "release_validation_pending": True,
+                 "release_complete": False, "production_activation": False}}, "browser": new}
+    for name, value in files.items():
+        (root / "validation" / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+    return decide(root, candidate, now)
+
+
+def decide(root: Path, candidate: dict[str, Any], now: datetime) -> dict[str, Any]:
+    browser = root / "validation" / "browser.json"
+    with (patch.object(gate.freeze, "load_receipt", lambda *_a, **_k: {"schema": gate.freeze.SCHEMA}),
+          patch.object(gate.release_gate, "validate_attestation", lambda *_a, **_k: ({}, browser.read_bytes(), browser))):
+        return gate.evaluate_candidate_gate(root, Path("validation/campaign.json"), Path("validation/browser.json"),
+                                            candidate=candidate, now=now, max_age_hours=168.0)[0]
+
+
+with tempfile.TemporaryDirectory() as raw:
+    root, start = Path(raw).resolve(), datetime.now(timezone.utc)
+    (root / "validation").mkdir()
+    (root / "docs").mkdir()
+    (root / "docs/x.md").write_text("a", encoding="utf-8")
+    git(root, "init", "-q")
+    git(root, "add", "docs")
+    git(root, "commit", "-qm", "taken on")
+    sha = git(root, "rev-parse", "HEAD")
+    who = {"version": VERSION, "git_sha": sha, "code_sha256": "c" * 64, "identity_source": "git",
+           "working_tree_clean": True, "version_stamps_consistent": True}
+    trials = changed(lambda m: (every("observed_at", stamp(5))(m), m["trials"][2].update(observed_at=stamp(167 * 60)), m.update(candidate=who)))
+    item = evidence_for(root, {**report(trials), "build": who}, who)
+    check(item["status"] == "pass" and item["evidence_from"] == evidence.evidence_age.oldest([trials["trials"][2]["observed_at"]]),
+          "one trial of 167 hours passes the campaign, and the item says it is that old")
+    final = journey(root, item, who, start)
+    check(final["gate"]["passed"] is True and final["evidence_from"] == item["evidence_from"], f"so does the final gate {final['summary']['errors']}")
+    (root / FINAL).write_text(json.dumps(final), encoding="utf-8")
+
+    def reuse(sha_now: str, hours: float) -> str:
+        try:
+            receipts.validate("stage_a", sha_now, planner_model="m", now=start + timedelta(hours=hours))
+            return "reused"
+        except receipts.ReceiptError as exc:
+            return str(exc)
+
+    with patch.object(receipts, "ROOT", root):
+        receipts.record("stage_a", sha, VERSION, planner_model="m", now=start)
+        (root / "docs/x.md").write_text("b", encoding="utf-8")
+        git(root, "commit", "-qam", "docs only")
+        later = git(root, "rev-parse", "HEAD")
+        for label, head in (("the same commit", sha), ("a docs-only commit later", later)):
+            check(reuse(head, 0.5) == "reused", f"half an hour later, {label}: the receipt is reused")
+            check("169.0h old" in reuse(head, 2), f"two hours later, {label}: refused ({reuse(head, 2)[-60:]})")
+    check(decide(root, who, start + timedelta(hours=0.5))["gate"]["passed"] is True, "the final gate again after half an hour: passed")
+    again = decide(root, who, start + timedelta(hours=2))
+    check(again["gate"]["passed"] is False and "169.0h old" in str(again["summary"]["errors"]), "and after two hours: refused, though every report is new")
+    old_report = journey(root, {"status": "pass"}, who, start)
+    check("do not all say when" in str(old_report["summary"]["errors"]), "a campaign from before this was recorded: refused")
 
 print("\n-- what the trials leave behind does not make the checkout dirty")
 for name in ("voice-manual-observations.json", "voice-change-observations.json", "voice-change-observations-state.json"):

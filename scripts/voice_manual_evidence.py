@@ -8,8 +8,12 @@ trials in the report, without trusting the baseline's own verdict.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
+
+import evidence_age
+
+_moment = evidence_age.moment
 
 SCHEMA = "kaliv-voice-manual-observations/v1"
 #: The five trials and what sets each off. More may be reported; none of these may be missing.
@@ -21,20 +25,9 @@ TRIGGERS = {
     "manual-05": "network interruption during playback",
 }
 #: How old evidence may be: the campaign's default for a report, and here for each trial.
-MAX_AGE_HOURS = 168.0
+MAX_AGE_HOURS = evidence_age.MAX_AGE_HOURS
 #: Two clocks read in the same minute may disagree; a trial may be that much "later".
 CLOCK_SLACK = timedelta(minutes=1)
-
-
-def _moment(raw: object) -> datetime | None:
-    """An ISO time with a zone, or None."""
-    if not isinstance(raw, str):
-        return None
-    try:
-        value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return value.astimezone(timezone.utc) if value.tzinfo is not None else None
 
 
 def trial_passes(trial: object) -> bool:
@@ -56,6 +49,13 @@ def too_old(trial: object, *, now: datetime, max_age_hours: float) -> bool:
     """Done too long ago, or at no known time."""
     when = _moment(trial.get("observed_at")) if isinstance(trial, dict) else None
     return when is None or now - when > timedelta(hours=max_age_hours)
+
+
+def resumable(trial: object, *, now: datetime, max_age_hours: float) -> bool:
+    """May a resumed run keep it? Not one from the future either: the clock was set back, and
+    the baseline would refuse the file each time until the clock had caught up."""
+    when = _moment(trial.get("observed_at")) if isinstance(trial, dict) else None
+    return when is not None and when <= now + CLOCK_SLACK and not too_old(trial, now=now, max_age_hours=max_age_hours)
 
 
 def binding_problems(manual: object, *, version: object, git_sha: object, made_by: datetime,

@@ -63,6 +63,20 @@ _CAMPAIGN_RUNTIME = (
     "backend/cmd",
 )
 
+# Appen, som et menneske proevede den: kilden OG det der bygger den. Afhaengighederne staar i
+# build.gradle.kts, bl.a. Media3 der afspiller og stopper lyden (#2751, review 6528728471).
+# Rene versionslinjer i den fil taeller ikke; se _VERSIONSSITES.
+_ANDROID_APP = (
+    "android/app/src",
+    "android/app/build.gradle.kts",
+    "android/build.gradle.kts",
+    "android/settings.gradle.kts",
+    "android/gradle.properties",
+    "android/gradle",
+)
+# Det workeren pakkes med: ASR, TTS og deres versioner.
+_WORKER_PAKKER = ("worker/requirements.txt", "worker/requirements-release-voice.txt")
+
 PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # Rig-parathed: hele kæden, fordi den måler den.
     "preflight": _FAELLES,
@@ -75,26 +89,27 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # beviset: en aendret app eller en aendret maaler kraever nye forsoeg. Uden dem blev et
     # stop/barge-in-bevis baaret over en Android-aendring (#2751, review 6528080270).
     "voice": _FAELLES + ("worker/app/voice_pipeline.py", "worker/app/voice_asr.py",
-                         "worker/app/voice_tts.py", "android/app/src",
+                         "worker/app/voice_tts.py", *_WORKER_PAKKER, *_ANDROID_APP,
                          "scripts/voice_baseline.py", "scripts/stage_a_voice_observations.py",
                          "eval/voice_baseline_manifest.v1.json"),
     # Den MANUELLE Pixel-matrix bedømmer APPEN. Derfor android-kilden, og
-    # derfor IKKE build.gradle.kts, som kun bærer versionsnavnet.
+    # build-filerne (se _ANDROID_APP).
     # Den MANUELLE Pixel-matrix bedoemmer om lyden STOPPEDE og om gammel lyd
     # ikke kom igen. Det er TTS-output, direkte -- det er den lyd mennesket
     # lytter efter. Foerste udgave havde kun android/app/src og faeldede derfor
     # ikke da Sol landede en ny TTS-provider 19/8. En ny stemme aendrer praecis
     # det, matricen bedoemmer.
-    "voice_manual": ("android/app/src", "worker/app/voice_tts.py",
-                     "worker/app/voice_pipeline.py") + _FAELLES,
+    "voice_manual": _ANDROID_APP + _WORKER_PAKKER + (
+        "worker/app/voice_tts.py", "worker/app/voice_pipeline.py") + _FAELLES,
     "rag": _FAELLES + ("worker/app/rag_pdf.py", "worker/app/rag_docx.py",
                        "worker/app/rag_pptx.py", "worker/app/rag_html.py"),
     "scheduler_pilot": _FAELLES + ("worker/app/agent3",),
 
     # run-proof-campaign.ps1 gate-reuse.  Disse fem navne er de navne receipt-
     # adapteren bruger; ukendt navn giver None og maa aldrig tolkes som reuse.
-    "stage_a": _CAMPAIGN_RUNTIME + (
-        "android/app/src",
+    "stage_a": _ANDROID_APP + (
+        "worker",
+        "backend",
         # Hele mapperne. Et Stage A-receipt genbruges uden at dommeren spoerges igen, saa
         # det maa falde, naar en af dem der maaler eller doemmer aendres. En liste over
         # dem manglede selve dommeren (#2751, review 6528080270). Prisen er lille: hvert
@@ -115,7 +130,7 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
         "scripts/run-proof-campaign.ps1",
     ),
     "t023": _CAMPAIGN_RUNTIME + (
-        "android/app/src",
+        *_ANDROID_APP,
         "scripts/proof_t023_current.py",
         "scripts/agent3_termination_ui_physical_one_click.py",
         "scripts/agent3_termination_ui_physical_report.py",

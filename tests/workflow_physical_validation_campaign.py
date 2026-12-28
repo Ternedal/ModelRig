@@ -445,6 +445,21 @@ try:
         check(not verified["summary"]["failed"] and not verified["summary"]["missing"],
               "green verify has no hidden failure or missing evidence")
 
+        check(all(datetime.fromisoformat(item["evidence_from"]) for item in verified["evidence"].values()),
+              "every proof says when its oldest observation was made")
+        # The pilot itself, not the report written about it, sets the age.
+        for name, since in (("scheduler_pilot", NOW - timedelta(hours=2)), ("lifecycle", NOW - timedelta(minutes=20))):
+            counted = datetime.fromisoformat(verified["evidence"][name]["evidence_from"])
+            check(abs(counted - since) < timedelta(seconds=1), f"{name} counts from when it began ({counted})")
+        pilot = json.loads((temp / "scheduler_pilot.json").read_text(encoding="utf-8"))
+        for start, why in ((NOW.timestamp() - 169 * 3600, "169.0h old"), (float("inf"), "do not all say when")):
+            pilot["pilot_window"]["start"] = start
+            write(temp / "scheduler_pilot.json", pilot)
+            aged, aged_exit = campaign.campaign_report(args_for(temp, "verify"))
+            found = aged["evidence"]["scheduler_pilot"]["errors"]
+            check(aged_exit == 1 and any(why in error for error in found), f"a new report of a pilot from {start}: refused {found}")
+        write(temp / "scheduler_pilot.json", reports_with_artifacts(temp)["scheduler_pilot"])
+
         (temp / "voice.json").unlink()
         prepared, prepare_exit = campaign.campaign_report(args_for(temp, "prepare"))
         check(prepare_exit == 0, "prepare mode accepts missing future evidence")
