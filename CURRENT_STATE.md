@@ -845,6 +845,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_stage_b_verdict.py`
 - `tests/workflow_stage_b_waits_for_ollama.py`
 - `tests/workflow_stage_b_weighted_sharding.py`
+- `tests/workflow_stage_wizards_from_powershell7.py`
 - `tests/workflow_staged_promotion_runbook.py`
 - `tests/workflow_stale_check.py`
 - `tests/workflow_success_harness.py`
