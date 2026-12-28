@@ -428,8 +428,11 @@ async def health_full(deep: bool = False) -> dict:
 
     # ASR / TTS: available? and crucially, on what device -- the whole GPU-voice
     # saga (v1.12.3) was ASR silently falling back off CUDA.
-    checks["asr"] = voice_asr.status()
-    checks["tts"] = voice_tts.status()
+    # Off the event loop: the first time in a process this imports the speech libraries and
+    # hashes the worker's own exe, and everything else must still be answered meanwhile.
+    # app/health_warmup.py does it at startup, so a caller seldom waits for it.
+    checks["asr"], checks["tts"], capability, build = await asyncio.to_thread(
+        lambda: (voice_asr.status(), voice_tts.status(), _capabilities(), _build_identity()))
 
     # Tools: the kill-switch state, surfaced. "Why did Kaliv refuse to act" is a
     # question this answers before it gets asked.
@@ -472,8 +475,8 @@ async def health_full(deep: bool = False) -> dict:
     # reported in checks (with a reason) for diagnosis; they just don't count
     # against `ok`. (An installed-but-broken one is a richer-model problem.)
     faults = [k for k in ("worker", "ollama", "disk", "tools") if not checks[k]["ok"]]
-    return {"ok": not faults, "faults": faults, "capabilities": _capabilities(),
-            "build": _build_identity(), "checks": checks}
+    return {"ok": not faults, "faults": faults, "capabilities": capability,
+            "build": build, "checks": checks}
 
 
 @app.post("/rag/ingest")

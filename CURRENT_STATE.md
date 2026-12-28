@@ -542,6 +542,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_guard_refusal_status.py`
 - `tests/worker_hardening.py`
 - `tests/worker_hardening_stream_disconnect.py`
+- `tests/worker_health_warmup.py`
 - `tests/worker_home_rig_e2e_fixture.py`
 - `tests/worker_home_rig_runtime.py`
 - `tests/worker_image_generate_tool.py`
@@ -764,6 +765,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_freeze_check.py`
 - `tests/workflow_freeze_guard.py`
 - `tests/workflow_frozen_voice_package.py`
+- `tests/workflow_frozen_worker_cold_start.py`
 - `tests/workflow_gates_read_code.py`
 - `tests/workflow_kaliv_delivery_report.py`
 - `tests/workflow_kaliv_env_parser.py`
