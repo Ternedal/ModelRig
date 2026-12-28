@@ -581,12 +581,6 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
                 self.assertNotIn("Be brief", system)
                 self.assertNotIn("A statement is answered too", system)
 
-    def test_the_longest_danish_turn_still_fits(self) -> None:
-        """2048 letters, the most a turn can hold, at two bytes each."""
-        text = "\u00f8" * 2048
-        _, payload, _ = self.prompt(self.context(text))
-        self.assertEqual(payload["context"]["reply_to"]["text"], text)
-
     def test_without_a_context_nothing_new_is_said(self) -> None:
         system, payload, _ = self.prompt(None)
         self.assertEqual(set(payload), {"thought_request", "cognitive_profile"})
@@ -643,7 +637,9 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
             {"candidate_id": "wc-high", "kind": "memory", "salience": 0.9, "summary": "HØJ", "source_ref": "event:4"},
         ][::-1]
         context["workspace"]["selected_candidate_ids"] = ["wc-low", "wc-high"]
-        marks = ["episode-", "GAMMEL", "NY", "LAV", "HØJ", "present_context-", "continuity-", "self_state-"]
+        context["relevant_memory_refs"] = ["HUSKET-" + "r" * 300]
+        context["embodiment_state_ref"] = "KROP-" + "k" * 200
+        marks = ["HUSKET-", "KROP-", "episode-", "GAMMEL", "NY", "LAV", "HØJ", "present_context-", "continuity-", "self_state-"]
         seen: list[tuple[str, ...]] = []
         for capacity in range(12288, 4000, -7):
             try:

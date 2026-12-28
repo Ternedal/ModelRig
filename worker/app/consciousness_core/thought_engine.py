@@ -214,10 +214,11 @@ def _model_context(context: Mapping[str, Any], *, max_bytes: int) -> dict[str, A
     active), without ids; observations are shown without ids and source refs.
     The personality snapshot holds refs only and is left out.
 
-    If it is too long, whole parts are left out in a fixed order: the episode
-    outline, the oldest observations, the least salient workspace entries, then
-    the present context, continuity and self state. ``reply_to`` is never left
-    out: if it does not fit, the call is refused.
+    If it is too long, whole parts are left out in a fixed order: the memory and
+    embodiment refs, which the model cannot look up, the episode outline, the
+    oldest observations, the least salient workspace entries, then the present
+    context, continuity and self state. ``reply_to`` is never left out: if it
+    does not fit, the call is refused.
     """
     view = copy.deepcopy(dict(context))
     view.pop("personality_snapshot", None)
@@ -247,8 +248,9 @@ def _model_context(context: Mapping[str, Any], *, max_bytes: int) -> dict[str, A
     def too_long() -> bool:
         return _size(_json(view)) > max_bytes
 
-    if too_long():
-        view.pop("episode", None)
+    for part in ("relevant_memory_refs", "embodiment_state_ref", "episode"):
+        if too_long():
+            view.pop(part, None)
     while observations and too_long():
         del observations[0]
     while active and too_long():
