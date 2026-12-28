@@ -20,6 +20,11 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+import voice_manual_evidence as VOICE_TRIALS  # noqa: E402
+
+
 def load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
@@ -150,12 +155,13 @@ def valid_reports() -> dict[str, dict]:
             },
             "gate": {"passed": True},
             "manual_observations": {
+                "schema": VOICE_TRIALS.SCHEMA,
                 "candidate": {"version": CANDIDATE["version"], "git_sha": CANDIDATE["git_sha"]},
                 "device": {"model": "Pixel 6a", "app_version": CANDIDATE["version"]},
                 "trials": [
-                    {"id": f"manual-0{number}", "observed_at": stamp, "recognized": True, "playback_stopped": True,
+                    {"id": name, "trigger": trigger, "observed_at": stamp, "recognized": True, "playback_stopped": True,
                      "stale_audio_resumed": False, "ui_terminal_state": "idle", "stop_latency_ms": 250}
-                    for number in range(1, 6)
+                    for name, trigger in VOICE_TRIALS.TRIGGERS.items()
                 ],
             },
             "summary": {

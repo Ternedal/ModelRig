@@ -550,7 +550,7 @@ def _validate_voice(
     report: dict[str, Any],
     result: dict[str, Any],
     candidate: dict[str, Any],
-    _thresholds: dict[str, Any],
+    thresholds: dict[str, Any],
 ) -> None:
     errors = result["errors"]
     _expect_equal(errors, "schema", report.get("schema"), "kaliv-voice-baseline/v1")
@@ -573,7 +573,8 @@ def _validate_voice(
     errors.extend(
         f"voice manual trials: {problem}"
         for problem in voice_manual_evidence.report_problems(
-            report, version=candidate["version"], git_sha=candidate["git_sha"])
+            report, version=candidate["version"], git_sha=candidate["git_sha"],
+            now=thresholds["now"], max_age_hours=thresholds["max_age_hours"])
     )
     cancellation = summary.get("cancellation")
     if not isinstance(cancellation, dict):
@@ -1228,7 +1229,7 @@ def validate_evidence(
     if not fresh and freshness_error:
         result["errors"].append(freshness_error)
     try:
-        validator(report, result, candidate, thresholds)
+        validator(report, result, candidate, {**thresholds, "now": now, "max_age_hours": max_age_hours})
     except Exception as exc:
         result["errors"].append(
             f"validator failed unexpectedly: {type(exc).__name__}: {str(exc)[:200]}"

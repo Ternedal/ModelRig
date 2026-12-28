@@ -83,7 +83,7 @@ try:
     )
     check(state["trials"] == [] and state["production_activation"] is False,
           "a fresh resume state starts empty and cannot activate production")
-    state["trials"].append({"id": "manual-01"})
+    state["trials"].append({"id": "manual-01", "observed_at": module._now()})
     module._write_json_atomic(state_path, state)
     resumed = module._load_or_create_state(
         state_path,

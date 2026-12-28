@@ -19,11 +19,16 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import voice_manual_evidence  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-MANUAL_SCHEMA = "kaliv-voice-manual-observations/v1"
+MANUAL_SCHEMA = voice_manual_evidence.SCHEMA
 STATE_SCHEMA = "kaliv-stage-a-voice-observations-state/v1"
 # v2 haevede schemaet 24/7 (a8849e68) for at tilfoeje scheduler-blokken, men
 # LAESEREN HER BLEV IKKE OPDATERET. De to halvdele af telefon-testen var derfor
@@ -232,10 +237,10 @@ def _latency(raw: str, *, allow_unknown: bool) -> int | None:
         return None
     if re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?", value) is None:
         raise ObservationError("skriv stoppetiden i sekunder, fx 2 eller 0,5")
-    parsed = round(float(value.replace(",", ".")) * 1000)
-    if parsed > 30_000:
+    seconds = Decimal(value.replace(",", "."))
+    if seconds > 30:
         raise ObservationError("stoppetiden er i sekunder og højst 30; skriv fx 0,3 for 300 ms")
-    return parsed
+    return round(seconds * 1000)
 
 
 def _now() -> str:
@@ -353,8 +358,14 @@ def _load_or_create_state(
             and value.get("pairing_store") == str(pairing_store.relative_to(ROOT))
             and isinstance(value.get("trials"), list)
         ):
-            print(f"  Genoptager {len(value['trials'])}/5 gemte forsøg.")
-            return value
+            now = datetime.now(timezone.utc)
+            if not any(voice_manual_evidence.too_old(trial, now=now, max_age_hours=voice_manual_evidence.MAX_AGE_HOURS)
+                       for trial in value["trials"]):
+                print(f"  Genoptager {len(value['trials'])}/5 gemte forsøg.")
+                return value
+            # Resuming would hand back the same file that the baseline has just refused.
+            print(f"  De gemte forsøg er over {voice_manual_evidence.MAX_AGE_HOURS / 24:.0f} døgn gamle eller uden "
+                  "tidspunkt. De arkiveres, og alle fem laves om.")
         _archive_stale(path)
     value = {
         "schema": STATE_SCHEMA,

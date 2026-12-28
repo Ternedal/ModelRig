@@ -78,7 +78,8 @@ START_STAGE_A_VOICE_TEST.cmd
 
 **Forsøgene gælder kun for den kandidat, de er lavet på.** `--require-manual` og
 Stage A's kampagne afviser filen, hvis `candidate` eller appens version ikke er
-kandidatens, eller hvis et forsøg mangler `observed_at`, tidspunktet det blev lavet.
+kandidatens, hvis et af de fem forsøg mangler, eller hvis et forsøg mangler
+`observed_at`, tidspunktet det blev lavet, eller er over 168 timer gammelt.
 `captured_at` siger kun, hvornår filen blev skrevet. En gammel fil skal ikke rettes;
 forsøgene skal laves om.
 

@@ -54,6 +54,9 @@ SOURCES: dict[str, Path | None] = {
 }
 
 T033_MAX_AGE_HOURS = 24.0
+#: The campaign's own limit for each report in Stage A. A receipt skips that campaign, and
+#: without a limit here it would carry the evidence past it.
+STAGE_A_MAX_AGE_HOURS = 168.0
 
 
 class ReceiptError(RuntimeError):
@@ -174,17 +177,15 @@ def _configuration(
     return {}
 
 
-def _require_t033_fresh(report: dict[str, Any], now: datetime) -> None:
+def _require_fresh(report: dict[str, Any], now: datetime, label: str, limit: float) -> None:
     observed = _parse_time(report.get("generated_at"))
     if observed is None:
-        raise ReceiptError("T-033 source generated_at is invalid")
+        raise ReceiptError(f"{label} source generated_at is invalid")
     age = (now - observed).total_seconds() / 3600.0
     if age < -0.25:
-        raise ReceiptError("T-033 source generated_at is in the future")
-    if age > T033_MAX_AGE_HOURS:
-        raise ReceiptError(
-            f"T-033 physical evidence is {age:.1f}h old; max is {T033_MAX_AGE_HOURS:.1f}h"
-        )
+        raise ReceiptError(f"{label} source generated_at is in the future")
+    if age > limit:
+        raise ReceiptError(f"{label} physical evidence is {age:.1f}h old; max is {limit:.1f}h")
 
 
 def _source_verdict(
@@ -203,6 +204,7 @@ def _source_verdict(
             raise ReceiptError("Stage A final report is not PASS")
         if _nested(report, "gate", "production_activation") is not False:
             raise ReceiptError("Stage A final report moved production activation")
+        _require_fresh(report, now, "Stage A", STAGE_A_MAX_AGE_HOURS)
         actual_sha = _nested(report, "candidate", "git_sha")
     elif gate == "workflows":
         if report.get("schema") != "modelrig-workflow-proof/v1":
@@ -279,7 +281,7 @@ def _source_verdict(
             raise ReceiptError("T-033 report is not PASS")
         if report.get("production_activation") is not False:
             raise ReceiptError("T-033 report moved production activation")
-        _require_t033_fresh(report, now)
+        _require_fresh(report, now, "T-033", T033_MAX_AGE_HOURS)
         actual_sha = _nested(report, "candidate", "git_sha")
     else:
         raise ReceiptError(f"gate has no source validator: {gate}")

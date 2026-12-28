@@ -41,7 +41,7 @@ import voice_manual_evidence  # noqa: E402
 
 REPORT_SCHEMA = "kaliv-voice-baseline/v1"
 MANIFEST_SCHEMA = "kaliv-voice-baseline-manifest/v1"
-MANUAL_SCHEMA = "kaliv-voice-manual-observations/v1"
+MANUAL_SCHEMA = voice_manual_evidence.SCHEMA
 DEFAULT_MANIFEST = Path("eval/voice_baseline_manifest.v1.json")
 DEFAULT_REPORT = Path("validation/voice-baseline-latest.json")
 DEFAULT_WORKER_URL = "http://127.0.0.1:8099"
@@ -767,11 +767,12 @@ def run_baseline(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     }
     if args.require_manual:
         # Before the 45 runs, not after them.
+        now = datetime.now(timezone.utc)
         problems = voice_manual_evidence.binding_problems(
-            manual, **build, made_by=datetime.now(timezone.utc))
+            manual, **build, made_by=now, now=now, max_age_hours=voice_manual_evidence.MAX_AGE_HOURS)
         if problems:
             raise VoiceBaselineError(
-                "the manual trials are not from this candidate: " + "; ".join(problems[:4])
+                "the manual trials do not count for this candidate: " + "; ".join(problems[:4])
                 + ". Run START_STAGE_A_VOICE_TEST.cmd to make them again."
             )
 

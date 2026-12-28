@@ -37,6 +37,7 @@ def load(name: str) -> Any:
 
 
 collector, baseline, campaign = load("stage_a_voice_observations"), load("voice_baseline"), load("physical_validation_campaign_core")
+receipts, evidence = load("proof_campaign_gate_receipt"), sys.modules["voice_manual_evidence"]
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 SHA = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 CANDIDATE = {"version": VERSION, "git_sha": SHA}
@@ -61,7 +62,10 @@ class Stopped(Exception):
 
 
 def collect(folder: Path, answers: list[str], clock: list[str], candidate: dict[str, str] = CANDIDATE) -> str:
-    """The real collect() on typed answers. Returns why it stopped, or its exit code."""
+    """The real collect() on typed answers. Returns why it stopped, or its exit code.
+
+    A stop in the middle leaves the resume file in `folder`, and the next call goes on from it.
+    """
     typed, times = iter(answers), iter(clock)
 
     def answer(_prompt: str = "") -> str:
@@ -99,8 +103,24 @@ with tempfile.TemporaryDirectory() as raw:
 check((first, second) == ("stopped", "0"), f"five trials, with a stop after two and a later run ({first}, {second})")
 check([trial["observed_at"] for trial in MANUAL["trials"]] == done_at, "each keeps the time it was done, also the two from before the stop")
 check(MANUAL["captured_at"] > max(done_at), "captured_at is the later time the file was written")
+GOOD_ANSWERS = [word for _ in range(5) for word in ("", "1", "N")]
+for label, days, answers, times, want in (
+    ("six days old: exported as they are, with no new trial", 6, [], [stamp(0)], "0"),
+    ("43 days old, same candidate (review 6528080270): all five are done again", 43, GOOD_ANSWERS, [stamp(5)] * 11, "0"),
+    ("43 days old, and the operator walks away: nothing is exported", 43, [], [], "stopped"),
+):
+    with tempfile.TemporaryDirectory() as raw:
+        folder = Path(raw).resolve()
+        then = stamp(days * 24 * 60)
+        collect(folder, GOOD_ANSWERS, [then] * 11)
+        (folder / "manual.json").unlink()
+        came = collect(folder, answers, times)
+        out = folder / "manual.json"
+        dates = {trial["observed_at"] for trial in json.loads(out.read_text(encoding="utf-8"))["trials"]} if out.is_file() else set()
+        kept = len(list((folder / "validation" / "archive").glob("*.json"))) if (folder / "validation").exists() else 0
+    check(came == want and dates == ({then} if days == 6 else {times[0]} if times else set()) and kept == (0 if days == 6 else 1), f"{label} ({came}, {kept} archived)")
 check([trial["stop_latency_ms"] for trial in MANUAL["trials"]] == [2000, 2500, 300, 1000, 3000], "2 and 2,5 are seconds")
-for typed in ("250", "2000", "-1", "", "2 s", "nan", "1e3"):
+for typed in ("250", "2000", "30.0004", "9" * 400, "-1", "", "2 s", "nan", "1e3"):
     try:
         collector._latency(typed, allow_unknown=False)
         refused = False
@@ -152,10 +172,21 @@ BAD: list[tuple[str, dict[str, Any], str]] = [
     ("a time without a zone", changed(every("observed_at", "2026-12-26T10:00:00")), "does not say when"),
     ("a time to come", changed(every("observed_at", stamp(-60))), "dated later"),
     ("one trial five times", changed(every("id", "manual-01")), "an id each"),
+    ("a trial without a name", changed(lambda m: m["trials"][0].update(id="")), "an id each"),
+    ("a number for a name", changed(lambda m: m["trials"][0].update(id=1)), "an id each"),
+    ("five trials, but not the five", changed(lambda m: m["trials"][4].update(id="manual-06")), "not as described: manual-05"),
+    ("another trigger", changed(lambda m: m["trials"][3].update(trigger="tap stop")), "not as described: manual-04"),
+    ("43 days old, same candidate (review 6528080270)", changed(every("observed_at", stamp(43 * 24 * 60))), "1032 h old; the limit is 168 h"),
+    ("one of them just over the limit", changed(lambda m: m["trials"][2].update(observed_at=stamp(169 * 60))), "manual-03 is 169 h old"),
+    ("another schema", changed(lambda m: m.update(schema="x")), "schema"),
 ]
 check(baseline_says(MANUAL) == "", "the collector's file is accepted")
+check(baseline_says(changed(every("observed_at", stamp(167 * 60)))) == "", "and so it is one hour before the limit")
 for label, manual, why in BAD:
     said = baseline_says(manual)
+    if label in ("another schema",):
+        check("schema" in said, f"{label}: stopped ({said})")
+        continue
     check(why in said and "START_STAGE_A_VOICE_TEST.cmd" in said, f"{label}: stopped ({said[45:130]})")
 check(baseline_says(OF_NOVEMBER, required=False) == "", "without --require-manual it is reported, not demanded, as before")
 
@@ -173,9 +204,19 @@ def report(manual: dict[str, Any] | None, **summary: Any) -> dict[str, Any]:
 
 
 def judged(value: dict[str, Any]) -> list[str]:
-    result: dict[str, Any] = {"errors": []}
-    campaign._validate_voice(value, result, CANDIDATE, {})
-    return result["errors"]
+    """validate_evidence itself: the whole way a report goes in the campaign."""
+    return evidence_for(ROOT, value, CANDIDATE)["errors"]
+
+
+def evidence_for(root: Path, value: dict[str, Any], candidate: dict[str, str]) -> dict[str, Any]:
+    path = Path(tempfile.mkdtemp(dir=root / "validation")) / "voice.json"
+    try:
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return campaign.validate_evidence(root, "voice", path, candidate=candidate, thresholds={},
+                                          now=datetime.now(timezone.utc), max_age_hours=168.0)
+    finally:
+        path.unlink()
+        path.parent.rmdir()
 
 
 check(judged(report(MANUAL)) == [], "the collector's trials in a new report: accepted")
@@ -188,10 +229,73 @@ for label, value, why in (
     ("no trials in the report", report(None), "no manual observations"),
     ("four trials", report(changed(lambda m: m["trials"].pop())), "fewer than 5"),
     ("a report without a time", {**report(MANUAL), "generated_at": None}, "when it was written"),
+    ("a report of 5 days ago, with trials 3 days older: too old today", {
+        **report(changed(every("observed_at", stamp(8 * 24 * 60)))), "generated_at": stamp(5 * 24 * 60)}, "192 h old"),
     ("trials done after the report", {**report(MANUAL), "generated_at": stamp(400)}, "dated later"),
 ):
     found = judged(value)
     check(any(why in problem for problem in found), f"{label}: refused ({'; '.join(found)[:80]})")
+
+print("\n-- a proof is carried to another commit only when nothing it is about has changed")
+FILES = {"android/app/src/main/Voice.kt": "a", "worker/app/voice_tts.py": "a", "scripts/voice_baseline.py": "a", "scripts/other.py": "a",
+         "scripts/stage_a_voice_observations.py": "a", "eval/voice_baseline_manifest.v1.json": "a", "docs/x.md": "a", "VERSION": "1.0.0"}
+FINAL = receipts.SOURCES["stage_a"]
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=root,
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def carried(change: str) -> tuple[str, str]:
+    """(the campaign's verdict on a voice report, the verdict on a Stage A receipt), both
+    taken on one commit and asked about on the next, which changes only `change`."""
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw).resolve()
+        for name, text in FILES.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        (root / "validation").mkdir()
+        git(root, "init", "-q")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "taken on")
+        old = {"version": "1.0.0", "git_sha": git(root, "rev-parse", "HEAD")}
+        manual = changed(lambda m: (m.update(candidate=old), m["device"].update(app_version="1.0.0")))
+        value = {**report(manual), "build": old}
+        (root / FINAL).write_text(json.dumps({
+            "schema": "kaliv-physical-validation-candidate-final/v1", "candidate": old, "generated_at": stamp(1),
+            "gate": {"passed": True, "production_activation": False}}), encoding="utf-8")
+        with patch.object(receipts, "ROOT", root):
+            receipts.record("stage_a", old["git_sha"], "1.0.0", planner_model="m")
+            (root / change).write_text("b", encoding="utf-8")
+            git(root, "add", "--", change)
+            git(root, "commit", "-qm", "next")
+            new = {"version": "1.0.1", "git_sha": git(root, "rev-parse", "HEAD")}
+            try:
+                receipts.validate("stage_a", new["git_sha"], planner_model="m")
+                receipt = "reused"
+            except receipts.ReceiptError as exc:
+                receipt = str(exc)
+        return evidence_for(root, value, new)["status"], receipt
+
+
+NO = "scope cannot be reused: False"
+for change, voice, receipt in (
+    ("android/app/src/main/Voice.kt", "fail", NO),
+    ("worker/app/voice_tts.py", "fail", NO),
+    ("scripts/voice_baseline.py", "fail", NO),
+    ("scripts/stage_a_voice_observations.py", "fail", NO),
+    ("eval/voice_baseline_manifest.v1.json", "fail", NO),
+    ("scripts/other.py", "pass", NO),
+    ("docs/x.md", "pass", "reused"),
+    ("VERSION", "pass", "reused"),
+):
+    got = carried(change)
+    check(got == (voice, receipt), f"{change} changed: voice {got[0]}, Stage A receipt {got[1]}")
+real = subprocess.run(["git", "ls-files", "scripts/physical_validation_campaign_core.py", "scripts/voice_manual_evidence.py", "scripts/proof_scope.py"],
+                      cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+check(len(real) == 3 and "scripts" in receipts.proof_scope.PROOF_SCOPES["stage_a"], "the judges themselves lie in the receipt's scope")
+check(evidence.TRIGGERS == {trial["id"]: trial["trigger"] for trial in collector.TRIALS}, "the five trials are the collector's own")
 
 print("\n-- what the trials leave behind does not make the checkout dirty")
 for name in ("voice-manual-observations.json", "voice-change-observations.json", "voice-change-observations-state.json"):
