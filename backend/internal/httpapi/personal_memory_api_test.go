@@ -114,18 +114,18 @@ func TestPersonalMemoryAPISeesCorrectsAndForgets(t *testing.T) {
 		t.Fatalf("see: %d %s", code, body)
 	}
 	rig.answers[memory4CommitChangePath] = manageSays(200, manageDone)
-	code, body = rig.call(ctx, "POST", "/api/v1/memories/correct", memory4TestToken, `{"id":"memory-7f3a","version":"5.0","value":" Kornblomst\n"}`)
+	code, body = rig.call(ctx, "POST", "/api/v1/memories/correct", memory4TestToken, `{"id":"memory-7f3a","version":"1766500000.7654321","value":" Kornblomst\n"}`)
 	if code != 200 || strings.TrimSpace(body) != `{"memory":`+manageMemory+`}` {
 		t.Fatalf("correct: %d %s", code, body)
 	}
 	rig.answers[memory4CommitChangePath] = manageSays(200, manageForgot)
-	if code, body = rig.call(ctx, "POST", "/api/v1/memories/forget", memory4TestToken, `{"id":"memory-7f3a","version":"5.0"}`); code != 200 || strings.TrimSpace(body) != `{"memory":null}` {
+	if code, body = rig.call(ctx, "POST", "/api/v1/memories/forget", memory4TestToken, `{"id":"memory-7f3a","version":"1766500000.7654321"}`); code != 200 || strings.TrimSpace(body) != `{"memory":null}` {
 		t.Fatalf("forget: %d %s", code, body)
 	}
 	want := []string{
 		`list-memories {"cursor":"9.5:memory-0","limit":50}`,
-		`prepare-memory-change {"memory_id":"memory-7f3a","value":"Kornblomst","version":"5.0"}`, `commit-memory-change {"ticket":"ticket-1"}`,
-		`prepare-memory-change {"memory_id":"memory-7f3a","value":null,"version":"5.0"}`, `commit-memory-change {"ticket":"ticket-1"}`,
+		`prepare-memory-change {"memory_id":"memory-7f3a","value":"Kornblomst","version":"1766500000.7654321"}`, `commit-memory-change {"ticket":"ticket-1"}`,
+		`prepare-memory-change {"memory_id":"memory-7f3a","value":null,"version":"1766500000.7654321"}`, `commit-memory-change {"ticket":"ticket-1"}`,
 	}
 	if got := rig.asked(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("the worker was asked:\n%s", strings.Join(got, "\n"))
@@ -134,7 +134,8 @@ func TestPersonalMemoryAPISeesCorrectsAndForgets(t *testing.T) {
 	if n := strings.Count(rig.logs.String(), "path=/api/v1/memories/"); n != 3 {
 		t.Fatalf("%d requests in the log: %s", n, rig.logs)
 	}
-	for _, private := range []string{"Kornblomst", "Solsikke", "memory-7f3a", "memory-0", "5.0", "1766600000"} {
+	// Each is long enough that no time in the log can hold it: "5.0" could, in 09:06:35.075.
+	for _, private := range []string{"Kornblomst", "Solsikke", "memory-7f3a", "memory-0", "1766500000", "7654321", "1766600000"} {
 		if strings.Contains(rig.logs.String(), private) {
 			t.Fatalf("the log says %q: %s", private, rig.logs)
 		}
