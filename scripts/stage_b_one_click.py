@@ -176,13 +176,17 @@ def load_state(expected_git_sha: str | None = None) -> dict[str, Any]:
     is archived and ignored -- twice now (1.58->2.0.11 and 2.0.11->2.0.12) a
     surviving state let the engine skip the real transition on a new era's
     rig day (#753 items 3 and 8). Fail closed: no binding, no trust.
+
+    A state that starts empty is bound from the beginning. It was not, and the first
+    checkpoint of a run without a state file was archived as "bundet til ingen sha" by the
+    next reader: the proven interruption was lost (rig 26/12, #2275 8100693490).
     """
     try:
         value = json.loads(STATE_PATH.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    except (OSError, ValueError):
+        value = {}
     if not isinstance(value, dict):
-        return {}
+        value = {}
     if expected_git_sha:
         bound = value.get("candidate_git_sha")
         if bound != expected_git_sha:
