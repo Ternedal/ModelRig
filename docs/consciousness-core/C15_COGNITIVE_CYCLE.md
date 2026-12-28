@@ -75,9 +75,12 @@ and hashes only.
   since a tokenizer may rewrite the text first and make it longer. Check the
   version on the rig before private use, and that Ollama's own request log is
   off, because it stores whole prompts.
-- **Profiles.** With `context_capacity_tokens` below about 5700 a cycle cannot
-  run: the instructions alone take more. At 8192 little background fits. Use
-  12288 or more, for both profiles in a model swap.
+- **Profiles.** With `context_capacity_tokens` below about 6450 a cycle that
+  answers a user cannot run: the instructions alone take more. At 8192 little
+  background fits, and the longest Danish turn (2048 letters) needs about 10500.
+  Use 12288 or more, for both profiles in a model swap. At 12288 the turn to
+  answer can take about 5850 bytes. That holds any turn in a Latin script; one in
+  a script of three bytes per character is refused from about 1950 characters.
 - **On this machine.** The call is refused unless the configured Ollama is
   `http://127.0.0.1:<port>`, checked before anything is sent, and then the model
   must be proven local. This applies also when the egress lock is off. It does not
@@ -85,6 +88,35 @@ and hashes only.
   proof and the egress barrier are for.
 - **Not a control.** The prompt says that the context is data. What limits the
   model is the authority below.
+
+### Language and time
+
+When `reply_to` is present, the prompt also says: write in the language of the
+turn, answer a statement too, and leave out what is not needed. A cycle with
+nobody waiting does not get these rules. They are wishes to a model, not a
+guarantee; nothing in the code checks the language of the answer.
+
+The words were chosen on the rig on 28 December 2026: `qwen3:14b`, Ollama 0.40.16,
+the same ten turns, nine in Danish, one in English. Seconds are the median without
+the first turn. The language was judged by a word count, and the answers were read.
+
+| Way of asking | Answered | Wrong language | 17 + 25 | Seconds |
+|---|---|---|---|---|
+| Before | 19 of 20 | 3 | not counted | 25.4 |
+| Language rule | 30 of 30 | 0 | 3 of 3 | 24.1 |
+| **Language rule, brief (chosen)** | 30 of 30 | 0 | 3 of 3 | 19.6 |
+| The same, reasoning off | 30 of 30 | 5 | 2 of 3 | 12.4 |
+
+The first line is from an earlier run the same morning, two rounds and not three.
+In that run the language rule answered one Danish turn in English. The samples
+are small. The longest single turn with the chosen words took 41.8 seconds.
+
+Reasoning stays on, because without it the model fell back to English and got a
+sum wrong. The call does not send `think`, so Ollama's default applies.
+
+After a turn on this route the ordinary chat loads the model again, about 9
+seconds, because the two ask for windows of different size. With the same window
+on both, nothing was loaded. That is not changed here.
 
 ## Authority
 

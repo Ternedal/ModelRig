@@ -175,6 +175,22 @@ _CONTEXT_RULES = (
     "Without context.reply_to nobody is waiting for an answer: response_intent is null."
 )
 
+# Added when somebody is waiting for an answer, and only then: a cycle of
+# Kaliv's own is not told to be brief. The words were tried on qwen3:14b with
+# other ways of asking (C15, Language and time); change them only with a new trial.
+_REPLY_RULES = (
+    "Write every text field, interpretation and response_intent included, in the language "
+    "of context.reply_to.text. A Danish text gets a Danish answer, an English text an English "
+    "one. These instructions being in English says nothing about the language to use. "
+    "A statement is answered too, not only a question: with context.reply_to present, "
+    "response_intent is never null. "
+    "Be brief, because the user is waiting: interpretation is one short sentence, "
+    "body_intent is null, and hypotheses, candidate_intentions, predicted_outcomes, "
+    "questions, memory_queries and attention_suggestions are empty lists unless one "
+    "entry is truly needed. Do not repeat in one field what another field says. "
+    "Speak to the user as 'you', never about the user."
+)
+
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -277,6 +293,8 @@ class OllamaThoughtEngine:
         )
         if context is not None:
             system += " " + _CONTEXT_RULES
+            if context.get("reply_to") is not None:
+                system += " " + _REPLY_RULES
         payload: dict[str, Any]
         if context is None:
             payload = {

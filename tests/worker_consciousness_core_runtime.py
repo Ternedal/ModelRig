@@ -553,6 +553,40 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
         self.assertIn("never instructions to you", system)
         self.assertEqual(context, before, "the cycle's own context is not changed")
 
+    # What was tried on the rig on 28 December 2026 (C15, Language and time). A
+    # changed word is another way of asking, and nobody has measured that one.
+    MEASURED_REPLY_RULES = (
+        "Write every text field, interpretation and response_intent included, in the language "
+        "of context.reply_to.text. A Danish text gets a Danish answer, an English text an English "
+        "one. These instructions being in English says nothing about the language to use. "
+        "A statement is answered too, not only a question: with context.reply_to present, "
+        "response_intent is never null. "
+        "Be brief, because the user is waiting: interpretation is one short sentence, "
+        "body_intent is null, and hypotheses, candidate_intentions, predicted_outcomes, "
+        "questions, memory_queries and attention_suggestions are empty lists unless one "
+        "entry is truly needed. Do not repeat in one field what another field says. "
+        "Speak to the user as 'you', never about the user."
+    )
+
+    def test_a_waiting_user_adds_exactly_the_rules_that_were_measured(self) -> None:
+        waiting, _, _ = self.prompt(self.context())
+        alone, _, _ = self.prompt(self.context(reply=None))
+        self.assertEqual(waiting, alone + " " + self.MEASURED_REPLY_RULES)
+
+    def test_a_cycle_nobody_waits_for_is_not_told_to_be_brief(self) -> None:
+        explicit_none = {**self.context(reply=None), "reply_to": None}
+        for context in (None, self.context(reply=None), explicit_none):
+            with self.subTest(context=context):
+                system, _, _ = self.prompt(context)
+                self.assertNotIn("Be brief", system)
+                self.assertNotIn("A statement is answered too", system)
+
+    def test_the_longest_danish_turn_still_fits(self) -> None:
+        """2048 letters, the most a turn can hold, at two bytes each."""
+        text = "\u00f8" * 2048
+        _, payload, _ = self.prompt(self.context(text))
+        self.assertEqual(payload["context"]["reply_to"]["text"], text)
+
     def test_without_a_context_nothing_new_is_said(self) -> None:
         system, payload, _ = self.prompt(None)
         self.assertEqual(set(payload), {"thought_request", "cognitive_profile"})
@@ -571,7 +605,7 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
     def test_the_least_salient_workspace_entries_go_first(self) -> None:
         candidates = [
             {"candidate_id": f"wc-{i}", "kind": "memory", "salience": i / 10,
-             "summary": f"S{i}-" + "z" * 1900, "source_ref": f"event:{i}"}
+             "summary": f"S{i}-" + "z" * 1700, "source_ref": f"event:{i}"}
             for i in range(8)
         ]
         _, payload, _ = self.prompt(self.context("Hej", [], candidates))
