@@ -84,9 +84,40 @@ func (rig *manageRig) call(ctx context.Context, method, path, token, body string
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	req.Header.Set("X-Request-ID", "known") // it is in the log, and one made at random could hold anything
 	rec := httptest.NewRecorder()
 	rig.h.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
+}
+
+// privateInLog is the first thing of a memory that is in a log: what it says, its id, or a version. A version
+// is known by its whole seconds: ten digits in a row, which no time in the log has. Its fraction alone is not
+// looked for, since 09:06:35.7654321 is an ordinary time.
+func privateInLog(logged string) string {
+	for _, private := range []string{"Kornblomst", "Solsikke", "memory-7f3a", "memory-0", "1766500000", "1766600000"} {
+		if strings.Contains(logged, private) {
+			return private
+		}
+	}
+	return ""
+}
+
+func TestPrivateInLogKnowsALeakFromATime(t *testing.T) {
+	const line = `2026/12/28 09:06:35 level=info audit=personal_memory_change actor=device device="memory4-device" action="correct" result="success" utc="2026-12-28T09:06:35.%sZ"` + "\n" +
+		`2026/12/28 09:06:35 level=info req=known ip=192.0.2.1 method=POST path=/api/v1/memories/correct status=200 dur_ms=5` + "\n"
+	for _, fraction := range []string{"7654321", "1234567", "075", "0", "176650000", "176660000", "999999999"} {
+		if found := privateInLog(strings.Replace(line, "%s", fraction, 1)); found != "" {
+			t.Fatalf("a time with the fraction %s is taken for %q", fraction, found)
+		}
+	}
+	innocent := strings.Replace(line, "%s", "7654321", 1)
+	for _, leak := range []string{"1766500000.7654321", "1766600000.1234567", "1766500000", "memory-7f3a", "memory-0", "Kornblomst", "Solsikke"} {
+		for _, logged := range []string{innocent + leak, strings.Replace(innocent, `result="success"`, `result="`+leak+`"`, 1), strings.Replace(innocent, "req=known", "req="+leak, 1)} {
+			if privateInLog(logged) == "" {
+				t.Fatalf("%q is not seen in: %s", leak, logged)
+			}
+		}
+	}
 }
 
 var manageRequests = map[string][3]string{
@@ -134,11 +165,11 @@ func TestPersonalMemoryAPISeesCorrectsAndForgets(t *testing.T) {
 	if n := strings.Count(rig.logs.String(), "path=/api/v1/memories/"); n != 3 {
 		t.Fatalf("%d requests in the log: %s", n, rig.logs)
 	}
-	// Each is long enough that no time in the log can hold it: "5.0" could, in 09:06:35.075.
-	for _, private := range []string{"Kornblomst", "Solsikke", "memory-7f3a", "memory-0", "1766500000", "7654321", "1766600000"} {
-		if strings.Contains(rig.logs.String(), private) {
-			t.Fatalf("the log says %q: %s", private, rig.logs)
-		}
+	if private := privateInLog(rig.logs.String()); private != "" {
+		t.Fatalf("the log says %q: %s", private, rig.logs)
+	}
+	if n := strings.Count(rig.logs.String(), "req=known "); n != 3 {
+		t.Fatalf("%d of the requests have the id they were given: %s", n, rig.logs)
 	}
 	for _, action := range []string{"correct", "forget"} {
 		if !strings.Contains(rig.logs.String(), `device="memory4-device" action="`+action+`" result="success"`) {
