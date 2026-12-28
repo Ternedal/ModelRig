@@ -10,7 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -92,6 +92,8 @@ def fixtures(root: Path, now: datetime) -> tuple[dict, Path, Path]:
         "generated_at": generated,
         "mode": "verify",
         "candidate": candidate,
+        "evidence": {name: {"status": "pass", "evidence_from": generated} for name in (
+            "preflight", "agent3", "model_eval", "voice", "rag", "lifecycle", "scheduler_pilot", "task_ui")},
         "summary": {
             "total": 8,
             "passed": [
@@ -762,6 +764,23 @@ def main() -> None:
         report, code = evaluate(module, root, candidate, campaign, attestation, now)
         assert code == 0
         assert report["gate"]["all_physical_evidence_complete"] is True
+        assert datetime.fromisoformat(report["evidence_from"]) == now
+        # One observation inside a new campaign report is too old, or without a time.
+        for since, why in (((now - timedelta(hours=169)).isoformat(), "169.0h old"), (None, "do not all say when")):
+            aged = json.loads((root / campaign).read_text(encoding="utf-8"))
+            aged["evidence"]["task_ui"]["evidence_from"] = since
+            aged_path = Path("validation/aged-campaign.json")
+            write_json(root / aged_path, aged)
+            refused, refused_code = evaluate(module, root, candidate, aged_path, attestation, now)
+            assert refused_code == 1 and any(why in error for error in refused["summary"]["errors"]), refused["summary"]
+        # And so does the browser proof: within the limit, but older than the campaign.
+        browser_now = now + timedelta(hours=1)
+        newer = json.loads((root / campaign).read_text(encoding="utf-8"))
+        newer["generated_at"] = browser_now.isoformat()
+        newer["evidence"] = {name: {"evidence_from": browser_now.isoformat()} for name in newer["evidence"]}
+        write_json(root / "validation/newer-campaign.json", newer)
+        mixed, mixed_code = evaluate(module, root, candidate, Path("validation/newer-campaign.json"), attestation, browser_now)
+        assert mixed_code == 0 and datetime.fromisoformat(mixed["evidence_from"]) == now, mixed["summary"]
         assert report["summary"]["total"] == 9
         assert "scheduler_pilot" in report["summary"]["passed"]
         assert "task_ui" in report["summary"]["passed"]

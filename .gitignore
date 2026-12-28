@@ -169,6 +169,10 @@ kaliv-tools-state.json.tmp
 /validation/voice-baseline-fixture-check.json
 /validation/voice-baseline-fixture-check.json.tmp
 /validation/voice-manual-observations.json
+/validation/voice-change-observations.json
+/validation/voice-change-observations.json.tmp
+/validation/voice-change-observations-state.json
+/validation/voice-change-observations-state.json.tmp
 
 # Written at build time by scripts/stamp_build_identity.py. Committing it would
 # freeze a fingerprint of whatever the tree looked like on someone laptop --

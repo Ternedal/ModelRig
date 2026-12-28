@@ -219,6 +219,7 @@ def candidate_base():
         "mode": "verify",
         "candidate": copy.deepcopy(IDENTITY),
         "proof_allowlist": proofs,
+        "evidence": {name: {"status": "pass", "evidence_from": NOW.isoformat()} for name in proofs},
         "summary": {
             "total": len(proofs),
             "passed": proofs,
@@ -249,6 +250,7 @@ def final_base():
     ]
     return {
         "schema": campaign.FINAL_SCHEMA,
+        "evidence_from": NOW.isoformat(),
         "generated_at": NOW.isoformat().replace("+00:00", "Z"),
         "candidate": copy.deepcopy(IDENTITY),
         "summary": {"total": 8, "passed": proofs, "errors": []},
@@ -336,6 +338,16 @@ with tempfile.TemporaryDirectory(prefix="kaliv-t023-compose-") as tmp:
         "final composition remains non-activating",
         final_report["gate"]["production_activation"] is False,
     )
+
+    aged_candidate, aged_final = candidate_base(), final_base()
+    aged_candidate["evidence"]["voice"]["evidence_from"] = aged_final["evidence_from"] = (NOW - timedelta(hours=169)).isoformat()
+    for stage, aged in (("candidate", aged_candidate), ("final", aged_final)):
+        write_json(root / "validation/aged-base.json", aged)
+        aged_report, aged_rc = campaign.evaluate(
+            root=root, stage=stage, base_path=Path("validation/aged-base.json"), termination_path=termination_path,
+            candidate=IDENTITY, now=NOW, max_age_hours=168.0)
+        check(f"a new {stage} base with an old observation is refused",
+              aged_rc == 1 and any("169.0h old" in error for error in aged_report["summary"]["errors"]))
 
     missing_report, missing_rc = campaign.evaluate(
         root=root,
