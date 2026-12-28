@@ -44,6 +44,11 @@ from pathlib import Path
 # konfigurationen og de binaerer der betjener dem. Modulspecifikke filer
 # hoerer til i det enkelte bevis' egen liste.
 #
+# 28/12: ejeren har valgt om for de beviser, der gaar gennem agent, planner og scheduler. De naar
+# det meste af workeren gennem andre moduler (tools, toolhost, ollama_client, memory), og en
+# liste over dem blev ved med at mangle noget. De bruger nu _HELE_KAEDEN. En ny TTS-provider
+# koster dem altsaa igen en omkoersel; det er prisen for ikke at baere et bevis for langt.
+#
 # Det de to programmer bygges med. En ny Go-version eller et nyt modul giver en anden backend,
 # og nye pakker en anden worker, uden at en linje kilde er aendret (#2751, review 6529831786).
 # go.sum findes ikke i dag; den taeller fra den dag, der kommer et modul.
@@ -63,7 +68,7 @@ _FAELLES = _BYGGES_MED + (
 # der er lidt for bredt koster en genkoersel; et scope der er for smalt kan
 # fremstille en falsk groen kampagne. Harness-filerne er derfor med her, fordi
 # en aendret maaler ogsaa aendrer hvad receiptet betyder.
-_CAMPAIGN_RUNTIME = _BYGGES_MED + (
+_HELE_KAEDEN = _BYGGES_MED + (
     "worker/app",
     "backend/internal",
     "backend/cmd",
@@ -89,9 +94,9 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # Rig-parathed: hele kæden, fordi den måler den.
     "preflight": _FAELLES,
     # Agent 3-evidens gennem Bearer-gatewayen.
-    "agent3": _FAELLES + ("worker/app/agent3",),
+    "agent3": _HELE_KAEDEN,
     # Planner-eval kører mod modellen gennem workerens agent3-vej.
-    "model_eval": _FAELLES + ("worker/app/agent3",),
+    "model_eval": _HELE_KAEDEN,
     # Voice-baseline: pipeline, ASR og TTS -- OG de fem manuelle Pixel-forsoeg, som ligger i
     # samme rapport. Derfor ogsaa appen (som i voice_manual nedenfor) og dem der laver
     # beviset: en aendret app eller en aendret maaler kraever nye forsoeg. Uden dem blev et
@@ -114,7 +119,7 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     "voice_manual": _ANDROID_APP + _STEMME + _FAELLES,
     "rag": _FAELLES + ("worker/app/rag_pdf.py", "worker/app/rag_docx.py",
                        "worker/app/rag_pptx.py", "worker/app/rag_html.py"),
-    "scheduler_pilot": _FAELLES + ("worker/app/agent3",),
+    "scheduler_pilot": _HELE_KAEDEN,
 
     # run-proof-campaign.ps1 gate-reuse.  Disse fem navne er de navne receipt-
     # adapteren bruger; ukendt navn giver None og maa aldrig tolkes som reuse.
@@ -128,26 +133,22 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
         "scripts",
         "eval",
     ),
-    "forced_recovery": _FAELLES + (
-        "worker/app/jobs.py",
-        "worker/app/scheduler.py",
-        "worker/app/schedule_runner.py",
-        "worker/app/tools.py",
+    "forced_recovery": _HELE_KAEDEN + (
         "scripts/forced_recovery_test.py",
     ),
-    "workflows": _CAMPAIGN_RUNTIME + (
+    "workflows": _HELE_KAEDEN + (
         "eval",
         "scripts/workflow_baseline_one_click.py",
         "scripts/run-proof-campaign.ps1",
     ),
-    "t023": _CAMPAIGN_RUNTIME + (
+    "t023": _HELE_KAEDEN + (
         *_ANDROID_APP,
         "scripts/proof_t023_current.py",
         "scripts/agent3_termination_ui_physical_one_click.py",
         "scripts/agent3_termination_ui_physical_report.py",
         "scripts/agent3_termination_ui_physical_gate.py",
     ),
-    "t033": _CAMPAIGN_RUNTIME + (
+    "t033": _HELE_KAEDEN + (
         "scripts/proof_t033_current.py",
         "scripts/agent3_memory_protected_backup_physical.py",
         "scripts/agent3_memory_protected_backup_physical_gate.py",
