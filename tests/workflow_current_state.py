@@ -109,6 +109,107 @@ check("KALIV_AGENT3_PILOT_REPORT" in _names
       and "KALIV_AGENT3_PILOT_MAX_AGE_HOURS" in _names,
       "the configured pilot evidence inputs are visible in generated state")
 
+# A switch that is read by a name for it (FLAG = "KALIV_X", getenv(FLAG) == "1") is no less a switch.
+for _switch in ("KALIV_MEMORY4_WRITE_ENABLED", "KALIV_MEMORY4_CONTEXT_ENABLED", "KALIV_PERSONAL_MEMORY_API",
+                "KALIV_CONVERSATIONS_API", "KALIV_COMPUTER_USE_SCREEN", "KALIV_CONSCIOUSNESS_CONTINUOUS_LOOP_ENABLED",
+                # named in one file of a Go package and read in another; handed to a helper; written over two lines
+                "KALIV_AGENT4_GRANT_ADMIN", "KALIV_HOME_ASSISTANT_ALLOW_INSECURE_HTTP", "KALIV_RIGGATE_ALLOW_INSECURE_HTTP",
+                "KALIV_CONSCIOUSNESS_QUALIFICATION_EVIDENCE_ENABLED", "KALIV_CONSCIOUSNESS_EPISODE_REVIEW_RUNTIME_ENABLED"):
+    check(dict(_CS._switches()).get(_switch) == "0", f"{_switch}, read by a name for it, is on the page, and off")
+check(not _names & {"KALIV_MEDIA_JOB_DB", "KALIV_TOOL_ACTOR_SECRET", "KALIV_AGENT3_MEMORY_DB"},
+      "and a path or a secret read that way is still not taken for a switch")
+
+# What decides safety without being on or off is written by hand, so the code is asked whether it is so.
+_sys.path.insert(0, str(ROOT / "worker"))
+import os as _os  # noqa: E402
+from unittest import mock as _mock  # noqa: E402
+from app import ollama_egress_lock as _lock, tool_actor as _actor, tools as _tools  # noqa: E402
+from app.agent3 import memory_protected_gateway as _gateway  # noqa: E402
+
+import re as _re  # noqa: E402
+_modes = {mode[0]: mode[1:] for mode in _CS._MODES}
+_shown = _re.findall(r"^(?:\| |- )`((?:KALIV|MODELRIG)_[A-Z0-9_]+)`", text, _re.MULTILINE)
+check(set(_modes) <= set(_shown) and len(_shown) == len(set(_shown)), "every mode is on the page, and no name is there twice")
+
+
+def _closed(ask) -> bool:
+    try:
+        return ask() == "invalid"
+    except Exception:
+        return True
+
+
+with _mock.patch.dict(_os.environ):
+    for _name in _modes:
+        _os.environ.pop(_name, None)
+    check((_lock._mode_for(("absent", None)), _lock._mode_for(("installed", "x")), _lock._mode_for(("error", None))) == ("off", "required", "required")
+          and "`off` or `required`" == _modes["KALIV_OLLAMA_EGRESS_LOCK"][1], "the egress lock with nothing set is what the machine's mark says")
+    check(_actor.mode() == _gateway.memory_store_mode() == "legacy"
+          and _modes["KALIV_TOOL_ACTOR_MODE"][1] == _modes["KALIV_AGENT3_MEMORY_STORE"][1] == "`legacy`", "the actor's and the memory's modes with nothing set are legacy")
+    check(type(_tools._select_executor()).__name__ == "InProcessExecutor", "tools with nothing set run in the worker's own process")
+    for _name in _modes:
+        _os.environ[_name] = "nonsense"
+    check(_closed(lambda: _lock._mode_for(("absent", None))) and _closed(_actor.mode) and _actor.bound() and _closed(_gateway.memory_store_mode),
+          "and a value that nobody knows opens nothing")
+    _os.environ.update({"KALIV_OLLAMA_EGRESS_LOCK": "off", "KALIV_TOOL_ISOLATION": "process"})
+    check(_lock._mode_for(("installed", "x")) == "required", "off does not take away a lock that is on the machine")
+    check(type(_tools._select_executor()).__name__ == "ProcessExecutor", "process is what takes tools out of it")
+    for _blank in (" ", "\t"):
+        _os.environ["KALIV_AGENT3_MEMORY_STORE"] = _blank
+        check(_closed(_gateway.memory_store_mode), f"nor does a memory store of nothing but space ({_blank!r})")
+    from app import file_capabilities as _files
+    _os.environ["KALIV_TOOL_ISOLATION"] = " PROCESS "
+    _files._require_process_isolation()
+    check(type(_tools._select_executor()).__name__ == "ProcessExecutor" and "Capitals and spaces" in _modes["KALIV_TOOL_ISOLATION"][2],
+          "capitals and spaces around process do not count, for tools or for files")
+    for _value in ("1", "true", "nonsense"):
+        _os.environ["KALIV_TOOL_ISOLATION"] = _value
+        check(_closed(_files._require_process_isolation), f"{_value} is not enough for file capabilities")
+    check(type(_tools._select_executor()).__name__ == "InProcessExecutor", "and a value that nobody knows leaves tools in the worker's process")
+    _os.environ["KALIV_OLLAMA_EGRESS_LOCK"] = " REQUIRED "
+    check(_lock._mode_for(("absent", None)) == "required" and "Capitals and spaces" in _modes["KALIV_OLLAMA_EGRESS_LOCK"][2],
+          "nor do they for the egress lock")
+    for _value in ("process", "1", "true"):
+        _os.environ["KALIV_TOOL_ISOLATION"] = _value
+        check(type(_tools._select_executor()).__name__ == "ProcessExecutor" and f"`{_value}`" in _modes["KALIV_TOOL_ISOLATION"][0].split(", "),
+              f"{_value} isolates tools, and the page says so")
+
+# KALIV_CONVERSATIONS_SCOPE is read in Go. conversations_grant_test.go asks it there, with nothing set and with
+# nonsense; here the row is held to the names that the Go code gives the two.
+from support.source_code import code_of as _code_of  # noqa: E402
+_scope = dict(_re.findall(r'(conversationsScope(?:Grant|Install))\s*=\s*"(\w+)"', _code_of(ROOT / "backend/internal/httpapi/conversations.go")))
+check(_modes["KALIV_CONVERSATIONS_SCOPE"][:2] == (f"`{_scope['conversationsScopeInstall']}`", _scope["conversationsScopeGrant"].replace("_", " ")),
+      "the scope of conversations has the value and the default that Go has")
+
+# Nothing that the code names may be missing without a trace, whatever way it is read. This looks at every word in
+# every file, and does not ask the generator where to look.
+_said = {n for folder in ("worker", "backend") for f in (ROOT / folder).rglob("*") if f.suffix in (".py", ".go") and not f.name.endswith("_test.go")
+         for n in _re.findall(r"\b((?:KALIV|MODELRIG)_[A-Z0-9_]*[A-Z0-9])\b", f.read_text(encoding="utf-8"))} - {"KALIV_X"}
+_more = set(_shown) - _said
+check(len(_said) > 150 and _said <= set(_shown) and all(n.startswith(("KALIV_ASR_", "KALIV_TTS_")) for n in _more),
+      f"every name in the worker and the backend is on the page, and no other but the voice's, which are read as env(\"X\") ({sorted(_said - set(_shown))[:5]})")
+check({"MODELRIG_WORKER_HOST", "MODELRIG_WORKER_PORT"} <= set(_CS._other_names()), "also where the worker listens, which only its launchers name")
+
+# The ways a switch can be read, in a small system of its own: the real one may not use them all.
+import tempfile as _tempfile  # noqa: E402
+with _tempfile.TemporaryDirectory() as _folder:
+    for _file, _code in {
+        "worker/app/names.py": 'HERS = "KALIV_IMPORTED"\nTWICE = "KALIV_ONE"\nPLACE = "KALIV_PLACE"\n',
+        "worker/app/reads.py": 'from .names import HERS, PLACE\nTWICE = (\n    "KALIV_OTHER"\n)\nos.getenv(HERS, "") == "1"\nos.getenv(TWICE) == "1"\nos.getenv(PLACE)\n_flag("KALIV_HELPED")\n',
+        "worker/app/lost.py": 'os.getenv(TWICE) == "1"\n',
+        "worker/start.py": 'os.getenv("KALIV_LISTENS", "x")\nos.environ["KALIV_WRITTEN"]\n',
+        "backend/a/one.go": 'const flag = "KALIV_PACKAGE"\n', "backend/a/two.go": 'if os.Getenv(flag) == "1" {}\n',
+        "backend/b/three.go": 'if os.Getenv(flag) == "1" {}\nconst dir = "KALIV_FOLDER"\n',
+    }.items():
+        (Path(_folder) / _file).parent.mkdir(parents=True, exist_ok=True)
+        (Path(_folder) / _file).write_text(_code, encoding="utf-8")
+    with _mock.patch.object(_CS, "ROOT", Path(_folder)):
+        _small, _rest = dict(_CS._switches()), _CS._other_names()
+check(_small == {"KALIV_IMPORTED": "0", "KALIV_OTHER": "0", "KALIV_HELPED": "0", "KALIV_PACKAGE": "0", "KALIV_LISTENS": "x"},
+      f"a switch is known when its name is imported, bracketed, handed to a helper, or from its Go package ({_small})")
+check(_rest == ["KALIV_FOLDER", "KALIV_ONE", "KALIV_PLACE", "KALIV_WRITTEN"], f"and what is not known for one is among the others ({_rest})")
+check("This is read from the code. It does not know what any rig is set to." in text.splitlines(), "the page does not say what a rig is set to")
+
 # Drive it: a Go switch that does not exist must not appear.
 check("KALIV_NOT_A_REAL_SWITCH" not in _names,
       "self-test: the scanner reports what is in the code, not what it hopes")
