@@ -242,9 +242,10 @@ GRADLE = 'versionName = "1.0.0"\nversionCode = 1\nimplementation("androidx.media
 FILES = {"android/app/build.gradle.kts": GRADLE, "android/gradle.properties": "a", "worker/requirements.txt": "a",
          "worker/requirements-release-voice.txt": "a", "backend/go.mod": "module modelrig\n\ngo 1.23\n",
          "scripts/voice_manual_evidence.py": "a", "scripts/evidence_age.py": "a",
+         "worker/run_worker.py": "a", "scripts/stage-a-voice-test.ps1": "a", "scripts/start-stage-a-validation-stack.ps1": "a",
          "worker/app/local_model.py": "a", "worker/app/person_registry.py": "a",
          "android/app/src/main/Voice.kt": "a", "worker/app/voice_tts.py": "a", "scripts/voice_baseline.py": "a", "scripts/other.py": "a",
-         "scripts/stage_a_voice_observations.py": "a", "eval/voice_baseline_manifest.v1.json": "a", "docs/x.md": "a", "VERSION": "1.0.0"}
+         "scripts/stage_a_voice_observations.py": "a", "eval/voice_baseline_manifest.v1.json": "a", "docs/x.md": "a", "VERSION": "1.0.0\n"}
 FINAL = receipts.SOURCES["stage_a"]
 
 
@@ -288,7 +289,7 @@ def carried(change: str, after: str = "b") -> tuple[str, str]:
 NO = "scope cannot be reused: False"
 for text, voice, receipt, label in (
     (GRADLE.replace("1.11.1", "1.11.2"), "fail", NO, "another Media3 (review 6528728471)"),
-    (GRADLE.replace("1.0.0", "1.0.1").replace("= 1\n", "= 2\n"), "pass", "reused", "only the version"),
+    (GRADLE.replace("= 1\n", "= 2\n"), "pass", "reused", "only the build number"),
     (GRADLE.replace("1.0.0", "1.0.1").replace("1.11.1", "1.11.2"), "fail", NO, "the version and Media3"),
 ):
     got = carried("android/app/build.gradle.kts", text)
@@ -300,6 +301,9 @@ for change, voice, receipt in (
     ("worker/app/person_registry.py", "fail", NO),
     ("worker/requirements.txt", "fail", NO),
     ("worker/requirements-release-voice.txt", "fail", NO),
+    ("worker/run_worker.py", "fail", NO),  # outside worker/app (review 6536731852)
+    ("scripts/stage-a-voice-test.ps1", "fail", NO),
+    ("scripts/start-stage-a-validation-stack.ps1", "fail", NO),
     ("backend/go.mod", "fail", NO),
     ("backend/go.sum", "fail", NO),  # there is none before the change
     # The judges do not make the proof. The campaign asks the new ones; a receipt asks nobody.
@@ -312,7 +316,7 @@ for change, voice, receipt in (
     ("eval/voice_baseline_manifest.v1.json", "fail", NO),
     ("scripts/other.py", "pass", NO),
     ("docs/x.md", "pass", "reused"),
-    ("VERSION", "pass", "reused"),
+    ("VERSION", "pass", "reused"),  # the sites follow it in the scope test
 ):
     got = carried(change)
     check(got == (voice, receipt), f"{change} changed: voice {got[0]}, Stage A receipt {got[1]}")
@@ -322,13 +326,12 @@ strict = lambda raw, *, now, max_age_hours: "are too old" if now - evidence.evid
 with patch.object(evidence.evidence_age, "problem", strict):
     check(carried("VERSION")[0] == "fail", "and by the age rule of today")
 SCOPES = receipts.proof_scope.PROOF_SCOPES
-for name in ("voice", "voice_manual"):
-    check("worker/app" in SCOPES[name], f"{name} depends on the whole worker, not on a list of its modules")
+check("worker" in SCOPES["voice"], "voice depends on the whole worker, not on a list of its modules")
 for path in ("backend/go.mod", "backend/go.sum", "worker/requirements.txt"):
     without = [name for name, paths in SCOPES.items() if not any(path == p or path.startswith(p + "/") for p in paths)]
     check(not without, f"every proof depends on {path} {without}")
 for path in ("android/app/build.gradle.kts", "android/gradle/wrapper/gradle-wrapper.properties"):
-    check(all(any(path == p or path.startswith(p + "/") for p in SCOPES[name]) for name in ("voice", "voice_manual", "stage_a", "t023")),
+    check(all(any(path == p or path.startswith(p + "/") for p in SCOPES[name]) for name in ("voice", "stage_a", "t023")),
           f"the proofs made on the phone depend on {path}")
 real = subprocess.run(["git", "ls-files", "scripts/physical_validation_campaign_core.py", "scripts/voice_manual_evidence.py", "scripts/proof_scope.py"],
                       cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
