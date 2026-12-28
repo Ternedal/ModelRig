@@ -145,10 +145,30 @@ async def start_and_stop() -> tuple[object, float]:
 
 
 with patch.object(health_warmup, "run", held_run):
+    lines.said.clear()
     state, took = asyncio.run(start_and_stop())
+    at_stop = list(lines.said)
     release.set()
 check(state == "state" and took < 1.0 and steps == ["inner started", "warm-up started", "inner stopped"],
       f"after the inner startup, without holding it or the shutdown ({steps})")
+check(sum("health_warmup=unfinished_at_stop" in x for x in at_stop) == 1, "stopped while it runs: the worker says so")
+ended = threading.Event()
+
+
+async def stop_when_done() -> None:
+    async with health_warmup.compose_health_warmup_lifespan(inner)(None):
+        await asyncio.to_thread(ended.wait, 10)
+        while any(thread.name == "health-warmup" for thread in threading.enumerate()):
+            await asyncio.sleep(0.01)
+
+
+release.wait(1)
+while any(thread.name == "health-warmup" for thread in threading.enumerate()):
+    time.sleep(0.01)
+with patch.object(health_warmup, "run", ended.set):
+    lines.said.clear()
+    asyncio.run(stop_when_done())
+    check(not any("unfinished_at_stop" in x for x in lines.said), "stopped when it is done: it does not")
 with patch.object(health_warmup.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
     steps.clear()
 
@@ -156,7 +176,8 @@ with patch.object(health_warmup.threading.Thread, "start", side_effect=RuntimeEr
         async with health_warmup.compose_health_warmup_lifespan(inner)(None) as state:
             return state
 
-    check(asyncio.run(no_thread()) == "state" and any("not_started" in x for x in lines.said), "no thread to be had: the worker starts all the same")
+    check(asyncio.run(no_thread()) == "state" and any("not_started" in x for x in lines.said)
+          and not any("unfinished_at_stop" in x for x in lines.said), "no thread to be had: the worker starts all the same")
 
 with packed() as content:
     lines.said.clear()

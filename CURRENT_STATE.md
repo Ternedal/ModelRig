@@ -614,6 +614,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_freeze_check.py`
 - `tests/workflow_freeze_guard.py`
 - `tests/workflow_frozen_voice_package.py`
+- `tests/workflow_frozen_worker_cold_start.py`
 - `tests/workflow_gates_read_code.py`
 - `tests/workflow_kaliv_delivery_report.py`
 - `tests/workflow_kaliv_env_parser.py`

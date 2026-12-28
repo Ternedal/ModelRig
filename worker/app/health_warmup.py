@@ -42,6 +42,7 @@ def run() -> None:
     except Exception as exc:  # noqa: BLE001 - as below
         log.warning("level=warn health_warmup=not_loaded error=%s", type(exc).__name__)
         return
+    log.info("level=info health_warmup=started")
     for name, step in steps:
         began = time.perf_counter()
         try:
@@ -64,11 +65,16 @@ def compose_health_warmup_lifespan(inner_lifespan: Callable[[Any], Any]) -> Call
     @contextlib.asynccontextmanager
     async def composed(app: Any):
         async with inner_lifespan(app) as state:
+            warmup = threading.Thread(target=run, name="health-warmup", daemon=True)
             try:
-                threading.Thread(target=run, name="health-warmup", daemon=True).start()
+                warmup.start()
             except RuntimeError:
                 log.warning("level=warn health_warmup=not_started")
-            yield state
+            try:
+                yield state
+            finally:
+                if warmup.is_alive():
+                    log.info("level=info health_warmup=unfinished_at_stop")
 
     composed.__wrapped__ = owner  # type: ignore[attr-defined]
     return composed
