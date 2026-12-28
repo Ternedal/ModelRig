@@ -15,6 +15,7 @@ from .control_center_api import build_control_center_router
 from .file_capabilities_mount import mount_file_capabilities
 from .e2e_latency_voice import mount as mount_e2e_latency_voice
 from .hardening import harden
+from .health_warmup import compose_health_warmup_lifespan
 from .main import app as fastapi_app
 from .memory.context_mount import (
     compose_memory4_context_lifespan,
@@ -185,7 +186,8 @@ mount_file_capabilities(fastapi_app)
 # around the existing scheduler lifespan so process shutdown deterministically
 # closes both optional substrates without transferring lifecycle ownership.
 # #2165: the opt-in ASR prewarm starts only after every inner startup succeeded.
-fastapi_app.router.lifespan_context = compose_asr_prewarm_lifespan(compose_autonomous_scheduler_lifespan(
+# The health warm-up is outermost, so it too starts only after that.
+fastapi_app.router.lifespan_context = compose_health_warmup_lifespan(compose_asr_prewarm_lifespan(compose_autonomous_scheduler_lifespan(
     compose_shutdown_self_state_checkpoint_lifespan(
         compose_policy_checkpoint_service_lifespan(
             compose_cognitive_session_lifespan(
@@ -206,5 +208,5 @@ fastapi_app.router.lifespan_context = compose_asr_prewarm_lifespan(compose_auton
             )
         )
     )
-))
+)))
 app = harden(fastapi_app)

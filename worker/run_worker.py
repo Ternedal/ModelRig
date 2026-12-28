@@ -11,6 +11,7 @@ ever called by the backend on the same machine; it is deliberately NOT
 LAN-exposed).
 """
 import os
+import signal
 import sys
 
 import uvicorn
@@ -21,6 +22,27 @@ import uvicorn
 # while uvicorn continues to serve this hardened outer app.
 from app.netguard import enforce_loopback
 from app.entrypoint import app
+
+
+# What this process ends with when it was asked to stop by Ctrl+Break. uvicorn shuts down and
+# then raises the signal again; the default action would end the process with 3, which is also
+# what abort() gives. A number that nothing else uses tells a stop from a late crash. It says
+# that the signal ended the process, not that the shutdown was complete: only uvicorn's own
+# lines in the log say that.
+STOPPED_ON_REQUEST = 19287
+
+
+def _end_with_own_code_on(signum: int) -> None:
+    """Install before uvicorn.run: uvicorn puts this handler back, and raises, when it is done.
+
+    Like the default action it ends at once: no interpreter teardown, because a daemon thread
+    may be inside a native import, and no flush, because another thread may hold the stream
+    while its output is blocked. The log needs none: logging flushes every line.
+    """
+    def end(_signum, _frame) -> None:
+        os._exit(STOPPED_ON_REQUEST)
+
+    signal.signal(signum, end)
 
 
 def _routing_app():
@@ -59,6 +81,8 @@ if __name__ == "__main__":
     host = os.getenv("MODELRIG_WORKER_HOST", "127.0.0.1")
     enforce_loopback(host)
     _mount_optional_agent3()
+    if hasattr(signal, "SIGBREAK"):  # Windows only
+        _end_with_own_code_on(signal.SIGBREAK)
     uvicorn.run(
         app,
         host=host,

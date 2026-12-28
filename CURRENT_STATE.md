@@ -542,6 +542,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_guard_refusal_status.py`
 - `tests/worker_hardening.py`
 - `tests/worker_hardening_stream_disconnect.py`
+- `tests/worker_health_warmup.py`
 - `tests/worker_home_rig_e2e_fixture.py`
 - `tests/worker_home_rig_runtime.py`
 - `tests/worker_image_generate_tool.py`
@@ -764,6 +765,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_freeze_check.py`
 - `tests/workflow_freeze_guard.py`
 - `tests/workflow_frozen_voice_package.py`
+- `tests/workflow_frozen_worker_cold_start.py`
 - `tests/workflow_gates_read_code.py`
 - `tests/workflow_kaliv_delivery_report.py`
 - `tests/workflow_kaliv_env_parser.py`
@@ -808,6 +810,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_proof_scope_git_fail_closed.py`
 - `tests/workflow_ps1_encoding.py`
 - `tests/workflow_release.py`
+- `tests/workflow_release_build_rehearsal.py`
 - `tests/workflow_release_evidence_replay.py`
 - `tests/workflow_release_fingerprint.py`
 - `tests/workflow_release_tag_guard.py`
@@ -839,11 +842,14 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_stage_a_voice_test.py`
 - `tests/workflow_stage_b_admission_parallel.py`
 - `tests/workflow_stage_b_cache_manifest.py`
+- `tests/workflow_stage_b_first_checkpoint.py`
 - `tests/workflow_stage_b_one_click.py`
 - `tests/workflow_stage_b_physical_gate.py`
 - `tests/workflow_stage_b_reboot_proof.py`
 - `tests/workflow_stage_b_verdict.py`
+- `tests/workflow_stage_b_waits_for_ollama.py`
 - `tests/workflow_stage_b_weighted_sharding.py`
+- `tests/workflow_stage_wizards_from_powershell7.py`
 - `tests/workflow_staged_promotion_runbook.py`
 - `tests/workflow_stale_check.py`
 - `tests/workflow_success_harness.py`
@@ -854,6 +860,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_updater_status_consistency.py`
 - `tests/workflow_validation_stack_v1_gates.py`
 - `tests/workflow_voice_change_observations.py`
+- `tests/workflow_voice_manual_evidence.py`
 - `tests/workflow_voice_runtime_preflight.py`
 - `tests/workflow_voicerig_cross_repo_contract.py`
 - `tests/workflow_wav_check.py`

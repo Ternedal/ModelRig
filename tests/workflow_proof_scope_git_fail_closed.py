@@ -110,5 +110,45 @@ with patch.object(P, "_git", side_effect=changed_but_unreadable):
         "unreadable changed version-site fails closed instead of permitting reuse",
     )
 
+# Four proofs go through most of the worker, by way of other modules. Real commits, one file each.
+print("\nproofs bound to the whole worker:")
+FILES = {
+    "worker/app/tools.py": "a", "worker/app/ollama_client.py": "a", "worker/app/memory/retrieval.py": "a",
+    "worker/app/scheduler_time.py": "a", "worker/app/voice_tts.py": "a", "scripts/forced_recovery_test.py": "a",
+    "worker/app/main.py": 'APP_VERSION = "1.0.0"\n', "docs/x.md": "a",
+}
+FOUR = ("agent3", "model_eval", "scheduler_pilot", "forced_recovery")
+
+
+def carried_over(changed: str, after: str) -> dict[str, bool | None]:
+    """Which of the four are still carried after a commit that changes only this file."""
+    with tempfile.TemporaryDirectory(prefix="modelrig-proof-scope-") as td:
+        root = Path(td)
+
+        def commit(files: dict[str, str]) -> str:
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run([*git, "add", "-A"], cwd=root, check=True)
+            subprocess.run([*git, "commit", "-qm", "x"], cwd=root, check=True)
+            return subprocess.run([*git, "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        first = commit(FILES)
+        second = commit({changed: after})
+        return {name: P.scope_unchanged(root, name, first, second) for name in FOUR}
+
+
+for changed in ("worker/app/tools.py", "worker/app/ollama_client.py", "worker/app/memory/retrieval.py",
+                "worker/app/scheduler_time.py", "worker/app/voice_tts.py", "worker/app/new_module.py"):
+    got = carried_over(changed, "b")
+    check(not any(got.values()) and None not in got.values(), f"{changed} changed: none of the four is carried {got}")
+for changed, after in (("docs/x.md", "b"), ("worker/app/main.py", 'APP_VERSION = "1.0.1"\n')):
+    got = carried_over(changed, after)
+    check(all(got.values()), f"{changed}, no behaviour changed: all four are carried {got}")
+got = carried_over("scripts/forced_recovery_test.py", "b")
+check(got == {**dict.fromkeys(FOUR, True), "forced_recovery": False}, f"its own harness fells forced_recovery alone {got}")
+
 print(f"\n===== PROOF SCOPE FAIL-CLOSED: {passed} passed, {failed} failed =====")
 raise SystemExit(1 if failed else 0)
