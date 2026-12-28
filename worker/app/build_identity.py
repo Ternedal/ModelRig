@@ -12,6 +12,7 @@ import hashlib
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 _APP = Path(__file__).resolve().parent
@@ -22,6 +23,8 @@ _UNSET = object()
 _cached: str | None = None
 _commit_cached: str | None | object = _UNSET
 _artifact_cached: str | None | object = _UNSET
+# The file is over 1 GiB: whoever comes while it is being hashed waits for that answer.
+_artifact_lock = threading.Lock()
 
 
 # Written by scripts/stamp_build_identity.py immediately before PyInstaller
@@ -128,19 +131,20 @@ def artifact_fingerprint() -> str | None:
     A frozen PyInstaller process is one executable and is hashed once per process.
     """
     global _artifact_cached
-    if _artifact_cached is _UNSET:
-        if not getattr(sys, "frozen", False):
-            _artifact_cached = None
-        else:
-            try:
-                executable = Path(sys.executable).resolve(strict=True)
-                h = hashlib.sha256()
-                with executable.open("rb") as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        h.update(chunk)
-                _artifact_cached = h.hexdigest()
-            except OSError as exc:  # pragma: no cover - physical runtime only
-                raise RuntimeError("worker executable kunne ikke hashes") from exc
+    with _artifact_lock:
+        if _artifact_cached is _UNSET:
+            if not getattr(sys, "frozen", False):
+                _artifact_cached = None
+            else:
+                try:
+                    executable = Path(sys.executable).resolve(strict=True)
+                    h = hashlib.sha256()
+                    with executable.open("rb") as handle:
+                        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                            h.update(chunk)
+                    _artifact_cached = h.hexdigest()
+                except OSError as exc:  # pragma: no cover - physical runtime only
+                    raise RuntimeError("worker executable kunne ikke hashes") from exc
     value = _artifact_cached
     if value is not None and (
         not isinstance(value, str) or _HEX64.fullmatch(value) is None
