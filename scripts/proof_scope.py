@@ -30,45 +30,17 @@ from pathlib import Path
 
 #: Bevisnavn -> de stier beviset afhænger af.
 #:
-#: Fælles for alle: workerens og backendens kerne, fordi hvert bevis går
-#: gennem den kæde. Version-filer og scripts er UDE — de ændrer ikke hvad
-#: hardwaren gør, og det er netop dem der ellers ugyldiggør alt.
+# Hvert bevis gaar gennem workeren og backenden, og afhaenger af hele workeren, hele backenden og
+# det de bygges med. I august var scopene lister over moduler, saa en ny TTS-provider ikke kostede
+# en ny RAG-benchmark. Listerne blev ved med at mangle noget: RAG-beviset havde ikke rag.py, og
+# stemmen ikke local_model.py. Ejeren har 28/12 valgt den brede udgave (#2751 og #2755). En
+# aendring i workeren koster altsaa alle beviser; et bevis baaret for langt koster mere.
 #
-# FOERSTE UDGAVE VAR FOR GROV: den indeholdt hele "worker/app", saa EN
-# aendring hvor som helst i workeren faeldede alle syv beviser. Da Sol landede
-# en TTS-provider i voice_tts.py 19/8, invaliderede den RAG-benchmark og
-# planner-eval — som ikke har noget med tekst-til-tale at goere.
-#
-# Det er den samme grovhed som versionsbindingen, bare et niveau ned. Faelles
-# er nu KUN den kaede hvert bevis faktisk gaar igennem: HTTP-fladen, lageret,
-# konfigurationen og de binaerer der betjener dem. Modulspecifikke filer
-# hoerer til i det enkelte bevis' egen liste.
-#
-# 28/12: ejeren har valgt om for de beviser, der gaar gennem agent, planner og scheduler. De naar
-# det meste af workeren gennem andre moduler (tools, toolhost, ollama_client, memory), og en
-# liste over dem blev ved med at mangle noget. De bruger nu _HELE_KAEDEN. En ny TTS-provider
-# koster dem altsaa igen en omkoersel; det er prisen for ikke at baere et bevis for langt.
-#
-# Det de to programmer bygges med. En ny Go-version eller et nyt modul giver en anden backend,
-# og nye pakker en anden worker, uden at en linje kilde er aendret (#2751, review 6529831786).
 # go.sum findes ikke i dag; den taeller fra den dag, der kommer et modul.
-_BYGGES_MED = ("backend/go.mod", "backend/go.sum", "worker/requirements.txt")
-
-_FAELLES = _BYGGES_MED + (
-    "worker/app/main.py",
-    "worker/app/main_impl.py",
-    "worker/app/entrypoint.py",
-    "worker/app/store.py",
-    "backend/internal",
-    "backend/cmd",
-)
-
-# Kampagne-gates er med vilje bredere end de enkelte baselines. De er
-# sammensatte releasebeviser, og deres reuse er kun en tidsoptimering. Et scope
-# der er lidt for bredt koster en genkoersel; et scope der er for smalt kan
-# fremstille en falsk groen kampagne. Harness-filerne er derfor med her, fordi
-# en aendret maaler ogsaa aendrer hvad receiptet betyder.
-_HELE_KAEDEN = _BYGGES_MED + (
+_HELE_KAEDEN = (
+    "backend/go.mod",
+    "backend/go.sum",
+    "worker/requirements.txt",
     "worker/app",
     "backend/internal",
     "backend/cmd",
@@ -85,28 +57,41 @@ _ANDROID_APP = (
     "android/gradle.properties",
     "android/gradle",
 )
-# Stemmen i workeren: hele worker/app. Lister over stemmens moduler har manglet noget hver gang,
-# senest local_model.py og person_registry.py, som kaeden naar gennem andre (#2751, review
-# 6530220013). Prisen er nye Pixel-forsoeg efter enhver aendring i workeren.
-_STEMME = ("worker/app", "worker/requirements-release-voice.txt")
+# Stemmepakkerne i den udgivne worker: ASR og TTS.
+_STEMMEPAKKER = ("worker/requirements-release-voice.txt",)
 
+# MAALERNE, dvs. de scripts der laver rapporten, og de opgaver den er maalt paa, staar i hvert
+# bevis' scope: en aendret maaler har ikke maalt den gamle rapport. DOMMERNE staar der ikke, med
+# vilje: kampagnen, voice_manual_evidence.py og evidence_age.py spoerges igen, hver gang en
+# rapport baeres videre, og en strammere regel rammer ogsaa den gamle. Et Stage A-receipt
+# spoerger dem IKKE igen, og derfor har stage_a hele scripts-mappen.
+# tests/workflow_proof_scope_git_fail_closed.py foelger scriptene og finder en maaler, der mangler.
 PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # Rig-parathed: hele kæden, fordi den måler den.
-    "preflight": _FAELLES,
+    "preflight": _HELE_KAEDEN + (
+        "scripts/rig_preflight.py",
+        "scripts/rig_preflight_substrate.py",
+        "scripts/frozen_attestation.py",
+    ),
     # Agent 3-evidens gennem Bearer-gatewayen.
-    "agent3": _HELE_KAEDEN,
+    "agent3": _HELE_KAEDEN + (
+        "scripts/run-agent3-rig-validation.ps1",
+        "scripts/agent3_rig_evidence.py",
+        "scripts/agent3_rig_validation.py",
+        "scripts/agent3_validation_paths.py",
+    ),
     # Planner-eval kører mod modellen gennem workerens agent3-vej.
-    "model_eval": _HELE_KAEDEN,
+    "model_eval": _HELE_KAEDEN + (
+        "scripts/agent3_model_eval.py",
+        "scripts/stage_a_agent3_model_eval.py",
+        "eval/agent3_model_tasks.json",
+        "eval/agent3_model_tasks_stage_a_overrides.json",
+    ),
     # Voice-baseline: pipeline, ASR og TTS -- OG de fem manuelle Pixel-forsoeg, som ligger i
     # samme rapport. Derfor ogsaa appen (som i voice_manual nedenfor) og dem der laver
     # beviset: en aendret app eller en aendret maaler kraever nye forsoeg. Uden dem blev et
     # stop/barge-in-bevis baaret over en Android-aendring (#2751, review 6528080270).
-    #
-    # DOMMERNE er her ikke, med vilje: voice_manual_evidence.py, evidence_age.py og
-    # kampagnen selv. De laver ikke beviset; de spoerges igen, hver gang en rapport baeres
-    # videre, og en strammere regel rammer ogsaa den gamle rapport. Et Stage A-receipt
-    # spoerger dem IKKE igen, og derfor har stage_a hele scripts-mappen.
-    "voice": _FAELLES + _STEMME + _ANDROID_APP + (
+    "voice": _HELE_KAEDEN + _STEMMEPAKKER + _ANDROID_APP + (
                          "scripts/voice_baseline.py", "scripts/stage_a_voice_observations.py",
                          "eval/voice_baseline_manifest.v1.json"),
     # Den MANUELLE Pixel-matrix bedømmer APPEN. Derfor android-kilden, og
@@ -116,10 +101,23 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # lytter efter. Foerste udgave havde kun android/app/src og faeldede derfor
     # ikke da Sol landede en ny TTS-provider 19/8. En ny stemme aendrer praecis
     # det, matricen bedoemmer.
-    "voice_manual": _ANDROID_APP + _STEMME + _FAELLES,
-    "rag": _FAELLES + ("worker/app/rag_pdf.py", "worker/app/rag_docx.py",
-                       "worker/app/rag_pptx.py", "worker/app/rag_html.py"),
-    "scheduler_pilot": _HELE_KAEDEN,
+    "voice_manual": _HELE_KAEDEN + _STEMMEPAKKER + _ANDROID_APP,
+    "rag": _HELE_KAEDEN + ("scripts/rag_benchmark.py",),
+    "scheduler_pilot": _HELE_KAEDEN + (
+        "scripts/scheduler_pilot_report.py",
+        "scripts/scheduler_pilot_wizard.py",
+        "scripts/scheduler_pilot_wizard.retained",
+        "scripts/run-stage-a-scheduler-pilot.ps1",
+        "scripts/start-stage-a-validation-stack.ps1",
+        "scripts/stage-a-phone-test.ps1",
+        "scripts/stage_a_scheduler_pilot_easy.py",
+        "scripts/stage_a_scheduler_pilot_easy.retained",
+        "scripts/stage_a_scheduler_read.py",
+        "scripts/stage_a_scheduler_revocation.py",
+        "scripts/stage_a_scheduler_crash_recovery.py",
+        "scripts/stage_a_scheduler_finalize.py",
+        "scripts/stage_a_scheduler_publish.py",
+    ),
 
     # run-proof-campaign.ps1 gate-reuse.  Disse fem navne er de navne receipt-
     # adapteren bruger; ukendt navn giver None og maa aldrig tolkes som reuse.
@@ -175,6 +173,13 @@ _VERSIONSSITES = {
     "desktop/composeApp/build.gradle.kts",
 }
 
+#: To maalere baerer kandidatens version og gren som konstanter, og de skrives om ved hvert
+#: bump. Her taeller KUN linjer med praecis den form ikke.
+_KANDIDATSITES = {"scripts/scheduler_pilot_wizard.py", "scripts/stage_a_scheduler_pilot_easy.py"}
+_KANDIDATLINJE = re.compile(
+    r'^[+-](BRANCH|CANDIDATE_BRANCH_PREFIX|VERSION|EXPECTED_VERSION) = "(physical-proof/)?\d+\.\d+\.\d+"$'
+)
+
 #: Linjer i de filer der kun baerer versionen.
 _VERSIONSLINJE = re.compile(
     r'^[+-]\s*(const\s+|val\s+|var\s+)?'
@@ -185,7 +190,11 @@ _VERSIONSLINJE = re.compile(
 
 def _kun_versionsbogholderi(root: Path, fil: str, a: str, b: str) -> bool:
     """Er aendringen i ``fil`` udelukkende versionskonstanten?"""
-    if fil not in _VERSIONSSITES:
+    if fil in _VERSIONSSITES:
+        linjeform = _VERSIONSLINJE
+    elif fil in _KANDIDATSITES:
+        linjeform = _KANDIDATLINJE
+    else:
         return False
     diff = _git(root, "diff", "--unified=0", f"{a}..{b}", "--", fil)
     if diff is None:
@@ -195,7 +204,7 @@ def _kun_versionsbogholderi(root: Path, fil: str, a: str, b: str) -> bool:
             continue
         if linje.startswith(("+++", "---")):
             continue
-        if not _VERSIONSLINJE.match(linje):
+        if not linjeform.match(linje):
             return False  # noget andet end versionen aendrede sig
     return True
 
