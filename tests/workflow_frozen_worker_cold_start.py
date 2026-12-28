@@ -9,10 +9,12 @@ Run: python3 tests/workflow_frozen_worker_cold_start.py
 """
 from __future__ import annotations
 
+import ast
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -85,6 +87,8 @@ for label, stops, why in (
     ("began, and then silence", [replace(INSIDE, said=log(BEGAN))] * 3, NOT_TRIED),
     ("the work was over, only its thread was not (review 6526985388)", [replace(INSIDE, said=log(BEGAN, DONE, UNFINISHED))] * 3, NOT_TRIED),
     ("between two steps", [replace(INSIDE, said=log(BEGAN, UNFINISHED.replace("identity", "none")))] * 3, NOT_TRIED),
+    ("a step that does not exist", [replace(INSIDE, said=log(BEGAN, UNFINISHED.replace("identity", "other")))] * 3, NOT_TRIED),
+    ("said only after the shutdown", [replace(INSIDE, said=log(BEGAN) + "\n" + UNFINISHED)] * 3, NOT_TRIED),
     ("no step named", [replace(INSIDE, said=log(BEGAN, UNFINISHED.replace(" step=identity", "")))] * 3, NOT_TRIED),
     ("unfinished, but never began", [replace(INSIDE, said=log(UNFINISHED))], NOT_TRIED),
     ("never started, beside a hit", [replace(INSIDE, said=log("level=warn health_warmup=not_started")), INSIDE], "stop 1: health_warmup=not_started"),
@@ -130,15 +134,45 @@ run_worker._end_with_own_code_on(signal.SIGTERM)
 async def app(scope, receive, send):
     while scope["type"] == "lifespan":
         kind = (await receive())["type"]
+        if kind == "lifespan.shutdown":
+            at_shutdown()
         await send({{"type": kind + ".complete"}})
         if kind == "lifespan.shutdown":
             return
         threading.Timer(0.3, signal.raise_signal, [signal.SIGTERM]).start()
+at_shutdown = lambda: None
 {late}
 uvicorn.run(app, host="127.0.0.1", port=0)
 print("came back")
 """
+# Another thread is stuck in a write that nobody reads, and holds stdout (review 6527387867).
+STUCK = """
+def fill():
+    while True:
+        sys.stdout.write("x" * 65536)
+def at_shutdown():
+    threading.Thread(target=fill, daemon=True).start()
+    time.sleep(0.5)
+"""
 if os.name == "posix":
+    # An unbuffered stdout has no lock to be held, and the case would prove nothing.
+    BUFFERED = {name: value for name, value in os.environ.items() if name != "PYTHONUNBUFFERED"}
+    with tempfile.TemporaryFile("w+") as said:
+        blocked = subprocess.Popen([sys.executable, "-B", "-c", SERVE.format(worker=str(ROOT / "worker"), late=STUCK)],
+                                   stdout=subprocess.PIPE, stderr=said, env=BUFFERED)
+        try:
+            code: int | None = blocked.wait(30)
+        except subprocess.TimeoutExpired:
+            code = None
+            blocked.kill()
+            blocked.wait()
+        assert blocked.stdout is not None
+        waiting = len(blocked.stdout.read())
+        blocked.stdout.close()
+        said.seek(0)
+        text = said.read()
+    check(code == OWN & 0xFF and "Finished server process" in text and waiting >= 4096,
+          f"asked to stop while another thread is stuck in its output ({waiting} bytes unread): exit {code}")
     for label, late_code, want in (
         ("asked to stop", "", OWN & 0xFF),
         ("abort() after uvicorn is done", "run_worker.os._exit = lambda _code: run_worker.os.abort()", -signal.SIGABRT),
@@ -154,6 +188,13 @@ from support.source_code import code_of  # noqa: E402
 
 worker = code_of(ROOT / "worker" / "app" / "health_warmup.py")
 check(all(word in worker for word in (cold.STARTED, cold.DONE, cold.UNFINISHED, *cold.NEVER_RAN)), "each is logged by app/health_warmup.py")
+sys.path.insert(0, str(ROOT / "worker"))
+from app import health_warmup  # noqa: E402
+
+check(tuple(name for name, _step in health_warmup._steps()) == cold.STEPS, "the steps are the warm-up's own")
+handler = next(node for node in ast.walk(ast.parse((ROOT / "worker" / "run_worker.py").read_text(encoding="utf-8")))
+               if isinstance(node, ast.FunctionDef) and node.name == "end")
+check([ast.unparse(line) for line in handler.body] == ["os._exit(STOPPED_ON_REQUEST)"], "the handler only ends the process: nothing in it can wait")
 launcher = code_of(ROOT / "worker" / "run_worker.py")
 check(f"STOPPED_ON_REQUEST = {OWN}" in launcher and "_end_with_own_code_on(signal.SIGBREAK)" in launcher, "and the exit code is run_worker.py's")
 

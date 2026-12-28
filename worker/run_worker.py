@@ -26,22 +26,20 @@ from app.entrypoint import app
 
 # What this process ends with when it was asked to stop by Ctrl+Break. uvicorn shuts down and
 # then raises the signal again; the default action would end the process with 3, which is also
-# what abort() gives. A number that nothing else uses tells a stop from a late crash.
+# what abort() gives. A number that nothing else uses tells a stop from a late crash. It says
+# that the signal ended the process, not that the shutdown was complete: only uvicorn's own
+# lines in the log say that.
 STOPPED_ON_REQUEST = 19287
 
 
 def _end_with_own_code_on(signum: int) -> None:
     """Install before uvicorn.run: uvicorn puts this handler back, and raises, when it is done.
 
-    Like the default action it ends at once, without interpreter teardown, because a daemon
-    thread may be inside a native import.
+    Like the default action it ends at once: no interpreter teardown, because a daemon thread
+    may be inside a native import, and no flush, because another thread may hold the stream
+    while its output is blocked. The log needs none: logging flushes every line.
     """
     def end(_signum, _frame) -> None:
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except (AttributeError, OSError, ValueError):
-                pass
         os._exit(STOPPED_ON_REQUEST)
 
     signal.signal(signum, end)

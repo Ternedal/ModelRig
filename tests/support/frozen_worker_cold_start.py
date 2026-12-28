@@ -37,6 +37,8 @@ STOPPED_ON_REQUEST = 19287
 STARTED = "health_warmup=started"
 DONE = "health_warmup=done"
 UNFINISHED = "health_warmup=unfinished_at_stop"
+STEPS = ("identity", "asr", "cuda", "piper", "documents")  # health_warmup._steps()
+SHUT_DOWN = "Application shutdown complete."
 NEVER_RAN = ("health_warmup=not_started", "health_warmup=not_loaded")
 
 
@@ -72,7 +74,7 @@ def stop_problems(stop: Stop) -> list[str]:
     finished = re.findall(r"Finished server process \[(\d+)\]", stop.said)
     if len(started) != 1 or finished != started:
         found.append(f"server process started {started}, finished {finished}")
-    if "Application shutdown complete." not in stop.said:
+    if SHUT_DOWN not in stop.said:
         found.append("the application's own shutdown did not complete")
     if "Fatal Python error" in stop.said or "Traceback (most recent call last)" in stop.said:
         found.append("an error in its log")
@@ -85,10 +87,10 @@ def stopped_inside_the_warmup(said: str) -> bool:
     A step may still end during the rest of the shutdown, so `done` may follow. It may not
     come first: then the work was over.
     """
-    begun, cut = said.find(STARTED), re.search(UNFINISHED + r" step=(?!none\b)\w+", said)
+    begun, cut = said.find(STARTED), re.search(rf"{UNFINISHED} step=(?:{'|'.join(STEPS)})\b", said)
     if begun < 0 or cut is None or said.count(STARTED) != 1 or said.count(UNFINISHED) != 1:
         return False
-    return begun < cut.start() and (DONE not in said or said.index(DONE) > cut.start())
+    return begun < cut.start() < said.find(SHUT_DOWN) and (DONE not in said or said.index(DONE) > cut.start())
 
 
 def warmup_problems(said: str) -> list[str]:
