@@ -43,7 +43,13 @@ from pathlib import Path
 # er nu KUN den kaede hvert bevis faktisk gaar igennem: HTTP-fladen, lageret,
 # konfigurationen og de binaerer der betjener dem. Modulspecifikke filer
 # hoerer til i det enkelte bevis' egen liste.
-_FAELLES = (
+#
+# Det de to programmer bygges med. En ny Go-version eller et nyt modul giver en anden backend,
+# og nye pakker en anden worker, uden at en linje kilde er aendret (#2751, review 6529831786).
+# go.sum findes ikke i dag; den taeller fra den dag, der kommer et modul.
+_BYGGES_MED = ("backend/go.mod", "backend/go.sum", "worker/requirements.txt")
+
+_FAELLES = _BYGGES_MED + (
     "worker/app/main.py",
     "worker/app/main_impl.py",
     "worker/app/entrypoint.py",
@@ -57,7 +63,7 @@ _FAELLES = (
 # der er lidt for bredt koster en genkoersel; et scope der er for smalt kan
 # fremstille en falsk groen kampagne. Harness-filerne er derfor med her, fordi
 # en aendret maaler ogsaa aendrer hvad receiptet betyder.
-_CAMPAIGN_RUNTIME = (
+_CAMPAIGN_RUNTIME = _BYGGES_MED + (
     "worker/app",
     "backend/internal",
     "backend/cmd",
@@ -74,8 +80,17 @@ _ANDROID_APP = (
     "android/gradle.properties",
     "android/gradle",
 )
-# Det workeren pakkes med: ASR, TTS og deres versioner.
-_WORKER_PAKKER = ("worker/requirements.txt", "worker/requirements-release-voice.txt")
+# Stemmen i workeren: kaeden, de moduler den selv henter, og pakkerne i den udgivne worker.
+_STEMME = (
+    "worker/app/voice_pipeline.py",
+    "worker/app/voice_asr.py",
+    "worker/app/voice_tts.py",
+    "worker/app/body_session.py",
+    "worker/app/person_runtime.py",
+    "worker/app/ollama_client.py",
+    "worker/app/env_compat.py",
+    "worker/requirements-release-voice.txt",
+)
 
 PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # Rig-parathed: hele kæden, fordi den måler den.
@@ -88,8 +103,12 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # samme rapport. Derfor ogsaa appen (som i voice_manual nedenfor) og dem der laver
     # beviset: en aendret app eller en aendret maaler kraever nye forsoeg. Uden dem blev et
     # stop/barge-in-bevis baaret over en Android-aendring (#2751, review 6528080270).
-    "voice": _FAELLES + ("worker/app/voice_pipeline.py", "worker/app/voice_asr.py",
-                         "worker/app/voice_tts.py", *_WORKER_PAKKER, *_ANDROID_APP,
+    #
+    # DOMMERNE er her ikke, med vilje: voice_manual_evidence.py, evidence_age.py og
+    # kampagnen selv. De laver ikke beviset; de spoerges igen, hver gang en rapport baeres
+    # videre, og en strammere regel rammer ogsaa den gamle rapport. Et Stage A-receipt
+    # spoerger dem IKKE igen, og derfor har stage_a hele scripts-mappen.
+    "voice": _FAELLES + _STEMME + _ANDROID_APP + (
                          "scripts/voice_baseline.py", "scripts/stage_a_voice_observations.py",
                          "eval/voice_baseline_manifest.v1.json"),
     # Den MANUELLE Pixel-matrix bedømmer APPEN. Derfor android-kilden, og
@@ -99,8 +118,7 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     # lytter efter. Foerste udgave havde kun android/app/src og faeldede derfor
     # ikke da Sol landede en ny TTS-provider 19/8. En ny stemme aendrer praecis
     # det, matricen bedoemmer.
-    "voice_manual": _ANDROID_APP + _WORKER_PAKKER + (
-        "worker/app/voice_tts.py", "worker/app/voice_pipeline.py") + _FAELLES,
+    "voice_manual": _ANDROID_APP + _STEMME + _FAELLES,
     "rag": _FAELLES + ("worker/app/rag_pdf.py", "worker/app/rag_docx.py",
                        "worker/app/rag_pptx.py", "worker/app/rag_html.py"),
     "scheduler_pilot": _FAELLES + ("worker/app/agent3",),
