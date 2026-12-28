@@ -134,6 +134,13 @@ class CognitiveWorkspace(StrictModel):
         return self
 
 
+class ReplyTarget(StrictModel):
+    """The one user turn this cycle may answer: its words and its evidence ref."""
+
+    source_ref: NonEmptyRef
+    text: BoundedText
+
+
 class CognitiveContextPacket(StrictModel):
     """Bounded materialized context shown to the replaceable ThoughtEngine.
 
@@ -153,6 +160,7 @@ class CognitiveContextPacket(StrictModel):
     continuity: ContinuityContextProjection | None = None
     episode: EpisodeContextProjection | None = None
     present_context: PresentContextProjection | None = None
+    reply_to: ReplyTarget | None = None
     production_activation: StrictFalse
 
     @model_validator(mode="after")
@@ -161,6 +169,12 @@ class CognitiveContextPacket(StrictModel):
             raise ValueError("workspace belongs to another cognitive cycle")
         if len(self.relevant_memory_refs) != len(set(self.relevant_memory_refs)):
             raise ValueError("relevant memory refs must be unique")
+        if self.reply_to is not None and not any(
+            item.source_ref == self.reply_to.source_ref
+            and item.summary == self.reply_to.text
+            for item in self.workspace.candidates
+        ):
+            raise ValueError("reply target is not a candidate of this workspace")
         return self
 
 
@@ -300,6 +314,7 @@ def assemble_thought_request(
     continuity_state: PostWakeContinuityState | Mapping[str, Any] | None = None,
     experience_episode: ExperienceEpisodeState | Mapping[str, Any] | None = None,
     present_context: PresentContextProjection | Mapping[str, Any] | None = None,
+    reply_to: ReplyTarget | None = None,
     requested_reasoning_mode: ReasoningMode = "normal",
 ) -> tuple[ThoughtRequest, CognitiveContextPacket]:
     """Materialize one exact context packet and its reference-only C3 request."""
@@ -411,6 +426,7 @@ def assemble_thought_request(
         continuity=continuity_projection,
         episode=episode_projection,
         present_context=present_context_value,
+        reply_to=reply_to,
         production_activation=False,
     )
 
@@ -430,6 +446,8 @@ def assemble_thought_request(
         ),
         "requested_reasoning_mode": requested_reasoning_mode,
     }
+    if reply_to is not None:
+        request_seed["reply_to_ref"] = reply_to.source_ref
     request = ThoughtRequest(
         schema="kaliv-consciousness-core/thought-request/v1",
         request_id="thinkreq-" + _digest(request_seed)[:32],
@@ -470,6 +488,7 @@ class CognitiveCycleCoordinator:
         present_context: PresentContextProjection | Mapping[str, Any] | None = None,
         retired_continuity_state: PostWakeContinuityState | None = None,
         retired_continuity_orientation: ContinuityOrientationState | None = None,
+        reply_to: ReplyTarget | None = None,
         requested_reasoning_mode: ReasoningMode = "normal",
     ) -> CognitiveCycleResult:
         try:
@@ -499,6 +518,7 @@ class CognitiveCycleCoordinator:
             continuity_state=continuity_state,
             experience_episode=experience_episode,
             present_context=present_context,
+            reply_to=reply_to,
             requested_reasoning_mode=requested_reasoning_mode,
         )
 
@@ -514,6 +534,9 @@ class CognitiveCycleCoordinator:
         if packet.present_context is None:
             # Keep pre-C31-B model context shape unchanged.
             context_payload.pop("present_context", None)
+
+        if packet.reply_to is None:
+            context_payload.pop("reply_to", None)
 
         if (
             (retired_continuity_state is None)
