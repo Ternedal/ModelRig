@@ -26,19 +26,18 @@ from __future__ import annotations
 
 import re
 import subprocess
+from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
-#: Bevisnavn -> de stier beviset afhænger af.
-#:
-# Hvert bevis gaar gennem workeren og backenden, og afhaenger af hele workeren, hele backenden og
-# det de bygges med. I august var scopene lister over moduler, saa en ny TTS-provider ikke kostede
-# en ny RAG-benchmark. Listerne blev ved med at mangle noget: RAG-beviset havde ikke rag.py, og
-# stemmen ikke local_model.py. Ejeren har 28/12 valgt den brede udgave (#2751 og #2755). En
-# aendring i workeren koster altsaa alle beviser; et bevis baaret for langt koster mere.
+# Stage A's beviser og de receipts, der hoerer til, spoerger omvendt: ALT i repoet taeller, undtagen
+# det der staar i _UDEN_BETYDNING. Fem reviews i traek fandt noget, en liste over det der taeller
+# havde glemt: rag.py, Media3, den pakkede workers port, startfilerne og kampagnens adaptere
+# (#2751, #2755 og #2757). En glemt undtagelse koster en omkoersel; et glemt modul gav et falsk ja.
+# Ejeren valgte den brede udgave 28/12.
 #
-# worker og bodyrig er det, baade kildestacken paa riggen og den pakkede worker laves af:
-# run_worker.py, app, requirements og kroppen. go.sum findes ikke i dag; den taeller fra den dag,
-# der kommer et modul.
+# workflows, t023 og t033 har stadig lister. De bygger paa hele kaeden herunder. go.sum findes
+# ikke i dag; den taeller fra den dag, der kommer et modul.
 _HELE_KAEDEN = (
     "backend/go.mod",
     "backend/go.sum",
@@ -48,20 +47,9 @@ _HELE_KAEDEN = (
     "bodyrig",
 )
 
-# Stacken, som Stage A maaler paa: den bygger backenden og saetter workerens miljoe.
-_STACK = ("scripts/start-stage-a-validation-stack.ps1",)
-# START_STAGE_A_TEST: vaelger antal gentagelser, skalaer og graenser for fem af beviserne.
-_STAGE_A_START = _STACK + (
-    "START_STAGE_A_TEST.cmd",
-    "scripts/stage_a_resume_cleanup.py",
-    "scripts/stage_a_one_click.py",
-    "scripts/stage_a_one_click.retained",
-    "scripts/powershell51_environment.py",
-)
-
 # Appen, som et menneske proevede den: kilden OG det der bygger den. Afhaengighederne staar i
 # build.gradle.kts, bl.a. Media3 der afspiller og stopper lyden (#2751, review 6528728471).
-# Rene versionslinjer i den fil taeller ikke; se _VERSIONSSITES.
+# Rene versionslinjer i den fil taeller ikke; se _BUMPLINJER.
 _ANDROID_APP = (
     "android/app/src",
     "android/app/build.gradle.kts",
@@ -70,87 +58,21 @@ _ANDROID_APP = (
     "android/gradle.properties",
     "android/gradle",
 )
-# MAALERNE staar i hvert bevis' scope, hele vejen fra den fil et menneske starter, over den der
-# saetter stacken og parametrene op, til den der skriver rapporten, og med de opgaver den er
-# maalt paa. En aendret maaler har ikke maalt den gamle rapport. DOMMERNE staar der ikke, med
-# vilje: kampagnen, voice_manual_evidence.py og evidence_age.py spoerges igen, hver gang en
-# rapport baeres videre, og en strammere regel rammer ogsaa den gamle. Et Stage A-receipt
-# spoerger dem IKKE igen, og derfor har stage_a hele scripts-mappen.
-# tests/workflow_proof_scope_git_fail_closed.py foelger scriptene og finder en maaler, der mangler.
+_ALT = (".",)
+
+#: Bevisnavn -> hvor i repoet der spoerges. Undtagelserne staar i _UNDTAGET.
 PROOF_SCOPES: dict[str, tuple[str, ...]] = {
-    # Preflight er det eneste, der ogsaa kan maale den UDGIVNE rig. Derfor har den opskriften paa
-    # den pakkede worker; de andre maaler en stack startet fra kilden.
-    "preflight": _HELE_KAEDEN + _STAGE_A_START + (
-        ".github/workflows/build-and-release.yml",
-        "scripts/rig_preflight.py",
-        "scripts/rig_preflight_substrate.py",
-        "scripts/frozen_attestation.py",
-    ),
-    "agent3": _HELE_KAEDEN + _STAGE_A_START + (
-        "scripts/run-agent3-rig-validation.ps1",
-        "scripts/agent3_rig_evidence.py",
-        "scripts/agent3_rig_validation.py",
-        "scripts/agent3_validation_paths.py",
-    ),
-    "model_eval": _HELE_KAEDEN + _STAGE_A_START + (
-        "scripts/agent3_model_eval.py",
-        "scripts/stage_a_agent3_model_eval.py",
-        "eval/agent3_model_tasks.json",
-        "eval/agent3_model_tasks_stage_a_overrides.json",
-    ),
-    # Baade maskinens baseline og de fem manuelle Pixel-forsoeg, som ligger i samme rapport:
-    # stoppede lyden, og kom gammel lyd ikke igen? Derfor ogsaa appen. Uden den blev et
-    # stop/barge-in-bevis baaret over en Android-aendring (#2751, review 6528080270).
-    "voice": _HELE_KAEDEN + _ANDROID_APP + _STAGE_A_START + (
-        "START_STAGE_A_VOICE_TEST.cmd",
-        "scripts/stage-a-voice-test.ps1",
-        "scripts/stage-a-phone-test.ps1",
-        "scripts/stage_a_voice_observations.py",
-        "scripts/voice_baseline.py",
-        "eval/voice_baseline_manifest.v1.json",
-        "eval/voice_manual_observations.example.json",
-    ),
-    "rag": _HELE_KAEDEN + _STAGE_A_START + ("scripts/rag_benchmark.py",),
-    "scheduler_pilot": _HELE_KAEDEN + _STACK + (
-        # Piloten i ét klik, og de samme trin ét ad gangen.
-        "START_SCHEDULER_PILOT.cmd",
-        "RUN_STAGE_A_SCHEDULER_PILOT.cmd",
-        "START_STAGE_A_SCHEDULER_TEST.cmd",
-        "PREPARE_STAGE_A_SCHEDULER_READ.cmd",
-        "RUN_STAGE_A_SCHEDULER_REVOCATION.cmd",
-        "RUN_STAGE_A_SCHEDULER_CRASH_RECOVERY.cmd",
-        "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd",
-        "scripts/run-stage-a-scheduler-pilot.ps1",
-        "scripts/scheduler_pilot_report.py",
-        "scripts/scheduler_pilot_wizard.py",
-        "scripts/scheduler_pilot_wizard.retained",
-        "scripts/stage-a-phone-test.ps1",
-        "scripts/stage_a_scheduler_pilot_easy.py",
-        "scripts/stage_a_scheduler_pilot_easy.retained",
-        "scripts/stage_a_scheduler_read.py",
-        "scripts/stage_a_scheduler_revocation.py",
-        "scripts/stage_a_scheduler_crash_recovery.py",
-        "scripts/stage_a_scheduler_finalize.py",
-        "scripts/stage_a_scheduler_publish.py",
-    ),
+    "preflight": _ALT,
+    "agent3": _ALT,
+    "model_eval": _ALT,
+    "voice": _ALT,
+    "rag": _ALT,
+    "scheduler_pilot": _ALT,
 
     # run-proof-campaign.ps1 gate-reuse.  Disse fem navne er de navne receipt-
     # adapteren bruger; ukendt navn giver None og maa aldrig tolkes som reuse.
-    "stage_a": _ANDROID_APP + (
-        "worker",
-        "bodyrig",
-        "backend",
-        # Hele mapperne. Et Stage A-receipt genbruges uden at dommeren spoerges igen, saa
-        # det maa falde, naar en af dem der maaler eller doemmer aendres. En liste over
-        # dem manglede selve dommeren (#2751, review 6528080270). Prisen er lille: hvert
-        # versionsbump roerer i forvejen stage_a_one_click.py.
-        "scripts",
-        "eval",
-    ),
-    "forced_recovery": _HELE_KAEDEN + (
-        "START_FORCED_RECOVERY.cmd",
-        "scripts/forced_recovery_test.py",
-    ),
+    "stage_a": _ALT,
+    "forced_recovery": _ALT,
     "workflows": _HELE_KAEDEN + (
         "eval",
         "scripts/workflow_baseline_one_click.py",
@@ -170,10 +92,46 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Det der ikke kan aendre en maaling. "mappe/" er alt i mappen, "./" kun repoets rod; ellers et
+# moenster for hele stien. En .md i worker eller scripts taeller; den kan vaere en prompt.
+# tests/workflow_proof_scope_git_fail_closed.py foelger startfilerne og finder et script, der
+# bruges til at maale og alligevel staar her.
+_UDEN_BETYDNING = (
+    "./*.md", "docs/", "tests/", ".github/", "brand/", "experiments/",
+    "desktop/", "devcontrol/", "renderers/", "vr/",
+    # Andre beviser med deres egne regler.
+    "scripts/stage_b_*", "START_STAGE_B_TEST.cmd", "VERIFY_STAGE_B_EVIDENCE.cmd",
+    "scripts/agent4_*", "scripts/rig_simulator_*",
+)
+#: Taeller trods .github/: opskriften paa den pakkede worker, som en rig kan vaere maalt med.
+_UDGIVELSE = ".github/workflows/build-and-release.yml"
+# Maales uden telefon.
+_APPEN = ("android/",)
+# Kampagnen spoerger dommerne igen, hver gang en rapport baeres videre, og en strammere regel
+# rammer ogsaa den gamle. Et receipt spoerger dem IKKE igen, og for det taeller de derfor med.
+_DOMMERNE = (
+    "scripts/physical_validation_*.py", "scripts/voice_manual_evidence.py", "scripts/evidence_age.py",
+    "scripts/proof_scope.py", "scripts/proof_campaign_gate_receipt.py",
+)
+_UNDTAGET: dict[str, tuple[str, ...]] = {
+    "preflight": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
+    "agent3": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
+    "model_eval": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
+    "rag": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
+    "voice": _UDEN_BETYDNING + _DOMMERNE,
+    "scheduler_pilot": _UDEN_BETYDNING + _DOMMERNE,
+    "forced_recovery": _UDEN_BETYDNING + _APPEN,
+    "stage_a": _UDEN_BETYDNING,
+}
+#: Et Stage A-receipt gaelder een kandidat og baeres aldrig over et versionsbump. Rapporterne bag
+#: maa gerne, for dem spoerger kampagnen til igen.
+_BUNDET_TIL_VERSION = {"stage_a"}
+
 
 def _git(root: Path, *args: str) -> str | None:
     result = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True
+        ["git", "-c", "core.quotePath=false", *args],
+        cwd=root, capture_output=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
         return None
@@ -181,8 +139,8 @@ def _git(root: Path, *args: str) -> str | None:
 
 
 #: De linjer et versionsbump skriver om, og hvor mange der skal vaere af hver. {v} er indholdet af
-#: VERSION paa samme commit. De fire foerste filer vedligeholdes af version_tool.py; de tre sidste
-#: er Stage A's loadere, som binder sig til kandidatens gren.
+#: VERSION paa samme commit. De fire foerste filer vedligeholdes af version_tool.py; resten er
+#: loadere, som binder sig til kandidatens gren.
 _BUMPLINJER: dict[str, tuple[tuple[str, int], ...]] = {
     "worker/app/main.py": (('VERSION = "{v}"', 1),),
     "backend/internal/config/config.go": (('const Version = "{v}"', 1),),
@@ -190,43 +148,77 @@ _BUMPLINJER: dict[str, tuple[tuple[str, int], ...]] = {
     "desktop/composeApp/build.gradle.kts": (('packageVersion = "{v}"', 1),),
     "scripts/stage_a_one_click.py": (('BRANCH = "physical-proof/{v}"', 2), ('VERSION = "{v}"', 2)),
     "scripts/scheduler_pilot_wizard.py": (('BRANCH = "physical-proof/{v}"', 2), ('VERSION = "{v}"', 2)),
+    "scripts/agent3_readonly_pilot_one_click.py": (('BRANCH = "physical-proof/{v}"', 2), ('VERSION = "{v}"', 2)),
+    "scripts/agent3_write_pilot_current_main.py": (('VERSION = "{v}"', 1),),
+    "scripts/stage_a_physical_operator.py": (
+        ('EXPECTED_BRANCH = "physical-proof/{v}"', 2), ('EXPECTED_VERSION = "{v}"', 2)),
     "scripts/stage_a_scheduler_pilot_easy.py": (
         ('CANDIDATE_BRANCH_PREFIX = "physical-proof/{v}"', 2), ('EXPECTED_VERSION = "{v}"', 2)),
 }
 
 
-def _indhold(root: Path, sha: str, fil: str) -> str | None:
-    """Filen paa den commit, uroert. None hvis den ikke findes eller ikke er tekst."""
+def _indhold(root: Path, sha: str, fil: str) -> tuple[str, str] | None:
+    """Filens Git-mode og tekst paa den commit. None hvis den ikke er en almindelig tekstfil."""
+    tree = _git(root, "ls-tree", sha, "--", fil)
+    if not tree or not tree.startswith(("100644 blob ", "100755 blob ")):
+        return None  # findes ikke, eller er et symlink: dets indhold er en sti, ikke et program
     result = subprocess.run(["git", "show", f"{sha}:{fil}"], cwd=root, capture_output=True)
     try:
-        return result.stdout.decode("utf-8") if result.returncode == 0 else None
+        return (tree[:6], result.stdout.decode("utf-8")) if result.returncode == 0 else None
     except UnicodeDecodeError:
         return None
 
 
-def _uden_version(root: Path, sha: str, fil: str) -> str | None:
+@lru_cache(maxsize=256)
+def _uden_version(root: Path, sha: str, fil: str) -> tuple[str, str] | None:
     """Filen med bump-linjerne gjort ens. None hvis de ikke staar der, som de skal.
 
     Kun en linje med praecis commit'ens egen version taeller som bump-linje. Mangler en, er der
     en for meget, eller peger grenen et andet sted hen, er det ikke et bump.
     """
-    version, tekst = _indhold(root, sha, "VERSION"), _indhold(root, sha, fil)
-    if version is None or tekst is None or not re.fullmatch(r"\d+\.\d+\.\d+\s*", version):
+    version, indhold = _indhold(root, sha, "VERSION"), _indhold(root, sha, fil)
+    if version is None or indhold is None or not re.fullmatch(r"\d+\.\d+\.\d+\s*", version[1]):
         return None
+    mode, tekst = indhold
     for linje, antal in _BUMPLINJER[fil]:
-        form = re.escape(linje).replace(r"\{v\}", re.escape(version.strip())).replace(r"\{n\}", r"\d+")
+        form = re.escape(linje).replace(r"\{v\}", re.escape(version[1].strip())).replace(r"\{n\}", r"\d+")
         tekst, fundet = re.subn(rf"(?m)^([ \t]*){form}(?=[ \t]*(//.*)?\r?$)", lambda m: m[1] + linje, tekst)
         if fundet != antal:
             return None
-    return tekst
+    return mode, tekst
 
 
 def _kun_versionsbogholderi(root: Path, fil: str, a: str, b: str) -> bool:
-    """Er ``fil`` den samme paa de to commits, naar hver commits egen version er taget ud?"""
-    if fil not in _BUMPLINJER:
+    """Er ``fil`` kun aendret, som et helt versionsbump aendrer den?
+
+    Alle filer med versionen skal passe til VERSION paa begge commits, ogsaa dem der ikke er
+    aendret: en loader, bumpet glemte, henter stadig den gamle kandidat.
+    """
+    if fil != "VERSION" and fil not in _BUMPLINJER:
         return False
-    foer = _uden_version(root, a, fil)
-    return foer is not None and foer == _uden_version(root, b, fil)
+    if any(_uden_version(root, sha, site) is None for site in _BUMPLINJER for sha in (a, b)):
+        return False
+    return fil == "VERSION" or _uden_version(root, a, fil) == _uden_version(root, b, fil)
+
+
+def _uden_betydning(name: str, fil: str) -> bool:
+    if fil == _UDGIVELSE:
+        return False
+    return any(
+        fil.startswith(m) if m.endswith("/")
+        else "/" not in fil and fnmatchcase(fil, m[2:]) if m.startswith("./")
+        else fnmatchcase(fil, m)
+        for m in _UNDTAGET.get(name, ()))
+
+
+def _reelle_aendringer(root: Path, name: str, a: str, b: str) -> list[str] | None:
+    """Filer aendret mellem de to commits, som beviset afhaenger af. None: Git svarede ikke."""
+    # Uden --no-renames ses en fil, der flyttes ud af scopet, kun paa sin nye plads.
+    changed = _git(root, "diff", "--name-only", "--no-renames", f"{a}..{b}", "--", *PROOF_SCOPES[name])
+    if changed is None:
+        return None
+    return [fil for fil in changed.splitlines() if fil and not _uden_betydning(name, fil)
+            and (name in _BUNDET_TIL_VERSION or not _kun_versionsbogholderi(root, fil, a, b))]
 
 
 def scope_unchanged(root: Path, name: str, taken_on_sha: str, head_sha: str) -> bool | None:
@@ -246,27 +238,12 @@ def scope_unchanged(root: Path, name: str, taken_on_sha: str, head_sha: str) -> 
             return None
     if taken_on_sha == head_sha:
         return True
-    changed = _git(
-        root, "diff", "--name-only", f"{taken_on_sha}..{head_sha}", "--", *stier
-    )
-    if changed is None:
-        return None
-    aendrede = [l for l in changed.splitlines() if l]
-    reelle = [f for f in aendrede
-              if not _kun_versionsbogholderi(root, f, taken_on_sha, head_sha)]
-    return not reelle
+    reelle = _reelle_aendringer(root, name, taken_on_sha, head_sha)
+    return None if reelle is None else not reelle
 
 
 def changed_paths(root: Path, name: str, taken_on_sha: str, head_sha: str) -> list[str]:
     """De filer i beviset scope der ER ændret. Til en brugbar fejlbesked."""
-    stier = PROOF_SCOPES.get(name)
-    if not stier:
+    if not PROOF_SCOPES.get(name):
         return []
-    changed = _git(
-        root, "diff", "--name-only", f"{taken_on_sha}..{head_sha}", "--", *stier
-    )
-    if changed is None:
-        return []
-    aendrede = [l for l in changed.splitlines() if l]
-    return [f for f in aendrede
-            if not _kun_versionsbogholderi(root, f, taken_on_sha, head_sha)]
+    return _reelle_aendringer(root, name, taken_on_sha, head_sha) or []

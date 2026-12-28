@@ -116,29 +116,14 @@ def real(name: str) -> str:
 
 OLD = real("VERSION").strip()
 NEW = "9.8.7"
-WIZARD, EASY, OPERATOR = "scripts/scheduler_pilot_wizard.py", "scripts/stage_a_scheduler_pilot_easy.py", "scripts/stage_a_one_click.py"
-LOADERS = {WIZARD: {"scheduler_pilot"}, EASY: {"scheduler_pilot"}, OPERATOR: {"preflight", "agent3", "model_eval", "voice", "rag"}}
-SITES = ("worker/app/main.py", "backend/internal/config/config.go", "android/app/build.gradle.kts", *LOADERS)
-FILES = {
-    "worker/app/tools.py": "a", "worker/app/rag.py": "a", "worker/app/memory/retrieval.py": "a", "worker/app/voice_tts.py": "a",
-    "backend/internal/x.go": "a", "backend/go.mod": "a", "docs/x.md": "a", "VERSION": f"{OLD}\n",
-    **{name: real(name) for name in SITES},
-}
-# Each proof in the campaign, and every file a person or the Stage A operator starts to get it.
-STACK = "start-stage-a-validation-stack.ps1"
-STAGE_A_START = ["START_STAGE_A_TEST.cmd", "stage_a_one_click.retained", "powershell51_environment.py", STACK]
-STARTS = {
-    "preflight": [*STAGE_A_START, "rig_preflight.py"],
-    "agent3": [*STAGE_A_START, "run-agent3-rig-validation.ps1"],
-    "model_eval": [*STAGE_A_START, "stage_a_agent3_model_eval.py"],
-    "voice": [*STAGE_A_START, "START_STAGE_A_VOICE_TEST.cmd", "voice_manual_observations.example.json"],
-    "rag": [*STAGE_A_START, "rag_benchmark.py"],
-    "scheduler_pilot": ["START_SCHEDULER_PILOT.cmd", "RUN_STAGE_A_SCHEDULER_PILOT.cmd", "START_STAGE_A_SCHEDULER_TEST.cmd",
-                        "PREPARE_STAGE_A_SCHEDULER_READ.cmd", "RUN_STAGE_A_SCHEDULER_REVOCATION.cmd",
-                        "RUN_STAGE_A_SCHEDULER_CRASH_RECOVERY.cmd", "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd"],
-    "forced_recovery": ["START_FORCED_RECOVERY.cmd"],
-}
-CHAIN = set(STARTS)
+SITES = tuple(P._BUMPLINJER)
+FILES = {"docs/x.md": "a", "VERSION": f"{OLD}\n", **{name: real(name) for name in SITES}}
+AUTOMATIC = {"preflight", "agent3", "model_eval", "rag"}  # measured without a phone
+CAMPAIGN = AUTOMATIC | {"voice", "scheduler_pilot"}  # the campaign judges these again when they are carried
+CHAIN = CAMPAIGN | {"forced_recovery", "stage_a"}  # and these two receipts are judged by nobody
+
+
+LINK = "symlink to: "
 
 
 def felled(after: dict[str, str | None], before: dict[str, str] | None = None) -> set[str] | None:
@@ -152,6 +137,9 @@ def felled(after: dict[str, str | None], before: dict[str, str] | None = None) -
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 if text is None:
                     (root / name).unlink()
+                elif text.startswith(LINK):
+                    (root / name).unlink()
+                    (root / name).symlink_to(text[len(LINK):])
                 else:
                     (root / name).write_bytes(text.encode("utf-8"))
             subprocess.run([*git, "add", "-A"], cwd=root, check=True)
@@ -160,7 +148,7 @@ def felled(after: dict[str, str | None], before: dict[str, str] | None = None) -
 
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         first, second = commit({**FILES, **(before or {})}), commit(after)
-        answers = {name: P.scope_unchanged(root, name, first, second) for name in STARTS}
+        answers = {name: P.scope_unchanged(root, name, first, second) for name in sorted(CHAIN)}
         return None if None in answers.values() else {name for name, same in answers.items() if not same}
 
 
@@ -170,30 +158,60 @@ def changed_line(name: str, old: str, new: str) -> dict[str, str]:
     return {name: text.replace(old, new)}
 
 
-print("\nevery proof depends on the whole chain:")
-for changed in ("worker/app/tools.py", "worker/app/rag.py", "worker/app/memory/retrieval.py", "worker/app/voice_tts.py",
-                "worker/app/new_module.py", "worker/requirements.txt", "bodyrig/runtime.py", "backend/internal/x.go", "backend/go.mod"):
-    check(felled({changed: "b"}) == CHAIN, f"{changed}: all {len(CHAIN)} fall")
-entry = "worker/run_worker.py"
-check(felled(changed_line(entry, "8099", "8199"), {entry: real(entry)}) == CHAIN,
-      f"the packaged worker's own port in {entry}: all fall (review 6536731852, P2.3)")
-check(felled({"docs/x.md": "b"}) == set(), "only documents: all are carried")
-check(felled({".github/workflows/build-and-release.yml": "b"}) == {"preflight"}, "how the packaged worker is built: preflight, which may measure it")
+def one(name: str, old: str, new: str) -> set[str] | None:
+    """What falls when this one thing changes in the repository's own file."""
+    return felled(changed_line(name, old, new), {name: real(name)})
 
-print("\na version bump, and what only looks like one (review 6536731852, P2.1):")
-bump = {name: real(name).replace(OLD, NEW) for name in SITES}
-check(felled({**bump, "VERSION": f"{NEW}\n"}) == set(), "a real bump of every site: all are carried")
+
+print("\neverything counts for every proof, unless it is named:")
+for changed in ("worker/app/rag.py", "worker/app/new_module.py", "worker/requirements.txt", "worker/app/prompt.md", "bodyrig/runtime.py",
+                "backend/internal/x.go", "backend/go.sum", "contracts/x.json", "scripts/a_new_adapter.py", "eval/tasks.json",
+                "START_SOMETHING.cmd", "a_new_folder/x.py", ".github/workflows/build-and-release.yml"):
+    check(felled({changed: "b"}) == CHAIN, f"{changed}: all {len(CHAIN)} fall")
+for changed in ("docs/x.md", "docs/prøve.md", "HANDOFF.md", "tests/workflow_x.py", ".github/workflows/ci.yml", "desktop/x.kt", "scripts/stage_b_one_click.py"):
+    check(felled({changed: "b"}) == set(), f"{changed}: all are carried")
+for changed in ("android/app/src/main/Voice.kt", "android/gradle.properties"):
+    check(felled({changed: "b"}) == {"voice", "scheduler_pilot", "stage_a"}, f"{changed}: the proofs made with the phone, and Stage A")
+for changed in ("scripts/physical_validation_campaign_core.py", "scripts/evidence_age.py", "scripts/proof_scope.py"):
+    check(felled({changed: "b"}) == {"stage_a", "forced_recovery"}, f"{changed}, a judge: only the receipts, which nobody judges again")
+moved = "scripts/measures.py"
+check(felled({moved: None, "tests/measures.py": "the same text\n" * 9}, {moved: "the same text\n" * 9}) == CHAIN,
+      "a script moved to a folder that does not count: all fall")
+
+print("\nthe reviewer's own cases:")
+for label, name, old, new in (
+    ("the packaged worker's port (6536731852)", "worker/run_worker.py", "8099", "8199"),
+    ("the cold stop before the voice runs (6536731852)", "scripts/stage-a-voice-test.ps1", "& ollama stop $model", "& ollama ps"),
+    ("the shared stack's port (6536731852)", "scripts/start-stage-a-validation-stack.ps1", "--port 8099", "--port 8199"),
+    ("the model the voice runs use (6537371588)", "scripts/proof_stage_a_current.py", '"-PlannerModel", planner]', '"-PlannerModel", "x"]'),
+    ("which pilot the remaining tests start (6537371588)", "scripts/remaining_physical_pilots.py", "scheduler_pilot_wizard.py", "other.py"),
+    ("which script the voice launcher starts (6537371588)", "START_STAGE_A_VOICE_TEST.cmd", "stage-a-voice-test.ps1", "other.ps1"),
+    ("what the build stamp holds (6537371588)", "scripts/stamp_build_identity.py", "digest = _hash_source_tree()", 'digest = "0" * 64'),
+):
+    check(one(name, old, new) == CHAIN, f"{label}: all fall")
 gradle = "android/app/build.gradle.kts"
+check(felled(changed_line(gradle, "minSdk = 26", "minSdk = 27")) == {"voice", "scheduler_pilot", "stage_a"},
+      "the app's lowest Android version (6537371588): the scheduler pilot too")
+
+print("\na version bump, and what only looks like one:")
+REPORTS = CHAIN - {"stage_a"}
+PHONE = {"voice", "scheduler_pilot", "stage_a"}
+bump = {name: real(name).replace(OLD, NEW) for name in SITES}
+check(felled({**bump, "VERSION": f"{NEW}\n"}) == {"stage_a"}, "a real bump of every site: the reports are carried, the Stage A receipt is not")
 code = re.search(r"versionCode = \d+", real(gradle))
 assert code
-check(felled(changed_line(gradle, code[0], "versionCode = 99999")) == set(), "the app's build number alone: carried")
+check(felled(changed_line(gradle, code[0], "versionCode = 99999")) == {"stage_a"}, "the app's build number alone: the same")
 check(felled(bump) == CHAIN, "the same bump without VERSION itself: all fall")
+check(felled({"VERSION": f"{NEW}\n"}) == CHAIN, "VERSION alone: all fall")
 check(felled({**bump, "VERSION": "main\n"}) == CHAIN, "VERSION is no version: all fall")
 check(felled({**bump, "VERSION": None}) == CHAIN, "VERSION is gone: all fall")
 check(felled({"worker/app/main.py": real("worker/app/main.py").replace(f'VERSION = "{OLD}"\n', "")}) == CHAIN, "the worker's version line deleted: all fall")
 check(felled(changed_line("worker/app/main.py", f'VERSION = "{OLD}"', 'VERSION = read()')) == CHAIN, "the worker's version worked out: all fall")
-for name, proofs in LOADERS.items():
-    text = real(name)
+for name in SITES:
+    forgot = {site: text for site, text in bump.items() if site != name}
+    check(felled({**forgot, "VERSION": f"{NEW}\n"}) == CHAIN, f"a bump that forgot {name}: all fall")
+for name in ("scripts/scheduler_pilot_wizard.py", "scripts/stage_a_scheduler_pilot_easy.py", "scripts/stage_a_one_click.py"):
+    text, short = real(name), name.rsplit("/", 1)[1]
     branch, version = (re.search(rf'^\w+ = "{form}"\n', text, re.M) for form in (re.escape(f"physical-proof/{OLD}"), re.escape(OLD)))
     assert branch and version
     branch, version = branch[0], version[0]
@@ -207,57 +225,56 @@ for name, proofs in LOADERS.items():
         ("another candidate's branch", text.replace(f"physical-proof/{OLD}", f"physical-proof/{NEW}")),
         ("the two bindings disagree", twice[0] + other + version.join(twice[1:])),
         ("branch and version change places", text.replace(branch + version, version + branch, 1)),
+        ("a link instead of a program", LINK + text[:200].replace("\n", " ").replace("/", " ")),
     ):
-        check(after != text and felled({name: after}) == proofs, f"{name.rsplit('/', 1)[1]}, {label}: falls")
+        check(after != text and felled({name: after}) == CHAIN, f"{short}, {label}: all fall")
     half = {**bump, "VERSION": f"{NEW}\n", name: text.replace(branch, branch.replace(OLD, NEW), 1)}
-    check(felled(half) == proofs, f"{name.rsplit('/', 1)[1]}, a bump that forgot some of its lines: falls")
-    check(felled({**bump, "VERSION": f"{NEW}\n", name: bump[name] + "# more\n"}) == proofs, f"{name.rsplit('/', 1)[1]}, a bump with one line more: falls")
-
+    check(felled(half) == CHAIN, f"{short}, a bump that forgot some of its lines: all fall")
+    check(felled({**bump, "VERSION": f"{NEW}\n", name: bump[name] + "# more\n"}) == CHAIN, f"{short}, a bump with one line more: all fall")
     # A wrong number of bindings on both sides: the loader is not what the rule was made for.
     for label, start in (("one too few", text.replace(version, "", 1)), ("one too many", text.replace(version, version * 2, 1))):
-        check(felled({**bump, "VERSION": f"{NEW}\n", name: start.replace(OLD, NEW)}, {name: start}) == proofs,
-              f"{name.rsplit('/', 1)[1]}, a bump of a loader that had {label}: falls")
+        check(felled({**bump, "VERSION": f"{NEW}\n", name: start.replace(OLD, NEW)}, {name: start}) == CHAIN,
+              f"{short}, a bump of a loader that had {label}: all fall")
+# The same text and target, but Git calls one a file and the other a link or a program.
+wizard = "scripts/scheduler_pilot_wizard.py"
+ask = P._git
+mode_now = str(ask(ROOT, "ls-tree", "HEAD", "--", wizard))[:6]
+for mode, label in (("120000 blob", "a link"), (f"{'100644' if mode_now == '100755' else '100755'} blob", "a file with another mode")):
+    with patch.object(P, "_git", lambda root, *args: f"{mode} x\t{wizard}" if args[0] == "ls-tree" and args[1] == "HEAD" and args[-1] == wizard else ask(root, *args)):
+        P._uden_version.cache_clear()
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+        check(P._kun_versionsbogholderi(ROOT, wizard, head, "HEAD") is False, f"the wizard with the very same text as {label}: no bump")
+    P._uden_version.cache_clear()
+head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+with patch.object(P, "_git", lambda root, *args: f"120000 blob x\t{wizard}" if args[0] == "ls-tree" and args[-1] == wizard else ask(root, *args)):
+    P._uden_version.cache_clear()
+    check(P._kun_versionsbogholderi(ROOT, wizard, head, "HEAD") is False, "a link on both sides: no bump")
+P._uden_version.cache_clear()
+check(P._kun_versionsbogholderi(ROOT, wizard, head, "HEAD") is True, "and unchanged in every way: nothing but bookkeeping")
 
-print("\nwhat measures a proof fells it, from the file a person starts (P2.2):")
-VOICE, PHONE = "scripts/stage-a-voice-test.ps1", "scripts/stage-a-phone-test.ps1"
-RETAINED = "scripts/stage_a_one_click.retained"
-STAGE_A = {"preflight", "agent3", "model_eval", "voice", "rag"}
-for name, old, new, proofs in (
-    (VOICE, "& ollama stop $model", "& ollama ps", {"voice"}),
-    (VOICE, "--cancellation-probes 4", "--cancellation-probes 1", {"voice"}),
-    (f"scripts/{STACK}", "--port 8099", "--port 8199", STAGE_A | {"scheduler_pilot"}),
-    (RETAINED, '"--fail-under",\n                "1.0"', '"--fail-under",\n                "0.5"', STAGE_A),
-    ("START_FORCED_RECOVERY.cmd", "forced_recovery_test.py", "other.py", {"forced_recovery"}),
-):
-    check(felled(changed_line(name, old, new), {name: real(name)}) == proofs, f"{name}, {old.split(chr(10))[0]}: {sorted(proofs)}")
-for name, proofs in ((PHONE, {"voice", "scheduler_pilot"}), ("scripts/rag_benchmark.py", {"rag"}), ("scripts/rig_preflight.py", {"preflight"}),
-                     ("scripts/agent3_rig_validation.py", {"agent3"}), ("eval/agent3_model_tasks.json", {"model_eval"})):
-    check(felled({name: "b"}, {name: "a"}) == proofs, f"{name}: {sorted(proofs)}")
-
-# Follow the files from where a person starts them. Every script or task file that is named on the
-# way must be in the proof's scope, or stand here, for that proof, with the reason why not.
-JUDGE = "judge; asked again for each carried report"
-OPERATOR_NAMES = "the operator starts each proof's scripts; that proof's own are followed from STARTS"
-NOT_A_MEASURER = {
-    "*": {
-        "physical_validation_campaign.py": JUDGE, "voice_manual_evidence.py": JUDGE,
-        "STOP_STAGE_A_PHONE_TEST.cmd": "only named in advice to the operator",
-    },
-    "preflight": {
-        "freeze_check.py": "only named in error texts and comments",
-        "run-agent3-rig-validation.ps1": "only named in advice to the operator",
-        "kaliv-autostart.ps1": "only named in advice to the operator",
-    },
-    "agent3": {"activation_readiness.py": "writes a page about the report when it is done"},
-    "voice": {"voice_change_observations.py": "makes a report of its own, which is not in the campaign"},
+# Follow the files from everywhere a person starts Stage A. No script, task file or folder that is
+# used on the way may stand among what does not count, but for these, with the reason why.
+JUDGE = "judge; asked again for each carried report, and counted for the receipts"
+EXCUSED = {
+    **{path.relative_to(ROOT).as_posix(): JUDGE for judge in P._DOMMERNE for path in ROOT.glob(judge)},
+    "scripts/agent4_a4_25f_physical_operator.ps1": "run-proof-campaign.ps1 starts it for a gate of its own",
+    "scripts/agent4_a4_25f_finalize_evidence.py": "run-proof-campaign.ps1 starts it for a gate of its own",
+    "tests/workflow_baseline_one_click.py": "named in the workflows gate, which has its own scope",
+    "tests/workflow_success_harness.py": "named in the workflows gate, which has its own scope",
+    "tests/workflow_runner_offline.py": "named in the workflows gate, which has its own scope",
+    "tests/workflow_agent3_dormant.py": "named on the readiness page, which is written after the measuring",
 }
-NOT_FOLLOWED = {"stage_a_one_click.py": OPERATOR_NAMES, "stage_a_one_click.retained": OPERATOR_NAMES}
+STARTS = ["START_PROOF_CAMPAIGN.cmd", "START_STAGE_A_TEST.cmd", "START_STAGE_A_VOICE_TEST.cmd", "START_STAGE_A_PHONE_TEST.cmd",
+          "START_REMAINING_PHYSICAL_TESTS.cmd", "START_SCHEDULER_PILOT.cmd", "RUN_STAGE_A_SCHEDULER_PILOT.cmd", "START_STAGE_A_SCHEDULER_TEST.cmd",
+          "PREPARE_STAGE_A_SCHEDULER_READ.cmd", "RUN_STAGE_A_SCHEDULER_REVOCATION.cmd", "RUN_STAGE_A_SCHEDULER_CRASH_RECOVERY.cmd",
+          "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd", "START_FORCED_RECOVERY.cmd"]
 KINDS = ("py", "ps1", "cmd", "json", "retained")
 INDEX: dict[str, set[str]] = {}
-for folder in ("*", "scripts/**/*", "eval/**/*"):
+for folder in ("*", "scripts/**/*", "eval/**/*", "tests/**/*", "tools/**/*", "deploy/**/*"):
     for found in ROOT.glob(folder):
         if found.is_file() and found.suffix[1:] in KINDS:
             INDEX.setdefault(found.name, set()).add(found.relative_to(ROOT).as_posix())
+del INDEX["main.py"]  # the worker's and the backend's; the one in tests/ only shares the name
 
 
 def named_in(path: str) -> set[str]:
@@ -267,30 +284,23 @@ def named_in(path: str) -> set[str]:
     return {found for name in names for found in INDEX.get(name, ())}
 
 
-def left_out(proof: str, scope: tuple[str, ...]) -> tuple[set[str], set[str]]:
-    """What the proof's scope lacks, and which of its excuses were used."""
-    excused = {**NOT_A_MEASURER["*"], **NOT_A_MEASURER.get(proof, {})}
-    waiting, seen, used = [path for name in STARTS[proof] for path in INDEX[name]], set(), set()
-    while waiting:
-        path = waiting.pop()
-        name = path.rsplit("/", 1)[-1]
-        if name in excused:
-            used.add(name)
-        elif path not in seen:
-            seen.add(path)
-            waiting += [] if name in NOT_FOLLOWED else named_in(path)
-    return {path for path in seen if not any(path == own or path.startswith(own + "/") for own in scope)}, used
-
-
-print("\nno measuring script is left out (P2.4):")
-for proof in STARTS:
-    scope = P.PROOF_SCOPES[proof]
-    missing, used = left_out(proof, scope)
-    check(not missing, f"{proof}: missing {sorted(missing)}")
-    check(set(NOT_A_MEASURER.get(proof, {})) <= used, f"{proof}: every excuse is needed {sorted(used)}")
-    own = [path for path in scope if path.startswith(("scripts/", "eval/", "START_", "RUN_"))]
-    unseen = [path for path in own if left_out(proof, tuple(p for p in scope if p != path))[0] != {path}]
-    check(not unseen, f"{proof}: the test misses each of its {len(own)} files when it is taken out {unseen}")
+print("\nnothing that is used to measure stands among what does not count:")
+waiting, reached, used = list(STARTS), {}, set()
+while waiting:
+    path = waiting.pop()
+    if path in EXCUSED:
+        used.add(path)
+    elif path not in reached:
+        reached[path] = named_in(path)
+        waiting += reached[path]
+for must in ("scripts/proof_stage_a_current.py", "scripts/proof_scheduler_current.py", "scripts/remaining_physical_pilots.py",
+             "scripts/stage-a-voice-test.ps1", "eval/voice_baseline_manifest.v1.json", "scripts/rag_benchmark.py"):
+    check(must in reached, f"the test finds its way to {must}")
+for proof in sorted(CHAIN):
+    left = {path: sorted(by for by, names in reached.items() if path in names)[:3] for path in reached if P._uden_betydning(proof, path)}
+    check(not left, f"{proof}: {len(reached)} files followed; used, but does not count: {left}")
+idle = {path for path in EXCUSED if EXCUSED[path] != JUDGE} - used
+check(not idle, f"every excuse is needed {sorted(idle)}")
 for name, paths in P.PROOF_SCOPES.items():
     gone = [path for path in paths if path != "backend/go.sum" and not (ROOT / path).exists()]
     check(not gone, f"{name}: every path exists {gone}")

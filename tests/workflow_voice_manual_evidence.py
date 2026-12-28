@@ -15,6 +15,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -238,14 +239,11 @@ for label, value, why in (
     check(any(why in problem for problem in found), f"{label}: refused ({'; '.join(found)[:80]})")
 
 print("\n-- a proof is carried to another commit only when nothing it is about has changed")
-GRADLE = 'versionName = "1.0.0"\nversionCode = 1\nimplementation("androidx.media3:media3-exoplayer:1.11.1")\n'
-FILES = {"android/app/build.gradle.kts": GRADLE, "android/gradle.properties": "a", "worker/requirements.txt": "a",
-         "worker/requirements-release-voice.txt": "a", "backend/go.mod": "module modelrig\n\ngo 1.23\n",
-         "scripts/voice_manual_evidence.py": "a", "scripts/evidence_age.py": "a",
-         "worker/run_worker.py": "a", "scripts/stage-a-voice-test.ps1": "a", "scripts/start-stage-a-validation-stack.ps1": "a",
-         "worker/app/local_model.py": "a", "worker/app/person_registry.py": "a",
-         "android/app/src/main/Voice.kt": "a", "worker/app/voice_tts.py": "a", "scripts/voice_baseline.py": "a", "scripts/other.py": "a",
-         "scripts/stage_a_voice_observations.py": "a", "eval/voice_baseline_manifest.v1.json": "a", "docs/x.md": "a", "VERSION": "1.0.0\n"}
+SITES = {name: (ROOT / name).read_text(encoding="utf-8") for name in receipts.proof_scope._BUMPLINJER}
+GRADLE = SITES["android/app/build.gradle.kts"]
+MEDIA3, CODE = re.search(r'media3-exoplayer:([\d.]+)"', GRADLE), re.search(r"versionCode = \d+", GRADLE)
+assert MEDIA3 and CODE
+FILES = {**SITES, "VERSION": f"{VERSION}\n", "docs/x.md": "a"}
 FINAL = receipts.SOURCES["stage_a"]
 
 
@@ -254,9 +252,10 @@ def git(root: Path, *args: str) -> str:
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def carried(change: str, after: str = "b") -> tuple[str, str]:
+def carried(*changes: str, **texts: str) -> tuple[str, str]:
     """(the campaign's verdict on a voice report, the verdict on a Stage A receipt), both
-    taken on one commit and asked about on the next, which changes only `change`."""
+    taken on one commit and asked about on the next, which gives `changes` another text."""
+    after = {**dict.fromkeys(changes, "b"), **texts}
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw).resolve()
         for name, first in FILES.items():
@@ -274,8 +273,10 @@ def carried(change: str, after: str = "b") -> tuple[str, str]:
             "gate": {"passed": True, "production_activation": False}}), encoding="utf-8")
         with patch.object(receipts, "ROOT", root):
             receipts.record("stage_a", old["git_sha"], "1.0.0", planner_model="m")
-            (root / change).write_text(after, encoding="utf-8")
-            git(root, "add", "--", change)
+            for name, text in after.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+                git(root, "add", "--", name)
             git(root, "commit", "-qm", "next")
             new = {"version": "1.0.1", "git_sha": git(root, "rev-parse", "HEAD")}
             try:
@@ -287,36 +288,32 @@ def carried(change: str, after: str = "b") -> tuple[str, str]:
 
 
 NO = "scope cannot be reused: False"
-for text, voice, receipt, label in (
-    (GRADLE.replace("1.11.1", "1.11.2"), "fail", NO, "another Media3 (review 6528728471)"),
-    (GRADLE.replace("= 1\n", "= 2\n"), "pass", "reused", "only the build number"),
-    (GRADLE.replace("1.0.0", "1.0.1").replace("1.11.1", "1.11.2"), "fail", NO, "the version and Media3"),
+BUMP = {**{name: text.replace(VERSION, "9.8.7") for name, text in SITES.items()}, "VERSION": "9.8.7\n"}
+APP = "android/app/build.gradle.kts"
+for texts, voice, label in (
+    ({APP: GRADLE.replace(MEDIA3[1], "9.9.9")}, "fail", "another Media3 (review 6528728471)"),
+    ({APP: GRADLE.replace(CODE[0], "versionCode = 99999")}, "pass", "only the build number"),
+    (BUMP, "pass", "a whole version bump (review 6537371588)"),
+    ({**BUMP, APP: BUMP[APP].replace(MEDIA3[1], "9.9.9")}, "fail", "a bump and Media3"),
 ):
-    got = carried("android/app/build.gradle.kts", text)
-    check(got == (voice, receipt), f"build.gradle.kts, {label}: voice {got[0]}, Stage A receipt {got[1]}")
+    got = carried(**texts)
+    check(got == (voice, NO), f"{label}: voice {got[0]}, Stage A receipt {got[1]}")
 for change, voice, receipt in (
-    ("android/gradle.properties", "fail", NO),
-    # Reached by the voice chain only through other modules (review 6530220013).
-    ("worker/app/local_model.py", "fail", NO),
+    # Each of these once let an old voice report through: the reviews of #2751 and #2757.
     ("worker/app/person_registry.py", "fail", NO),
-    ("worker/requirements.txt", "fail", NO),
-    ("worker/requirements-release-voice.txt", "fail", NO),
-    ("worker/run_worker.py", "fail", NO),  # outside worker/app (review 6536731852)
-    ("scripts/stage-a-voice-test.ps1", "fail", NO),
-    ("scripts/start-stage-a-validation-stack.ps1", "fail", NO),
+    ("worker/run_worker.py", "fail", NO),
     ("backend/go.mod", "fail", NO),
-    ("backend/go.sum", "fail", NO),  # there is none before the change
+    ("android/app/src/main/Voice.kt", "fail", NO),
+    ("eval/voice_baseline_manifest.v1.json", "fail", NO),
+    ("scripts/start-stage-a-validation-stack.ps1", "fail", NO),
+    ("scripts/proof_stage_a_current.py", "fail", NO),
+    ("scripts/stamp_build_identity.py", "fail", NO),
+    ("START_STAGE_A_VOICE_TEST.cmd", "fail", NO),
+    ("VERSION", "fail", NO),
     # The judges do not make the proof. The campaign asks the new ones; a receipt asks nobody.
     ("scripts/voice_manual_evidence.py", "pass", NO),
     ("scripts/evidence_age.py", "pass", NO),
-    ("android/app/src/main/Voice.kt", "fail", NO),
-    ("worker/app/voice_tts.py", "fail", NO),
-    ("scripts/voice_baseline.py", "fail", NO),
-    ("scripts/stage_a_voice_observations.py", "fail", NO),
-    ("eval/voice_baseline_manifest.v1.json", "fail", NO),
-    ("scripts/other.py", "pass", NO),
     ("docs/x.md", "pass", "reused"),
-    ("VERSION", "pass", "reused"),  # the sites follow it in the scope test
 ):
     got = carried(change)
     check(got == (voice, receipt), f"{change} changed: voice {got[0]}, Stage A receipt {got[1]}")
@@ -324,18 +321,7 @@ with patch.dict(evidence.TRIGGERS, {"manual-01": "another trigger"}):
     check(carried("docs/x.md")[0] == "fail", "a carried report is judged by the trials' rule of today")
 strict = lambda raw, *, now, max_age_hours: "are too old" if now - evidence.evidence_age.moment(raw) > timedelta(hours=2) else None
 with patch.object(evidence.evidence_age, "problem", strict):
-    check(carried("VERSION")[0] == "fail", "and by the age rule of today")
-SCOPES = receipts.proof_scope.PROOF_SCOPES
-check("worker" in SCOPES["voice"], "voice depends on the whole worker, not on a list of its modules")
-for path in ("backend/go.mod", "backend/go.sum", "worker/requirements.txt"):
-    without = [name for name, paths in SCOPES.items() if not any(path == p or path.startswith(p + "/") for p in paths)]
-    check(not without, f"every proof depends on {path} {without}")
-for path in ("android/app/build.gradle.kts", "android/gradle/wrapper/gradle-wrapper.properties"):
-    check(all(any(path == p or path.startswith(p + "/") for p in SCOPES[name]) for name in ("voice", "stage_a", "t023")),
-          f"the proofs made on the phone depend on {path}")
-real = subprocess.run(["git", "ls-files", "scripts/physical_validation_campaign_core.py", "scripts/voice_manual_evidence.py", "scripts/proof_scope.py"],
-                      cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
-check(len(real) == 3 and "scripts" in receipts.proof_scope.PROOF_SCOPES["stage_a"], "the judges themselves lie in the receipt's scope")
+    check(carried("docs/x.md")[0] == "fail", "and by the age rule of today")
 check(evidence.TRIGGERS == {trial["id"]: trial["trigger"] for trial in collector.TRIALS}, "the five trials are the collector's own")
 
 print("\n-- no report on the way starts the clock again (review 6528728471)")
