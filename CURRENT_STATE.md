@@ -810,6 +810,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_proof_scope_git_fail_closed.py`
 - `tests/workflow_ps1_encoding.py`
 - `tests/workflow_release.py`
+- `tests/workflow_release_build_rehearsal.py`
 - `tests/workflow_release_evidence_replay.py`
 - `tests/workflow_release_fingerprint.py`
 - `tests/workflow_release_tag_guard.py`
@@ -859,6 +860,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_updater_status_consistency.py`
 - `tests/workflow_validation_stack_v1_gates.py`
 - `tests/workflow_voice_change_observations.py`
+- `tests/workflow_voice_manual_evidence.py`
 - `tests/workflow_voice_runtime_preflight.py`
 - `tests/workflow_voicerig_cross_repo_contract.py`
 - `tests/workflow_wav_check.py`

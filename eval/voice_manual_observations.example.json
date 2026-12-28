@@ -1,5 +1,9 @@
 {
   "schema": "kaliv-voice-manual-observations/v1",
+  "candidate": {
+    "version": "FILL_ME",
+    "git_sha": "FILL_ME"
+  },
   "device": {
     "model": "Pixel 6a",
     "os_version": "FILL_ME",
@@ -9,6 +13,7 @@
     {
       "id": "manual-01",
       "trigger": "tap stop during first audio chunk",
+      "observed_at": "FILL_ME",
       "recognized": false,
       "playback_stopped": false,
       "stale_audio_resumed": false,
@@ -19,6 +24,7 @@
     {
       "id": "manual-02",
       "trigger": "tap stop between audio chunks",
+      "observed_at": "FILL_ME",
       "recognized": false,
       "playback_stopped": false,
       "stale_audio_resumed": false,
@@ -29,6 +35,7 @@
     {
       "id": "manual-03",
       "trigger": "begin speaking during first audio chunk",
+      "observed_at": "FILL_ME",
       "recognized": false,
       "playback_stopped": false,
       "stale_audio_resumed": false,
@@ -39,6 +46,7 @@
     {
       "id": "manual-04",
       "trigger": "begin speaking between audio chunks",
+      "observed_at": "FILL_ME",
       "recognized": false,
       "playback_stopped": false,
       "stale_audio_resumed": false,
@@ -49,6 +57,7 @@
     {
       "id": "manual-05",
       "trigger": "network interruption during playback",
+      "observed_at": "FILL_ME",
       "recognized": false,
       "playback_stopped": false,
       "stale_audio_resumed": false,
