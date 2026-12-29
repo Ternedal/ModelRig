@@ -154,12 +154,13 @@ def _complete_proposal(parsed: dict[str, Any], request: ThoughtRequest) -> dict[
     return proposal
 
 
-# The window asked for in the local model call, in tokens. The call is made so
-# that Ollama refuses a longer prompt instead of cutting it (ollama_client.
-# chat_on_this_machine); the limit below keeps an ordinary prompt from getting
-# there.
-CONTEXT_WINDOW_TOKENS = 12288
-_ANSWER_TOKENS = 2048
+# What a prompt and its answer may take of the model's window, in tokens. It is
+# Kaliv's own budget: the window itself is the one Ollama gives the model, and
+# the call is made so that Ollama refuses a prompt that does not fit instead of
+# cutting it (ollama_client.chat_on_this_machine).
+CONTEXT_BUDGET_TOKENS = 12288
+_ANSWER_TOKENS = 2048  # left free for the answer
+ANSWER_LIMIT_TOKENS = 4096  # where an answer that does not stop is ended, and refused
 _TEMPLATE_TOKENS = 256  # role markers and the like around the two messages
 
 _CONTEXT_RULES = (
@@ -308,7 +309,7 @@ class OllamaThoughtEngine:
             # receipt, and Kaliv checks the answer against it; the model has no
             # use for it, and the room is needed for what was said and seen.
             payload = {"requested_reasoning_mode": request.requested_reasoning_mode}
-            window = min(CONTEXT_WINDOW_TOKENS, cognitive_profile.context_capacity_tokens)
+            window = min(CONTEXT_BUDGET_TOKENS, cognitive_profile.context_capacity_tokens)
             room = window - _ANSWER_TOKENS - _TEMPLATE_TOKENS
             frame = _size(system) + _size(_json({**payload, "context": {}})) - len("{}")
             payload["context"] = _model_context(context, max_bytes=room - frame)

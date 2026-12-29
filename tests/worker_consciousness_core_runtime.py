@@ -424,9 +424,9 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
 
         seen: dict[str, Any] = {}
 
-        async def fake_chat(messages, model=None, *, format, num_ctx):
+        async def fake_chat(messages, model=None, *, format, num_predict):
             seen["model"] = model
-            seen["num_ctx"] = num_ctx
+            seen["num_predict"] = num_predict
             seen["format"] = format
             return json.dumps(self.content())
 
@@ -438,7 +438,7 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
         finally:
             ollama_client.chat_on_this_machine = original
         self.assertEqual(seen["format"], proposal_content_schema())
-        self.assertEqual(seen["num_ctx"], 12288)
+        self.assertEqual(seen["num_predict"], 4096)
         self.assertEqual(seen["model"], FIXTURES["cognitive_profile"]["model"])
         self.assertEqual(result.request_id, FIXTURES["thought_request"]["request_id"])
 
@@ -810,7 +810,7 @@ class ChatOnThisMachineTests(unittest.TestCase):
         from app import ollama_client
 
         return self.with_ollama(lambda: ollama_client.chat_on_this_machine(
-            [{"role": "user", "content": "PRIVAT"}], "m", format={"type": "object"}, num_ctx=12288),
+            [{"role": "user", "content": "PRIVAT"}], "m", format={"type": "object"}, num_predict=4096),
             url=url, **kwargs)
 
     def test_proof_and_chat_go_to_the_same_loopback_address_and_nothing_is_cut(self) -> None:
@@ -819,14 +819,15 @@ class ChatOnThisMachineTests(unittest.TestCase):
         answer, sent, _ = self.call()
         self.assertEqual(answer, "SVAR")
         self.assertEqual([(method, target) for method, target, _ in sent], self.ASKED_ONCE)
-        # As text: in Python False == 0 and 12288 == 12288.0, in the request they differ.
+        # As text: in Python False == 0 and 4096 == 4096.0, in the request they differ.
         self.assertEqual(json.dumps(sent[-1][2], sort_keys=True), json.dumps({
             "model": "m",
             "messages": [{"role": "user", "content": "PRIVAT"}],
             "stream": False,
             "keep_alive": ollama_client.KEEP_ALIVE,
             "format": {"type": "object"},
-            "options": {"num_ctx": 12288},
+            # No num_ctx: another window than the ordinary chat's loads the model again.
+            "options": {"num_predict": 4096},
             "truncate": False,
             "shift": False,
         }, sort_keys=True))
@@ -919,13 +920,13 @@ class ChatOnThisMachineTests(unittest.TestCase):
 
     def test_running_out_of_room_is_said_as_such(self) -> None:
         cut = json.dumps({**self.FINISHED, "done_reason": "length"}).encode()
-        self.assertEqual(str(self.call(raw=cut)[2]), "the answer did not fit the model's window")
+        self.assertEqual(str(self.call(raw=cut)[2]), "the answer did not fit the model's window or its limit")
 
     def test_a_model_that_is_not_proven_local_gets_no_words(self) -> None:
         from app import ollama_client
 
         answer, sent, exc = self.with_ollama(lambda: ollama_client.chat_on_this_machine(
-            [{"role": "user", "content": "PRIVAT"}], "unknown", format={"type": "object"}, num_ctx=12288))
+            [{"role": "user", "content": "PRIVAT"}], "unknown", format={"type": "object"}, num_predict=4096))
         self.assertIsNone(answer)
         self.assertIsInstance(exc, ollama_client.ModelNotLocalError)
         self.assertNotIn("PRIVAT", json.dumps(sent))

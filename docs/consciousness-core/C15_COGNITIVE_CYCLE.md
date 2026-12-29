@@ -57,22 +57,29 @@ and hashes only.
 - **A copy, without what only Kaliv can use.** Unselected workspace candidates,
   ids and the reference-only request are left out. The packet and the refs bound
   to it are unchanged.
-- **Size.** The call always asks Ollama for a window of 12288 tokens. The prompt
-  gets less room if the profile says less. 2048 tokens are left free for the
-  answer (room, not a limit on its length) and 256 for the template. The rest is
-  counted in UTF-8 bytes, because a token stands for at least one byte in the
+- **Size.** Prompt and answer have a budget of 12288 tokens, or less if the
+  profile says less. 2048 of them are left free for the answer and 256 for the
+  template. The rest is counted in UTF-8 bytes, because a token stands for at least one byte in the
   tokenizers local models use. Too much context loses, in this order: the memory
   refs, the embodiment ref (the model cannot look either up), the episode outline,
   the oldest observations, the least salient workspace entries, the
   present context, continuity, self state. `reply_to` is never left out; if it
   does not fit, the call is refused before the model is asked.
+- **The window is the model's own.** The call does not ask for a window, so the
+  thinking route and the ordinary chat share the loaded model. Asking for another
+  size loads it again, both ways. Ollama's window must therefore be at least 12288
+  (`CONTEXT` in `ollama ps`); in a smaller one long prompts and answers are
+  refused, not cut. An answer, reasoning included, is ended at 4096 tokens and
+  refused: a large window would let one that never stops run for many minutes.
 - **Ollama does not cut the prompt either.** The call sends `truncate: false` and
-  `shift: false`. Ollama 0.40.16 then refuses a prompt that is too long, counted
+  `shift: false`. Ollama 0.40.26 then refuses a prompt that is too long, counted
   with the model's own tokenizer and template. An answer counts as finished only
   if `done` is true and `done_reason` is `"stop"`: `"length"` means that the room
-  ran out, and a missing reason that the connection to the model was lost. A key
-  that appears twice is refused. This was read in the source of 0.40.16. For an Ollama that ignores
-  these fields there is no such guarantee: the byte count is a careful estimate,
+  or the limit ran out, and a missing reason that the connection to the model was
+  lost. A key that appears twice is refused. This was read in the source of 0.40.26 and tried on the rig on 29 December 2026: a prompt that
+  was too long got status 400, and a full window and a reached limit both gave
+  `"length"`. In 0.40.16 a different `shift` also loads the model again, so there
+  the two routes do not share it. For an Ollama that ignores these fields there is no such guarantee: the byte count is a careful estimate,
   since a tokenizer may rewrite the text first and make it longer. Check the
   version on the rig before private use, and that Ollama's own request log is
   off, because it stores whole prompts.
@@ -102,7 +109,7 @@ turn, answer a statement too, and leave out what is not needed. A cycle with
 nobody waiting does not get these rules. They are wishes to a model, not a
 guarantee; nothing in the code checks the language of the answer.
 
-The words were chosen on the rig on 28 December 2026: `qwen3:14b`, Ollama 0.40.16,
+The words were chosen on the rig on 28 December 2026: `qwen3:14b`, Ollama 0.40.26,
 the same ten turns, nine in Danish, one in English. Seconds are the median without
 the first turn. The language was judged by a word count, and the answers were read.
 
@@ -121,9 +128,13 @@ as it stands here has not itself been run on the rig. The longest single turn wi
 Reasoning stays on, because without it the model fell back to English and got a
 sum wrong. The call does not send `think`, so Ollama's default applies.
 
-After a turn on this route the ordinary chat loads the model again, about 9
-seconds, because the two ask for windows of different size. With the same window
-on both, nothing was loaded (each measured once). That is not changed here.
+Until 29 December 2026 the call asked for a window of 12288, while the ordinary
+chat had 40960, and each change between them loaded the model again: 8 to 9
+seconds for the ordinary chat. Without a window of its own nothing was loaded in
+three changes each way. Ten turns were then all answered in the right language,
+17 + 25 was right, the median was 19.2 seconds and the longest 32.0. This too was
+measured with a trial script over main (`39aa6b1a`), not with the code as it
+stands here.
 
 ## Authority
 
