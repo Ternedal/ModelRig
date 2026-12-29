@@ -71,6 +71,7 @@ class PersonalMemoryJourneyTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 if (!path.startsWith("/api/v1/memories/")) return answer(404, "{}")
+                if (request.method != "POST") return answer(405, "{}") // as the rig: it has no other way in
                 val body = JSONObject(request.body.readUtf8())
                 asked += path.substringAfterLast('/') + if (body.has("id")) " ${body["id"]} ${body["version"]}" else ""
                 tokens += request.getHeader("Authorization")
