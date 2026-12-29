@@ -453,6 +453,18 @@ for sensitivities in (("public", "private"), ("private", "public", "secret"), ("
         check(after[public.id][0] == "active", "the public memory beside it is untouched")
         writer.s.delete(public.id, access=LOCAL, expected_updated_at=before_update(path, public.id))
         check(empty(rows(path, True)[public.id]) and b"NNN" not in files(path), "and can be forgotten by itself (U2-M1h)", rows(path, True)[public.id])
+        odd = sqlite3.connect(path)
+        odd.execute("INSERT INTO agent_memories(id,subject,predicate,value,kind,sensitivity,source_type,confidence,review_status,"
+                    "lifecycle_status,created_at,updated_at) VALUES('odd','s','p','v','note','unheard','user_explicit',1,'confirmed','active',1,1)")
+        odd.commit()
+        try:
+            writer.s.delete("odd", access=LOCAL, expected_updated_at=1.0)
+            check(False, "one of a sensitivity nobody knows is refused")
+        except ProtectedMemoryWriteError:
+            check(rows(path, True)["odd"][0] == "active", "one of a sensitivity nobody knows is refused")
+        odd.execute("DELETE FROM agent_memories WHERE id='odd'")
+        odd.commit()
+        odd.close()
         writer.close()
         writer = Protected.reopen(path)  # the store still passes its own checks
         with ProtectedMemoryReader(path, MemoryProtectionCodec(Provider())) as reader:
