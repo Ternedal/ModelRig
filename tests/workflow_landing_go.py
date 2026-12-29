@@ -359,7 +359,43 @@ for conclusion in ("failure", "cancelled", "timed_out", "startup_failure", "acti
     report = expect(f"a workflow run that ended {conclusion}, its check-runs green", lambda s, c=conclusion: s["workflow_runs"][1].update(conclusion=c), landing.WAIT, 4)
     check(report["conditions"][3]["detail"] == f"workflow runs that did not end green: ci ({conclusion})", f"the run is named with how it ended ({report['conditions'][3]['detail']})")
 expect("the qualification run itself ended red, its check-runs green", lambda s: s["workflow_runs"][0].update(conclusion="failure"), landing.WAIT, 4)
-expect("a workflow run whose every job was skipped", lambda s: s["workflow_runs"].append(workflow(4, 4, 103, 4, path=".github/workflows/rig.yml", conclusion="skipped")), landing.LAND)
+
+
+# Re-review of 29/12 (#2759): a run's own word "skipped" is not taken for it. Its jobs are asked.
+def skipped_run(*jobs: dict):
+    """A fourth workflow whose run ended skipped, with these check-runs listed in its check suite (103)."""
+    def change(s):
+        s["workflow_runs"].append(workflow(4, 4, 103, 4, path=".github/workflows/rig.yml", conclusion="skipped"))
+        s["check_runs"] += list(jobs)
+    return change
+
+
+expect("a workflow run that ended skipped, and every job of it was skipped", skipped_run(run("rig-a", 103, "skipped"), run("rig-b", 103, "skipped")), landing.LAND)
+expect("a workflow run that ended skipped, with one job of it", skipped_run(run("rig-a", 103, "skipped")), landing.LAND)
+report = expect("a workflow run that calls itself skipped, with none of its jobs listed", skipped_run(), landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "workflow runs that did not end green: rig (skipped, with none of its jobs listed)", f"and the reason says so ({report['conditions'][3]['detail']})")
+report = expect("a workflow run that calls itself skipped while a job of it succeeded", skipped_run(run("rig-a", 103, "skipped"), run("rig-b", 103, "success")), landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "workflow runs that did not end green: rig (skipped, but 1 of its 2 jobs were not)", f"and the reason counts the jobs ({report['conditions'][3]['detail']})")
+report = expect("a workflow run that calls itself skipped while a job of it was neutral", skipped_run(run("rig-a", 103, "skipped"), run("rig-b", 103, "neutral")), landing.WAIT, 4)
+check("did not end green: rig (skipped, but 1 of its 2 jobs were not)" in report["conditions"][3]["detail"], "a neutral job is a job that was not skipped")
+for label, job, named in (("was cancelled", run("rig-b", 103, "cancelled"), "red checks: rig-b"), ("has no conclusion", run("rig-b", 103, None), "red checks: rig-b"),
+                          ("is still running", run("rig-b", 103, None, status="in_progress"), "1 check-runs have not finished")):
+    report = expect(f"a workflow run that calls itself skipped while a job of it {label}", skipped_run(run("rig-a", 103, "skipped"), job), landing.WAIT, 4)
+    check(report["conditions"][3]["detail"] == named, f"a job that {label} is named by the rule before this one ({report['conditions'][3]['detail']})")
+expect("a workflow run that calls itself skipped, its jobs listed under another run's check suite", skipped_run(run("rig-a", 104, "skipped")), landing.WAIT, 4)
+expect("a workflow run that calls itself skipped and names no check suite",
+       lambda s: (s["workflow_runs"].append({**workflow(4, 4, 103, 4, path=".github/workflows/rig.yml", conclusion="skipped"), "check_suite_id": None}),
+                  s["check_runs"].append({**run("rig-a", 103, "skipped"), "check_suite": None})), landing.WAIT, 4)
+for verdict_of, job_runs, want in (
+        ("success", [], (True, "")),
+        ("failure", [run("x", 5, "skipped")], (False, "failure")),
+        (None, [], (False, "None")),
+        ("skipped", [run("x", 5, "skipped"), run("y", 5, "skipped")], (True, "")),
+        ("skipped", [run("x", 5, "skipped"), run("y", 6, "success")], (True, "")),
+        ("skipped", [run("x", 5, "skipped", status="in_progress")], (False, "skipped, but 1 of its 1 jobs were not")),
+        ("skipped", [run("x", 6, "skipped")], (False, "skipped, with none of its jobs listed"))):
+    got = landing.run_ended_green({"check_suite_id": 5, "conclusion": verdict_of}, job_runs)
+    check(got == want, f"a run that ended {verdict_of} with {[(j['name'], j['check_suite']['id'], j['conclusion']) for j in job_runs]}: {got}")
 expect("a workflow run that failed before any job came up", lambda s: s["workflow_runs"].append(workflow(4, 4, 103, 4, path=".github/workflows/rig.yml", conclusion="failure")), landing.WAIT, 4)
 report = expect("seven workflow runs ended red", lambda s: s["workflow_runs"].extend(workflow(10 + n, 10 + n, 200 + n, 4, path=f".github/workflows/w{n}.yml", conclusion="failure") for n in range(7)), landing.WAIT, 4)
 check(report["conditions"][3]["detail"].count("(failure)") == 6, "at most six such runs are named")

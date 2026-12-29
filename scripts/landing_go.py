@@ -89,7 +89,8 @@ STAGE_B_SHARD_CHECKS = frozenset(f"{STAGE_B_SLICE_PREFIX}stage-b-{name}" for nam
 QUALIFICATION_WORKFLOW = ".github/workflows/exact-head-qualification.yml"
 # How the newest run of a workflow may have ended. A run whose every job was
 # skipped ends "skipped"; that is not red, and what it leaves undone shows as
-# a required check that is not green.
+# a required check that is not green. The run's own word "skipped" is not
+# taken for it: its jobs are asked (run_ended_green).
 RUN_GREEN = frozenset({"success", "skipped"})
 # Written by scripts/stage_b_verdict.sh when a verified chain verdict stood in
 # for the chain (ADR-SYS-005 step 3): one notice annotation on stage-b-verdict.
@@ -252,8 +253,9 @@ def current_runs(check_runs: Sequence[dict], workflow_runs: Sequence[dict]) -> C
     every_suite = {run.get("check_suite_id") for run in workflow_runs}
     current_suites = {run.get("check_suite_id") for run in newest.values()}
     unfinished = sum(1 for run in newest.values() if run.get("status") != "completed")
-    not_green = sorted(f"{run.get('name') or run.get('path') or run.get('workflow_id')} ({run.get('conclusion')})"
-                       for run in newest.values() if run.get("status") == "completed" and run.get("conclusion") not in RUN_GREEN)
+    not_green = sorted(f"{run.get('name') or run.get('path') or run.get('workflow_id')} ({how})"
+                       for run in newest.values() if run.get("status") == "completed"
+                       for green, how in [run_ended_green(run, check_runs)] if not green)
     qualification = [run for run in newest.values() if run.get("path") == QUALIFICATION_WORKFLOW]
     suite = qualification[0].get("check_suite_id") if len(qualification) == 1 else None
     kept = []
@@ -265,6 +267,29 @@ def current_runs(check_runs: Sequence[dict], workflow_runs: Sequence[dict]) -> C
 
 def _suite(run: dict) -> object:
     return (run.get("check_suite") or {}).get("id")
+
+
+def run_ended_green(run: dict, check_runs: Sequence[dict]) -> tuple[bool, str]:
+    """Did this finished workflow run end green, and if not, how it ended.
+
+    ``success`` is green. ``skipped`` is green only where the run's jobs say
+    the same: at least one check-run of the run's own check suite is listed,
+    and every one of them was skipped. A run that calls itself skipped while
+    a job of it ran, or with no job of it to be seen, is not green.
+    """
+    conclusion = run.get("conclusion")
+    if conclusion not in RUN_GREEN:
+        return False, str(conclusion)
+    if conclusion != "skipped":
+        return True, ""
+    suite = run.get("check_suite_id")
+    jobs = [job for job in check_runs if suite is not None and _suite(job) == suite]
+    if not jobs:
+        return False, "skipped, with none of its jobs listed"
+    ran = [job for job in jobs if not (job.get("status") == "completed" and job.get("conclusion") == "skipped")]
+    if ran:
+        return False, f"skipped, but {len(ran)} of its {len(jobs)} jobs were not"
+    return True, ""
 
 
 def _positive_int(value: object) -> bool:
