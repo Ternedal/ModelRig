@@ -572,7 +572,7 @@ real = os.replace
 
 
 def not_in_place(source, target):
-    if str(target) == str(plans):
+    if str(target) == os.path.realpath(plans):  # on Windows the short name of a folder is written out
         raise PermissionError("in use")
     return real(source, target)
 
