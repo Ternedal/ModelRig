@@ -16,7 +16,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "worker"), str(ROOT / "tests")]
-base = tempfile.TemporaryDirectory(prefix="kaliv-backup-in-use-")
+base = tempfile.TemporaryDirectory(prefix="kaliv-backup-in-use-", ignore_cleanup_errors=True)
 rig = Path(base.name) / "rig"
 rig.mkdir()
 for name in list(os.environ):
@@ -81,10 +81,9 @@ check(header[68:72] == b"KPM1", "and whose the store is")
 print("what a log beside it would do")
 store = MemoryStore(str(DB))
 remember("skrevet efter", store)
-stale = {beside: Path(str(DB) + beside).read_bytes() for beside in ("-wal", "-shm")}
+log = Path(str(DB) + "-wal").read_bytes()  # the other file beside it is made from this one
 store.close()
-for beside, content in stale.items():
-    Path(str(DB) + beside).write_bytes(content)
+Path(str(DB) + "-wal").write_bytes(log)
 backup.restore(archive, force=True)
 check(values() == ["husk mig"], "a restore does not play an old log into what is put back", values())
 
@@ -114,7 +113,7 @@ with tempfile.TemporaryDirectory() as folder, tarfile.open(busy) as tar:
     numbers = [int(v.split()[1]) for v in values(copy) if v.startswith("nr ")]
 check(len(numbers) >= before and numbers == list(range(len(numbers))), "the copy is whole, up to one moment", (before, len(numbers)))
 
-damaged = rig / "kaliv-audit.db"
+damaged = rig / "kaliv-schedules.db"
 with closing(sqlite3.connect(damaged)) as conn:
     conn.execute("CREATE TABLE t(a)")
     conn.executemany("INSERT INTO t VALUES(?)", [("y" * 500,) for _ in range(200)])
@@ -128,7 +127,7 @@ with redirect_stdout(said), redirect_stderr(heard):
     code = backup.main(["create", "--out", str(folder)])
 [made] = folder.iterdir()
 files = backup._read_manifest(str(made))["files"]
-check(code == 1 and "DAMAGED audit.db" in heard.getvalue() and [k for k, m in files.items() if m.get("damaged")] == ["audit.db"], "a damaged database is said to be", (code, heard.getvalue()))
+check(code == 1 and "DAMAGED schedules.db" in heard.getvalue() and [k for k, m in files.items() if m.get("damaged")] == ["schedules.db"], "a damaged database is said to be", (code, heard.getvalue()))
 check(backup.verify(str(made))["ok"] and backup.MEMORY_KEY in files, "and the rest gets its backup")
 with mock.patch.object(backup, "_snapshot", side_effect=sqlite3.OperationalError("database is locked")):
     try:

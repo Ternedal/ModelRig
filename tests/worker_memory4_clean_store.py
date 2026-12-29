@@ -65,11 +65,12 @@ def used_before(folder, kind):
 
 
 def holds(folder, text=LEFT):
-    return [f.name for f in folder.iterdir() if text.encode() in f.read_bytes()]
+    # Not the lock, which Windows lets nobody read while it is held, and nothing is ever written in it.
+    return [f.name for f in folder.iterdir() if not f.name.endswith(".lock") and text.encode() in f.read_bytes()]
 
 
 def mount(path, kind):
-    os.environ.update({"KALIV_DATA_DIR": str(path.parent), "KALIV_AGENT3_MEMORY_DB": str(path), "KALIV_AGENT3_MEMORY_STORE": kind,
+    os.environ.update({"KALIV_DATA_DIR": str(path.parent), "KALIV_AUDIT_DB": str(path.parent.parent / "audit.db"), "KALIV_AGENT3_MEMORY_DB": str(path), "KALIV_AGENT3_MEMORY_STORE": kind,
                        write_mount.MEMORY4_WRITE_FLAG: "1"})
     app = FastAPI()
     write_mount.mount_memory4_write(app, extract_candidates=lambda turn: (), protected_provider_factory=Provider)
@@ -93,7 +94,7 @@ def in_force(path, kind):
 
 
 for kind in ("legacy", "protected"):
-    with tempfile.TemporaryDirectory() as base:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as base:
         print(kind)
         folder = Path(base) / "store"
         folder.mkdir()
@@ -129,7 +130,7 @@ for kind in ("legacy", "protected"):
 
         check(clean_store.clean(path) is False, "it is done once")
 
-with tempfile.TemporaryDirectory() as base:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as base:
     path = Path(base) / "memory.db"
     write_mount.close_memory4_write(mount(path, "legacy"))
     check(cleaned(path) == 1 and in_force(path, "legacy") == [], "a new store is clean from the start")
