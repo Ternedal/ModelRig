@@ -12,6 +12,9 @@ on:
       - "tests/backend_personal_memory_journey.py"
       - "tests/worker_memory4_manage.py"
       - "tests/worker_memory4_one_writer.py"
+      - "tests/worker_memory4_clean_store.py"
+      - "tests/worker_backup*.py"
+      - "worker/app/backup.py"
       - "worker/app/entrypoint.py"
       - "worker/app/main_impl.py"
       - "worker/app/paths.py"
@@ -84,6 +87,17 @@ jobs:
         run: |
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\worker_memory4_one_writer.py
           exit $LASTEXITCODE
+
+      - name: A store from before, and backups of a rig that runs
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONPATH: worker
+        run: |
+          foreach ($test in "worker_memory4_clean_store", "worker_backup", "worker_backup_in_use") {
+            & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B "tests\$test.py"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: One backend, and a device store that is flushed
         working-directory: backend
