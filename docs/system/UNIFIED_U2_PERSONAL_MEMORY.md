@@ -44,7 +44,7 @@ grant per device, default deny. Person-bound records stay the long-term goal.
     unpairing have taken effect, but the answer is an error that says so, not success; a rotation has not
     happened. Asking again waits again. Only the device in question waits.
   - The backend writes the commit's ticket in its device store before it begins, so a restart of the backend
-    does not forget it. A power cut is another matter: the file is not flushed to disk (activation stop 5).
+    does not forget it. The ticket is flushed to the disk first (activation stop 5).
   - A restarted worker has no tickets, so its answer is only good if the old one has ended (stop 5).
 - **Without the grant** the device gets the ordinary chat with the request it sent; Memory 4 neither
   reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
@@ -100,12 +100,24 @@ Personal memory must not be switched on for real data until each of these is clo
    - Consciousness Core's bridge (`experience.py`) is not connected to the store anywhere in the worker; whoever
      connects it must close this again.
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
-   own grant. A device that may read conversations but not memory can read it there. To be decided.
-3. **Retention and backup** (O4).
+   own grant. A device that may read conversations but not memory can read it there. **Accepted** by Anders on 29/12
+   (#2541 comment 8182777972), if it is said clearly where the grant is given; that text is not built yet.
+3. **Retention and backup** (O4). **Decided** by Anders on 29/12 (the same comment): backups that hold memory are
+   deleted after 30 days. Not built yet. The memories themselves stay until they are forgotten or expire.
 4. A physical run on Windows and Android.
-5. **One writer at a time, and a durable device store.** Shown on the rig: when a worker or a backend is
-   restarted, the old process has ended and cannot store anything more before the new one answers. The
-   device store, which holds the revocations and the tickets, survives a power cut.
+5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open
+   until it has landed and been tried there.
+   - **One backend.** The backend takes a lock beside the device store (`<file>.lock`) before it reads it, and holds
+     it until the process has ended. A second one waits 10 seconds and then does not start.
+   - **One writing worker.** A worker that writes takes a lock beside the memory store (`<file>.writer.lock`) before
+     it has any route. In the packaged worker the supervisor stops only the outermost process; while the one inside
+     it lives, a new worker does not start, and the supervisor tries again. So a worker that answers is the only one
+     that can store, and "I do not know that ticket" is true.
+   - **The device store** (grants, pairings and tickets) is flushed to the disk before anything is told to be done:
+     the file, then its name. If that is not certain, the change is refused, and what was there before is put back.
+   - The lock files are never removed. They hold for local files; network shares are not tried. A backend or a worker
+     from before this takes no lock, so do not run one beside a new one.
+   - **For the rig:** a power cut on Windows right after a revocation, and a restart of the packaged worker.
 6. **Stores used before this.** An earlier version could leave erased text in unused parts of the database
    file, depending on how SQLite was built. Such a store is vacuumed once before use, or not used. And there
    is a decided way to forget public and operational memories in the encrypted store.
@@ -222,8 +234,8 @@ The physical run is planned in [RIGDAG_HUKOMMELSE.md](../RIGDAG_HUKOMMELSE.md). 
 ## 4. Open
 
 - The physical run on Windows and Android, on one SHA with the rig's part and both screens.
-- **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
-  forget still hold the text; what should happen to them is O4.
+- **Owner decision:** migration of anything real. Backups made before a forget still hold the text until they are
+  deleted (activation stop 3).
 
 ## 5. Evidence
 

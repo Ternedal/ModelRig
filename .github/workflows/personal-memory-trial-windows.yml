@@ -11,6 +11,7 @@ on:
       - "tests/workflow_personal_memory_trial.py"
       - "tests/backend_personal_memory_journey.py"
       - "tests/worker_memory4_manage.py"
+      - "tests/worker_memory4_one_writer.py"
       - "worker/app/entrypoint.py"
       - "worker/app/main_impl.py"
       - "worker/app/paths.py"
@@ -75,6 +76,18 @@ jobs:
         run: |
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\worker_memory4_manage.py
           exit $LASTEXITCODE
+
+      - name: One worker that writes, as real processes
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\worker_memory4_one_writer.py
+          exit $LASTEXITCODE
+
+      - name: One backend, and a device store that is flushed
+        working-directory: backend
+        run: go test -count=1 ./internal/store/ ./cmd/modelrig-server/
 
       - name: Two devices on one rig, from the commit as at the rig
         shell: pwsh

@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .extraction import CompletedMemoryTurn, MemoryCandidate
+from .one_writer import hold
 from .ownership import PERSONAL, claim, must_be, the_store
 from .write_api import LoopbackPolicy, PreparedTurns, build_memory4_write_router
 from .write_service import MemoryCompletedTurnWriteService
@@ -24,6 +25,7 @@ _MEMORY4_DB_ENV = "KALIV_AGENT3_MEMORY_DB"
 _MOUNTED_STATE = "memory4_write_mounted"
 _SUBSTRATE_STATE = "memory4_write_substrate"
 _SERVICE_STATE = "memory4_write_service"
+_LOCK_STATE = "memory4_write_lock"
 
 ExtractCandidates = Callable[
     [CompletedMemoryTurn],
@@ -50,6 +52,10 @@ def close_memory4_write(app: FastAPI) -> None:
         close = getattr(substrate, "close", None)
         if callable(close):
             close()
+    lock = getattr(app.state, _LOCK_STATE, None)
+    if lock is not None:  # after the store: until it is closed, something can still be stored
+        lock.close()
+    setattr(app.state, _LOCK_STATE, None)
     setattr(app.state, _SUBSTRATE_STATE, None)
     setattr(app.state, _SERVICE_STATE, None)
     setattr(app.state, _MOUNTED_STATE, False)
@@ -120,6 +126,7 @@ def mount_memory4_write(
     mode = memory_store_mode()
     indexed_protected = memory4_write_indexed_protected_enabled()
     substrate: Any = None
+    lock: Any = None
     route_count = len(app.router.routes)
     try:
         extractor = extract_candidates
@@ -137,6 +144,7 @@ def mount_memory4_write(
             owner = claim(memory_path, PERSONAL)
             if owner != PERSONAL:
                 raise RuntimeError(f"personal memory needs a store of its own: this one is {owner}'s")
+            lock = hold(memory_path)
 
         if mode == "legacy":
             if indexed_protected:
@@ -200,6 +208,7 @@ def mount_memory4_write(
                 )
             )
 
+        setattr(app.state, _LOCK_STATE, lock)
         setattr(app.state, _SUBSTRATE_STATE, substrate)
         setattr(app.state, _SERVICE_STATE, service)
         setattr(app.state, _MOUNTED_STATE, True)
@@ -212,6 +221,8 @@ def mount_memory4_write(
             close = getattr(substrate, "close", None)
             if callable(close):
                 close()
+        if lock is not None:
+            lock.close()
         setattr(app.state, _SUBSTRATE_STATE, None)
         setattr(app.state, _SERVICE_STATE, None)
         setattr(app.state, _MOUNTED_STATE, False)
