@@ -136,10 +136,10 @@ def entry_cases() -> None:
 
 def proc(pid: int, name: str = "python", **more) -> dict:
     """A process in the job. ``stubborn``: cannot be stopped. ``closed``: cannot be
-    opened. ``gone``: ended between the list and the look. ``passed_on``: its id has
-    gone to a process outside the job."""
+    opened. ``gone``: ended between the list and the look; ``gone_late``: the second
+    time. ``passed_on``: its id has gone to a process outside the job."""
     return {"Id": pid, "Name": name, **{key: bool(more.get(key)) for key in
-                                        ("stubborn", "closed", "gone", "passed_on")}}
+                                        ("stubborn", "closed", "gone", "gone_late", "passed_on")}}
 
 
 def cleanup(consoles: list[int], processes: list[dict], *, broken: bool = False):
@@ -155,7 +155,7 @@ foreach ($name in 'Get-LaunchedPrograms', 'Stop-LaunchedStack') {{
 }}
 $script:all = @{{}}
 foreach ($item in ('{json.dumps(processes)}' | ConvertFrom-Json)) {{
-    $p = [pscustomobject]@{{ Id = [int]$item.Id; Handle = [int]$item.Id; ProcessName = $item.Name; Spec = $item; Ended = $false }}
+    $p = [pscustomobject]@{{ Id = [int]$item.Id; Handle = [int]$item.Id; ProcessName = $item.Name; Spec = $item; Ended = $false; Looks = 0 }}
     $p | Add-Member ScriptMethod Kill {{
         if ($this.Spec.stubborn) {{ throw 'access denied' }}
         $this.Ended = $true
@@ -167,7 +167,8 @@ foreach ($item in ('{json.dumps(processes)}' | ConvertFrom-Json)) {{
 function Get-HeldProcess {{
     param([int]$ProcessId)
     $p = $all[$ProcessId]
-    if ($p.Spec.gone) {{ $p.Ended = $true }}
+    $p.Looks++
+    if ($p.Spec.gone -or ($p.Spec.gone_late -and $p.Looks -gt 1)) {{ $p.Ended = $true }}
     if ($p.Ended -or $p.Spec.closed) {{ return $null }}
     return $p
 }}
@@ -202,11 +203,13 @@ def cleanup_cases() -> None:
     gone, left, _ = cleanup([10], [proc(10, "cmd"), proc(11, passed_on=True)])
     check((gone, left) == ([], []), f"an id that passed to a process outside the job is left alone ({gone}, {left})")
 
-    gone, left, _ = cleanup([10], [proc(10, "cmd"), proc(11, gone=True), proc(12)])
+    gone, left, _ = cleanup([10], [proc(10, "cmd"), proc(11, gone=True), proc(12),
+                                 proc(13, stubborn=True, gone_late=True)])
     check((gone, left) == ([12], []), f"one that ends by itself is not reported ({gone}, {left})")
 
     gone, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True), proc(12, closed=True), proc(13)])
-    check((gone, left) == ([13], [11, 12]) and "Proces 11 kunne ikke stoppes" in out,
+    check((gone, left) == ([13], [11, 12]) and "Proces 11 kunne ikke stoppes" in out
+          and "Stopper proces 12" not in out,
           f"those that will not stop or open are returned, and the rest are stopped ({gone}, {left})")
 
     gone, _, out = cleanup([10], [proc(10, "cmd"), proc(11)], broken=True)
