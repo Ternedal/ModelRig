@@ -138,9 +138,11 @@ def proc(pid: int, name: str = "python", **more) -> dict:
     """A process in the job. ``stubborn``: cannot be stopped. ``closed``: cannot be
     opened. ``gone``: ended between the list and the look.
     ``passed_on``: its id has gone to a process outside the job. ``immortal``:
-    not even ending the job stops it. ``odd``: asking the job about it fails. ``slow``: it is gone by the fourth list."""
+    not even ending the job stops it. ``odd``: asking the job about it fails. ``slow``: it is gone by the fourth list.
+    ``lingers``: told to stop, it does not end. ``from_list``, ``until_list``: it is there from, and until, that question to the job."""
     return {"Id": pid, "Name": name, **{key: bool(more.get(key)) for key in
-                                        ("stubborn", "closed", "gone", "passed_on", "immortal", "odd", "slow")}}
+                                        ("stubborn", "closed", "gone", "passed_on", "immortal", "odd", "slow", "lingers")},
+            "from_list": more.get("from_list", 1), "until_list": more.get("until_list", 99)}
 
 
 def cleanup(consoles: list[int], processes: list[dict], *, broken: str = ""):
@@ -151,7 +153,7 @@ def cleanup(consoles: list[int], processes: list[dict], *, broken: str = ""):
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ast = [Management.Automation.Language.Parser]::ParseFile('{LAUNCH}', [ref]$null, [ref]$null)
-foreach ($name in 'Stop-LaunchedProgram', 'Stop-LaunchedStack') {{
+foreach ($name in 'Read-LaunchMembers', 'Stop-LaunchedProgram', 'Stop-LaunchedStack') {{
     $found = @($ast.FindAll({{ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }}, $true))
     if ($found.Count -ne 1) {{ throw "function $name moved" }}
     Invoke-Expression $found[0].Extent.Text
@@ -161,10 +163,10 @@ foreach ($item in ('{json.dumps(processes)}' | ConvertFrom-Json)) {{
     $p = [pscustomobject]@{{ Id = [int]$item.Id; Handle = [int]$item.Id; ProcessName = $item.Name; Spec = $item; Ended = $false }}
     $p | Add-Member ScriptMethod Kill {{
         if ($this.Spec.stubborn) {{ throw 'access denied' }}
-        $this.Ended = $true
+        $this.Ended = -not $this.Spec.lingers
         [Console]::Out.WriteLine("STOPPED $($this.Id)")
     }}
-    $p | Add-Member ScriptMethod WaitForExit {{ param($ms) return $true }}
+    $p | Add-Member ScriptMethod WaitForExit {{ param($ms) return $this.Ended }}
     $p | Add-Member ScriptMethod Dispose {{ }}
     $all[$p.Id] = $p
 }}
@@ -181,9 +183,9 @@ $job = [pscustomobject]@{{ Opened = @({",".join(map(str, consoles))}) }}
 $job | Add-Member ScriptMethod Freeze {{ if ($broken -contains 'Freeze') {{ throw 'no freeze' }}; [Console]::Out.WriteLine('FROZEN') }}
 $job | Add-Member ScriptMethod Members {{
     $script:lists++
-    foreach ($p in $all.Values) {{ if ($p.Spec.slow -and $lists -ge 4) {{ $p.Ended = $true }} }}
+    foreach ($p in $all.Values) {{ if (($p.Spec.slow -and $lists -ge 4) -or $lists -gt $p.Spec.until_list) {{ $p.Ended = $true }} }}
     if ($broken -contains 'Members' -or $broken -contains "Members$lists") {{ throw 'no list' }}
-    [Console]::Out.WriteLine('LISTED'); foreach ($p in $all.Values) {{ if (-not $p.Ended) {{ $p.Id }} }} }}
+    [Console]::Out.WriteLine('LISTED'); foreach ($p in $all.Values) {{ if (-not $p.Ended -and $lists -ge $p.Spec.from_list) {{ $p.Id }} }} }}
 $job | Add-Member ScriptMethod Consoles {{ return [int[]]$this.Opened }}
 $job | Add-Member ScriptMethod IsConsole {{ param($id) return $this.Opened -contains $id }}
 $job | Add-Member ScriptMethod Terminate {{
@@ -263,7 +265,25 @@ def cleanup_cases() -> None:
     _, _, out = cleanup([10], [proc(10, "cmd"), proc(11)], broken="Members")
     check("JOB-ENDED" in out and "RAISED" in out, "a job that can never be listed is ended, and the caller told")
     _, _, out = cleanup([10, 20], [proc(10, "cmd"), proc(20, "cmd"), proc(11)], broken="Members Terminate")
-    check("RAISED" in out and "10, 20" in out, "with no list at all, the windows it opened are named")
+    check("RAISED" in out and "Proces 10 fra" in out and "Proces 20 fra" in out,
+          "with no list at all, the windows it opened are named")
+
+    _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, lingers=True)])
+    check(left == [] and "JOB-ENDED" in out, f"one that was told to stop and did not falls with the job ({left})")
+
+    # The question asked about one process answers for all of them.
+    _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, closed=True), proc(12, from_list=2)],
+                           broken="Freeze Terminate Members3")
+    check(left == [11, 12] and "Proces 11 fra" in out and "Proces 12 fra" in out,
+          f"one that is first seen while another is looked at is named ({left})")
+    gone, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True, until_list=1), proc(12, closed=True)],
+                              broken="Terminate Members3")
+    check(left == [12] and "Proces 11 fra" not in out and "Proces 12 fra" in out,
+          f"one that is seen to be gone while another is looked at is not named ({left})")
+    _, _, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True), proc(12, "conhost"), proc(13, "OpenConsole"), proc(14)],
+                        broken="Terminate Members2")
+    check(all(f"Proces {pid} fra" in out for pid in (10, 11, 12, 13)) and "Proces 14 fra" not in out,
+          "windows and their hosts, passed over on purpose, are among those that may still run")
 
 
 def failed_start(*, raises: bool = False, launch: str = "'job'", owner: str = "$null", state: str | None = None):
@@ -352,6 +372,7 @@ foreach ($name in 'Enter-PhoneTestTurn', 'Exit-PhoneTestTurn') {{
 
 
 def wiring() -> None:
+    check(code_of(LAUNCH).count(".Members()") == 1, "every question to the job goes through the one place that keeps the answer")
     text = code_of(PHONE)
     outside, _, inside = text.partition("\n$turn = Enter-PhoneTestTurn\ntry {\n")
     check(inside.rstrip().endswith("\n}\nfinally {\n    Exit-PhoneTestTurn -Turn $turn\n}")

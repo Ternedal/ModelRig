@@ -162,20 +162,31 @@ function Get-HeldProcess {
     }
 }
 
+function Read-LaunchMembers {
+    # The one place that asks the job who is in it. $Known.Ids is what may still run
+    # by the latest answer; a question that fails throws and leaves it as it was.
+    param($Launch, $Known)
+    $Known.Ids = @($Launch.Members())
+    return $Known.Ids
+}
+
 function Stop-LaunchedProgram {
     # Stops one member of the job. $true when nothing is left to do about it.
-    param($Launch, [int]$Id)
+    param($Launch, [int]$Id, $Known)
     if ($Launch.IsConsole($Id)) { return $true }
     $process = Get-HeldProcess -ProcessId $Id
     # Gone, or not to be opened. The second kind is still in the job.
-    if ($null -eq $process) { return @($Launch.Members()) -notcontains $Id }
+    if ($null -eq $process) { return @(Read-LaunchMembers -Launch $Launch -Known $Known) -notcontains $Id }
     try {
         # The id may have passed on between the list and the handle.
-        if (-not $Launch.Contains($process.Handle)) { return $true }
-        if (@('conhost', 'OpenConsole') -contains $process.ProcessName) { return $true }
-        Write-Host "  Stopper proces $Id fra den mislykkede start." -ForegroundColor Yellow
-        $process.Kill()
-        return $process.WaitForExit(5000)
+        if ($Launch.Contains($process.Handle)) {
+            if (@('conhost', 'OpenConsole') -contains $process.ProcessName) { return $true }
+            Write-Host "  Stopper proces $Id fra den mislykkede start." -ForegroundColor Yellow
+            $process.Kill()
+            if (-not $process.WaitForExit(5000)) { return $false }
+        }
+        $Known.Ids = @($Known.Ids | Where-Object { $_ -ne $Id })
+        return $true
     }
     finally {
         $process.Dispose()
@@ -188,12 +199,11 @@ function Stop-LaunchedStack {
     # yet can no longer start it. When a step fails, the rest is still done, and in
     # the end the whole job is ended, consoles and all: nothing may be left behind
     # because the cleanup could not see it. What still runs is named. Throws only when
-    # that cannot be found out either.
+    # that cannot be found out; then all that may still run is named first.
     param($Launch)
     $whole = $false
-    # What may still run, by the latest list that could be had. A later question
-    # that fails must not lose it.
-    $last = @()
+    # The windows are known without asking.
+    $known = [pscustomobject]@{ Ids = @($Launch.Consoles()) }
     try {
         $Launch.Freeze()
     }
@@ -202,15 +212,15 @@ function Stop-LaunchedStack {
         $whole = $true
     }
     try {
-        foreach ($id in @($Launch.Members())) {
+        foreach ($id in @(Read-LaunchMembers -Launch $Launch -Known $known)) {
             $done = $false
             try {
-                $done = Stop-LaunchedProgram -Launch $Launch -Id $id
+                $done = Stop-LaunchedProgram -Launch $Launch -Id $id -Known $known
             }
             catch {
                 Write-Warning "Proces $id kunne ikke stoppes: $($_.Exception.Message)"
             }
-            if (-not $done) { $whole = $true; $last += $id }
+            if (-not $done) { $whole = $true }
         }
     }
     catch {
@@ -229,16 +239,13 @@ function Stop-LaunchedStack {
         $deadline = Get-Date
     }
     try {
-        $last = @($Launch.Members())
-        while ($last.Count -gt 0 -and (Get-Date) -lt $deadline) {
+        while (@(Read-LaunchMembers -Launch $Launch -Known $known).Count -gt 0 -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 200
-            $last = @($Launch.Members())
         }
-        foreach ($id in $last) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
     }
     catch {
-        foreach ($id in $last) { Write-Warning "Proces $id fra den mislykkede start kører måske stadig." }
-        # No list to end on. The windows it opened are known without asking Windows.
-        throw "Startens processer kan ikke opgøres ($($_.Exception.Message)). Den åbnede vinduerne med proces $(@($Launch.Consoles()) -join ', '); luk dem og det, der kører under dem."
+        foreach ($id in $known.Ids) { Write-Warning "Proces $id fra den mislykkede start kører måske stadig." }
+        throw "Startens processer kan ikke opgøres: $($_.Exception.Message)"
     }
+    foreach ($id in $known.Ids) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
 }
