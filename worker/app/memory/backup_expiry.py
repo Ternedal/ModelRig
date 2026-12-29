@@ -5,8 +5,11 @@ worker looks in every folder one has been made in, when it starts and four times
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+from contextlib import asynccontextmanager
+from functools import wraps
 from typing import Any, Callable
 
 from .. import backup
@@ -16,12 +19,13 @@ END_SECONDS = 10.0
 log = logging.getLogger(__name__)
 
 
-def look_once(stop: Callable[[], bool] = lambda: False) -> None:
+def look_once(may: backup.MayDelete | None = None) -> None:
+    may = may or backup.MayDelete()
     for folder in backup.folders():
-        if stop():
+        if may.over:
             return
         try:
-            gone, left, not_ours = backup.prune(folder, stop=stop)
+            gone, left, not_ours = backup.prune(folder, may=may)
         except FileNotFoundError:
             continue  # a disk that is not there now: looked for again
         except Exception as error:  # one folder must not keep the others
@@ -41,7 +45,7 @@ _turn = threading.Lock()  # one looks at a time in this process, also if one bef
 class BackupExpiry:
     def __init__(self, *, every: float | None = None):
         self._every = EVERY_SECONDS if every is None else every
-        self._stop = threading.Event()
+        self._stop, self._may = threading.Event(), backup.MayDelete()
         self._thread = threading.Thread(target=self._run, name="backup-expiry", daemon=True)
         self._thread.start()
 
@@ -52,7 +56,7 @@ class BackupExpiry:
         try:
             while not self._stop.is_set():
                 try:
-                    look_once(self._stop.is_set)
+                    look_once(self._may)
                 except Exception as error:
                     log.warning("backups with personal memory could not be looked through (%s)", type(error).__name__)
                 self._stop.wait(self._every)
@@ -60,29 +64,34 @@ class BackupExpiry:
             _turn.release()
 
     def close(self) -> None:
-        """From here on nothing is deleted. A big archive that is being read, or a disk that does not answer,
+        """From here on no deletion begins. A big archive that is being read, or a disk that does not answer,
         is not waited for without end: that thread ends by itself, and until then no other begins to look."""
+        self._may.take_back(END_SECONDS)
         self._stop.set()
         self._thread.join(END_SECONDS)
         if self._thread.is_alive():
             log.warning("backups with personal memory: one is still being read; it will not be deleted now")
 
 
-_STATE, _WHO = "memory4_backup_expiry", "memory4_backup_expiry_for"
+def compose_backup_expiry_lifespan(inner_lifespan: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """One for the process, while any part of personal memory is on, also if it is only read. Outermost: it
+    begins when the whole worker has started, so a start that fails deletes nothing, and it ends first.
 
+    ``__wrapped__`` keeps pointing at the innermost owner, as in compose_health_warmup_lifespan.
+    """
+    owner = getattr(inner_lifespan, "__wrapped__", inner_lifespan)
 
-def begin(app: Any, who: str) -> None:
-    """One for the process, as long as any part of personal memory is on: also if it is only read. Called by
-    the lifespans when the worker has started, not when a part is mounted: a start that fails leaves nothing."""
-    needed = getattr(app.state, _WHO, None) or set()
-    if not needed:
-        setattr(app.state, _STATE, BackupExpiry())
-    setattr(app.state, _WHO, needed | {who})
+    @wraps(inner_lifespan)
+    @asynccontextmanager
+    async def composed(app: Any):
+        async with inner_lifespan(app) as state:
+            on = any(getattr(app.state, f"memory4_{part}_mounted", False) for part in ("write", "context"))
+            expiry = BackupExpiry() if on else None
+            try:
+                yield state
+            finally:
+                if expiry is not None:
+                    await asyncio.to_thread(expiry.close)
 
-
-def end(app: Any, who: str) -> None:
-    needed = getattr(app.state, _WHO, None) or set()
-    setattr(app.state, _WHO, needed - {who})
-    if needed == {who}:
-        getattr(app.state, _STATE).close()
-        setattr(app.state, _STATE, None)
+    composed.__wrapped__ = owner  # type: ignore[attr-defined]
+    return composed

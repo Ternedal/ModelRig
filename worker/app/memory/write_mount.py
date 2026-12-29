@@ -9,7 +9,6 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from . import backup_expiry
 from .extraction import CompletedMemoryTurn, MemoryCandidate
 from .clean_store import clean
 from .one_writer import hold
@@ -49,7 +48,6 @@ def personal_memory_api_enabled() -> bool:
 
 def close_memory4_write(app: FastAPI) -> None:
     """Close process-owned W04-A storage state; safe to call repeatedly."""
-    backup_expiry.end(app, "write")
     substrate = getattr(app.state, _SUBSTRATE_STATE, None)
     if substrate is not None:
         close = getattr(substrate, "close", None)
@@ -83,8 +81,6 @@ def compose_memory4_write_lifespan(inner_lifespan):
     async def composed(app: FastAPI):
         try:
             async with inner_lifespan(app):
-                if getattr(app.state, _MOUNTED_STATE, False):
-                    backup_expiry.begin(app, "write")
                 yield
         finally:
             close_memory4_write(app)

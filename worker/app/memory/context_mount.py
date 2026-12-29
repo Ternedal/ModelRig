@@ -9,7 +9,6 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
-from . import backup_expiry
 from .context_api import LoopbackPolicy, build_memory4_context_router
 from .context_service import MemoryContextForTurnService
 from .ownership import PERSONAL, must_be, owner_of, the_store
@@ -36,7 +35,6 @@ def memory4_semantic_enabled() -> bool:
 
 def close_memory4_context(app: FastAPI) -> None:
     """Close process-owned R04 substrate state; safe to call repeatedly."""
-    backup_expiry.end(app, "context")
     reader = getattr(app.state, _SUBSTRATE_STATE, None)
     if reader is not None:
         close = getattr(reader, "close", None)
@@ -69,8 +67,6 @@ def compose_memory4_context_lifespan(inner_lifespan):
     async def composed(app: FastAPI):
         try:
             async with inner_lifespan(app):
-                if getattr(app.state, _MOUNTED_STATE, False):
-                    backup_expiry.begin(app, "context")
                 yield
         finally:
             close_memory4_context(app)

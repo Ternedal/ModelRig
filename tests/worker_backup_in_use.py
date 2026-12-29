@@ -419,7 +419,7 @@ print("personal memory in another place in the backup")
 for name, content, says in (
     ("gammel-hukommelse.db", good, True), ("uden-endelse", good, True), ("uden-maerke.db", good[:68] + bytes(4) + good[72:], True),
     ("beskadiget.db", good[:4096] + b"\xff" * 4096 + good[8192:], True), ("agent3.db", good[:68] + b"KAG1" + good[72:], False),
-    ("signatur.db", b"\xee" * 16 + good[16:], True), ("noter.md", b"tabellen hedder agent_memories, og KPM1 er maerket", False), ("tegn.md", b"x" * 68 + b"KPM1", False),
+    ("signatur.db", b"\xee" * 16 + good[16:], True), ("foerste-side.db", bytes(68) + b"KPM1" + bytes(4096 - 72) + good[4096:], True), ("noter.md", b"tabellen hedder agent_memories, og KPM1 er maerket", False), ("tegn.md", b"x" * 68 + b"KPM1", False),
 ):
     (rig / "notes" / name).write_bytes(content)
     made = aged(backup.create(str(out)), 50)
@@ -449,41 +449,24 @@ def in_the_log(path):
 
 for path in (rig / "notes").iterdir():
     path.unlink()
-touched = rig / "notes" / "roert.db"
-with closing(sqlite3.connect(touched)) as conn:
-    conn.execute("CREATE TABLE t(a)")
-    conn.commit()
-real_snapshot = backup._snapshot
-
-
-def and_somebody_writes(source, copy, **how):
-    real_snapshot(source, copy, **how)
-    if how:
-        with closing(sqlite3.connect(source)) as conn:
-            conn.execute("INSERT INTO t VALUES('imens')")
-            conn.commit()
-
-
-with mock.patch.object(backup, "_snapshot", side_effect=and_somebody_writes):
-    backup._snapshot_note(str(touched), str(Path(base.name) / "copy.db"))
-with closing(sqlite3.connect(Path(base.name) / "copy.db")) as conn:
-    check(conn.execute("SELECT a FROM t").fetchall() == [("imens",)], "one that is written to while it is read is read anew")
-touched.unlink()
 blank = good[:68] + bytes(4) + good[72:4096]
 check(backup._memories(b"\0" * 32 + blank + good[:4096]) == PERSONAL and backup._memories(b"\0" * 32 + blank.replace(b"agent_memories", b"noget_andet_her")) is None, "a log can hold the first page many times, and the mark only in the last")
 live = rig / "notes" / "live.db"
 os.environ["KALIV_AUDIT_DB"] = str(rig / "not-there.db")  # this process has the real one open, and Windows does not let it be replaced
 reader, mine = in_the_log(live)
-made = aged(backup.create(str(out)), 50)
-check(sorted(backup._read_manifest(str(made))["files"]["notes"]["files"]) == ["live.db"], "a database among the notes is copied whole, without its logs", backup._read_manifest(str(made))["files"]["notes"])
-with mock.patch.object(backup, "_snapshot_note", side_effect=sqlite3.OperationalError("database is locked")):
-    raw = aged(backup.create(str(out)), 51)
-raw_files = sorted(backup._read_manifest(str(raw))["files"]["notes"]["files"])
+raw = aged(backup.create(str(out)), 51)
+beside = {p.name: p.read_bytes() for p in (rig / "notes").iterdir() if not p.name.endswith("-shm")}
 reader.close()
 mine.close()
-live.unlink()
-check({"live.db", "live.db-wal"} <= set(raw_files), "one that cannot be read is copied with them", raw_files)
-for what, archive in (("copied whole", made), ("copied with its log", raw)):
+check({"live.db", "live.db-wal"} <= set(backup._read_manifest(str(raw))["files"]["notes"]["files"]), "a database among the notes is copied as the files it is, its log too")
+for path in (rig / "notes").iterdir():
+    path.unlink()
+# As after a crash, or as somebody copied it: the log is there, and its index is not.
+for name, content in beside.items():
+    (rig / "notes" / name).write_bytes(content)
+crashed = aged(backup.create(str(out)), 50)
+check({p.name: p.read_bytes() for p in (rig / "notes").iterdir()} == beside, "a backup leaves the notes as they were, also a database whose log has no index", sorted(p.name for p in (rig / "notes").iterdir()))
+for what, archive in (("in use", raw), ("after a crash", crashed)):
     for path in (rig / "notes").iterdir():
         path.unlink()
     said = io.StringIO()
@@ -491,28 +474,87 @@ for what, archive in (("copied whole", made), ("copied with its log", raw)):
         code = backup.main(["restore", str(archive), "--force"])
     check(code == 0 and "forgotten since" in said.getvalue() and values(live) == ["kun i loggen"], f"{what}: the memory comes back, and it is said", (code, said.getvalue()))
     check(backup.holds_personal_memory(str(archive)) is True, f"{what}: and the backup counts as one with personal memory")
-check(sorted(backup.prune(str(out))[0]) == sorted([str(made), str(raw)]), "both go after 30 days")
-for path in (rig / "notes").iterdir():
-    path.unlink()
-MemoryStore(str(live)).close()  # nothing in the store itself; a log of it that says nothing of its own
-Path(str(live) + "-wal").write_bytes(b"\x37\x7f\x06\x82" + b"\0" * 60)
-with mock.patch.object(backup, "_snapshot_note", side_effect=sqlite3.OperationalError("database is locked")):
-    goes("a log beside a store of memories counts, whatever can be read in it", backup.create(str(out)))
-for path in (rig / "notes").iterdir():
-    path.unlink()
+check(sorted(backup.prune(str(out))[0]) == sorted([str(raw), str(crashed)]), "both go after 30 days")
+
+
+def no_notes():
+    for path in (rig / "notes").iterdir():
+        path.unlink()
+
+
+for end, content in (("-wal", b"\x37\x7f\x06\x82" + b"\0" * 60), ("-wal", b"beskadiget log"), ("-journal", b"\0" * 40)):
+    no_notes()
+    MemoryStore(str(live)).close()  # nothing in the store itself; a log of it that says nothing of its own
+    for path in (rig / "notes").glob("live.db-*"):
+        path.unlink()
+    Path(str(live) + end).write_bytes(content)
+    goes(f"a {end} beside a store of memories counts, whatever can be read in it", backup.create(str(out)))
+no_notes()
+
+mine_too = {"ordinary.db-wal": b"USER_NOTE 1", "ordinary.db-shm": b"USER_NOTE 2", "ordinary.db-journal": b"USER_NOTE 3"}
+with closing(sqlite3.connect(rig / "notes" / "ordinary.db")) as conn:
+    conn.execute("CREATE TABLE t(a)")
+    conn.commit()
+for name, content in mine_too.items():
+    (rig / "notes" / name).write_bytes(content)
+ordinary = backup.create(str(Path(base.name) / "ordinary"))
+no_notes()
+backup.restore(ordinary, force=True)
+check({name: (rig / "notes" / name).read_bytes() for name in mine_too} == mine_too, "notes that are only called as logs are in the backup, and come back")
+no_notes()
+
+with closing(sqlite3.connect(rig / "notes" / "laast.db", isolation_level=None)) as conn:
+    conn.execute("CREATE TABLE t(a)")
+    conn.execute("BEGIN EXCLUSIVE")
+    conn.execute("INSERT INTO t VALUES('ikke endnu')")
+    began = time.monotonic()
+    locked = backup.create(str(Path(base.name) / "locked"))
+    check(time.monotonic() - began < 10 and "laast.db" in backup._read_manifest(locked)["files"]["notes"]["files"] and backup.verify(locked)["ok"], "a note that somebody has locked does not hold up the backup", time.monotonic() - began)
+no_notes()
+schedules = rig / "kaliv-schedules.db"
+with closing(sqlite3.connect(schedules, isolation_level=None)) as conn, mock.patch.object(backup, "SNAPSHOT_SECONDS", 1.0):
+    conn.execute("CREATE TABLE t(a)")
+    conn.execute("BEGIN EXCLUSIVE")
+    began, said, there = time.monotonic(), io.StringIO(), Path(base.name) / "never"
+    with redirect_stderr(said):
+        code = backup.main(["create", "--out", str(there)])
+    check(code == 1 and time.monotonic() - began < 15 and "NOT MADE" in said.getvalue() and "locked by somebody" in said.getvalue() and list(there.iterdir()) == [], "one of Kaliv's own that stays locked ends the backup, in words", (time.monotonic() - began, said.getvalue()))
+with closing(sqlite3.connect(schedules, isolation_level=None, check_same_thread=False)) as conn:
+    conn.execute("BEGIN EXCLUSIVE")
+    release = threading.Timer(0.7, lambda: conn.execute("ROLLBACK"))
+    release.start()
+    check(backup.verify(backup.create(str(there)))["ok"], "and one that is let go in time does not")
+    release.join()
+schedules.unlink()
+
 with closing(sqlite3.connect(rig / "notes" / "b.db")) as conn:
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE t(a)")
     conn.execute("INSERT INTO t VALUES('ny')")
     conn.commit()
-    new_b = backup.create(str(Path(base.name) / "b"))
-    conn.execute("INSERT INTO t VALUES('efter')")
-    conn.commit()
-    old_log = (rig / "notes" / "b.db-wal").read_bytes()
-(rig / "notes" / "b.db-wal").write_bytes(old_log)
-backup.restore(new_b, force=True)
-with closing(sqlite3.connect(rig / "notes" / "b.db")) as conn:
-    check(conn.execute("SELECT a FROM t").fetchall() == [("ny",)], "an old log beside a database among the notes is not played into the one that is put back")
+new_b = backup.create(str(Path(base.name) / "b"))
+for end in ("-wal", "-journal"):
+    old_log = rig / "notes" / f"b.db{end}"
+    old_log.write_bytes(b"en gammel log")
+    before = (rig / "notes" / "b.db").read_bytes()
+    try:
+        backup.restore(new_b, force=True)
+        why = ""
+    except FileExistsError as error:
+        why = str(error)
+    check(old_log.name in why and old_log.read_bytes() == b"en gammel log" and (rig / "notes" / "b.db").read_bytes() == before, f"an old {end} beside a database among the notes is neither played into the new one nor deleted: it is said", why)
+    old_log.unlink()
+# The same name can also be one of Kaliv's stores.
+memories = rig / "notes" / "b.db-wal"
+memories.write_bytes(good)
+with mock.patch.dict(os.environ, {"KALIV_AGENT3_MEMORY_DB": str(memories)}):
+    for how in ({"force": True}, {"force": True, "skip_damaged": True}):
+        try:
+            backup.restore(new_b, **how)
+            refused_it = False
+        except (FileExistsError, ValueError):
+            refused_it = True
+        check(refused_it and memories.read_bytes() == good, "a store that is called as a note's log is not deleted for it")
+no_notes()
 del os.environ["KALIV_AUDIT_DB"]
 for path in (rig / "notes").iterdir():
     path.unlink()
@@ -987,6 +1029,21 @@ with closing(sqlite3.connect(schedules)) as conn:
     with mock.patch.object(backup.os, "replace", side_effect=os.replace if os.name == "nt" else in_windows):
         check(refused(in_use, PermissionError, force=True), "a restore is refused when one of the files is in use")
 check((plans.read_bytes(), schedules.read_bytes()) == before and not list(rig.glob(".kaliv-restore-*")), "and has not replaced those that were not")
+# Only the log of the second one, by somebody who reads it.
+schedules_log = Path(str(schedules) + "-wal")
+schedules_log.write_bytes(b"en log")
+
+
+def in_windows_too(source, target):
+    if Path(source) == Path(os.path.realpath(schedules_log)):
+        raise PermissionError("in use")
+    return real(source, target)
+
+
+with open(schedules_log, "rb"), mock.patch.object(backup.os, "replace", side_effect=os.replace if os.name == "nt" else in_windows_too):
+    check(refused(in_use, PermissionError, force=True), "also when it is only the log of one of them")
+check((plans.read_bytes(), schedules.read_bytes()) == before and schedules_log.read_bytes() == b"en log" and not list(rig.glob("*.before-restore")), "and nothing has been moved or replaced")
+schedules_log.unlink()
 schedules.unlink()
 plans.write_bytes(b"gammel")
 
@@ -1209,7 +1266,7 @@ def looking():
 
 
 @contextmanager
-def worker(write, context, starts=lambda: None):
+def worker(write, context, starts=lambda: None, last=lambda: None, waits=True):
     """Mounted and run as app/entrypoint.py does it."""
     os.environ.update({write_mount.MEMORY4_WRITE_FLAG: write, context_mount.MEMORY4_CONTEXT_FLAG: context})
 
@@ -1221,9 +1278,17 @@ def worker(write, context, starts=lambda: None):
     app = FastAPI()
     write_mount.mount_memory4_write(app, extract_candidates=lambda turn: ())
     context_mount.mount_memory4_context(app)
-    app.router.lifespan_context = write_mount.compose_memory4_write_lifespan(context_mount.compose_memory4_context_lifespan(inner))
+    memory = write_mount.compose_memory4_write_lifespan(context_mount.compose_memory4_context_lifespan(inner))
+
+    @asynccontextmanager
+    async def around(app):
+        async with memory(app):
+            last()
+            yield
+
+    app.router.lifespan_context = backup_expiry.compose_backup_expiry_lifespan(around)
     try:
-        check(looking() == 0, "what is only mounted does not look")
+        check(not waits or looking() == 0, "what is only mounted does not look")
         with TestClient(app):
             yield app
     finally:
@@ -1246,22 +1311,25 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
     with worker("0", "1"):
         check(looking() == 1 and until(lambda: not old.exists()), "with memory that is only read, the worker deletes old backups too")
     check(looking() == 0, "and has stopped when it is closed")
-    with worker("1", "1") as app:
+    with worker("1", "1"):
         check(looking() == 1, "with both there is one that looks")
-        context_mount.close_memory4_context(app)
-        check(looking() == 1, "who goes on while one of them is on")
-    check(looking() == 0, "and stops with the last")
+    check(looking() == 0, "and none afterwards")
 
     def breaks():
         raise RuntimeError("something else does not start")
 
+    def breaks_late():
+        time.sleep(0.5)
+        breaks()
+
     old = aged(backup.create(str(out)), 45)
-    try:
-        with worker("1", "1", starts=breaks):
-            check(False, "a worker that does not start is not run")
-    except RuntimeError:
-        time.sleep(0.3)
-        check(looking() == 0 and old.exists(), "a worker that does not start leaves nobody who looks, and has deleted nothing")
+    for what, how in (("inside", {"starts": breaks}), ("outside, and late", {"last": breaks_late})):
+        try:
+            with worker("1", "1", **how):
+                check(False, "a worker that does not start is not run")
+        except RuntimeError:
+            time.sleep(0.2)
+            check(looking() == 0 and old.exists(), f"a worker where something {what} does not start leaves nobody who looks, and has deleted nothing")
 
     # One archive that takes long to read, and a worker that is closed and started again meanwhile.
     reads, go_on, at_once = threading.Event(), threading.Event(), []
@@ -1273,11 +1341,11 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
             go_on.wait(30)
         return real_look(file)
 
-    def once(stop=lambda: False):
+    def once(may):
         at_once.append(1)
         try:
             counted.append(len(at_once))
-            real_once(stop)
+            real_once(may)
         finally:
             at_once.pop()
 
@@ -1293,15 +1361,50 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
         go_on.clear()
         with worker("1", "0"):
             reads.wait(10)
-        with TestClient(FastAPI()):
-            app = FastAPI()
-            backup_expiry.begin(app, "write")
+        with worker("0", "1", waits=False):
             time.sleep(0.5)
             check(max(counted) == 1 and looking() == 2, "one that is started meanwhile waits for it", (counted, looking()))
             go_on.set()
             check(until(lambda: not old.exists() and not second_old.exists()) and max(counted) == 1, "and then takes over", counted)
-            backup_expiry.end(app, "write")
     check(until(lambda: looking() == 0), "nobody is left")
+
+    # What a cut-off backup left, on a disk that is slow just then.
+    folder = left_folder("slow", backup.MEMORY_KEY, "archive.tar.gz")
+    folder.rename(out / folder.name)
+    folder = out / folder.name
+    reads.clear()
+    go_on.clear()
+    real_scan = os.scandir
+
+    def slow_disk(path="."):
+        if str(path) == str(folder):
+            reads.set()
+            go_on.wait(30)
+        return real_scan(path)
+
+    with mock.patch.object(backup.os, "scandir", side_effect=slow_disk), mock.patch.object(backup_expiry, "END_SECONDS", 0.2):
+        with worker("1", "0"):
+            check(reads.wait(10), "the folder is being looked through")
+        go_on.set()
+        check(until(lambda: looking() == 0) and len(list(folder.iterdir())) == 3, "after the worker is closed, nothing of it is deleted either", list(folder.iterdir()))
+    with worker("1", "0"):
+        check(until(lambda: not folder.exists()), "and with the next one it goes")
+
+    # A deletion that has begun is waited for, and none begins after it.
+    may, order, begun = backup.MayDelete(), [], threading.Event()
+
+    def slow_delete(path):
+        begun.set()
+        time.sleep(0.5)
+        order.append(path)
+
+    first = threading.Thread(target=lambda: may.delete(slow_delete, "first"))
+    first.start()
+    begun.wait(5)
+    may.take_back(10)
+    order.append("closed")
+    check(may.delete(slow_delete, "second") is False and order == ["first", "closed"], "closing waits for a deletion that has begun, and no other begins", order)
+    first.join()
 os.environ[context_mount.MEMORY4_CONTEXT_FLAG] = "0"
 os.environ[write_mount.MEMORY4_WRITE_FLAG] = "1"
 late = aged(backup.create(str(out)), 45)
