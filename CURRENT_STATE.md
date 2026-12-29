@@ -755,6 +755,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_desktop_agent3_termination_ui_contract.py`
 - `tests/workflow_desktop_shell_theme_tokens.py`
 - `tests/workflow_dev_appliance_runtime_dir.py`
+- `tests/workflow_dev_follow_main.py`
 - `tests/workflow_doc_authority.py`
 - `tests/workflow_doc_candidate_freshness.py`
 - `tests/workflow_ed25519_runtime.py`
@@ -773,6 +774,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_kaliv_v1_gate_board.py`
 - `tests/workflow_kaliv_v1_rig_smoke.py`
 - `tests/workflow_kaliv_vr_renderer.py`
+- `tests/workflow_landing_go.py`
 - `tests/workflow_launcher_bytecode.py`
 - `tests/workflow_media_chat_probe.py`
 - `tests/workflow_media_env_set.py`
@@ -843,10 +845,13 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_stage_a_voice_test.py`
 - `tests/workflow_stage_b_admission_parallel.py`
 - `tests/workflow_stage_b_cache_manifest.py`
+- `tests/workflow_stage_b_chain_fingerprint.py`
+- `tests/workflow_stage_b_chain_verdict.py`
 - `tests/workflow_stage_b_first_checkpoint.py`
 - `tests/workflow_stage_b_one_click.py`
 - `tests/workflow_stage_b_physical_gate.py`
 - `tests/workflow_stage_b_reboot_proof.py`
+- `tests/workflow_stage_b_shadow_report.py`
 - `tests/workflow_stage_b_verdict.py`
 - `tests/workflow_stage_b_waits_for_ollama.py`
 - `tests/workflow_stage_b_weighted_sharding.py`
