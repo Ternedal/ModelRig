@@ -852,7 +852,10 @@ check("      allow_chain_reuse: ${{ vars.KALIV_STAGE_B_REUSE == '1' && github.ev
 for other in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
     text = code_of(other)
     if other.name not in {"_stage_b_slices.yml", "exact-head-qualification.yml"}:
-        check("allow_chain_reuse" not in text and "KALIV_STAGE_B_REUSE" not in text, f"{other.name} never allows reuse")
+        # The daily run reads the switch to decide whether its schedule runs the
+        # chain at all (section 11 pins where). It passes no reuse on.
+        reads_switch = other.name == "stage-b-chain-daily.yml"
+        check("allow_chain_reuse" not in text and (reads_switch or "KALIV_STAGE_B_REUSE" not in text), f"{other.name} never allows reuse")
 check("          CHAIN_REUSED: ${{ needs.stage-b-slices.outputs.chain_reused }}\n          CHAIN_VERDICT_RUN: ${{ needs.stage-b-slices.outputs.chain_verdict_run }}\n" in verdict_job,
       "the required check is told when a verdict stood in, and which run minted it")
 
@@ -896,9 +899,11 @@ check("\nconcurrency:\n  group: stage-b-chain-daily-${{ github.ref }}\n  cancel-
 daily_jobs = re.findall(r"^  ([a-z0-9-]+):\n", daily.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
 check(daily_jobs == ["stage-b-slices", "record-chain-result"], f"it has the chain and the record job, nothing else: {daily_jobs}")
 daily_call = daily.split("\n  stage-b-slices:\n", 1)[1].split("\n  record-chain-result:\n", 1)[0]
-check(daily_call.strip("\n") == "    uses: ./.github/workflows/_stage_b_slices.yml\n    with:\n      head_sha: ${{ github.sha }}\n      fresh_admission: true",
-      "the chain runs on the commit of the run, from scratch, with no condition and no reuse")
-check("allow_chain_reuse" not in daily and "KALIV_STAGE_B_REUSE" not in daily, "the daily run cannot reuse a verdict")
+check(daily_call.strip("\n") == "    if: github.event_name == 'workflow_dispatch' || vars.KALIV_STAGE_B_REUSE == '1'\n"
+                                 "    uses: ./.github/workflows/_stage_b_slices.yml\n    with:\n      head_sha: ${{ github.sha }}\n      fresh_admission: true",
+      "the chain runs on the commit of the run, from scratch and with no reuse; on the schedule only while the reuse is switched on, by hand always")
+check("allow_chain_reuse" not in daily and daily.count("KALIV_STAGE_B_REUSE") == 1,
+      "the daily run cannot reuse a verdict; the switch only decides whether the schedule runs the chain")
 check("      fresh_admission:\n        required: false\n        type: boolean\n        default: false\n" in workflow, "a fresh admission is off unless the caller asks for it")
 restore_step = workflow.split("      - name: Restore exact-head Stage-B shared cache\n", 1)[1].split("\n\n", 1)[0]
 check(restore_step.startswith("        id: stage_b_shared_cache\n        if: ${{ !inputs.fresh_admission }}\n        uses: actions/cache@") and workflow.count("fresh_admission") == 2,

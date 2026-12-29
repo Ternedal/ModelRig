@@ -19,6 +19,11 @@
 #
 # The workflow gates nothing by itself: it is not a required check. Its check
 # runs sit on main's head commit, so a red run there is visible to gate 1.
+#
+# On the schedule the chain runs only while the reuse is switched on
+# (KALIV_STAGE_B_REUSE is 1). With the reuse off every run on main is a full
+# run already, and a daily one would cost its two and a half hours for
+# nothing. A dispatched run always runs.
 name: stage-b-chain-daily
 
 on:
@@ -35,6 +40,7 @@ permissions:
 
 jobs:
   stage-b-slices:
+    if: github.event_name == 'workflow_dispatch' || vars.KALIV_STAGE_B_REUSE == '1'
     uses: ./.github/workflows/_stage_b_slices.yml
     with:
       head_sha: ${{ github.sha }}
