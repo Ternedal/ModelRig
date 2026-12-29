@@ -297,6 +297,13 @@ foreach ($name in 'Enter-PhoneTestTurn', 'Exit-PhoneTestTurn') {{
 }}
 """
     take = head + "try { $t = Enter-PhoneTestTurn; 'TAKEN' } catch { 'REFUSED ' + $_.Exception.Message }"
+    # With one more handle open, the turn outlives its owner and is not just forgotten.
+    keeper = subprocess.Popen(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+         "$m = New-Object Threading.Mutex($false, 'Global\\ModelRigStageAPhoneTest'); "
+         "[Console]::Out.WriteLine('OPEN'); [void][Console]::In.ReadLine()"],
+        text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert keeper.stdout and keeper.stdout.readline().strip() == "OPEN"
     holder = subprocess.Popen(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
          head + "$t = Enter-PhoneTestTurn; [Console]::Out.WriteLine('HELD'); [void][Console]::In.ReadLine(); "
@@ -320,6 +327,7 @@ foreach ($name in 'Enter-PhoneTestTurn', 'Exit-PhoneTestTurn') {{
         check(again == "HELD" and "TAKEN" in pwsh(take).stdout, "a start that was cut off does not lock the next one out")
     finally:
         holder.kill()
+        keeper.kill()
 
 
 def wiring() -> None:
