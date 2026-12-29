@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Backups of a rig that runs, and how long one with personal memory lasts (U2-M1i, activation stop 3)."""
 import io
+import gzip
 import json
 import os
 import shutil
@@ -61,8 +62,13 @@ def aged(archive, days):
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - days * DAY))
     new = Path(archive).with_name(f"kaliv-backup-{stamp}.tar.gz")
     Path(archive).rename(new)
-    backup._remember(str(new.parent), made=new.name)
+    noted(new)
     return new
+
+
+def noted(archive):
+    """As create notes one it makes."""
+    backup._remember(str(archive.parent), made={archive.name: backup._known_by(str(archive))})
 
 
 def backdated(archive, schema):
@@ -216,8 +222,9 @@ nobodys = aged(backup.create(str(out)), 62)
 DB.unlink()
 stamp = lambda days: time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - days * DAY))  # noqa: E731
 cut = out / f"kaliv-backup-{stamp(63)}.tar.gz"
-cut.write_bytes(personal[29].read_bytes()[:200])
-backup._remember(str(out), made=cut.name)
+cut.write_bytes(personal[29].read_bytes())
+noted(cut)
+cut.write_bytes(cut.read_bytes()[:200])
 second = out / f"kaliv-backup-{stamp(64)}-2.tar.gz"
 second.write_bytes(personal[29].read_bytes())
 
@@ -279,6 +286,16 @@ def rewritten(archive, change, schema=None):
     return archive
 
 
+def archive_of(name, files, manifest, whole=None):
+    path = Path(base.name) / name
+    with tarfile.open(path, "w:gz") as new:
+        for member, content in (*files.items(), ("manifest.json", json.dumps(whole or {"schema": backup.BACKUP_SCHEMA, "files": manifest}).encode())):
+            info = tarfile.TarInfo(member)
+            info.size = len(content)
+            new.addfile(info, io.BytesIO(content))
+    return str(path)
+
+
 STORE = f"data/{backup.MEMORY_KEY}"
 DB.write_bytes(good[:68] + bytes(4) + good[72:])
 without = backup.create(str(out))
@@ -316,11 +333,27 @@ goes("or that has no such list", rewritten(backup.create(str(out)), lambda _file
 whole = aged(backup.create(str(out)), 50)
 check(backup.prune(str(out)) == ([], [], []) and whole.exists(), "one without a store, of which all is there, stays")
 content = whole.read_bytes()
-strange = {"cut off": content[:-40], "not an archive": b"min egen fil", "empty": b""}
-for what, bytes_ in strange.items():
+strange = {"cut off": content[:len(content) // 2], "not an archive": b"min egen fil", "empty": b""}
+for what, bytes_ in (("cut off", content[:len(content) // 2]), ("damaged in the middle", content[:100] + bytes(100) + content[200:])):
+    whole.write_bytes(content)
+    noted(whole)
     whole.write_bytes(bytes_)
-    backup._remember(str(out), made=whole.name)
     check(backup.prune(str(out)) == ([str(whole)], [], []), f"{what}: goes, if it was made here")
+for what, bytes_ in (("damaged from the first byte", bytes(len(content))), ("empty, as after a power cut", b"")):
+    whole.write_bytes(content)
+    noted(whole)
+    then = whole.stat()
+    whole.write_bytes(bytes_)
+    os.utime(whole, ns=(then.st_atime_ns, then.st_mtime_ns))
+    check(backup.prune(str(out)) == ([str(whole)], [], []), f"{what}: goes, since it is the same file on the disk")
+whole.write_bytes(content)
+noted(whole)
+whole.unlink()
+for what, bytes_ in {"not an archive": strange["not an archive"], "empty": b"", "another archive, cut off": gzip.compress(os.urandom(5000))[:3000]}.items():
+    (out / "ny").write_bytes(bytes_)
+    (out / "ny").replace(whole)
+    check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.read_bytes() == bytes_, f"{what}: another file that has got the name of one made here is let be")
+backup._remember(str(out), gone=(whole.name,))
 for what, bytes_ in strange.items():
     whole.write_bytes(bytes_)
     check(whole.name not in backup._made()[str(out)] and backup.prune(str(out)) == ([], [], [str(whole)]) and whole.read_bytes() == bytes_, f"{what}: a file that is only called so is let be")
@@ -331,6 +364,22 @@ for what, manifest in (("no", None), ("another program's", b'{"schema": "x/v1", 
             info.size = len(bytes_)
             new.addfile(info, io.BytesIO(bytes_))
     check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), f"so is somebody's archive with {what} manifest")
+for what, manifest in (("one like ours in schema 3", {"schema": 3, "created": "20260101-000000", "files": {}}), ("one like ours, with files we do not have", {"schema": 2, "created": "20260101-000000", "files": {"ferie": {"kind": "file"}}}), ("one like ours, made some other way", {"schema": 1, "created": "i går", "files": {}})):
+    whole.write_bytes(Path(archive_of("theirs.tar.gz", {"ferie.jpg": b"x"}, {}, whole=manifest)).read_bytes())
+    check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), f"and with {what}")
+whole.unlink()
+for schema in (1, 2, 3):
+    whole_one = backup.create(str(out))
+    whole.write_bytes(Path(whole_one if schema == 3 else backdated(whole_one, schema)).read_bytes())
+    Path(whole_one).unlink()
+    stays = backup.prune(str(out))
+    for missing in (1, 8):
+        whole.write_bytes(whole.read_bytes()[:-missing] if missing == 1 else whole.read_bytes()[:-7])
+        with tarfile.open(whole) as tar:
+            readable = "manifest.json" in tar.getnames()
+        check(readable and backup.holds_personal_memory(str(whole)) is True and not backup.verify(str(whole))["ok"], f"schema {schema}: one that only lacks its last {missing} bytes is not whole, although every file can be read")
+    check(stays == ([], [], []) and backup.prune(str(out)) == ([str(whole)], [], []), f"schema {schema}: the whole one stayed, and this goes")
+whole.write_bytes(b"")
 said = io.StringIO()
 with redirect_stderr(said):
     code = backup.main(["prune", "--out", str(out)])
@@ -449,16 +498,6 @@ check(all(backup._ARCHIVE.fullmatch(p.name) for p in made), "and all have a name
 print("what a restore does not do")
 
 
-def archive_of(name, files, manifest):
-    path = Path(base.name) / name
-    with tarfile.open(path, "w:gz") as new:
-        for member, content in (*files.items(), ("manifest.json", json.dumps({"schema": backup.BACKUP_SCHEMA, "files": manifest}).encode())):
-            info = tarfile.TarInfo(member)
-            info.size = len(content)
-            new.addfile(info, io.BytesIO(content))
-    return str(path)
-
-
 def notes(*names):
     digest = backup._sha256_bytes(b"ny")
     return archive_of("notes.tar.gz", {f"data/notes/{n}": b"ny" for n in names}, {"notes": {"kind": "dir", "files": {n: digest for n in names}}})
@@ -561,6 +600,83 @@ for what, about in (("is said to be damaged", {"damaged": "x"}), ("is damaged, a
         backup.main(["restore", hurt, "--force", "--skip-damaged"])
     check("NOT RESTORED agent3-plans.db" in heard.getvalue() and plans.read_bytes() == b"gammel" and (rig / "notes" / "n.md").read_bytes() == b"ny" and not list(rig.glob(".kaliv-restore-*")), "asked to leave it out, it restores the rest", heard.getvalue())
     (rig / "notes" / "n.md").unlink()
+
+print("what is left out does not stand in the way")
+hurt = archive_of("hurt.tar.gz", {"data/agent3-plans.db": bytes(torn), "data/notes/n.md": b"ny"}, {
+    "agent3-plans.db": {"kind": "file", "sha256": backup._sha256_bytes(bytes(torn))}, "notes": {"kind": "dir", "files": {"n.md": backup._sha256_bytes(b"ny")}}})
+shutil.rmtree(rig / "notes")
+beside_it = {Path(str(plans) + end): b"fra foer" for end in ("", "-wal", "-wal.before-restore")}
+for path, content in beside_it.items():
+    path.write_bytes(content)
+check(refused(hurt) and not (rig / "notes").exists(), "it is refused without a word about leaving out")
+backup.restore(hurt, skip_damaged=True)
+check((rig / "notes" / "n.md").read_bytes() == b"ny" and all(path.read_bytes() == content for path, content in beside_it.items()), "without --force, and with what a cut-off restore left of it, which stays")
+for path in beside_it:
+    path.unlink()
+shutil.rmtree(rig / "notes")
+(rig / "notes" / "tom").mkdir(parents=True)
+backup.restore(notes("n.md"))
+check((rig / "notes" / "n.md").read_bytes() == b"ny", "an empty folder is nothing that is there")
+(rig / "notes" / "n.md").unlink()
+
+print("old databases that nobody has said are damaged")
+for schema in (1, 2, 3):
+    about = {"agent3-plans.db": {"kind": "file", "sha256": backup._sha256_bytes(bytes(torn))}}
+    old = archive_of("old.tar.gz", {"data/agent3-plans.db": bytes(torn)}, {}, whole={"schema": schema, "created": "20260101-000000", "files": about})
+    with redirect_stdout(io.StringIO()):
+        code = backup.main(["verify", old])
+    seen = backup.verify(old)
+    check(code == 1 and seen["ok"] and not seen["restorable"] and seen["damaged"] == ["agent3-plans.db"], f"schema {schema}: verify says what a restore would", seen)
+
+print("other names for the same file")
+far = Path(base.name) / "far"
+far.mkdir()
+plans.write_bytes(b"gammel")
+os.link(plans, far / "hard.db")
+check(refused(one, FileExistsError, force=True) and plans.read_bytes() == b"gammel", "a hard link is refused, also with --force")
+(far / "hard.db").unlink()
+plans.unlink()
+try:
+    plans.symlink_to(far / "real.db")
+    links = True
+except OSError:
+    links = False  # Windows, without the right to make them
+print(f"  ({'with' if links else 'WITHOUT'} symbolic links)")
+if links:
+    backup.restore(one)
+    check(plans.is_symlink() and backup._sha256_file(str(far / "real.db")) == backup._sha256_file(str(Path(base.name) / "good.db")), "a link leads to where the file is put, also when nothing is there")
+    (far / "real.db-wal").write_bytes(b"gammel log")
+    check(refused(one, FileExistsError), "and what is there is seen there")
+    backup.restore(one, force=True)
+    check(plans.is_symlink() and not (far / "real.db-wal").exists(), "and replaced there")
+    plans.unlink()
+    (far / "real.db").unlink()
+    [memories] = [Path(item.path) for item in backup.items() if item.key == backup.MEMORY_KEY]
+    put_aside = memories.read_bytes() if memories.exists() else None
+    memories.unlink(missing_ok=True)
+    claim(far / "memory.db", PERSONAL)
+    mine = archive_of("mine.tar.gz", {STORE: (far / "memory.db").read_bytes()}, {backup.MEMORY_KEY: {"kind": "file", "sha256": backup._sha256_file(str(far / "memory.db"))}})
+    memories.symlink_to(far / "memory.db")
+    from app.memory.one_writer import StoreInUse, hold as take  # noqa: E402
+
+    seen = []
+    real_put = backup._put
+
+    def looks(new, dest, **how):
+        real_put(new, dest, **how)
+        try:
+            take(Path(os.path.realpath(memories)), wait=0).close()
+            seen.append("free")
+        except (StoreInUse, PermissionError):
+            seen.append("held")
+
+    with mock.patch.object(backup, "_put", side_effect=looks):
+        backup.restore(mine, force=True)
+    check(seen == ["held"] and memories.is_symlink(), "a worker that starts after the file is replaced meets the same lock", seen)
+    memories.unlink()
+    if put_aside is not None:
+        memories.write_bytes(put_aside)
+plans.write_bytes(b"gammel")
 
 print("two restores, a restore and a backup, a restore and Kaliv")
 STOPS = """

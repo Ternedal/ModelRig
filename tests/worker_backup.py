@@ -197,6 +197,12 @@ check(len(restored["restored"]) == len(before), "restore: every file came back")
 after = snapshot()
 check(after == before, "restore: every database holds the same, and every other file is byte for byte the same")
 
+for schema in (1, 2):
+    archive_with_schema(archive, legacy, schema)
+    wipe()
+    backup.restore(legacy)
+    check(snapshot() == before, f"restore: schema {schema} to a machine with nothing brings back the same")
+
 # Every restored sqlite store must still be structurally readable.
 for it in backup.items():
     if it.kind != "file" or not it.path.lower().endswith(".db"):

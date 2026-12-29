@@ -146,8 +146,10 @@ log that lies beside a database it replaces. A backup and a restore wait for eac
 
 **A database that is damaged in the backup is not restored**, whether the backup said so or it shows now: the whole
 restore is refused, and nothing is changed. `restore FILE --skip-damaged` restores the rest and leaves what is there of
-the damaged ones. `verify` ends with an error for a backup that is known to hold one (`ok` is about the archive itself,
-`restorable` about whether it can be put back).
+the damaged ones. `verify` ends with an error for a backup that holds one (`ok` is about the archive itself,
+`restorable` about whether what is in it can be put back). Both `verify` and `restore` look into every database.
+
+A link is followed: the file it leads to is replaced, and the link stays. A file with a hard link is refused.
 
 **Backups from this version (schema 3) cannot be restored by v2.0.23 or earlier.** The other way works.
 
@@ -169,9 +171,11 @@ every folder a backup has been made in. Backups without personal memory stay.
 - **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing or is
   not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
   rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
-  neither damaged nor marked as personal: there was no personal memory then.
-- **That goes for Kaliv's backups, not for files that are only called so.** A file that cannot be read is deleted only if
-  it is on the list of backups made here (`kaliv-backup-folders.json`). Another one is let be, and `LET BE` is said.
+  neither damaged nor marked as personal: there was no personal memory then. That goes by the schema number in the
+  archive, which is a rule and not a proof: nothing in a backup is signed.
+- **That goes for Kaliv's backups, not for files that are only called so.** An archive must have a manifest like ours. A
+  file that cannot be read must be the one that was noted when it was made (`kaliv-backup-folders.json`): it begins
+  the same way, or it is the same file on the disk, not written to since. Others are let be, and `LET BE` is said.
 - One that is out of reach just then (in use, no access) is not guessed at: it is said, and tried again.
 - If the list of backup folders (`kaliv-backup-folders.json`) cannot be read, the backup is made, but it says
   `BACKUP FOLDERS NOT KNOWN` and ends with an error: old ones in other folders are not found. The list is not written
@@ -204,8 +208,9 @@ every folder a backup has been made in. Backups without personal memory stay.
 - **DPAPI fail-closed.** Protected Agent 3 memory is rejected as a generic
   cross-machine payload until its dedicated physical restore is proven.
 - **Proven round trip.** `tests/worker_backup.py` performs create -> wipe ->
-  restore -> byte-for-byte comparison plus SQLite integrity checks for every
-  current database on every normal test run.
+  restore on every normal test run, also for the two older schemas. It compares what
+  every database holds, with its owner mark and version, and the bytes of every other
+  file. A database need not have the same bytes: it is copied through SQLite.
 
 ## Physical proof still required
 
