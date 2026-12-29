@@ -349,7 +349,8 @@ jobs:
         id: mint
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' &&
+          needs.exact-head-core.result == 'success' &&
+          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&
           needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&
           needs.stage-b-slices.outputs.chain_ran == 'success' &&
           steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'
