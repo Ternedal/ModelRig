@@ -6,8 +6,19 @@ der noget andet dér, gælder den. Udskiftede værdier står som `<…>`.
 
 > **Status:** kørt som helhed på 2.0.23, 25.–27/12-2026. Alle syv gates bestod, og
 > manifestet er `QUALIFIED` (#2275, 8117607579). Intet er aktiveret. Gate 9 krævede tre
-> forsøg. Rækkefølgen og afsnittet "Lært på 2.0.23" er rettet efter det, der skete.
+> forsøg. Rækkefølgen, afsnit 5 og "Lært på 2.0.23" er rettet efter det, der skete.
 > Evidensen gælder kun den ModelRig-pin, den er taget på: en ny version tager det hele om.
+
+> **`RIGDAG_SIMPEL.md` er ikke nok til V1.** Den er den korte indgang til Stage A og B, er
+> skrevet før v2.0.23 blev udgivet, og fører selv til de stop, der er beskrevet her. Følg
+> denne vejledning, og brug kun SIMPEL til selve blokkene, med disse rettelser:
+>
+> | SIMPEL | Gør i stedet |
+> |---|---|
+> | Blok 0 nævner ikke `GH_TOKEN` | sæt den først, se afsnit 0 |
+> | Stage A er første trin | kør Agent 3-piloten før: `START_AGENT3_READONLY_PILOT.cmd` |
+> | Fra Stage A direkte til soaken | tag `task_ui` på Pixel og Windows imellem: [AGENT3_TASK_UI_VALIDATION.md](../AGENT3_TASK_UI_VALIDATION.md), afsluttet med `scripts\agent3_task_ui_validation.py` |
+> | Dobbeltklik på `START_STAGE_B_TEST.cmd` | start den fra et administrator-vindue med `GH_TOKEN` og `KALIV_STAGE_B_BAD_REPO`, også efter genstarten: [STAGE_B_UPDATER_EVIDENCE.md](../STAGE_B_UPDATER_EVIDENCE.md) |
 
 ## Rækkefølgen og hvorfor
 
@@ -135,7 +146,9 @@ ModelRig-workeren med admission:
   -ValidationReport <absolut sti> -WorkerOnly -EnableVisionRigAdmission
 ```
 
-Gate 3 og 8 kan køre på samme worker: giv begge switches.
+Gate 3 og 8 kan teknisk køre på samme worker med begge switches. Brug hellere en ny worker
+til gate 8: på 2.0.23 lå gate 3's kamerahændelser i køen ved det første mislykkede forsøg.
+Det er ikke bevist, at de var årsagen.
 
 VisionRig-kernen skal køre på loopback med ModelRig-broen slået til
 (VisionRig `docs/PHYSICAL_QUALIFICATION.md`, "Prerequisites"):
@@ -229,14 +242,29 @@ python scripts\kaliv_recovery_soak_qualification.py `
   --report validation\kaliv-recovery-soak-latest.json
 ```
 
-**Kendt på riggen (26/12):**
+**Sådan bestod gate 9 på 2.0.23, i tredje runde (26–27/12):**
 
-- Det første `/health/full` efter hver start af workeren tog 5,5–5,9 s, og prøven giver
-  kun 5 s. En prøve, der rammer netop dér, er rød. Ligger den efter Stage B's sidste
-  stempel, falder hele gaten. Varm derfor workeren op med ét kald efter **hver** start,
-  også efter opdateringen, og skriv det i evidensen. Siden 2.0.23 varmer workeren selv op
-  ved start (#2749); det er ikke prøvet på riggen.
-- To røde prøver i træk er nok til at bryde grænsen på 900 s.
+| Runde | Udfald |
+|---|---|
+| 1 (8098788630) | én rød prøve efter Stage B's sidste stempel. Det første `/health/full` efter workerens genstart tog 5,5 s, og prøven giver 5 s |
+| 2 (8100693490) | Stage B glemte sit checkpoint, og der var 903 s mellem to grønne prøver. Grænsen er 900 s; kvalifikatoren afviser først **over** den |
+| 3 (8101138727, 8116412646) | bestod: 172 prøver over 50.340 s, største hul 411 s |
+
+Runde 3 blev kørt sådan, og det blev skrevet ned på #2275, **før** den gik i gang:
+
+- Efter **hver** start af workeren, også efter opdateringen, ét almindeligt `/health/full`-kald
+  og derefter **én ekstra almindelig prøve**, som kom i journalen. Kaldene tog 5,5–5,9 s.
+- Stage B's tilstandsfil startede som `{"candidate_git_sha": "<sha>"}` og intet andet.
+- Prøven, dens 5 s, de seks timer og de 900 s var uændrede.
+- To røde prøver lå inden for Stage B-perioden og blev udeladt af `assemble`. De står i
+  samlingens rapport, og en reviewer skal kunne se dem i journalen.
+
+**Siden 2.0.23** varmer workeren selv op ved start (#2749), og Stage B binder en tom
+tilstandsfil til kandidaten (#2750). **Ingen af delene er prøvet på riggen.** Brug derfor
+fremgangsmåden fra runde 3, indtil de er.
+
+**Ellers:**
+
 - Fjern en gammel planlagt opgave `KalivSoakProbe`, før soaken starter. Den skriver ellers
   videre i journalen.
 - Slet røgprøvens fil, før Stage B starter. Ellers er checkouten ikke ren.
@@ -292,9 +320,9 @@ Alt herunder står i #2275 med dato og rå resultater.
 | Det skete | Status |
 |---|---|
 | Stage A stoppede ved `Get-FileHash`, når den blev startet fra PowerShell 7 | rettet i #2741, ikke prøvet på riggen |
-| Fem stemmeforsøg fra 15/11 talte med i en ny Stage A | rettet i #2751: forsøgene er bundet til kandidaten og har egen alder |
-| Stoptider blev tastet i sekunder i et felt til millisekunder | rettet i #2751: der spørges i sekunder |
-| `voice-change-observations.json` gjorde checkouten uren | rettet: filerne er i `.gitignore` |
+| Fem stemmeforsøg fra 15/11 talte med i en ny Stage A | rettet i #2751: forsøgene er bundet til kandidaten og har egen alder, ikke prøvet på riggen |
+| Stoptider blev tastet i sekunder i et felt til millisekunder | rettet i #2751: der spørges i sekunder, ikke prøvet på riggen. På 2.0.23 omregnede operatøren 2 og 3 s til ms, og det står i forsøgenes noter |
+| `voice-change-observations.json` gjorde checkouten uren | rettet i `.gitignore`, ikke prøvet på riggen |
 | Stage B glemte sit første checkpoint, når tilstandsfilen manglede | rettet i #2750, ikke prøvet på riggen |
 | Den første langsomme `/health/full` gjorde gate 9 rød | rettet i #2749, ikke prøvet på riggen |
 | Piloten fandt ikke parringsfilen, når kandidatens backend allerede kørte | sæt `MODELRIG_DATA=C:\Rig\ModelRig\modelrig-data.json` |
@@ -302,8 +330,8 @@ Alt herunder står i #2275 med dato og rå resultater.
 | Læsetrin var for hurtige til, at man kunne nå at trykke Stop i `task_ui` | Ollama blev sat på pause efter Start; skriv det i operatørnoten |
 | `RUN_STAGE_A_SCHEDULER_PILOT.cmd` lukkede sit vindue sammen med fejlen, og workeren blev stående på 8099 | åben |
 
-**Gate 8 måler kun tid.** På 2.0.23 gav én af fire samtaler et svar, og Anders vurderede svaret
-som volapyk. En bestået gate 8 siger ikke, at tankeruten kan bruges.
+**Gate 8 måler kun tid.** På 2.0.23 gav ét af fire forsøg, der nåede modellen, et svar, og Anders
+vurderede det som volapyk. Årsagen blev fundet bagefter: brugerens ord nåede aldrig modellen (8119038307). En bestået gate 8 siger ikke, at tankeruten kan bruges.
 
 ## Åbne punkter før næste rigdag
 
