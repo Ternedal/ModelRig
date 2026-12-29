@@ -316,7 +316,7 @@ class CognitiveCycleTests(unittest.TestCase):
         world, personality = self.world(), self.personality()
         prompts: list[str] = []
 
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             prompts.append(messages[1]["content"])
             fixed = ("schema", "proposal_id", "request_id", "state_mutations", "actions",
                      "authority", "production_activation")
