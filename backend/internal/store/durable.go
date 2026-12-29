@@ -60,7 +60,7 @@ func (s *Store) writeLocked(b []byte) error {
 		return nil
 	}
 	if replaced && s.onDisk != nil {
-		if back, undone := s.disk.write(s.path, s.onDisk); !back {
+		if _, undone := s.disk.write(s.path, s.onDisk); undone != nil {
 			err = errors.Join(err, undone)
 		}
 	}

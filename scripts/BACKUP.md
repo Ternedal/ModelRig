@@ -147,7 +147,8 @@ If a database is damaged, the backup says `DAMAGED`, ends with an error, and hol
 outside the notes folder, by its name or through a link; a kind of item that does not fit; and, without `--force`,
 anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
 that is left after a crash. Everything is written beside its place first. If the restore is cut off after that, run
-it again with `--force`. Files called `.kaliv-restore-*` are what one that was killed left, and can be deleted.
+it again with `--force`. If it says that files called `*.before-restore` are here, they are the old database's log,
+moved aside: delete them if the restore is to be made anew. Files called `.kaliv-restore-*` are what one that was killed left, and can be deleted.
 
 ## Personal memory: 30 days
 
@@ -156,12 +157,16 @@ forgotten is gone from the backups by then. It happens when a new backup is made
 `python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, in
 every folder a backup has been made in. Backups without personal memory stay.
 
-- **An old archive that cannot be read, or whose memory store was damaged already, is kept.** Nobody can tell whether
-  personal memory is in it. Each backup and each `prune` says `CANNOT TELL` and ends with an error until you have
-  deleted or moved it.
+- **So does one where it cannot be told** (Anders, 29/12): the archive cannot be read, its memory store was damaged,
+  or there are memories in it and nothing says whose. The rest of such a backup is lost too. Backups from v2.0.23 and
+  before stay, unless they cannot be read: there was no personal memory then.
+- One that is out of reach just then (in use, no access) is not guessed at: it is said, and tried again.
+- If the list of backup folders (`kaliv-backup-folders.json`) cannot be read, the backup is made, but it says
+  `BACKUP FOLDERS NOT KNOWN` and ends with an error: old ones in other folders are not found. The list is not written
+  over. Delete it, and a new one begins with the folders backups are made in from then on.
 - It is a cleaning that comes by, not a clock: a backup can be some hours older than 30 days, or more if nothing runs.
-- What a backup that was cut off left (`.kaliv-backup-*`) goes after a day, if it is marked as ours and holds only
-  what we put there.
+- What a backup that was cut off left (`.kaliv-backup-*`) goes after a day, if it is marked as ours, holds only
+  what we put there, and no backup is still at work in it.
 - **It is also deleted if it is the only one.** Make new ones, for instance with the daily task.
 - An archive you have moved or copied to another folder is not found. Delete it yourself.
 - Memories forgotten since the backup was made come back with a restore. Forget them again.

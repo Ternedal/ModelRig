@@ -140,10 +140,17 @@ def _mark(store: sqlite3.Connection) -> str | None:
     raise NotAMemoryStore("the file set for memory is another program's database")
 
 
-def mark_in_header(header: bytes) -> str | None:
-    """The owner in the first 100 bytes of a store, for one that is not open, such as in a backup."""
-    mark = int.from_bytes(header[68:72], "big")
-    return next((owner for owner, known in _MARKS.items() if known == mark), None)
+def owner_in(content: bytes) -> str:
+    """Of a store that is not a file here, such as the one in a backup. Raises if it is damaged, or no memory store."""
+    if not content:
+        return NEW
+    with closing(sqlite3.connect(":memory:")) as store:
+        # Its log is not there, and in memory SQLite does not open one that says it has one.
+        store.deserialize(content[:18] + b"\1\1" + content[20:])
+        [state] = store.execute("PRAGMA quick_check(1)").fetchone()
+        if state != "ok":
+            raise NotAMemoryStore("the store is damaged")
+        return _read(store)
 
 
 def _read(store: sqlite3.Connection) -> str:

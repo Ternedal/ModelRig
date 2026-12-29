@@ -698,6 +698,13 @@ class AtTheRig(unittest.TestCase):
         self.assertIn("  Gjort.", said)
         self.assertIn("også efter at mindet er glemt", "\n".join(said))  # a condition of Anders' choice of 29/12
         self.assertTrue(any("Ikke bekræftet (503)" in line for line in said))
+        told = []
+        it.grant.side_effect = lambda *_a, **_k: told.append("\n".join(said)) or 200
+        for word, before in (("adgang", True), ("fratag", False)):
+            said.clear()
+            typed = iter([f"{word} telefon", "stop"])
+            trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
+            self.assertEqual("også dem uden adgang til hukommelsen" in told[-1], before)  # said before it is given
 
 
 MISSING = [name for name, there in (("go", shutil.which("go")), ("fastapi", importlib.util.find_spec("fastapi")), ("uvicorn", importlib.util.find_spec("uvicorn"))) if not there]

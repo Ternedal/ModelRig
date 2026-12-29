@@ -106,13 +106,13 @@ Personal memory must not be switched on for real data until each of these is clo
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
    own grant. A device that may read conversations but not memory can read it there. **Accepted** by Anders on 29/12
    (#2541 comment 8182777972), if it is said clearly where the grant is given. **Closed** (U2-M1j): it is said above
-   the command that gives it, by the trial script when it gives it, and on the memory screen on both devices.
+   the command that gives it, by the trial script before it gives it, and on the memory screen on both devices.
 3. **Retention and backup** (O4). **Decided** by Anders on 29/12 (the same comment): backups that hold memory are
    deleted after 30 days. The memories themselves stay until they are forgotten or expire. **Built** (U2-M1i), not
    tried on the rig: a new backup deletes the old ones beside it, and the worker looks four times a day while memory
    is on, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
-   memory off nobody looks but the next backup. An old archive nobody can read, or whose store was damaged, is kept,
-   and said each time: it cannot be told whether memory is in it. A restore brings back what was forgotten since, and says so.
+   memory off nobody looks but the next backup. Where it cannot be
+   told whether memory is in an old archive, it is deleted too (Anders 29/12, #2541 comment 8186843524). A restore brings back what was forgotten since, and says so.
    See `scripts/BACKUP.md`.
 4. A physical run on Windows and Android.
 5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open

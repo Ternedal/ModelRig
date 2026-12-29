@@ -217,7 +217,7 @@ second.write_bytes(personal[29].read_bytes())
 def left_folder(name, *files, mark=True):
     folder = out / f".kaliv-backup-{name}"
     folder.mkdir()
-    for file in (*files, *([backup._WORK_MARK] if mark else [])):
+    for file in (*files, *([backup._WORK_MARK + ".writer.lock"] if mark else [])):
         (folder / file).parent.mkdir(exist_ok=True)
         (folder / file).write_bytes(b"left")
     os.utime(folder, (time.time() - 2 * DAY,) * 2)
@@ -231,37 +231,137 @@ mixed_too = left_folder("mixed-too", backup.MEMORY_KEY, "ferie.jpg")
 others = [out / f"kaliv-backup-{stamp(65)}.tar.gz.tmp", out / "kaliv-backup-20249999-000000.tar.gz", out / "ferie-20200101-000000.tar.gz", out / f"kaliv-backup-{stamp(90)}.tar.gz.migration.json", out / "notes.txt"]
 for other in others:
     other.write_bytes(b"not one of these")
-gone, left, unknown = backup.prune(str(out))
-check(set(map(Path, gone)) == {personal[31], personal[400], second, work}, "what holds personal memory and is older than 30 days goes, and what a cut-off backup left", gone)
-check([Path(p) for p in unknown] == [cut] and cut.exists(), "one that cannot be read is kept, and said", unknown)
+gone, left = backup.prune(str(out))
+check(set(map(Path, gone)) == {personal[31], personal[400], second, cut, work}, "what holds personal memory and is older than 30 days goes, and what a cut-off backup left", gone)
+check(not cut.exists(), "also one that cannot be read: it may hold it")
 check((somebodys / "ferie.jpg").exists() and [Path(p) for p in left] == [mixed, mixed_too] and (mixed_too / "ferie.jpg").exists() and (mixed / "album" / "ferie.jpg").exists() and (mixed / backup.MEMORY_KEY).exists(), "a folder that is not ours is let be, and one with something else in it is not emptied", left)
 said = io.StringIO()
 with redirect_stderr(said):
     code = backup.main(["prune", "--out", str(out)])
-check(code == 1 and f"CANNOT TELL {cut}" in said.getvalue() and f"COULD NOT DELETE {mixed}" in said.getvalue(), "each time, as an error", said.getvalue())
-cut.unlink()
+check(code == 1 and f"COULD NOT DELETE {mixed}" in said.getvalue(), "each time, as an error", said.getvalue())
 shutil.rmtree(mixed)
 shutil.rmtree(mixed_too)
 check(all(p.exists() for p in (personal[29], none, agents, nobodys, *others)), "a younger one, one without it, Agent 3's, nobody's, and other files stay")
 os.utime(personal[29], (1, 1))
-check(backup.prune(str(out)) == ([], [], []), "the age is that of the name, not of the file")
+check(backup.prune(str(out)) == ([], []), "the age is that of the name, not of the file")
 check([Path(p) for p in backup.prune(str(out), now=time.time() + 2 * DAY)[0]] == [personal[29]], "and its time comes")
 
 claim(DB, PERSONAL)
 remember("husk mig")
 good = DB.read_bytes()
-for what, start, stop_at in (("the first bytes", 0, 16), ("the mark", 68, 72)):
-    DB.write_bytes(good[:start] + b"\xee" * (stop_at - start) + good[stop_at:])
-    hurt = aged(backup.create(str(out)), 50)
-    check(backup.holds_personal_memory(str(hurt)) is None and backup.prune(str(out)) == ([], [], [str(hurt)]), f"a store damaged in {what} is not taken for one without personal memory")
-    hurt.unlink()
-DB.write_bytes(good[:68] + bytes(4) + good[72:4096] + b"\xff" * 4096 + good[8192:])
-hurt = aged(backup.create(str(out)), 50)
-check(backup._read_manifest(str(hurt))["files"][backup.MEMORY_KEY].get("damaged") and backup.holds_personal_memory(str(hurt)) is None, "nor one that is damaged and has no mark")
-hurt.unlink()
+
+
+def goes(what, archive):
+    old = aged(archive, 50)
+    check(backup.holds_personal_memory(str(old)) and backup.prune(str(out)) == ([str(old)], []), what)
+
+
+def rewritten(archive, change):
+    """The archive as another hand or a fault would have it: [change] gets the files and the manifest."""
+    with tarfile.open(archive) as was:
+        files = {m.name: was.extractfile(m).read() for m in was}
+    manifest = json.loads(files.pop("manifest.json"))
+    change(files, manifest["files"])
+    with tarfile.open(archive, "w:gz") as new:
+        for name, content in (*files.items(), ("manifest.json", json.dumps(manifest).encode())):
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            new.addfile(info, io.BytesIO(content))
+    return archive
+
+
+STORE = f"data/{backup.MEMORY_KEY}"
+DB.write_bytes(good[:68] + bytes(4) + good[72:])
+without = backup.create(str(out))
+check("damaged" not in backup._read_manifest(without)["files"][backup.MEMORY_KEY], "a store that has only lost its mark does not look damaged")
+goes("and goes all the same, since somebody's memories are in it", without)
+for what, start, end in (("signature", 0, 16), ("mark", 68, 72)):
+    DB.write_bytes(good[:start] + b"\xee" * (end - start) + good[end:])
+    goes(f"so does one with a damaged {what}", backup.create(str(out)))
+DB.write_bytes(good)
+goes("and one where the store is not what the list says", rewritten(backup.create(str(out)), lambda files, _about: files.update({STORE: b""})))
+goes("or is missing", rewritten(backup.create(str(out)), lambda files, _about: files.pop(STORE)))
+goes("or is not on the list", rewritten(backup.create(str(out)), lambda _files, about: about.pop(backup.MEMORY_KEY)))
+DB.write_bytes(good[:68] + bytes(4) + good[72:])
+before_it = aged(rewritten(backup.create(str(out)), lambda _files, about: about[backup.MEMORY_KEY].pop("owner")), 50)
+check(backup.prune(str(out)) == ([], []) and before_it.exists(), "one from before there was personal memory stays")
+before_it.unlink()
+DB.write_bytes(good)
+away_now = aged(backup.create(str(out)), 50)
+with mock.patch.object(backup.tarfile, "open", side_effect=PermissionError("in use")):
+    gone, left = backup.prune(str(out))
+    check(gone == [] and str(away_now) in left and away_now.exists(), "one that is out of reach is said, and tried again, not guessed at")
+away_now.unlink()
 DB.write_bytes(b"")
 check(backup.holds_personal_memory(backup.create(str(Path(base.name) / "empty"))) is False, "an empty file holds nothing")
 DB.unlink()
+
+for key in ("schedules.db", backup.MEMORY_KEY):
+    [path] = [Path(item.path) for item in backup.items() if item.key == key]
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE t(a)")
+        conn.commit()
+    path.write_bytes(b"\0" * 16 + path.read_bytes()[16:])
+    said, heard = io.StringIO(), io.StringIO()
+    with redirect_stdout(said), redirect_stderr(heard):
+        code = backup.main(["create", "--out", str(Path(base.name) / "signature")])
+    check(code == 1 and f"DAMAGED {key}" in heard.getvalue() and "verified" not in said.getvalue(), f"a database that does not look like one is damaged, not another file ({key})", (code, said.getvalue()))
+    path.unlink()
+
+print("a folder that leads elsewhere, and one in use")
+theirs = Path(base.name) / "theirs"
+theirs.mkdir()
+for name in (backup._WORK_MARK + ".writer.lock", backup.MEMORY_KEY, "archive.tar.gz"):
+    (theirs / name).write_bytes(b"theirs")
+os.utime(theirs, (time.time() - 2 * DAY,) * 2)
+
+
+def lead(link, to):
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(to)], check=True, capture_output=True)
+    else:
+        link.symlink_to(to)
+
+
+def unlead(link):
+    link.rmdir() if os.name == "nt" else link.unlink()
+
+
+lead(out / ".kaliv-backup-leads", theirs)
+check((out / ".kaliv-backup-leads" / "archive.tar.gz").exists() and backup.prune(str(out)) == ([], []) and len(list(theirs.iterdir())) == 3, "a folder that is a link or a junction is not emptied", list(theirs.iterdir()))
+unlead(out / ".kaliv-backup-leads")
+with mock.patch.object(backup.os, "lstat", return_value=mock.Mock(st_mode=0o040755, st_reparse_tag=0x9000001A)):
+    check(not backup._leads_elsewhere("x"), "a folder in the cloud is no link")
+SLOW = """
+import sys, time
+from app import backup
+real = backup._create
+def slow(out_dir, work):
+    print(work, flush=True)
+    sys.stdin.readline()
+    return real(out_dir, work)
+backup._create = slow
+backup.create(sys.argv[1])
+"""
+slow = subprocess.Popen([sys.executable, "-c", SLOW, str(out)], env={**os.environ, "PYTHONPATH": str(ROOT / "worker")}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+working = Path(slow.stdout.readline().strip())
+os.utime(working, (time.time() - 3 * DAY,) * 2)
+check(backup.prune(str(out)) == ([], []) and working.is_dir(), "the folder of a backup that has been under way for days is let be")
+known = set(out.glob("*.tar.gz"))
+slow.communicate("go\n", timeout=60)
+[finished] = set(out.glob("*.tar.gz")) - known
+check(slow.returncode == 0 and backup.verify(str(finished))["ok"] and not working.exists(), "and it ends as it should")
+finished.unlink()
+killed = subprocess.Popen([sys.executable, "-c", SLOW, str(out)], env={**os.environ, "PYTHONPATH": str(ROOT / "worker")}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+working = Path(killed.stdout.readline().strip())
+os.utime(working, (time.time() - 3 * DAY,) * 2)
+killed.kill()
+killed.communicate()
+end = time.time() + 20
+while working.exists() and time.time() < end:
+    backup.prune(str(out))
+    time.sleep(0.1)
+check(not working.exists(), "that of one that was killed goes")
 
 print("two at a time")
 folder = Path(base.name) / "together"
@@ -317,25 +417,22 @@ root = str(rig / "notes")
 bad = [r"..\ud.txt", r"C:\ud.txt", "C:ud.txt", r"\\server\ud.txt", "a/fil:skjult", "a/.. /ud.txt", "a/x."]
 
 
-def goes(name, windows):
+def fits(name, windows):
     try:
         return bool(backup._inside(root, f"data/notes/{name}", windows=windows))
     except ValueError:
         return False
 
 
-check([n for n in bad if goes(n, True)] == [] and goes("a/b c.md", True) and goes(r"a\b:c.", False), "on Windows also with its own signs")
+check([n for n in bad if fits(n, True)] == [] and fits("a/b c.md", True) and fits(r"a\b:c.", False), "on Windows also with its own signs")
 old_way = archive_of("notes.tar.gz", {"data/notes/../../ud.txt": b"ny"}, {"notes": {"kind": "dir", "files": {r"..\..\ud.txt": backup._sha256_bytes(b"ny")}}})
 check(refused(old_way, force=True) and everything() == before, "nor by the old Windows names")
 outside = Path(base.name) / "outside"
 outside.mkdir()
 (rig / "notes").mkdir(exist_ok=True)
-if os.name == "nt":
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(rig / "notes" / "vej"), str(outside)], check=True, capture_output=True)
-else:
-    (rig / "notes" / "vej").symlink_to(outside)
+lead(rig / "notes" / "vej", outside)
 check(refused(notes("vej/ud.txt"), force=True) and refused(notes("vej/ny/ud.txt"), force=True) and list(outside.iterdir()) == [], "nor through a link that lies there")
-(rig / "notes" / "vej").rmdir() if os.name == "nt" else (rig / "notes" / "vej").unlink()
+unlead(rig / "notes" / "vej")
 check(refused(archive_of("kind.tar.gz", {"data/audit.db/x": b"ny"}, {"audit.db": {"kind": "dir", "files": {"x": backup._sha256_bytes(b"ny")}}}), force=True), "nor as another kind of thing")
 
 plans = rig / "kaliv-agent3-plans.db"
@@ -375,7 +472,22 @@ with mock.patch.object(backup.os, "replace", side_effect=not_in_place):
 backup.restore(one, force=True)
 with closing(sqlite3.connect(plans)) as conn:
     check(conn.execute("SELECT a FROM t").fetchall() == [("fra backup",)] and not [p for p in rig.iterdir() if p.name.startswith(plans.name + "-")], "and then it is replaced, log and all")
+half_way = Path(str(plans) + "-wal.before-restore")
+half_way.write_bytes(b"fra en afbrudt")
+kept = plans.read_bytes()
+check(all(refused(one, FileExistsError, force=force) for force in (False, True)) and half_way.read_bytes() == b"fra en afbrudt" and plans.read_bytes() == kept, "what a cut-off restore moved aside is not written over, also not with --force")
+half_way.unlink()
 plans.unlink()
+paired = Path(os.environ["MODELRIG_DATA"])
+beside = Path(str(paired) + "-journal")
+beside.write_bytes(b"min egen")
+settings = archive_of("json.tar.gz", {"data/data.json": b"{}"}, {"data.json": {"kind": "file", "sha256": backup._sha256_bytes(b"{}")}})
+paired.unlink(missing_ok=True)
+backup.restore(settings)
+backup.restore(settings, force=True)
+check(beside.read_bytes() == b"min egen" and paired.read_bytes() == b"{}", "a file beside one that is no database is not its log")
+beside.unlink()
+paired.unlink()
 if os.name != "nt":
     (outside / "hos-mig.md").write_text("delt")
     (rig / "notes" / "delt.md").symlink_to(outside / "hos-mig.md")
@@ -422,8 +534,30 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
     late = aged(backup.create(str(out)), 45)
     time.sleep(0.4)
     check(late.exists(), "and stops with the worker")
-(rig / "kaliv-backup-folders.json").write_text("{broken")
-check(backup.folders() == [], "a list that cannot be read stops nothing")
+FOLDERS = rig / "kaliv-backup-folders.json"
+
+
+def unknown():
+    try:
+        backup.folders()
+    except backup.FoldersUnknown:
+        return True
+    return False
+
+
+late.rename(out / late.name)
+for broken in ("{broken", '{"a": 1}', "[1]", ""):
+    FOLDERS.write_text(broken)
+    said, heard = io.StringIO(), io.StringIO()
+    before = set(out.iterdir())
+    with redirect_stdout(said), redirect_stderr(heard):
+        code = backup.main(["create", "--out", str(out)])
+    [new] = set(out.glob("*.tar.gz")) - before
+    check(unknown() and code == 1 and "BACKUP FOLDERS NOT KNOWN" in heard.getvalue() and FOLDERS.read_text() == broken and backup.verify(str(new))["ok"], f"a list that cannot be read is said, and not written over ({broken!r}); the backup is made", heard.getvalue())
+    new.unlink()
+FOLDERS.unlink()
+late = aged(backup.create(str(out)), 45)
+FOLDERS.unlink()
 again = subprocess.run([sys.executable, "-m", "app.backup", "create", "--out", str(out)], cwd=ROOT / "worker", capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT / "worker")})
 check(again.returncode == 0 and not late.exists() and json.loads((rig / "kaliv-backup-folders.json").read_text()) == [str(out)], "the command does the same, and begins the list again", again.stderr)
 
