@@ -420,6 +420,9 @@ for name, content, says in (
     made.unlink(missing_ok=True)
     (rig / "notes" / name).unlink()
 
+(rig / "notes" / "kopi.db").write_bytes(good)
+goes("a personal store among the notes counts in a backup in the old format too", rewritten(backup.create(str(out)), lambda _files, _about: None, schema=2))
+(rig / "notes" / "kopi.db").unlink()
 DB.write_bytes(good)
 ours = Path(backup.create(str(out)))
 ours.replace(whole)

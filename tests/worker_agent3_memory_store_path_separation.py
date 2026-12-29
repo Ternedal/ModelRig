@@ -13,6 +13,8 @@ from fastapi import FastAPI
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+import own_rig  # noqa: E402,F401  before the worker: it must not find the files of a real rig
 
 from app.agent3.memory_surface import mount_memory_surface  # noqa: E402
 

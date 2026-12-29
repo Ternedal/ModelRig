@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITES = ["worker_agent3_memory_api", "support/worker_memory4_write_surface", "worker_memory4_clean_store", "worker_memory4_manage",
+SUITES = ["worker_agent3_memory_api", "worker_agent3_memory_store_path_separation", "support/worker_memory4_write_surface", "worker_memory4_clean_store", "worker_memory4_manage",
           "worker_memory4_one_way_in", "worker_memory4_one_writer", "worker_memory4_personal_journey", "worker_backup"]
 passed = failed = 0
 MAKE_A_RIG = """
