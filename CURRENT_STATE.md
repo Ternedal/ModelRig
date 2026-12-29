@@ -586,6 +586,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_staged_video_sink.py`
 - `tests/worker_media_volume.py`
 - `tests/worker_media_work_area.py`
+- `tests/worker_memory4_clean_store.py`
 - `tests/worker_memory4_manage.py`
 - `tests/worker_memory4_one_way_in.py`
 - `tests/worker_memory4_one_writer.py`

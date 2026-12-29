@@ -429,7 +429,8 @@ for kind in (Legacy, Protected):
 # P2.3 on f1cabceb: the plain store lets a correction change the sensitivity, and a migrated chain keeps
 # its public versions as plain rows.
 print("a chain of mixed sensitivity, migrated")
-for sensitivities in (("public", "private"), ("private", "public", "secret"), ("operational", "private", "private")):
+for sensitivities in (("public", "private"), ("private", "public", "secret"), ("operational", "private", "private"),
+                      ("private", "public"), ("secret", "private", "operational")):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "m.db"
         store = MemoryStore(str(path))
@@ -441,15 +442,17 @@ for sensitivities in (("public", "private"), ("private", "public", "secret"), ("
         MemoryProtectionMigrator(path, MemoryProtectionCodec(Provider())).migrate()
         writer = Protected.reopen(path)
         try:
-            writer.s.delete(public.id, access=LOCAL, expected_updated_at=before_update(path, public.id))
-            check(False, "a public memory named by itself is still refused")
+            writer.s.correct(public.id, access=LOCAL, expected_updated_at=before_update(path, public.id), value="NNN-2")
+            check(False, "a public memory is not corrected here: it would be written as plain text")
         except ProtectedMemoryWriteError:
-            check(rows(path, True)[public.id][0] == "active", "a public memory named by itself is still refused")
+            check(rows(path, True)[public.id][0] == "active", "a public memory is not corrected here: it would be written as plain text")
         head = versions[-1]
         writer.s.delete(head.id, access=LOCAL, expected_updated_at=before_update(path, head.id))
         after = rows(path, True)
         check(all(empty(after[v.id]) for v in versions) and b"MMM-" not in files(path), f"{' -> '.join(sensitivities)}: all of it is forgotten", after)
         check(after[public.id][0] == "active", "the public memory beside it is untouched")
+        writer.s.delete(public.id, access=LOCAL, expected_updated_at=before_update(path, public.id))
+        check(empty(rows(path, True)[public.id]) and b"NNN" not in files(path), "and can be forgotten by itself (U2-M1h)", rows(path, True)[public.id])
         writer.close()
         writer = Protected.reopen(path)  # the store still passes its own checks
         with ProtectedMemoryReader(path, MemoryProtectionCodec(Provider())) as reader:

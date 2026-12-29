@@ -319,9 +319,16 @@ with tempfile.TemporaryDirectory() as tmp:
             conn.close()
             with Rig() as rig:
                 public = next(m for m in rig.seen() if m["id"] == "open")
-                check(not public["can_correct"] and not public["can_forget"]
-                      and [rig.change(public, v)["outcome"] for v in (ROSE, None)] == ["refused"] * 2,
-                      "a public one is shown, and says that it cannot be changed here", public)
+                check(not public["can_correct"] and public["can_forget"] and rig.change(public, ROSE)["outcome"] == "refused",
+                      "a public one is shown, and says that it can be forgotten but not corrected", public)
+                check(rig.change(public, None)["outcome"] == "done" and not [m for m in rig.seen() if m["id"] == "open"]
+                      and rig.change(public, None)["outcome"] == "gone", "it is forgotten")
+            check(all(b"offentlig" not in f.read_bytes() for f in path.parent.iterdir() if f.is_file()), "and gone from the files")
+            conn = sqlite3.connect(path)
+            left = conn.execute("SELECT subject,predicate,value,lifecycle_status,protection_state FROM agent_memories WHERE id='open'").fetchone()
+            conn.close()
+            check(left == ("", "", "", "deleted", "plaintext"), "a tombstone without content is left", left)
+            check(add(path, kind, value="efter den offentlige") is not None, "and the store takes new memories after it")
 
         print(kind + ": corrected by someone else while it is being changed")
         for value in (None, ROSE):

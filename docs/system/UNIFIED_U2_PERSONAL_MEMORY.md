@@ -118,9 +118,15 @@ Personal memory must not be switched on for real data until each of these is clo
    - The lock files are never removed. They hold for local files; network shares are not tried. A backend or a worker
      from before this takes no lock, so do not run one beside a new one.
    - **For the rig:** a power cut on Windows right after a revocation, and a restart of the packaged worker.
-6. **Stores used before this.** An earlier version could leave erased text in unused parts of the database
-   file, depending on how SQLite was built. Such a store is vacuumed once before use, or not used. And there
-   is a decided way to forget public and operational memories in the encrypted store.
+6. **Stores used before this.** Closed in the code (U2-M1h); nothing is left of it for the rig but the ordinary trial.
+   - An earlier version could leave erased text in unused parts of the database file, depending on how SQLite was
+     built. The worker that writes builds the file anew once (`VACUUM`), before anything uses it, and writes in its
+     header that it has been done (`user_version`). If something reads the store meanwhile, the old pages cannot go,
+     and the worker does not start with memory; it tries again at the next start.
+   - Public and operational memories in the encrypted store can be forgotten like any other, from a device too. They
+     are not corrected there: that would write them anew as plain text, and chat makes none.
+   - Not reached: what the disk itself keeps of a file that has become smaller, and an earlier version that writes to
+     the store afterwards.
 
 ## 3. The journey today
 
@@ -152,9 +158,8 @@ with a new app on the same file for each restart. It asserts the context the mod
 - **A write that fails** leaves nothing behind: its transaction is ended before anyone else gets the store. If
   SQLite cannot end it, the store closes itself for good, and memory is refused until the worker has been
   restarted, rather than showing something that was never stored.
-- **Mixed sensitivity.** The authority is the one over the memory named. A public or operational version it
-  replaced is erased with it. A public or operational memory named by itself is still refused by the
-  encrypted store's writer (stop 6).
+- **Mixed sensitivity.** All versions are erased together, whatever their sensitivity. In the encrypted store a
+  public or operational one is a plain row, and stays one without its content.
 - **Forgotten is not yet gone from the files.** The forget is done when it is committed: the memory is no
   longer given to anyone who asks after that. Both stores ask SQLite to overwrite erased text, but the
   write-ahead log keeps the old pages until it is emptied, and a connection in the middle of a read (which
@@ -193,8 +198,8 @@ write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write mem
 - **What is shown:** also memories that have expired, because they are still stored; they can be forgotten but
   not corrected. Not shown: secret memories, where a memory came from, and the versions a correction has
   replaced. **Those are still stored** until the memory is forgotten, so a correction does not erase the old text.
-- **What cannot be changed:** public and operational memories in the encrypted store (stop 6). They are shown
-  with `can_correct` and `can_forget` false. Chat only makes private ones.
+- **What cannot be corrected:** public and operational memories in the encrypted store (stop 6). They are shown
+  with `can_correct` false, and can be forgotten. Chat only makes private ones.
 - **A correction** is at most 4,000 characters, as long as a memory from chat can be, keeps the memory's expiry,
   and now also updates the encrypted store's exact-match index, in the same transaction. Before, a correction
   left the index stale, and every later turn was refused until it was repaired.

@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from .extraction import CompletedMemoryTurn, MemoryCandidate
+from .clean_store import clean
 from .one_writer import hold
 from .ownership import PERSONAL, claim, must_be, the_store
 from .write_api import LoopbackPolicy, PreparedTurns, build_memory4_write_router
@@ -145,6 +146,7 @@ def mount_memory4_write(
             if owner != PERSONAL:
                 raise RuntimeError(f"personal memory needs a store of its own: this one is {owner}'s")
             lock = hold(memory_path)
+            clean(memory_path)
 
         if mode == "legacy":
             if indexed_protected:
