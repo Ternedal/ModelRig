@@ -137,6 +137,9 @@ Kaliv runs. **Backups made before this (up to and including v2.0.23) copied the 
 newest content can be missing in them, although `verify` says ok: it checks the archive, not what was left out. Make
 a new backup, and keep an old one only if you know that Kaliv was stopped.
 
+**Restoring with v2.0.23 or earlier:** on a machine without data it refuses, because the program makes an audit
+file itself before it looks. Use this version or a later one; it reads the old archives.
+
 If a database is damaged, the backup says `DAMAGED`, ends with an error, and holds the rest. Stop Kaliv before a
 **restore**. It removes the log that lies beside a database it replaces.
 

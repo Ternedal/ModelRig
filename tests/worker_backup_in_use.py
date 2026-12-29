@@ -141,6 +141,58 @@ with redirect_stdout(said):
 check("forgotten since" in said.getvalue(), "a restore says that what was forgotten is back", said.getvalue())
 damaged.unlink()
 
+print("a new machine, with the command as it is typed")
+
+
+def command(rig, *arguments):
+    return subprocess.run([sys.executable, "-m", "app.backup", *arguments], cwd=ROOT / "worker", capture_output=True, text=True, env={
+        **os.environ, "PYTHONPATH": str(ROOT / "worker"), "PYTHONUTF8": "1", "KALIV_DATA_DIR": str(rig), "MODELRIG_DATA": str(rig / "m.json"), "KALIV_TOOLS_DIR": str(rig / "notes")})
+
+
+first, second = Path(base.name) / "first", Path(base.name) / "second"
+(first / "notes" / "sub").mkdir(parents=True)
+(first / "notes" / "sub" / "dyb.md").write_text("dyb", encoding="utf-8")
+(first / "m.json").write_text("{}")
+with closing(sqlite3.connect(first / "kaliv-audit.db")) as conn:
+    conn.execute("CREATE TABLE t(a)")
+    conn.execute("INSERT INTO t VALUES('gammel')")
+    conn.commit()
+second.mkdir()
+made = command(first, "create", "--out", str(Path(base.name) / "moved"))
+[moved] = (Path(base.name) / "moved").iterdir()
+check(made.returncode == 0 and "verified" in made.stdout, "a backup with notes in folders is verified", made.stdout + made.stderr)
+check(list(backup._read_manifest(str(moved))["files"]["notes"]["files"]) == ["sub/dyb.md"], "they have the same name on every system")
+put = command(second, "restore", str(moved))
+with closing(sqlite3.connect(second / "kaliv-audit.db")) as conn:
+    row = conn.execute("SELECT a FROM t").fetchall()
+check(put.returncode == 0 and row == [("gammel",)] and (second / "notes" / "sub" / "dyb.md").read_text(encoding="utf-8") == "dyb", "and can be restored on a machine that has nothing, without --force", put.stderr)
+check(command(second, "restore", str(moved)).returncode != 0 and command(second, "restore", str(moved), "--force").returncode == 0, "over something only with it")
+
+windows = Path(base.name) / "windows.tar.gz"
+with tarfile.open(moved) as was, tarfile.open(windows, "w:gz") as new:
+    for member in was:
+        content = was.extractfile(member).read()
+        if member.name == "manifest.json":
+            content = content.replace(b"sub/dyb.md", b"sub\\\\dyb.md")
+            member.size = len(content)
+        new.addfile(member, io.BytesIO(content))
+check(list(backup._read_manifest(str(windows))["files"]["notes"]["files"]) == ["sub\\dyb.md"] and backup.verify(str(windows))["ok"], "one made on Windows before is whole after all", backup.verify(str(windows)))
+third = Path(base.name) / "third"
+third.mkdir()
+check(command(third, "restore", str(windows)).returncode == 0 and (third / "notes" / "sub" / "dyb.md").is_file(), "and can be restored, its folders too")
+
+said, heard = io.StringIO(), io.StringIO()
+with mock.patch.object(backup, "verify", return_value={"ok": False, "checked": 1, "problems": ["hash mismatch: x"]}), redirect_stdout(said), redirect_stderr(heard):
+    code = backup.main(["create", "--out", str(Path(base.name) / "unverified")])
+check(code == 1 and "NOT VERIFIED" in heard.getvalue() and "verified)" not in said.getvalue(), "one that fails its check is not called verified", said.getvalue())
+
+from app import tools  # noqa: E402
+
+there = os.environ.pop("KALIV_TOOLS_DIR")
+same = [backup._notes_dir() == tools.tools_dir()]
+os.environ["KALIV_TOOLS_DIR"] = there
+check(all([*same, backup._notes_dir() == tools.tools_dir()]), "the notes are where the tools have them")
+
 print("how long it lasts")
 out = Path(base.name) / "lasts"
 personal = {days: aged(backup.create(str(out)), days) for days in (29, 31, 400)}

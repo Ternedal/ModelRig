@@ -74,7 +74,6 @@ _WORK = ".kaliv-backup-"
 # Resolve paths exactly like the worker. Relative defaults are anchored under
 # the stable Kaliv data root; explicit env overrides continue to win.
 from . import paths as _paths  # noqa: E402
-from . import tools as _tools  # noqa: E402
 
 
 @dataclass
@@ -96,6 +95,12 @@ def _backend_data() -> str:
     if value:
         return value
     return _paths.resolve("./modelrig-data.json")
+
+
+def _notes_dir() -> str:
+    """As tools.tools_dir(). Not asked there: importing tools opens the audit database, so a restore
+    would find one on a new machine and refuse, and Windows would not let it be replaced."""
+    return os.getenv("KALIV_TOOLS_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "Kaliv")
 
 
 def items() -> list[Item]:
@@ -158,7 +163,7 @@ def items() -> list[Item]:
     ]
     out = [Item(key, _resolved(default, env), "file", required=False) for key, default, env in files]
     out.insert(1, Item("data.json", _backend_data(), "file", required=False))
-    out.append(Item("notes", _tools.tools_dir(), "dir", required=False))
+    out.append(Item("notes", _notes_dir(), "dir", required=False))
     return out
 
 
@@ -244,7 +249,7 @@ def _create(out_dir: str, work: str) -> str:
                     continue
                 filed: dict = {}
                 for f in _walk(it.path):
-                    rel = os.path.relpath(f, it.path)
+                    rel = os.path.relpath(f, it.path).replace(os.sep, "/")
                     arc = f"data/{it.key}/{rel}"
                     filed[rel] = _sha256_file(f)
                     tar.add(f, arcname=arc)
@@ -364,8 +369,7 @@ def verify(archive: str) -> dict:
                     checked += 1
             else:
                 for rel, want in meta["files"].items():
-                    member = f"data/{key}/{rel}"
-                    got = _member_sha(tar, member)
+                    got = _member_sha(tar, _member(tar, key, rel))
                     if got is None:
                         problems.append(f"missing from archive: {key}/{rel}")
                     elif got != want:
@@ -373,6 +377,13 @@ def verify(archive: str) -> dict:
                     else:
                         checked += 1
     return {"ok": not problems, "checked": checked, "problems": problems}
+
+
+def _member(tar: tarfile.TarFile, key: str, rel: str) -> str:
+    """Where a file of a folder is in the archive. A backup made on Windows before U2-M1i names it with
+    a backslash in the manifest, and with a slash in the archive."""
+    name = f"data/{key}/{rel}"
+    return name if name in tar.getnames() else name.replace("\\", "/")
 
 
 def _member_sha(tar: tarfile.TarFile, name: str) -> Optional[str]:
@@ -428,8 +439,9 @@ def restore(archive: str, force: bool = False) -> dict:
             else:
                 os.makedirs(it.path, exist_ok=True)
                 for rel in meta["files"]:
-                    dest = os.path.join(it.path, rel)
-                    _extract_to(tar, f"data/{key}/{rel}", dest)
+                    member = _member(tar, key, rel)
+                    dest = os.path.join(it.path, *member.split("/")[2:])
+                    _extract_to(tar, member, dest)
                     restored.append(dest)
     return {"restored": restored}
 
@@ -466,6 +478,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.cmd == "create":
         path = create(args.out)
         res = verify(path)  # never hand back a backup without checking it
+        if not res["ok"]:
+            print(f"NOT VERIFIED {path}: {'; '.join(res['problems'])}", file=sys.stderr)
+            return 1
         print(f"created {path} ({res['checked']} files, verified)")
         damaged = sorted(key for key, meta in _read_manifest(path)["files"].items() if meta.get("damaged"))
         for key in damaged:
