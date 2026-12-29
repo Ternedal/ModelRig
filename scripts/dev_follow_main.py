@@ -26,11 +26,15 @@ What it deliberately does not do:
   primary checkout of a repository, which is what a campaign runs from. The
   marker in the worktree's own git directory names the worktree and the
   status directory it was opted in with; a pass with another one is refused.
-* It never moves backwards, never touches a dirty tree or a branch, and does
-  nothing while ``PAUSE`` exists in the status directory. ``PAUSE`` is looked
-  for at the start, again immediately before the checkout, and again before
-  the appliance is started. Rig days pause it: ``pause --wait-seconds N``
-  writes ``PAUSE`` and waits until no pass is running.
+* It never moves backwards and never touches a dirty tree or a branch.
+* A pass stops where it finds ``PAUSE`` in the status directory. It looks at
+  the start, again immediately before the checkout, again before the
+  appliance is started, and every few seconds of the watch. Between two
+  looks it does not see the file: a ``PAUSE`` written by hand in the instant
+  between the look and the checkout does not stop that one move. Rig days
+  therefore use ``pause --wait-seconds N``. It writes ``PAUSE`` and waits
+  until no pass is running; once it answers 0, nothing is running and the
+  next pass stops at its start.
 * One pass at a time: a pass holds a lock in the status directory, and a
   second one that finds it held does nothing.
 * It needs no token. The repository is public; GITHUB_TOKEN or GH_TOKEN is
@@ -89,6 +93,9 @@ MAX_CANDIDATES = 10
 MAX_CHECK_PAGES = 5
 HTTP_TIMEOUT_SECONDS = 20
 RESTART_TIMEOUT_SECONDS = 900
+# A watch can last an hour. It looks for PAUSE at least this often, so that a
+# pause is not kept waiting by a pass that is only watching.
+WATCH_PAUSE_LOOK_SECONDS = 2.0
 # What "healthy" means on the dev channel: the soak gate's fields, minus the
 # supervisor heartbeat. The dev appliance stops the installed appliance's
 # supervisor, so that file stands still by design.
@@ -465,10 +472,18 @@ def watch(
     interval: int,
     expected_sha: str,
     journal: Path,
+    paused: Callable[[], str | None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Probe what was just started until ``seconds`` have passed. Every probe is journalled."""
+    """Probe what was just started until ``seconds`` have passed. Every probe is journalled.
+
+    ``paused`` answers the reason in ``PAUSE``, or None. Where it is given,
+    the watch asks before every probe and at least every
+    WATCH_PAUSE_LOOK_SECONDS in between, and ends when there is one. A watch
+    that ended that way is ``unhealthy`` if a probe was red and ``paused``
+    otherwise: it never says ``healthy`` about time it did not watch.
+    """
     absent = journal.with_name("no-supervisor-on-the-dev-channel")
     started = clock()
     report: dict = {
@@ -480,10 +495,15 @@ def watch(
         "worker_commit": "not reported",
         "supervisor_looping": "not judged on the dev channel",
         "journal": str(journal),
+        "ended": "time",
+        "pause_reason": None,
     }
     journal.parent.mkdir(parents=True, exist_ok=True)
+    # One look before the first probe, then one after every piece of every wait.
+    # A PAUSE that was seen once ends the watch, also if it is gone a moment later.
+    reason = paused() if paused is not None else None
     with journal.open("a", encoding="utf-8") as handle:
-        while True:
+        while reason is None:
             record = probe(backend_url=backend_url, worker_url=worker_url, heartbeat=absent, heartbeat_settle_seconds=0.0)
             handle.write(json.dumps(record, sort_keys=True, default=str) + "\n")
             handle.flush()
@@ -503,8 +523,26 @@ def watch(
             remaining = seconds - (clock() - started)
             if remaining <= 0:
                 break
-            sleep(min(interval, remaining))
-    report["verdict"] = "healthy" if report["healthy_probes"] == report["probes"] else "unhealthy"
+            nap = min(interval, remaining)
+            if paused is None:
+                sleep(nap)
+                continue
+            # The same wait in short pieces, with a look for PAUSE after each.
+            napping_from = clock()
+            while True:
+                reason = paused()
+                left = nap - (clock() - napping_from)
+                if reason is not None or left <= 0:
+                    break
+                sleep(min(WATCH_PAUSE_LOOK_SECONDS, left))
+    if reason is not None:
+        report.update(ended="paused", pause_reason=reason)
+    if report["healthy_probes"] != report["probes"]:
+        report["verdict"] = "unhealthy"
+    elif report["ended"] == "paused":
+        report["verdict"] = "paused"
+    else:
+        report["verdict"] = "healthy"
     return report
 
 
@@ -518,7 +556,11 @@ def pause_reason(status_dir: Path) -> str | None:
     pause = status_dir / PAUSE_FILE
     if not pause.exists():
         return None
-    first = pause.read_text(encoding="utf-8", errors="replace").strip().splitlines()[:1] if pause.is_file() else []
+    try:
+        first = pause.read_text(encoding="utf-8", errors="replace").strip().splitlines()[:1] if pause.is_file() else []
+    except OSError:
+        # It is there and cannot be read (being written, or just removed): that is a pause, not an error.
+        first = []
     return first[0][:200] if first else "PAUSE exists in the status directory"
 
 
@@ -574,7 +616,8 @@ def pause(status_dir: Path, reason: str, wait_seconds: int, *, clock: Callable[[
             return 0, {"paused": True, "idle": True, "reason": pause_reason(status_dir), "status_dir": str(status_dir)}
         if clock() - started >= wait_seconds:
             return 3, {"paused": True, "idle": False, "reason": pause_reason(status_dir), "status_dir": str(status_dir),
-                       "note": "a pass is still running; it stops at its next look for PAUSE"}
+                       "note": "a pass is still running; it ends at its next look for PAUSE (before a checkout, before the start, "
+                               "and every few seconds of a watch). A start command that is already running is waited out"}
         sleep(min(1.0, max(0.0, wait_seconds - (clock() - started))))
 
 
@@ -672,8 +715,13 @@ def run(
                         interval=watch_plan["interval"],
                         expected_sha=green["sha"],
                         journal=status_dir / f"watch-{green['sha'][:12]}.jsonl",
+                        paused=lambda: pause_reason(status_dir),
                     )
-                    if receipt["watch"]["verdict"] != "healthy":
+                    if receipt["watch"]["verdict"] == "paused":
+                        receipt.update(outcome="moved-watch-paused",
+                                       reason=f"the appliance started; PAUSE ended the watch after {receipt['watch']['probes']} probes, none of them red: "
+                                              + str(receipt["watch"]["pause_reason"]))
+                    elif receipt["watch"]["verdict"] != "healthy":
                         receipt.update(outcome="moved-unhealthy", reason="the appliance started, but the watch saw a red probe or another commit")
                         code = 4
     except Paused as exc:
@@ -738,7 +786,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--start-dev-appliance", action="store_true", help="after a move, start the dev appliance from the worktree")
             p.add_argument("--appliance-dir", help="-ApplianceDir for the dev-appliance start script (absolute)")
             p.add_argument("--skip-visionrig", action="store_true", help="pass -SkipVisionRig to the start script")
-            p.add_argument("--watch-seconds", type=int, help="after a start, probe the appliance for this long")
+            p.add_argument("--watch-seconds", type=int, help="after a start, probe the appliance for this long; PAUSE ends the watch")
             p.add_argument("--watch-interval-seconds", type=int, default=300)
             p.add_argument("--backend-url", default="http://127.0.0.1:8080")
             p.add_argument("--worker-url", default="http://127.0.0.1:8099")

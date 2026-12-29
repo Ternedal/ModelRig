@@ -793,6 +793,96 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     report, _, _, _ = timed_watch([{"observed_at": None, "detail": "x"}], 300, 300)
     check(report["verdict"] == "unhealthy" and report["healthy_probes"] == 0, "a malformed probe record is red")
 
+    # PAUSE ends a watch. A pass that only watches must not keep a pause waiting for an hour.
+    def paused_watch(records, seconds, interval, pause_at):
+        """A watch on a made-up clock, where PAUSE is there once the clock has reached ``pause_at``."""
+        now = [0.0]
+        naps: list[float] = []
+        looks: list[float] = []
+        probed_at: list[float] = []
+
+        def nap(duration: float) -> None:
+            naps.append(duration)
+            if len(naps) > 5000 or duration <= 0:
+                raise AssertionError("the watch does not stop waiting")
+            now[0] += duration
+
+        def paused():
+            looks.append(now[0])
+            return "rigdag 30/12" if pause_at is not None and now[0] >= pause_at else None
+
+        def probe(**_kwargs):
+            probed_at.append(now[0])
+            if len(probed_at) > 50:
+                raise AssertionError("the watch does not stop")
+            return records[min(len(probed_at), len(records)) - 1]
+
+        journal = base / f"watch-unit-{next(clones)}" / "watch.jsonl"
+        report = follow.watch(probe, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=seconds, interval=interval, expected_sha=c3, journal=journal,
+                              paused=paused, sleep=nap, clock=lambda: now[0])
+        return report, probed_at, naps, looks, now[0]
+
+    look = follow.WATCH_PAUSE_LOOK_SECONDS
+    check(0 < look <= 5, f"a watch looks for PAUSE at least every few seconds ({look})")
+    report, probed_at, naps, looks, _ = paused_watch([green_probe()], 600, 300, None)
+    check(report["verdict"] == "healthy" and report["ended"] == "time" and report["pause_reason"] is None and probed_at == [0.0, 300.0, 600.0],
+          f"a watch that is never paused probes when it did before: at the start, in the middle and at the end ({probed_at})")
+    check(naps and max(naps) <= look and abs(sum(naps) - 600) < 1e-6 and all(b - a <= look for a, b in zip(looks, looks[1:])),
+          "between two probes it waits in short pieces and looks for PAUSE after each: no stretch without a look is longer than the limit")
+    report, probed_at, _, _, ended_at = paused_watch([green_probe()], 3600, 300, 450)
+    check(report["verdict"] == "paused" and report["ended"] == "paused" and report["pause_reason"] == "rigdag 30/12" and probed_at == [0.0, 300.0] and report["healthy_probes"] == 2,
+          f"PAUSE written between two probes ends the watch: no probe after it, and the report says paused, with the reason ({report['verdict']}, {probed_at})")
+    check(450 <= ended_at <= 450 + look, f"and it ends within the limit of the PAUSE, not at the next probe or after the hour ({ended_at})")
+    report, probed_at, naps, _, _ = paused_watch([green_probe()], 3600, 300, 0)
+    check(report["verdict"] == "paused" and report["probes"] == 0 and probed_at == [] and naps == [], "PAUSE that is there when the watch begins: no probe at all, and that is paused, never healthy")
+    report, probed_at, _, _, _ = paused_watch([green_probe(), green_probe(worker_healthy=False)], 3600, 300, 450)
+    check(report["verdict"] == "unhealthy" and report["ended"] == "paused" and report["first_red"]["red"] == ["worker_healthy"] and probed_at == [0.0, 300.0],
+          "a red probe before the PAUSE stays red: the pause ends the watch and hides nothing")
+    report, probed_at, _, _, _ = paused_watch([green_probe()], 300, 300, 301)
+    check(report["verdict"] == "healthy" and report["ended"] == "time" and probed_at == [0.0, 300.0], "a PAUSE that comes after the watch is over changes nothing in it")
+    report, probed_at, _, _, _ = paused_watch([green_probe()], 600, 300, 300)
+    check(report["verdict"] == "paused" and probed_at == [0.0], "PAUSE that is there when a probe is due: the look comes first, and the probe is not made")
+    flicker = {"looks": 0, "now": 0.0, "probes": 0}
+
+    def seen_once():
+        flicker["looks"] += 1
+        return "rigdag 30/12" if flicker["looks"] == 5 else None
+
+    def count_probe(**_kwargs):
+        flicker["probes"] += 1
+        if flicker["probes"] > 50:
+            raise AssertionError("the watch does not stop")
+        return green_probe()
+
+    report = follow.watch(count_probe, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=3600, interval=300, expected_sha=c3,
+                          journal=base / f"watch-unit-{next(clones)}" / "watch.jsonl", paused=seen_once,
+                          sleep=lambda duration: flicker.__setitem__("now", flicker["now"] + duration), clock=lambda: flicker["now"])
+    check(report["verdict"] == "paused" and report["pause_reason"] == "rigdag 30/12" and flicker["probes"] == 1 and flicker["looks"] == 5,
+          f"a PAUSE that was seen once ends the watch, also if it is gone at the next look ({flicker['probes']} probes, {flicker['looks']} looks)")
+
+    # A PAUSE that is there and cannot be read is a pause, not an error in the middle of a watch.
+    unreadable = base / "unreadable-status"
+    unreadable.mkdir()
+    (unreadable / "PAUSE").write_text("rigdag\n", encoding="utf-8")
+    real_read_text = Path.read_text
+
+    def refusing_read_text(self, *args, **kwargs):
+        if self.name == "PAUSE":
+            raise PermissionError(13, "sharing violation", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    Path.read_text = refusing_read_text
+    try:
+        try:
+            answer = follow.pause_reason(unreadable)
+        except OSError as exc:
+            answer = f"raised {type(exc).__name__}"
+    finally:
+        Path.read_text = real_read_text
+    check(answer == "PAUSE exists in the status directory" and follow.pause_reason(unreadable) == "rigdag" and follow.pause_reason(base / "no-such-status") is None,
+          f"a PAUSE that cannot be read pauses, under a stand-in reason ({answer})")
+
+
     # End to end: the real probe against a loopback appliance, after a real move.
     def appliance_is(full_ok: bool = True, tools_ok: bool = True, commit: str | None = c3) -> None:
         FakeAppliance.full_ok, FakeAppliance.tools_ok, FakeAppliance.commit = full_ok, tools_ok, commit
@@ -821,6 +911,41 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     check(code == 3 and receipt.get("watch") is None, "a start that failed is exit 3 and is not watched")
     code, receipt, _ = run(clone("watch-dry", c1), "--dry-run", *watch_flags)
     check(code == 0 and receipt.get("watch") is None, "--dry-run does not watch")
+
+    # End to end, with real processes: a pause is not kept waiting by a pass that is only watching.
+    world([qualified(c3, 30)])
+    appliance_is()
+    pause_status = base / "watch-pause-status"
+    tree = clone("watch-pause", c1, status_dir=pause_status)
+    long_watch = ["--restart-json", json.dumps([sys.executable, "-c", "pass"]), "--watch-seconds", "120", "--watch-interval-seconds", "60", "--backend-url", APPLIANCE, "--worker-url", APPLIANCE]
+    watching = subprocess.Popen([*cli, "run", "--worktree", str(tree), "--status-dir", str(pause_status), *long_watch], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")})
+    watch_journal = pause_status / f"watch-{c3[:12]}.jsonl"
+    deadline = time.monotonic() + 30
+    while not (watch_journal.is_file() and watch_journal.read_text(encoding="utf-8").strip()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    first_probe_made = watch_journal.is_file() and bool(watch_journal.read_text(encoding="utf-8").strip())
+    began = time.monotonic()
+    proc = subprocess.run([*cli, "pause", "--status-dir", str(pause_status), "--reason", "rigdag 30/12", "--wait-seconds", "30"], capture_output=True, text=True, timeout=90)
+    took = time.monotonic() - began
+    try:
+        out, _ = watching.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        watching.kill()
+        out, _ = watching.communicate()
+    receipt = json.loads(out) if out.strip().startswith("{") else {}
+    seen_watch = receipt.get("watch") or {}
+    check(first_probe_made and proc.returncode == 0 and json.loads(proc.stdout).get("idle") is True and took < 20,
+          f"pause --wait-seconds answers 0 within seconds while a pass is in a two-minute watch (exit {proc.returncode} after {took:.1f} s)")
+    check(watching.returncode == 0 and receipt.get("outcome") == "moved-watch-paused" and seen_watch.get("verdict") == "paused" and seen_watch.get("ended") == "paused"
+          and seen_watch.get("probes", 0) >= 1 and seen_watch.get("healthy_probes") == seen_watch.get("probes") and "rigdag 30/12" in str(receipt.get("reason")) and head(tree) == c3,
+          f"the watching pass ends with exit 0 and says what happened: moved, started, and the watch ended at PAUSE ({receipt.get('outcome')})")
+    history = pause_status / "history.jsonl"
+    last = json.loads(history.read_text(encoding="utf-8").splitlines()[-1]) if history.is_file() and history.read_text(encoding="utf-8").strip() else {}
+    check(last.get("outcome") == "moved-watch-paused" and follow.take_lock(pause_status) is not None, "its receipt is written, and the lock is free")
+    code, receipt, _ = run(tree, *long_watch, status_dir=pause_status)
+    check(code == 0 and receipt.get("outcome") == "paused" and receipt.get("watch") is None, "and the next pass stops at its start")
+
     started = follow.time.monotonic()
     record = collector.probe(backend_url=APPLIANCE, worker_url=APPLIANCE, heartbeat=base / "no-heartbeat", heartbeat_settle_seconds=0.0)
     check(follow.time.monotonic() - started < 5 and record["supervisor_looping"] is False and all(record[field] is True for field in follow.DEV_HEALTH_FIELDS) and record["detail"]["worker_commit_sha"] == c3, "the real probe answers at once without a heartbeat and carries the worker's commit")

@@ -25,7 +25,7 @@ To ting på riggen må ikke forveksles, og det er hele sikkerhedsspørgsmålet h
 
 **D3. Kun fremad, kun på fuld SHA.** Worktree'et flyttes med `git fetch origin <fuld sha>` og `git checkout --detach`, og `HEAD` kontrolleres bagefter. Det flyttes ikke, hvis det har lokale ændringer eller utrackede filer, står på en gren, har en anden `origin`, eller ikke ligger bag den grønne commit.
 
-**D4. `PAUSE` stopper alt.** Ligger filen `PAUSE` i statusmappen, spørger værktøjet ikke engang GitHub. Der ses efter den igen umiddelbart før checkout, sammen med alt det andet, der gjaldt ved starten (markør, ren, detached, samme `HEAD`), og en tredje gang før appliancen startes. Kun én kørsel ad gangen: en kørsel holder en lås i statusmappen, og en anden, der finder den holdt, gør ingenting. `pause --wait-seconds N` skriver `PAUSE` og venter, til ingen kørsel er i gang. Første linje i filen er begrundelsen i kvitteringen. En rigdag begynder med at sætte `PAUSE` og køre `start-dev-appliance.ps1 -Stop`, så release-appliancen er tilbage.
+**D4. `PAUSE` stopper en kørsel, hvor den ser filen, og `pause` siger, hvornår intet kører.** Ligger filen `PAUSE` i statusmappen ved start, spørger værktøjet ikke engang GitHub. Der ses efter den igen umiddelbart før checkout, sammen med alt det andet, der gjaldt ved starten (markør, ren, detached, samme `HEAD`), en tredje gang før appliancen startes, og mindst hvert andet sekund, mens der holdes øje (D8). Mellem to kig ser kørslen ikke filen: en `PAUSE`, der skrives i hånden i øjeblikket mellem kigget og selve checkoutet, stopper ikke det ene flyt, men starten bagefter, og kvitteringen siger `moved-paused`. En startkommando, der allerede kører, ventes ud (højst 15 minutter). Kun én kørsel ad gangen: en kørsel holder en lås i statusmappen, og en anden, der finder den holdt, gør ingenting. Derfor er `pause --wait-seconds N` vejen ind i en rigdag: den skriver `PAUSE` og venter, til ingen kørsel er i gang. Svarer den 0, kører intet, og den næste kørsel stopper ved start. Svarer den 3, kører en kørsel endnu. Første linje i filen er begrundelsen i kvitteringen. En rigdag begynder med `pause` og derefter `start-dev-appliance.ps1 -Stop`, så release-appliancen er tilbage.
 
 **D5. Efter et flyt startes dev-appliancen med det eksisterende script.** `--start-dev-appliance` kalder `scripts\start-dev-appliance.ps1` fra det flyttede worktree på samme måde som `START_DEV_APPLIANCE.cmd`. Der er ingen ny startlogik. Scriptet melder selv, om appliancen kom op; kom den ikke, slutter kørslen med exit 3, og kvitteringen siger, at worktree'et er flyttet, men starten fejlede. Kom den op, men bliver ikke sund, er det exit 4 (D8).
 
@@ -33,7 +33,7 @@ To ting på riggen må ikke forveksles, og det er hele sikkerhedsspørgsmålet h
 
 **D7. Intet token.** Repoet er offentligt, og værktøjet læser kun. Står `GITHUB_TOKEN` eller `GH_TOKEN` i miljøet, bruges det til at hæve rate-grænsen og skrives aldrig ud. Der lægges ingen hemmelighed i den planlagte opgave.
 
-**D8. Efter en start holdes der øje med appliancen.** `--watch-seconds` prøver backend og worker i den tid, du angiver, med soak-gatens egen probe (`kaliv_recovery_soak_collector.probe`). Sundt betyder det samme som i gate 9, minus supervisor-heartbeatet, som står stille på dev-kanalen med vilje. Melder workeren en anden commit end den, der lige er tjekket ud, er det rødt. Én rød prøve giver exit 4. Det er hverken en soak eller evidens.
+**D8. Efter en start holdes der øje med appliancen.** `--watch-seconds` prøver backend og worker i den tid, du angiver, med soak-gatens egen probe (`kaliv_recovery_soak_collector.probe`). Sundt betyder det samme som i gate 9, minus supervisor-heartbeatet, som står stille på dev-kanalen med vilje. Melder workeren en anden commit end den, der lige er tjekket ud, er det rødt. Én rød prøve giver exit 4. `PAUSE` afslutter vagten inden for få sekunder: kvitteringen siger `moved-watch-paused`, og det er exit 0, medmindre en prøve allerede var rød. En vagt, der blev afbrudt, kalder sig aldrig sund. Det er hverken en soak eller evidens.
 
 **D9. Mere end det kører ikke uden dig i første udgave.** Gennemgangen i afsnit 2a viser, at ingen af V1-gaterne kan køre uden opsyn på dev-appliancen, som den er. Latency om natten er et valg for sig (Q5).
 
@@ -112,7 +112,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\an001\Desktop\Model
 `tests/workflow_dev_follow_main.py` driver værktøjet mod en falsk GitHub og kasserede repoer:
 
 1. Grøn kræver begge svar; én fejlet, uafsluttet eller manglende kontrol gør commit'en ikke-grøn.
-2. Kun et tilmeldt worktree flyttes, kun fremad, kun rent og detached, og aldrig under `PAUSE`. Et linket worktree tilmelder ikke den checkout, det er oprettet fra.
+2. Kun et tilmeldt worktree flyttes, kun fremad, kun rent og detached, og ikke når `PAUSE` ligger der ved start eller ved kigget umiddelbart før checkout. Et linket worktree tilmelder ikke den checkout, det er oprettet fra.
 3. Uden brugbart svar fra GitHub flyttes ingenting.
 4. Kommandoen bagefter kører kun efter et rigtigt flyt, og dens fejl skjules ikke.
 5. En kvittering påstår aldrig at være evidens, og et token skrives aldrig ud.
@@ -139,6 +139,8 @@ ChatGPT's review af `65b68a670a183d5548aaed5814bd3485239f51e6` gav tre blokerend
 - **Checkoutet kunne flyttes uden bevis for grøn CI.** En grøn kvalifikation og `stage-b-verdict` alene var nok. Nu gælder D2 (c) til (e), og et check, der mangler, er ikke grønt. Én kørsel koster fem forespørgsler mod før to.
 - **`PAUSE` skrevet, mens GitHub blev spurgt, stoppede ikke flyttet.** Nu ses der efter den igen før checkout og før start (D4), og en lås sørger for én kørsel ad gangen.
 - **Et almindeligt, rent, detached checkout kunne tilmeldes ved en fejl.** Nu kan kun et linket worktree tilmeldes, og markøren er bundet til worktree og statusmappe (D1).
+
+**Fundet af forfatteren selv samme dag, mens gen-reviewet stod åbent:** låsen holdes, mens der holdes øje, og den planlagte opgave holder øje i en time. `pause --wait-seconds 900` på en rigdag ventede derfor et kvarter og svarede 3, selv om intet længere kunne flytte sig. Nu ser vagten efter `PAUSE` mindst hvert andet sekund og ender der (D8). Samtidig er D4 skrevet om, så den siger præcis, hvad `PAUSE` lover: den gamle overskrift, "`PAUSE` stopper alt", lovede mere, end en fil kan holde i øjeblikket mellem et kig og et checkout.
 
 **Efterprøvet lokalt:** `tests/workflow_dev_follow_main.py` har 251 kontroller (185 før), med rigtige Git-repoer og en efterlignet GitHub. De nye tests er røde mod den reviewede kode.
 
