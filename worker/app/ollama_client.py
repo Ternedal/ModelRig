@@ -236,7 +236,7 @@ class NotThisMachineError(OllamaError):
 
 
 async def chat_on_this_machine(messages: list[dict], model: str, *,
-                               format: dict, num_ctx: int) -> str:
+                               format: dict, num_predict: int, max_tokens: int) -> str:
     """One chat that must stay on this machine and must be read whole.
 
     For what Kaliv holds in mind: the user's words, what the camera reported,
@@ -250,11 +250,17 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
     Ollama's default is to drop text from a prompt that is too long, and to
     drop the start again while it answers. Both are switched off: it refuses the
     prompt, counted with the model's own tokenizer and template, or ends the
-    answer. Any status but 200 is refused here. So is anything but one
-    unambiguous document (no key twice) that says the model itself stopped:
-    ``done`` true and ``done_reason`` "stop". In Ollama 0.40.16 the reason is
-    "length" when the room ran out, and left out when the connection to the
-    model was lost, so a missing reason is not a finished answer.
+    answer. The window is the one the ordinary chat gets: asking for another size
+    makes Ollama load the model again, now and for the next ordinary chat. So
+    ``num_predict`` ends an answer that never stops.
+
+    Any status but 200 is refused here. So is anything but one unambiguous
+    document (no key twice) that says the model itself stopped: ``done`` true and
+    ``done_reason`` "stop". In Ollama 0.40.26 the reason is "length" when the room
+    or the limit ran out, and left out when the connection to the model was lost,
+    so a missing reason is not a finished answer. Prompt and answer may use
+    ``max_tokens`` together, by Ollama's own count. The caller plans for that; an
+    answer that used more, or does not say, is refused all the same.
 
     Errors say what failed and never repeat what Ollama wrote back, which can
     hold the prompt.
@@ -264,7 +270,7 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
             "the configured Ollama address is not an IPv4 loopback address; nothing was sent")
     await require_local_model(model)
     body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE,
-            "format": format, "options": {"num_ctx": num_ctx}, "truncate": False, "shift": False}
+            "format": format, "options": {"num_predict": num_predict}, "truncate": False, "shift": False}
     failure = ""
     try:
         async with _local_client(TIMEOUT) as c:
@@ -285,9 +291,14 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
     if not isinstance(content, str) or answer.get("done") is not True:
         raise OllamaError("the local Ollama gave no finished answer")
     if answer.get("done_reason") == "length":
-        raise OllamaError("the answer did not fit the model's window")
+        raise OllamaError("the answer did not fit the model's window or its limit")
     if answer.get("done_reason") != "stop":
         raise OllamaError("the local Ollama gave no finished answer")
+    used = [answer.get("prompt_eval_count"), answer.get("eval_count")]
+    if any(type(count) is not int or count < 1 for count in used):
+        raise OllamaError("the local Ollama did not say how many tokens it used")
+    if sum(used) > max_tokens:
+        raise OllamaError("the prompt and the answer used more than the token budget")
     return content
 
 
