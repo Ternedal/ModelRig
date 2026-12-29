@@ -210,11 +210,11 @@ def judged(value: dict[str, Any]) -> list[str]:
     return evidence_for(ROOT, value, CANDIDATE)["errors"]
 
 
-def evidence_for(root: Path, value: dict[str, Any], candidate: dict[str, str]) -> dict[str, Any]:
+def evidence_for(root: Path, value: dict[str, Any], candidate: dict[str, str], name: str = "voice") -> dict[str, Any]:
     path = Path(tempfile.mkdtemp(dir=root / "validation")) / "voice.json"
     try:
         path.write_text(json.dumps(value), encoding="utf-8")
-        return campaign.validate_evidence(root, "voice", path, candidate=candidate, thresholds={},
+        return campaign.validate_evidence(root, name, path, candidate=candidate, thresholds={},
                                           now=datetime.now(timezone.utc), max_age_hours=168.0)
     finally:
         path.unlink()
@@ -252,8 +252,8 @@ def git(root: Path, *args: str) -> str:
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def carried(*changes: str, **texts: str) -> tuple[str, str]:
-    """(the campaign's verdict on a voice report, the verdict on a Stage A receipt), both
+def carried(*changes: str, **texts: str) -> tuple[str, str, str]:
+    """(the campaign's verdict on a voice report and on a preflight report, the verdict on a Stage A receipt), all
     taken on one commit and asked about on the next, which gives `changes` another text."""
     after = {**dict.fromkeys(changes, "b"), **texts}
     with tempfile.TemporaryDirectory() as raw:
@@ -278,45 +278,52 @@ def carried(*changes: str, **texts: str) -> tuple[str, str]:
                 (root / name).write_text(text, encoding="utf-8")
                 git(root, "add", "--", name)
             git(root, "commit", "-qm", "next")
-            new = {"version": "1.0.1", "git_sha": git(root, "rev-parse", "HEAD")}
+            new = {"version": "1.0.1" if "VERSION" in after else "1.0.0", "git_sha": git(root, "rev-parse", "HEAD")}
             try:
                 receipts.validate("stage_a", new["git_sha"], planner_model="m")
                 receipt = "reused"
             except receipts.ReceiptError as exc:
                 receipt = str(exc)
-        return evidence_for(root, value, new)["status"], receipt
+        # The fingerprint is given as the same on both sides, so that only the scope can refuse.
+        code = {"code_sha256": "c" * 64}
+        preflight = {"schema": campaign.PREFLIGHT_SCHEMA, "generated_at": stamp(1), "candidate": {**old, **code}, "ready": True,
+                     "checks": [{"name": "backend", "status": "ok"}]}
+        return evidence_for(root, value, new)["status"], evidence_for(root, preflight, {**new, **code}, "preflight")["status"], receipt
 
 
 NO = "scope cannot be reused: False"
 BUMP = {**{name: text.replace(VERSION, "9.8.7") for name, text in SITES.items()}, "VERSION": "9.8.7\n"}
+BUMP["android/app/build.gradle.kts"] = BUMP["android/app/build.gradle.kts"].replace(CODE[0], "versionCode = 99999")
 APP = "android/app/build.gradle.kts"
-for texts, voice, label in (
-    ({APP: GRADLE.replace(MEDIA3[1], "9.9.9")}, "fail", "another Media3 (review 6528728471)"),
-    ({APP: GRADLE.replace(CODE[0], "versionCode = 99999")}, "pass", "only the build number"),
-    (BUMP, "pass", "a whole version bump (review 6537371588)"),
-    ({**BUMP, APP: BUMP[APP].replace(MEDIA3[1], "9.9.9")}, "fail", "a bump and Media3"),
+for texts, voice, preflight, label in (
+    ({APP: GRADLE.replace(MEDIA3[1], "9.9.9")}, "fail", "pass", "another Media3 (review 6528728471)"),
+    ({APP: GRADLE.replace(CODE[0], "versionCode = 99999")}, "pass", "pass", "only the build number"),
+    ({APP: GRADLE.replace(CODE[0], "versionCode = 999999999999999999999")}, "fail", "pass", "a build number Android cannot hold (review 6541112625)"),
+    (BUMP, "pass", "fail", "a whole version bump (reviews 6537371588 and 6541112625)"),
+    ({**BUMP, APP: BUMP[APP].replace(MEDIA3[1], "9.9.9")}, "fail", "fail", "a bump and Media3"),
 ):
     got = carried(**texts)
-    check(got == (voice, NO), f"{label}: voice {got[0]}, Stage A receipt {got[1]}")
-for change, voice, receipt in (
+    check(got == (voice, preflight, NO), f"{label}: voice {got[0]}, preflight {got[1]}, Stage A receipt {got[2]}")
+for change, voice, preflight, receipt in (
     # Each of these once let an old voice report through: the reviews of #2751 and #2757.
-    ("worker/app/person_registry.py", "fail", NO),
-    ("worker/run_worker.py", "fail", NO),
-    ("backend/go.mod", "fail", NO),
-    ("android/app/src/main/Voice.kt", "fail", NO),
-    ("eval/voice_baseline_manifest.v1.json", "fail", NO),
-    ("scripts/start-stage-a-validation-stack.ps1", "fail", NO),
-    ("scripts/proof_stage_a_current.py", "fail", NO),
-    ("scripts/stamp_build_identity.py", "fail", NO),
-    ("START_STAGE_A_VOICE_TEST.cmd", "fail", NO),
-    ("VERSION", "fail", NO),
+    ("worker/app/person_registry.py", "fail", "fail", NO),
+    ("worker/run_worker.py", "fail", "fail", NO),
+    ("backend/go.mod", "fail", "fail", NO),
+    ("android/app/src/main/Voice.kt", "fail", "pass", NO),
+    ("eval/voice_baseline_manifest.v1.json", "fail", "fail", NO),
+    ("scripts/start-stage-a-validation-stack.ps1", "fail", "fail", NO),
+    ("scripts/proof_stage_a_current.py", "fail", "fail", NO),
+    ("scripts/stamp_build_identity.py", "fail", "fail", NO),
+    ("START_STAGE_A_VOICE_TEST.cmd", "fail", "fail", NO),
+    ("VERSION", "fail", "fail", NO),
+    (".github/workflows/candidate-apk.yml", "fail", "fail", NO),
     # The judges do not make the proof. The campaign asks the new ones; a receipt asks nobody.
-    ("scripts/voice_manual_evidence.py", "pass", NO),
-    ("scripts/evidence_age.py", "pass", NO),
-    ("docs/x.md", "pass", "reused"),
+    ("scripts/voice_manual_evidence.py", "pass", "pass", NO),
+    ("scripts/evidence_age.py", "pass", "pass", NO),
+    ("docs/x.md", "pass", "pass", "reused"),
 ):
     got = carried(change)
-    check(got == (voice, receipt), f"{change} changed: voice {got[0]}, Stage A receipt {got[1]}")
+    check(got == (voice, preflight, receipt), f"{change} changed: voice {got[0]}, preflight {got[1]}, Stage A receipt {got[2]}")
 with patch.dict(evidence.TRIGGERS, {"manual-01": "another trigger"}):
     check(carried("docs/x.md")[0] == "fail", "a carried report is judged by the trials' rule of today")
 strict = lambda raw, *, now, max_age_hours: "are too old" if now - evidence.evidence_age.moment(raw) > timedelta(hours=2) else None

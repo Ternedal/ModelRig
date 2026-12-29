@@ -124,6 +124,7 @@ CHAIN = CAMPAIGN | {"forced_recovery", "stage_a"}  # and these two receipts are 
 
 
 LINK = "symlink to: "
+PROGRAM = "executable: "
 
 
 def felled(after: dict[str, str | None], before: dict[str, str] | None = None) -> set[str] | None:
@@ -141,8 +142,10 @@ def felled(after: dict[str, str | None], before: dict[str, str] | None = None) -
                     (root / name).unlink()
                     (root / name).symlink_to(text[len(LINK):])
                 else:
-                    (root / name).write_bytes(text.encode("utf-8"))
+                    (root / name).write_bytes(text.removeprefix(PROGRAM).encode("utf-8"))
             subprocess.run([*git, "add", "-A"], cwd=root, check=True)
+            for name in (name for name, text in files.items() if text and text.startswith(PROGRAM)):
+                subprocess.run([*git, "update-index", "--chmod=+x", name], cwd=root, check=True)
             subprocess.run([*git, "commit", "-qm", "x"], cwd=root, check=True)
             return subprocess.run([*git, "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
@@ -166,7 +169,8 @@ def one(name: str, old: str, new: str) -> set[str] | None:
 print("\neverything counts for every proof, unless it is named:")
 for changed in ("worker/app/rag.py", "worker/app/new_module.py", "worker/requirements.txt", "worker/app/prompt.md", "bodyrig/runtime.py",
                 "backend/internal/x.go", "backend/go.sum", "contracts/x.json", "scripts/a_new_adapter.py", "eval/tasks.json",
-                "START_SOMETHING.cmd", "a_new_folder/x.py", ".github/workflows/build-and-release.yml"):
+                "START_SOMETHING.cmd", "a_new_folder/x.py", ".github/workflows/build-and-release.yml",
+                ".github/workflows/candidate-apk.yml", "scripts/install-dev-apk.ps1", "scripts/physical_validation_new_measurer.py"):
     check(felled({changed: "b"}) == CHAIN, f"{changed}: all {len(CHAIN)} fall")
 for changed in ("docs/x.md", "docs/prøve.md", "HANDOFF.md", "tests/workflow_x.py", ".github/workflows/ci.yml", "desktop/x.kt", "scripts/stage_b_one_click.py"):
     check(felled({changed: "b"}) == set(), f"{changed}: all are carried")
@@ -194,13 +198,22 @@ check(felled(changed_line(gradle, "minSdk = 26", "minSdk = 27")) == {"voice", "s
       "the app's lowest Android version (6537371588): the scheduler pilot too")
 
 print("\na version bump, and what only looks like one:")
-REPORTS = CHAIN - {"stage_a"}
-PHONE = {"voice", "scheduler_pilot", "stage_a"}
+OVER_A_BUMP = {"voice", "forced_recovery"}  # the others' own judges ask for the candidate's version or fingerprint
 bump = {name: real(name).replace(OLD, NEW) for name in SITES}
-check(felled({**bump, "VERSION": f"{NEW}\n"}) == {"stage_a"}, "a real bump of every site: the reports are carried, the Stage A receipt is not")
-code = re.search(r"versionCode = \d+", real(gradle))
+code = re.search(r"versionCode = (\d+)", real(gradle))
 assert code
-check(felled(changed_line(gradle, code[0], "versionCode = 99999")) == {"stage_a"}, "the app's build number alone: the same")
+bump[gradle] = bump[gradle].replace(code[0], f"versionCode = {int(code[1]) + 1}")
+check(felled({**bump, "VERSION": f"{NEW}\n"}) == CHAIN - OVER_A_BUMP, f"a real bump of every site: {sorted(OVER_A_BUMP)} are carried")
+for number, carried_too in ((int(code[1]) + 1, True), (2_100_000_000, True), (2_100_000_001, False), (999999999999999999999, False),
+                            (int(code[1]) - 1, False), (0, False), (f"0{int(code[1]) + 1}", False)):
+    lines = changed_line(gradle, code[0], f"versionCode = {number}")
+    check(felled(lines) == {"scheduler_pilot", "stage_a"} | (set() if carried_too else {"voice"}),
+          f"the app's build number {code[1]} to {number}: voice is {'carried' if carried_too else 'not carried'} (6541112625, P2.1d)")
+    whole = {**bump, "VERSION": f"{NEW}\n", gradle: bump[gradle].replace(f"versionCode = {int(code[1]) + 1}", f"versionCode = {number}")}
+    check(felled(whole) == (CHAIN - OVER_A_BUMP if carried_too else CHAIN), f"the same number in a whole bump: {'a bump' if carried_too else 'all fall'}")
+check(felled({**bump, "VERSION": f"{NEW}\n", gradle: real(gradle).replace(OLD, NEW)}) == CHAIN, "a bump that forgot the build number: all fall")
+check(felled({"VERSION": PROGRAM + f"{OLD}\n"}) == CHAIN, "VERSION with another Git mode (6541112625, P2.1b): all fall")
+check(felled({**bump, "VERSION": PROGRAM + f"{NEW}\n"}) == CHAIN, "and in a whole bump: all fall")
 check(felled(bump) == CHAIN, "the same bump without VERSION itself: all fall")
 check(felled({"VERSION": f"{NEW}\n"}) == CHAIN, "VERSION alone: all fall")
 check(felled({**bump, "VERSION": "main\n"}) == CHAIN, "VERSION is no version: all fall")
@@ -256,21 +269,23 @@ check(P._kun_versionsbogholderi(ROOT, wizard, head, "HEAD") is True, "and unchan
 # used on the way may stand among what does not count, but for these, with the reason why.
 JUDGE = "judge; asked again for each carried report, and counted for the receipts"
 EXCUSED = {
-    **{path.relative_to(ROOT).as_posix(): JUDGE for judge in P._DOMMERNE for path in ROOT.glob(judge)},
-    "scripts/agent4_a4_25f_physical_operator.ps1": "run-proof-campaign.ps1 starts it for a gate of its own",
-    "scripts/agent4_a4_25f_finalize_evidence.py": "run-proof-campaign.ps1 starts it for a gate of its own",
-    "tests/workflow_baseline_one_click.py": "named in the workflows gate, which has its own scope",
-    "tests/workflow_success_harness.py": "named in the workflows gate, which has its own scope",
-    "tests/workflow_runner_offline.py": "named in the workflows gate, which has its own scope",
+    **{path: JUDGE for path in P._DOMMERNE},
+    "scripts/agent4_a4_25f_physical_operator.ps1": "an Agent 4 step after the gates, which counts for none of them",
+    "scripts/agent4_a4_25f_finalize_evidence.py": "an Agent 4 step after the gates, which counts for none of them",
+    "tests/workflow_baseline_one_click.py": "an offline test the workflows gate names; it measures nothing",
+    "tests/workflow_success_harness.py": "an offline test the workflows gate names; it measures nothing",
+    "tests/workflow_runner_offline.py": "an offline test the workflows gate names; it measures nothing",
+    ".github/workflows/ci.yml": "release_fingerprint.py uses its name as an example of a path",
     "tests/workflow_agent3_dormant.py": "named on the readiness page, which is written after the measuring",
 }
 STARTS = ["START_PROOF_CAMPAIGN.cmd", "START_STAGE_A_TEST.cmd", "START_STAGE_A_VOICE_TEST.cmd", "START_STAGE_A_PHONE_TEST.cmd",
           "START_REMAINING_PHYSICAL_TESTS.cmd", "START_SCHEDULER_PILOT.cmd", "RUN_STAGE_A_SCHEDULER_PILOT.cmd", "START_STAGE_A_SCHEDULER_TEST.cmd",
           "PREPARE_STAGE_A_SCHEDULER_READ.cmd", "RUN_STAGE_A_SCHEDULER_REVOCATION.cmd", "RUN_STAGE_A_SCHEDULER_CRASH_RECOVERY.cmd",
-          "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd", "START_FORCED_RECOVERY.cmd"]
-KINDS = ("py", "ps1", "cmd", "json", "retained")
+          "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd", "START_FORCED_RECOVERY.cmd",
+          "scripts/install-dev-apk.ps1"]  # and where the candidate's app comes from
+KINDS = ("py", "ps1", "cmd", "json", "retained", "yml")
 INDEX: dict[str, set[str]] = {}
-for folder in ("*", "scripts/**/*", "eval/**/*", "tests/**/*", "tools/**/*", "deploy/**/*"):
+for folder in ("*", "scripts/**/*", "eval/**/*", "tests/**/*", "tools/**/*", "deploy/**/*", ".github/**/*"):
     for found in ROOT.glob(folder):
         if found.is_file() and found.suffix[1:] in KINDS:
             INDEX.setdefault(found.name, set()).add(found.relative_to(ROOT).as_posix())
@@ -290,14 +305,16 @@ while waiting:
     path = waiting.pop()
     if path in EXCUSED:
         used.add(path)
-    elif path not in reached:
-        reached[path] = named_in(path)
+    # A judge is excused, not what it uses. proof_scope.py only names what does not count.
+    if path not in reached and EXCUSED.get(path, JUDGE) == JUDGE and path != "scripts/proof_scope.py":
+        reached[path] = named_in(path) if not path.endswith(".yml") else set()  # the recipe itself, not CI's own files
         waiting += reached[path]
 for must in ("scripts/proof_stage_a_current.py", "scripts/proof_scheduler_current.py", "scripts/remaining_physical_pilots.py",
-             "scripts/stage-a-voice-test.ps1", "eval/voice_baseline_manifest.v1.json", "scripts/rag_benchmark.py"):
+             "scripts/stage-a-voice-test.ps1", "eval/voice_baseline_manifest.v1.json", "scripts/rag_benchmark.py",
+             ".github/workflows/candidate-apk.yml"):
     check(must in reached, f"the test finds its way to {must}")
 for proof in sorted(CHAIN):
-    left = {path: sorted(by for by, names in reached.items() if path in names)[:3] for path in reached if P._uden_betydning(proof, path)}
+    left = {path: sorted(by for by, names in reached.items() if path in names)[:3] for path in reached if path not in EXCUSED and P._uden_betydning(proof, path)}
     check(not left, f"{proof}: {len(reached)} files followed; used, but does not count: {left}")
 idle = {path for path in EXCUSED if EXCUSED[path] != JUDGE} - used
 check(not idle, f"every excuse is needed {sorted(idle)}")

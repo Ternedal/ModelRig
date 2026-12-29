@@ -103,14 +103,18 @@ _UDEN_BETYDNING = (
     "scripts/stage_b_*", "START_STAGE_B_TEST.cmd", "VERIFY_STAGE_B_EVIDENCE.cmd",
     "scripts/agent4_*", "scripts/rig_simulator_*",
 )
-#: Taeller trods .github/: opskriften paa den pakkede worker, som en rig kan vaere maalt med.
-_UDGIVELSE = ".github/workflows/build-and-release.yml"
+#: Taeller trods .github/: opskrifterne paa det, en rig og en telefon kan vaere maalt med. Den
+#: foerste bygger den udgivne worker og app, den anden kandidatens app (install-dev-apk.ps1).
+_OPSKRIFTER = (".github/workflows/build-and-release.yml", ".github/workflows/candidate-apk.yml")
 # Maales uden telefon.
 _APPEN = ("android/",)
 # Kampagnen spoerger dommerne igen, hver gang en rapport baeres videre, og en strammere regel
 # rammer ogsaa den gamle. Et receipt spoerger dem IKKE igen, og for det taeller de derfor med.
 _DOMMERNE = (
-    "scripts/physical_validation_*.py", "scripts/voice_manual_evidence.py", "scripts/evidence_age.py",
+    "scripts/physical_validation_campaign.py", "scripts/physical_validation_campaign_core.py",
+    "scripts/physical_validation_candidate_campaign.py", "scripts/physical_validation_candidate_gate.py",
+    "scripts/physical_validation_final_gate.py", "scripts/physical_validation_termination_campaign.py",
+    "scripts/physical_validation_task_ui.py", "scripts/voice_manual_evidence.py", "scripts/evidence_age.py",
     "scripts/proof_scope.py", "scripts/proof_campaign_gate_receipt.py",
 )
 _UNDTAGET: dict[str, tuple[str, ...]] = {
@@ -123,9 +127,11 @@ _UNDTAGET: dict[str, tuple[str, ...]] = {
     "forced_recovery": _UDEN_BETYDNING + _APPEN,
     "stage_a": _UDEN_BETYDNING,
 }
-#: Et Stage A-receipt gaelder een kandidat og baeres aldrig over et versionsbump. Rapporterne bag
-#: maa gerne, for dem spoerger kampagnen til igen.
-_BUNDET_TIL_VERSION = {"stage_a"}
+#: Baeres aldrig over et versionsbump. Et Stage A-receipt gaelder een kandidat. Rapporterne fra de
+#: fem andre har kandidatens version eller et fingeraftryk, som versionen er en del af, og deres
+#: dommere afviser dem alligevel. Tilbage er stemmen, som et menneske har proevet, og de gates
+#: der har deres egne receipts.
+_BUNDET_TIL_VERSION = {"preflight", "agent3", "model_eval", "rag", "scheduler_pilot", "stage_a"}
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -188,21 +194,37 @@ def _uden_version(root: Path, sha: str, fil: str) -> tuple[str, str] | None:
     return mode, tekst
 
 
-def _kun_versionsbogholderi(root: Path, fil: str, a: str, b: str) -> bool:
-    """Er ``fil`` kun aendret, som et helt versionsbump aendrer den?
+def _versionskode(root: Path, sha: str) -> int | None:
+    """Appens build-nummer. None hvis Android ikke ville tage imod det."""
+    gradle = _indhold(root, sha, "android/app/build.gradle.kts")
+    fundet = re.findall(r"(?m)^[ \t]*versionCode = ([1-9]\d{0,9})(?=\s)", gradle[1]) if gradle else []
+    return int(fundet[0]) if len(fundet) == 1 and int(fundet[0]) <= 2_100_000_000 else None
 
-    Alle filer med versionen skal passe til VERSION paa begge commits, ogsaa dem der ikke er
-    aendret: en loader, bumpet glemte, henter stadig den gamle kandidat.
-    """
-    if fil != "VERSION" and fil not in _BUMPLINJER:
+
+def _helt_bump(root: Path, a: str, b: str) -> bool:
+    """Passer alle filer med versionen til VERSION paa begge commits, ogsaa dem der ikke er
+    aendret? En loader, bumpet glemte, henter stadig den gamle kandidat."""
+    foer, efter = _indhold(root, a, "VERSION"), _indhold(root, b, "VERSION")
+    if foer is None or efter is None or foer[0] != efter[0]:
         return False
-    if any(_uden_version(root, sha, site) is None for site in _BUMPLINJER for sha in (a, b)):
+    if any(_uden_version(root, sha, fil) is None for fil in _BUMPLINJER for sha in (a, b)):
+        return False
+    # Build-nummeret stiger ved hver udgivelse, og aldrig den anden vej.
+    kode_foer, kode_efter = _versionskode(root, a), _versionskode(root, b)
+    if kode_foer is None or kode_efter is None:
+        return False
+    return kode_foer < kode_efter or (kode_foer == kode_efter and foer == efter)
+
+
+def _kun_versionsbogholderi(root: Path, fil: str, a: str, b: str) -> bool:
+    """Er ``fil`` kun aendret, som et helt versionsbump aendrer den?"""
+    if (fil != "VERSION" and fil not in _BUMPLINJER) or not _helt_bump(root, a, b):
         return False
     return fil == "VERSION" or _uden_version(root, a, fil) == _uden_version(root, b, fil)
 
 
 def _uden_betydning(name: str, fil: str) -> bool:
-    if fil == _UDGIVELSE:
+    if fil in _OPSKRIFTER:
         return False
     return any(
         fil.startswith(m) if m.endswith("/")
