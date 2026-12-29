@@ -138,13 +138,13 @@ def proc(pid: int, name: str = "python", **more) -> dict:
     """A process in the job. ``stubborn``: cannot be stopped. ``closed``: cannot be
     opened. ``gone``: ended between the list and the look.
     ``passed_on``: its id has gone to a process outside the job. ``immortal``:
-    not even ending the job stops it. ``odd``: asking the job about it fails."""
+    not even ending the job stops it. ``odd``: asking the job about it fails. ``slow``: it is gone by the fourth list."""
     return {"Id": pid, "Name": name, **{key: bool(more.get(key)) for key in
-                                        ("stubborn", "closed", "gone", "passed_on", "immortal", "odd")}}
+                                        ("stubborn", "closed", "gone", "passed_on", "immortal", "odd", "slow")}}
 
 
 def cleanup(consoles: list[int], processes: list[dict], *, broken: str = ""):
-    """``broken``: the calls to the job that fail, by name; ``Members1`` only at first.
+    """``broken``: the calls to the job that fail, by name; ``Members1`` the first time only.
 
     (stopped, still running programs, output) after the real Stop-LaunchedStack over a stand-in job."""
     command = f"""
@@ -181,7 +181,8 @@ $job = [pscustomobject]@{{ Opened = @({",".join(map(str, consoles))}) }}
 $job | Add-Member ScriptMethod Freeze {{ if ($broken -contains 'Freeze') {{ throw 'no freeze' }}; [Console]::Out.WriteLine('FROZEN') }}
 $job | Add-Member ScriptMethod Members {{
     $script:lists++
-    if ($broken -contains 'Members' -or ($broken -contains 'Members1' -and $lists -eq 1)) {{ throw 'no list' }}
+    foreach ($p in $all.Values) {{ if ($p.Spec.slow -and $lists -ge 4) {{ $p.Ended = $true }} }}
+    if ($broken -contains 'Members' -or $broken -contains "Members$lists") {{ throw 'no list' }}
     [Console]::Out.WriteLine('LISTED'); foreach ($p in $all.Values) {{ if (-not $p.Ended) {{ $p.Id }} }} }}
 $job | Add-Member ScriptMethod Consoles {{ return [int[]]$this.Opened }}
 $job | Add-Member ScriptMethod IsConsole {{ param($id) return $this.Opened -contains $id }}
@@ -242,10 +243,23 @@ def cleanup_cases() -> None:
     gone, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True), proc(12)], broken="Terminate")
     check((gone, left) == ([12], [11]) and "Proces 11 fra den mislykkede start" in out and "FINISHED" in out,
           "when the job cannot be ended either, what still runs is named")
-    for broken, stubborn in (("Members1 Terminate", False), ("Freeze Terminate", True), ("Freeze Members1 Terminate", False)):
+    for broken, stubborn in (("Members1 Terminate", False), ("Freeze Terminate", True), ("Freeze Members1 Terminate", False),
+                             ("Members1 Terminate Members3", False)):
         _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=stubborn)], broken=broken)
         check(left == [11] and "Proces 11 fra den mislykkede start" in out and "no end" in out and "FINISHED" in out,
               f"what still runs is named when {broken} fail together ({left})")
+    _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True, immortal=True, slow=True)])
+    check(left == [] and "Proces 11 fra den mislykkede start" not in out and "FINISHED" in out,
+          f"one that takes a moment to end is waited for, and not named ({left})")
+    # A process seen once is named, also when no later question is answered.
+    _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, immortal=True)], broken="Members1 Members3")
+    check(left == [11] and "Proces 11 fra den mislykkede start" in out and "RAISED" in out,
+          f"a process on the second list is named when the third fails ({left})")
+    for more, label in (({"stubborn": True}, "that would not stop"), ({"closed": True}, "that could not be opened")):
+        _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, **more), proc(12)],
+                               broken="Members2 Members3 Members4 Terminate")
+        check(left == [11] and "Proces 11 fra den mislykkede start" in out and "Proces 12 fra" not in out and "RAISED" in out,
+              f"one {label} is named when no later list can be had, and one that did stop is not ({left})")
     _, _, out = cleanup([10], [proc(10, "cmd"), proc(11)], broken="Members")
     check("JOB-ENDED" in out and "RAISED" in out, "a job that can never be listed is ended, and the caller told")
     _, _, out = cleanup([10, 20], [proc(10, "cmd"), proc(20, "cmd"), proc(11)], broken="Members Terminate")

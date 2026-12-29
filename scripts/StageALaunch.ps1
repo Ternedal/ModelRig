@@ -191,6 +191,9 @@ function Stop-LaunchedStack {
     # that cannot be found out either.
     param($Launch)
     $whole = $false
+    # What may still run, by the latest list that could be had. A later question
+    # that fails must not lose it.
+    $last = @()
     try {
         $Launch.Freeze()
     }
@@ -207,7 +210,7 @@ function Stop-LaunchedStack {
             catch {
                 Write-Warning "Proces $id kunne ikke stoppes: $($_.Exception.Message)"
             }
-            if (-not $done) { $whole = $true }
+            if (-not $done) { $whole = $true; $last += $id }
         }
     }
     catch {
@@ -226,11 +229,16 @@ function Stop-LaunchedStack {
         $deadline = Get-Date
     }
     try {
-        while (@($Launch.Members()).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-        foreach ($id in @($Launch.Members())) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
+        $last = @($Launch.Members())
+        while ($last.Count -gt 0 -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 200
+            $last = @($Launch.Members())
+        }
+        foreach ($id in $last) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
     }
     catch {
-        # Not even a list. The windows it opened are known without asking Windows.
+        foreach ($id in $last) { Write-Warning "Proces $id fra den mislykkede start kører måske stadig." }
+        # No list to end on. The windows it opened are known without asking Windows.
         throw "Startens processer kan ikke opgøres ($($_.Exception.Message)). Den åbnede vinduerne med proces $(@($Launch.Consoles()) -join ', '); luk dem og det, der kører under dem."
     }
 }
