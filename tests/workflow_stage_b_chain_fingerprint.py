@@ -250,6 +250,16 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-fp-") as tmp:
     check(rejects(lambda: chain.compute(repo, gitlink), "submodule pointer"), "a submodule pointer among the inputs is rejected")
     git(repo, "reset", "-q", "--hard", base)
 
+    # A link can point at a file outside the list, which the fingerprint never
+    # sees. The chain reads regular files only.
+    target_blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=str(repo), input="../../android/App.kt", capture_output=True, text=True, check=True).stdout.strip()
+    git(repo, "update-index", "--add", "--cacheinfo", f"120000,{target_blob},devcontrol/link-out")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "symlink")
+    linked = git(repo, "rev-parse", "HEAD")
+    check(rejects(lambda: chain.compute(repo, linked), "regular files only"), "a symbolic link among the inputs is rejected")
+    check(rejects(lambda: chain.materialize(repo, Path(tmp) / "never-link", linked), "regular files only") and not (Path(tmp) / "never-link").exists(), "...and nothing is materialized for it")
+    git(repo, "reset", "-q", "--hard", base)
+
     # --- 3. materialize ----------------------------------------------------------
     dest = Path(tmp) / "thin"
     result = chain.materialize(repo, dest, base)
@@ -271,40 +281,116 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-fp-") as tmp:
     check((dest2 / "devcontrol/src/pkg/deep/authority.py").read_text(encoding="utf-8") != "dirty\n", "materialize reads the commit, not the working tree")
     git(repo, "checkout", "-q", "--", ".")
 
-    # materialize trusts nothing it did not check: a failed or inconsistent
-    # archive writes no file at all.
+    # materialize trusts nothing it did not check: an object that cannot be read,
+    # or whose bytes are not the object the fingerprint names, writes no file.
     real_git_bytes = chain._git_bytes
+    notes_blob = git(repo, "rev-parse", f"{base}:notes.txt")
 
-    def archive_as(transform):
+    def objects_as(transform):
         def fake(repo_root, *args):
             code, data = real_git_bytes(repo_root, *args)
-            return transform(code, data) if args and args[0] == "archive" else (code, data)
+            return transform(code, data) if args[:2] == ("cat-file", "blob") and args[2] == notes_blob else (code, data)
         return fake
 
-    def retar(data: bytes, *, drop: str | None = None, add: str | None = None) -> bytes:
-        out = io.BytesIO()
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as src, tarfile.open(fileobj=out, mode="w") as dst:
-            for member in src.getmembers():
-                if member.name != drop:
-                    dst.addfile(member, src.extractfile(member) if member.isfile() else None)
-            if add is not None:
-                extra = tarfile.TarInfo(add)
-                extra.size = 2
-                dst.addfile(extra, io.BytesIO(b"x\n"))
-        return out.getvalue()
-
     for label, transform, needle in (
-        ("git archive fails", lambda code, data: (1, b""), "git archive failed"),
-        ("the archive lacks a listed file", lambda code, data: (code, retar(data, drop="notes.txt")), "exactly the listed inputs"),
-        ("the archive holds an unlisted file", lambda code, data: (code, retar(data, add="android/App.kt")), "exactly the listed inputs"),
+        ("an object cannot be read", lambda code, data: (1, b""), "could not be read"),
+        ("an object's bytes are not that object", lambda code, data: (code, data + b"x"), "does not hash to its id"),
+        ("an object comes back empty", lambda code, data: (code, b""), "does not hash to its id"),
     ):
         refused = Path(tmp) / f"refused-{len(label)}"
-        chain._git_bytes = archive_as(transform)
+        chain._git_bytes = objects_as(transform)
         try:
             check(rejects(lambda: chain.materialize(repo, refused, base), needle), f"materialize refuses when {label}")
         finally:
             chain._git_bytes = real_git_bytes
         check(not refused.exists() or not any(refused.iterdir()), f"...and writes nothing when {label}")
+    # The files written are the files the fingerprint covers: a second look at
+    # the tree that gives another answer writes nothing.
+    real_select = chain.select_inputs
+    looks = []
+
+    def shifting(repo_root, sha, globs):
+        looks.append(sha)
+        selected = real_select(repo_root, sha, globs)
+        return selected if len(looks) == 1 else selected[:-1]
+
+    chain.select_inputs = shifting
+    try:
+        check(rejects(lambda: chain.materialize(repo, Path(tmp) / "shifted", base), "not the inputs of the fingerprint") and not (Path(tmp) / "shifted").exists(),
+              "materialize refuses, and writes nothing, when the inputs to write are not those of the fingerprint")
+    finally:
+        chain.select_inputs = real_select
+    # Two names that are one file on disk (a file system that ignores case)
+    # leave fewer files than inputs. That is seen afterwards.
+    real_write = chain._write_input
+
+    def colliding(target, mode, data):
+        if target.name != "notes.txt":
+            real_write(target, mode, data)
+
+    chain._write_input = colliding
+    try:
+        check(rejects(lambda: chain.materialize(repo, Path(tmp) / "collided", base), "exactly the listed inputs"), "materialize refuses when the directory does not hold exactly the inputs afterwards")
+    finally:
+        chain._write_input = real_write
+    calls: list[tuple[str, ...]] = []
+
+    def recording(repo_root, *args):
+        calls.append(args)
+        return real_git_bytes(repo_root, *args)
+
+    chain._git_bytes = recording
+    try:
+        chain.materialize(repo, Path(tmp) / "recorded", base)
+    finally:
+        chain._git_bytes = real_git_bytes
+    check(calls and all(args[0] in {"show", "cat-file"} for args in calls) and not any(args[0] in {"archive", "checkout", "checkout-index", "worktree", "restore"} for args in calls),
+          "materialize reads objects and never asks Git to export or check out, where attributes would apply")
+
+    # --- 3a. One fingerprint, one set of bytes (review 6542977432, P2.1) -----------
+    # What Git does on export depends on .gitattributes, which is outside the
+    # list. A commit that changes nothing else must not change what the chain reads.
+    write(repo, "tests/support/rsi_subst.py", "# $Format:%H$\nVALUE = 1\n")
+    (repo / "devcontrol" / "mixed-endings.txt").write_bytes(b"lf line\ncrlf line\r\n")
+    (repo / "devcontrol" / "run.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    os.chmod(repo / "devcontrol" / "run.sh", 0o755)
+    plain = commit_all(repo, "inputs with a placeholder, mixed line endings and an executable")
+    write(repo, ".gitattributes", "tests/support/rsi_subst.py export-subst\n*.txt text eol=crlf\ndocs/devcontrol/** export-ignore\ndevcontrol/run.sh export-ignore\n")
+    # Only the attributes file is committed: with the new attributes in force,
+    # "git add -A" would also renormalize the file with mixed line endings.
+    git(repo, "add", ".gitattributes")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "attributes only")
+    attributed = git(repo, "rev-parse", "HEAD")
+    changed = git(repo, "diff", "--name-only", plain, attributed).split()
+    check(changed == [".gitattributes"] and not any(chain._anchored_regex(g).match(".gitattributes") for g in chain.load_inputs(repo, attributed)[0]),
+          "the second commit changes only .gitattributes, which the list does not match")
+    check(chain.compute(repo, plain)["chain_fingerprint"] == chain.compute(repo, attributed)["chain_fingerprint"], "so both commits have one fingerprint")
+    exported = subprocess.run(["git", "archive", "--format=tar", attributed, "--", "tests/support/rsi_subst.py"], cwd=str(repo), capture_output=True, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(exported), mode="r:") as tar:
+        exported_bytes = tar.extractfile("tests/support/rsi_subst.py").read()
+    check(attributed.encode("ascii") in exported_bytes and b"$Format:%H$" not in exported_bytes, "the premise holds: an export of the second commit rewrites the placeholder")
+    listed = subprocess.run(["git", "archive", "--format=tar", attributed], cwd=str(repo), capture_output=True, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(listed), mode="r:") as tar:
+        exported_names = set(tar.getnames())
+        exported_notes = tar.extractfile("notes.txt").read()
+    check("devcontrol/run.sh" not in exported_names and b"\r\n" in exported_notes and b"\r\n" not in (repo / "notes.txt").read_bytes(),
+          "...and it leaves a marked file out and converts line endings")
+    thin_plain, thin_attributed = Path(tmp) / "thin-plain", Path(tmp) / "thin-attributed"
+    chain.materialize(repo, thin_plain, plain)
+    chain.materialize(repo, thin_attributed, attributed)
+
+    def tree_bytes(root: Path) -> dict[str, bytes]:
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+    check(tree_bytes(thin_plain) == tree_bytes(thin_attributed) and len(tree_bytes(thin_plain)) == len(SAMPLE_PER_GLOB) + 3, "one fingerprint materializes one set of bytes")
+    blob_of = lambda rel: subprocess.run(["git", "cat-file", "blob", f"{attributed}:{rel}"], cwd=str(repo), capture_output=True, check=True).stdout
+    check(all(data == blob_of(rel) for rel, data in tree_bytes(thin_attributed).items()), "every materialized file is the Git object of its path, byte for byte")
+    check(tree_bytes(thin_attributed)["tests/support/rsi_subst.py"] == b"# $Format:%H$\nVALUE = 1\n", "a placeholder is not substituted")
+    check(tree_bytes(thin_attributed)["devcontrol/mixed-endings.txt"] == b"lf line\ncrlf line\r\n", "line endings are not converted")
+    check("devcontrol/run.sh" in tree_bytes(thin_attributed) and any(rel.startswith("docs/devcontrol/") for rel in tree_bytes(thin_attributed)), "a path marked export-ignore is still there")
+    if os.name == "posix":
+        check(os.access(thin_attributed / "devcontrol" / "run.sh", os.X_OK) and not os.access(thin_attributed / "notes.txt", os.X_OK), "the executable bit is the object's mode")
+    git(repo, "reset", "-q", "--hard", base)
 
     # --- the CLI answers with exit codes -------------------------------------------
     cli = [sys.executable, "-B", str(ROOT / "scripts" / "stage_b_chain.py"), "--repository-root", str(repo)]
