@@ -25,6 +25,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -59,15 +60,24 @@ TIP = "c" * 40
 PR = 2700
 NOW = datetime(2026, 12, 28, 2, 0, 0, tzinfo=timezone.utc)
 REQUIRED = ["test / test", "exact-head-core", "android-compile", "legacy-merge-tree-equivalence"]
-SLICES = ["stage-b-slices / stage-b-admission"] + [f"stage-b-slices / stage-b-midchain-{n}" for n in (1, 2)]
+SHARDS = [f"stage-b-slices / stage-b-{name}" for name in ("midchain-1", "midchain-2", "midchain-2b", "midchain-3", "downstream-1", "downstream-2", "downstream-3", "downstream-4")]
+SLICES = ["stage-b-slices / stage-b-admission", *SHARDS]
+ACTIONS = 15368      # the GitHub Actions app, as branch protection names it
+SCANNING = 57789     # another app that reports check-runs
+QUALIFICATION = ".github/workflows/exact-head-qualification.yml"
 
 
 def at(hours: float) -> str:
     return (NOW - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
 
 
-def run(name: str, suite: int, conclusion: str | None = "success", status: str = "completed") -> dict:
-    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}}
+def run(name: str, suite: int, conclusion: str | None = "success", status: str = "completed", app: int = ACTIONS) -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}, "app": {"id": app}}
+
+
+def workflow(run_id: int, workflow_id: int, suite: int, hours: float, *, path: str, conclusion: str | None = "success", status: str = "completed") -> dict:
+    return {"id": run_id, "workflow_id": workflow_id, "check_suite_id": suite, "status": status, "conclusion": conclusion,
+            "run_started_at": at(hours), "path": path, "name": path.rsplit("/", 1)[-1][: -len(".yml")]}
 
 
 def world() -> dict:
@@ -83,16 +93,17 @@ def world() -> dict:
             {"id": 21, "author_association": "OWNER", "commit_id": SHA, "state": "COMMENTED", "submitted_at": at(1),
              "body": f"## ACCEPT (content)\n\nLANDING-VERDICT ACCEPT {SHA}\n"},
         ],
-        "branch": {"commit": {"sha": TIP}, "protection": {"required_status_checks": {"contexts": list(REQUIRED)}}},
+        "branch": {"commit": {"sha": TIP}, "protection": {"required_status_checks": {
+            "contexts": list(REQUIRED), "checks": [{"context": name, "app_id": ACTIONS} for name in REQUIRED]}}},
         "check_runs": (
             [run(name, 100) for name in ("exact-head-core", "legacy-merge-tree-equivalence", "stage-b-verdict", *SLICES)]
             + [run("test / test", 101), run("android-compile", 101), run("test / stage-b-slices", 101, "skipped")]
-            + [run("freeze-guard", 102), run("CodeQL", 900)]
+            + [run("freeze-guard", 102), run("CodeQL", 900, app=SCANNING)]
         ),
         "workflow_runs": [
-            {"id": 1, "workflow_id": 1, "check_suite_id": 100, "status": "completed", "run_started_at": at(4)},
-            {"id": 2, "workflow_id": 2, "check_suite_id": 101, "status": "completed", "run_started_at": at(4)},
-            {"id": 3, "workflow_id": 3, "check_suite_id": 102, "status": "completed", "run_started_at": at(4)},
+            workflow(1, 1, 100, 4, path=QUALIFICATION),
+            workflow(2, 2, 101, 4, path=".github/workflows/ci.yml"),
+            workflow(3, 3, 102, 4, path=".github/workflows/freeze-guard.yml"),
         ],
         "status": {"state": "pending", "total_count": 0},
         "compare": {"behind_by": 0},
@@ -195,7 +206,7 @@ check([c["condition"] for c in report["conditions"]] == ["1 head", "2 go", "3 ve
 check(report["go_comment_id"] == 11 and report["review_id"] == 21 and report["review_verdict"] == "ACCEPT"
       and report["verdict_at"].startswith("2026-12-28T01:00"),
       "the report names the go comment and the accepting review")
-check(report["checks"] == {"success": 10, "skipped": 1, "failed": 0, "pending": 0} and report["stage_b_jobs"] == 3
+check(report["checks"] == {"success": 16, "skipped": 1, "failed": 0, "pending": 0} and report["stage_b_jobs"] == 9
       and report["required_contexts"] == 4, f"the report counts the checks it judged ({report.get('checks')})")
 check(report["sha"] == SHA and report["base_tip"] == TIP and report["pull_request"] == PR and report["tool_merged"] is False
       and report["schema"] == "kaliv-landing-go/v1", "the report is bound to the commit, main's tip and the pull request")
@@ -279,7 +290,7 @@ check(report["conditions"][3]["detail"] == "1 check-runs have not finished" and 
       and report["checks"]["failed"] == 0, f"a running check is counted as pending, not as red ({report['conditions'][3]['detail']})")
 report = expect("a required check red", set_run("exact-head-core", conclusion="failure"), landing.WAIT, 4)
 check(report["conditions"][3]["detail"] == "red checks: exact-head-core" and report["checks"]["failed"] == 1
-      and report["checks"]["success"] == 9, f"a red check is named and counted once ({report['conditions'][3]['detail']})")
+      and report["checks"]["success"] == 15, f"a red check is named and counted once ({report['conditions'][3]['detail']})")
 
 
 def many_red(s):
@@ -306,13 +317,71 @@ check("did not run" in report["conditions"][3]["detail"] and "ordinary rule" in 
       "a skipped Stage B is said to be outside the ADR")
 expect("one Stage B job red", set_run(SLICES[1], conclusion="failure"), landing.WAIT, 4)
 expect("one Stage B job skipped", set_run(SLICES[2], conclusion="skipped"), landing.WAIT, 4)
-expect("admission and one more job", lambda s: s.__setitem__("check_runs", [r for r in s["check_runs"] if "midchain-2" not in r["name"]]), landing.LAND)
-expect("only the admission job", lambda s: s.__setitem__("check_runs", [r for r in s["check_runs"] if "midchain" not in r["name"]]), landing.WAIT, 4)
+
+
+# Review 6542977857, P2.1: a Stage B that ran is the admission job and each of
+# the eight shards, by name, once, in the newest qualification run.
+def without(*names: str):
+    return lambda s: s.__setitem__("check_runs", [r for r in s["check_runs"] if r["name"] not in names])
+
+
+def moved(name: str, suite: int):
+    """The check-run called ``name`` is reported by another run than the qualification run."""
+    def change(s):
+        for r in s["check_runs"]:
+            if r["name"] == name:
+                r["check_suite"] = {"id": suite}
+    return change
+
+
+for shard in SHARDS:
+    report = expect(f"Stage B without {shard.rsplit(' ', 1)[-1]}", without(shard), landing.WAIT, 4)
+    check("not complete and green" in report["conditions"][3]["detail"] and report["stage_b_jobs"] == 8, f"a missing shard is an incomplete Stage B ({shard})")
+    expect(f"{shard.rsplit(' ', 1)[-1]} reported by another run", moved(shard, 101), landing.WAIT, 4)
+expect("admission and seven shards missing", without(*SHARDS[1:]), landing.WAIT, 4)
+expect("only the admission job", without(*SHARDS), landing.WAIT, 4)
 expect("Stage B without the admission job", drop_run("stage-b-slices / stage-b-admission"), landing.WAIT, 4)
+expect("the admission job reported by another run", moved("stage-b-slices / stage-b-admission", 101), landing.WAIT, 4)
+expect("a ninth shard nobody knows", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-midchain-9", 100)), landing.WAIT, 4)
+expect("a shard listed twice", lambda s: s["check_runs"].append(run(SHARDS[0], 100)), landing.WAIT, 4)
+expect("the admission job listed twice", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-admission", 100)), landing.WAIT, 4)
+report = expect("all of Stage B reported by another run than the qualification run",
+                lambda s: [moved(name, 101)(s) for name in SLICES], landing.WAIT, 4)
+check("did not run" in report["conditions"][3]["detail"], "Stage B jobs of another run are not Stage B on this commit")
+expect("stage-b-verdict reported by another run", moved("stage-b-verdict", 101), landing.WAIT, 4)
+report = expect("no qualification run among the workflow runs", lambda s: s["workflow_runs"][0].update(path=".github/workflows/other.yml"), landing.WAIT, 4)
+check("newest qualification run" in report["conditions"][3]["detail"], "without a qualification run nothing is taken as Stage B")
+expect("two workflows claim to be the qualification workflow", lambda s: s["workflow_runs"][1].update(path=QUALIFICATION), landing.WAIT, 4)
+
+# Review 6542977857, P2.2: the newest run of every workflow is asked how it
+# ended. Green check-runs do not make up for a run that ended red.
+for conclusion in ("failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale", "neutral", None):
+    report = expect(f"a workflow run that ended {conclusion}, its check-runs green", lambda s, c=conclusion: s["workflow_runs"][1].update(conclusion=c), landing.WAIT, 4)
+    check(report["conditions"][3]["detail"] == f"workflow runs that did not end green: ci ({conclusion})", f"the run is named with how it ended ({report['conditions'][3]['detail']})")
+expect("the qualification run itself ended red, its check-runs green", lambda s: s["workflow_runs"][0].update(conclusion="failure"), landing.WAIT, 4)
+expect("a workflow run whose every job was skipped", lambda s: s["workflow_runs"].append(workflow(4, 4, 103, 4, path=".github/workflows/rig.yml", conclusion="skipped")), landing.LAND)
+expect("a workflow run that failed before any job came up", lambda s: s["workflow_runs"].append(workflow(4, 4, 103, 4, path=".github/workflows/rig.yml", conclusion="failure")), landing.WAIT, 4)
+report = expect("seven workflow runs ended red", lambda s: s["workflow_runs"].extend(workflow(10 + n, 10 + n, 200 + n, 4, path=f".github/workflows/w{n}.yml", conclusion="failure") for n in range(7)), landing.WAIT, 4)
+check(report["conditions"][3]["detail"].count("(failure)") == 6, "at most six such runs are named")
+expect("an older run of the same workflow ended red, the newest green",
+       lambda s: s["workflow_runs"].append(workflow(0, 2, 91, 8, path=".github/workflows/ci.yml", conclusion="failure")), landing.LAND)
+
+# A required check is green only from the app branch protection names for it.
+expect("a required check green, but from another app", set_run("android-compile", app={"id": SCANNING}), landing.WAIT, 4)
+expect("a required check from the named app red and from another app green",
+       lambda s: (set_run("android-compile", conclusion="failure")(s), s["check_runs"].append(run("android-compile", 900, app=SCANNING))), landing.WAIT, 4)
+expect("protection names no app for a check: any app's green counts",
+       lambda s: (s["branch"]["protection"]["required_status_checks"]["checks"][2].update(app_id=None), set_run("android-compile", app={"id": SCANNING})(s)), landing.LAND)
+expect("protection lists contexts only", lambda s: s["branch"]["protection"]["required_status_checks"].pop("checks"), landing.LAND)
+expect("a context that the checks list leaves out is still required",
+       lambda s: s["branch"]["protection"]["required_status_checks"]["contexts"].append("needed-elsewhere"), landing.WAIT, 4)
+expect("a required check that cannot be read", lambda s: s["branch"]["protection"]["required_status_checks"]["checks"].append("test / test"), "ERROR")
+check(landing.required_contexts({"contexts": ["a", "b"], "checks": [{"context": "a", "app_id": 7}, {"context": "c", "app_id": -1}]}) == [("a", 7), ("c", None), ("b", None)]
+      and landing.required_contexts(None) == [] and landing.required_contexts({"contexts": []}) == [], "required checks are read with their app; -1 and nothing mean any app")
 expect("a workflow run not finished", lambda s: s["workflow_runs"][1].update(status="in_progress"), landing.WAIT, 4)
 expect("a commit status red", edit("status", state="failure", total_count=1), landing.WAIT, 4)
 expect("a commit status green", edit("status", state="success", total_count=1), landing.LAND)
-expect("no required checks listed", lambda s: s["branch"]["protection"]["required_status_checks"].update(contexts=[]), "ERROR")
+expect("no required checks listed", lambda s: s["branch"]["protection"]["required_status_checks"].update(contexts=[], checks=[]), "ERROR")
 expect("no protection in the answer", lambda s: s["branch"].pop("protection"), "ERROR")
 expect("the base branch answer is not an object", lambda s: s.__setitem__("branch", ["main"]), "ERROR")
 expect("the base branch has no usable tip", lambda s: s["branch"]["commit"].update(sha="main"), "ERROR")
@@ -320,33 +389,34 @@ expect("check-runs answered as a bare list", lambda s: s.__setitem__("check_runs
 
 
 def older_red_generation(s):  # the draft run failed; the run after "ready for review" is green
-    s["workflow_runs"].append({"id": 0, "workflow_id": 1, "check_suite_id": 90, "status": "completed", "run_started_at": at(8)})
+    s["workflow_runs"].append(workflow(0, 1, 90, 8, path=QUALIFICATION, conclusion="failure"))
     s["check_runs"] += [run("exact-head-core", 90, "failure"), run("stage-b-verdict", 90, "failure")]
 
 
 def newer_skipped_generation(s):  # every job skipped in a later run of the same workflows
-    s["workflow_runs"] += [{"id": 9, "workflow_id": 1, "check_suite_id": 190, "status": "completed", "run_started_at": at(0.2)},
-                           {"id": 10, "workflow_id": 2, "check_suite_id": 191, "status": "completed", "run_started_at": at(0.2)}]
+    s["workflow_runs"] += [workflow(9, 1, 190, 0.2, path=QUALIFICATION, conclusion="skipped"), workflow(10, 2, 191, 0.2, path=".github/workflows/ci.yml", conclusion="skipped")]
     s["check_runs"] += [run(name, 190, "skipped") for name in ("exact-head-core", "legacy-merge-tree-equivalence", "stage-b-verdict")]
     s["check_runs"] += [run(name, 191, "skipped") for name in ("test / test", "android-compile")]
 
 
 def newer_run_without_jobs_yet(s):  # just triggered: no check-runs exist for it yet
-    s["workflow_runs"].append({"id": 9, "workflow_id": 1, "check_suite_id": 190, "status": "queued", "run_started_at": at(0.01)})
+    s["workflow_runs"].append(workflow(9, 1, 190, 0.01, path=QUALIFICATION, conclusion=None, status="queued"))
 
 
 expect("an older red run of the same workflow", older_red_generation, landing.LAND)
 expect("a newer run where everything was skipped", newer_skipped_generation, landing.WAIT, 4)
 expect("a newer run that has no jobs yet", newer_run_without_jobs_yet, landing.WAIT, 4)
 expect("same start time: the higher run id is the newer",
-       lambda s: (s["workflow_runs"].append({"id": 7, "workflow_id": 1, "check_suite_id": 190, "status": "completed", "run_started_at": at(4)}),
+       lambda s: (s["workflow_runs"].append(workflow(7, 1, 190, 4, path=QUALIFICATION)),
                   s["check_runs"].append(run("exact-head-core", 190, "failure"))), landing.WAIT, 4)
-kept, unfinished = landing.current_runs(
+current = landing.current_runs(
     [run("a", 1), run("a", 2), run("scan", 77)],
-    [{"id": 1, "workflow_id": 5, "check_suite_id": 1, "status": "completed", "run_started_at": at(3)},
-     {"id": 2, "workflow_id": 5, "check_suite_id": 2, "status": "in_progress", "run_started_at": at(1)}])
-check([r["check_suite"]["id"] for r in kept] == [2, 77] and unfinished == 1,
+    [workflow(1, 5, 1, 3, path=".github/workflows/w.yml", conclusion="failure"), workflow(2, 5, 2, 1, path=".github/workflows/w.yml", conclusion=None, status="in_progress"),
+     workflow(3, 6, 3, 2, path=QUALIFICATION), workflow(4, 7, 4, 2, path=".github/workflows/red.yml", conclusion="cancelled")])
+check([r["check_suite"]["id"] for r in current.runs] == [2, 77] and current.unfinished == 1,
       "only the newest run of a workflow counts; a check from outside the workflows is kept")
+check(current.not_green == ["red (cancelled)"] and current.qualification_suite == 3,
+      "an older red run and a run still going are not runs that ended red; the qualification run is found by its file")
 
 # --- 5b. condition 4: a chain verdict stood in for the Stage B chain (ADR-SYS-005 step 3) --
 VERDICT_ID = 555
@@ -357,7 +427,7 @@ NOTICE = {"annotation_level": "notice", "title": landing.REUSE_NOTICE_TITLE, "me
 def reused(annotations=None, shard: str = SHARD):
     """The admission job ran, the shards were skipped, and stage-b-verdict carries what `annotations` says."""
     def change(s):
-        s["check_runs"] = [r for r in s["check_runs"] if "midchain" not in r["name"]] + [run(shard, 100, "skipped")]
+        s["check_runs"] = [r for r in s["check_runs"] if r["name"] not in SHARDS] + [run(name, 100, "skipped") for name in ([shard] if isinstance(shard, str) else shard)]
         for r in s["check_runs"]:
             if r["name"] == "stage-b-verdict":
                 r["id"] = VERDICT_ID
@@ -382,6 +452,16 @@ check(report.get("stage_b_chain_verdict_run") == 51553428336 and "chain verdict 
 report, asked = read(reused())
 check(asked == [f"/check-runs/{VERDICT_ID}/annotations"], f"the notice is read once, from the stage-b-verdict check of this commit ({asked})")
 expect("the shard job under the name of its matrix expression", reused(shard="stage-b-slices / stage-b-${{ matrix.name }}"), landing.LAND)
+expect("the eight shards listed by name, all skipped", reused(shard=SHARDS), landing.LAND)
+for label, listed in (("seven of the eight shards skipped", SHARDS[1:]), ("one of the eight shards skipped", SHARDS[:1]),
+                      ("the eight shards and the unexpanded job, all skipped", [*SHARDS, SHARD]), ("two unexpanded jobs skipped", [SHARD, "stage-b-slices / stage-b-other"])):
+    report, asked = read(reused(shard=listed))
+    check(report["verdict"] == landing.WAIT and "not complete and green" in report["conditions"][3]["detail"] and asked == [],
+          f"{label}: not the shape of a reused verdict, and no notice is read ({report['conditions'][3]['detail']})")
+report, asked = read(both(reused(), moved(SHARD, 101)))
+check(report["verdict"] == landing.WAIT and asked == [], "a skipped shard job of another run is not the shape of a reused verdict")
+report, asked = read(both(reused(), moved("stage-b-verdict", 101)))
+check(report["verdict"] == landing.WAIT and asked == [], "the notice is read from the stage-b-verdict of the qualification run only")
 report = expect("shards skipped and no notice", reused([]), landing.WAIT, 4)
 check("does not state that a chain verdict stood in" in report["conditions"][3]["detail"] and "stage_b_chain_verdict_run" not in report,
       "skipped shards without the notice are not taken as a reused verdict")
@@ -431,6 +511,7 @@ for label, change in (
     ("the admission job neutral", set_run("stage-b-slices / stage-b-admission", conclusion="neutral")),
     ("one shard skipped and one green", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-midchain-1", 100))),
     ("one shard skipped and one neutral", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-midchain-1", 100, "neutral"))),
+    ("the admission job listed twice", lambda s: s["check_runs"].append(run("stage-b-slices / stage-b-admission", 100))),
     ("the skipped shard listed green as well", lambda s: s["check_runs"].append(run(SHARD, 100))),
 ):
     report, asked = read(both(reused(), change))
@@ -441,16 +522,18 @@ check(report["verdict"] == landing.WAIT and "stage-b-verdict is not green" in re
 report, asked = read(both(reused(), set_run("stage-b-slices / stage-b-admission", conclusion="failure")))
 check(report["verdict"] == landing.WAIT and "red checks" in report["conditions"][3]["detail"] and asked == [], "a red admission job is a red check, notice or not")
 report, asked = read(lambda s: (set_run("stage-b-verdict", id=VERDICT_ID)(s), s.__setitem__("annotations", {str(VERDICT_ID): [NOTICE]})))
-check(report["verdict"] == landing.LAND and "Stage B ran (3 jobs)" in report["conditions"][3]["detail"] and asked == [] and "stage_b_chain_verdict_run" not in report,
+check(report["verdict"] == landing.LAND and "Stage B ran (9 jobs)" in report["conditions"][3]["detail"] and asked == [] and "stage_b_chain_verdict_run" not in report,
       "a Stage B that ran in full is judged as before, and no notice is read")
 report, asked = read(both(drop_run("stage-b-slices / "), lambda s: (set_run("stage-b-verdict", id=VERDICT_ID)(s), s.__setitem__("annotations", {str(VERDICT_ID): [NOTICE]}))))
 check(report["verdict"] == landing.WAIT and "did not run" in report["conditions"][3]["detail"] and asked == [], "a Stage B that was skipped altogether is not a reused verdict")
 expect("the annotations answer is not a list", both(reused(), lambda s: s.__setitem__("annotations", {str(VERDICT_ID): {"message": "main run 7"}})), "ERROR")
-check(landing.stage_b_shape([]) == "none" and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1)]) == "incomplete"
-      and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1), run(SHARD, 1, "skipped")]) == "reused"
-      and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1), run(SHARD, 1, None, "in_progress")]) == "incomplete"
-      and landing.stage_b_shape([run(SHARD, 1, "skipped")]) == "incomplete"
-      and landing.stage_b_shape([run(n, 1) for n in SLICES]) == "full", "the four shapes of Stage B on a commit")
+check(landing.stage_b_shape([], 1) == "none" and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1)], 1) == "incomplete"
+      and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1), run(SHARD, 1, "skipped")], 1) == "reused"
+      and landing.stage_b_shape([run("stage-b-slices / stage-b-admission", 1), run(SHARD, 1, None, "in_progress")], 1) == "incomplete"
+      and landing.stage_b_shape([run(SHARD, 1, "skipped")], 1) == "incomplete"
+      and landing.stage_b_shape([run(n, 1) for n in SLICES], 1) == "full"
+      and landing.stage_b_shape([run(n, 1) for n in SLICES], 2) == "none" and landing.stage_b_shape([run(n, 1) for n in SLICES], None) == "none"
+      and landing.stage_b_shape([run(n, 1) for n in SLICES[:-1]], 1) == "incomplete", "the four shapes of Stage B in a qualification run")
 check(landing.reused_verdict_run([NOTICE]) == 51553428336 and landing.reused_verdict_run([]) is None and landing.REUSE_NOTICE_TITLE == "stage-b-chain-verdict-reused",
       "the notice's title is pinned")
 # The notice is written by scripts/stage_b_verdict.sh once ADR-SYS-005 step 3 is on main.
@@ -615,8 +698,15 @@ check("subprocess" not in source and "os.system" not in source, "the tool starts
 qualification = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
 check(f"\n  {landing.STAGE_B_VERDICT}:\n" in qualification and "\n  stage-b-slices:\n" in qualification,
       "the Stage B names are jobs of the qualification workflow")
-check("\n  stage-b-admission:\n" in code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+slices_workflow = code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+check("\n  stage-b-admission:\n" in slices_workflow
       and landing.STAGE_B_ADMISSION == "stage-b-slices / stage-b-admission", "the admission job is a job of the Stage B slices")
+matrix = slices_workflow.split("\n  stage-b-shard:\n", 1)[1].split("\n    steps:\n", 1)[0]
+check(re.findall(r"^          - name: (\S+)$", matrix, flags=re.MULTILINE) == list(landing.STAGE_B_SHARDS) and len(set(landing.STAGE_B_SHARDS)) == 8
+      and "    name: stage-b-${{ matrix.name }}\n" in matrix and sorted(landing.STAGE_B_SHARD_CHECKS) == sorted(SHARDS),
+      "the eight shards the tool asks for are the matrix of the Stage B workflow, under the names GitHub gives their checks")
+check((ROOT / landing.QUALIFICATION_WORKFLOW).is_file() and landing.QUALIFICATION_WORKFLOW == QUALIFICATION and landing.RUN_GREEN == {"success", "skipped"},
+      "the qualification workflow is the file that holds the Stage B jobs; a run is green as success or as all skipped")
 check(f"\n  {landing.FREEZE_GUARD}:\n" in code_of(ROOT / ".github" / "workflows" / "freeze-guard.yml"), "freeze-guard is the freeze workflow's job")
 check(landing.MAX_GO_AGE == timedelta(hours=24) and landing.BASE_BRANCH == "main" and landing.REPOSITORY == "Ternedal/ModelRig"
       and landing.OWNER_ASSOCIATION == "OWNER" and landing.STANDSTILL_LABEL == "main-standstill" and landing.COORDINATION_ISSUE == 2275

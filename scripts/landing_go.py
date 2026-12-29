@@ -19,14 +19,16 @@ The six conditions (ADR-SYS-006 D3):
 2. The go is on record for that SHA, has not been stopped, and is at most
    24 hours old.
 3. The newest review verdict on that SHA is ACCEPT.
-4. Every check on that SHA is green: all contexts that branch protection
-   requires, every other check-run, and Stage B, which must have RUN on this
-   head. A skipped Stage B (a draft, or documentation only) is outside this
-   ADR: such a pull request lands by the ordinary rule. One case counts as
-   run: the admission job is green, the shards were skipped, and the
-   ``stage-b-verdict`` check carries the notice that a chain verdict of a
-   named main run stood in (ADR-SYS-005 step 3; it does not exist until that
-   step is on main and switched on).
+4. Every check on that SHA is green: the newest run of every workflow ended
+   green, all contexts that branch protection requires are green from the app
+   it names, every other check-run is green, and Stage B has RUN on this
+   head: the admission job and each of the eight shards, by name, once, in
+   the newest qualification run. A skipped Stage B (a draft, or documentation
+   only) is outside this ADR: such a pull request lands by the ordinary rule.
+   One case counts as run: the admission job is green, the shards were
+   skipped, and the ``stage-b-verdict`` check carries the notice that a chain
+   verdict of a named main run stood in (ADR-SYS-005 step 3; it does not
+   exist until that step is on main and switched on).
 5. The pull request is not a draft, merges cleanly and contains main's tip.
 6. No freeze and no stand-still: ``freeze-guard`` is green on the SHA, the
    coordination issue does not carry the stand-still label, and the lead
@@ -62,7 +64,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Sequence
+from typing import Callable, NamedTuple, Sequence
 
 SCHEMA = "kaliv-landing-go/v1"
 REPOSITORY = "Ternedal/ModelRig"
@@ -78,6 +80,17 @@ OWNER_ASSOCIATION = "OWNER"
 STAGE_B_VERDICT = "stage-b-verdict"
 STAGE_B_SLICE_PREFIX = "stage-b-slices / "
 STAGE_B_ADMISSION = "stage-b-slices / stage-b-admission"
+# The shard matrix of _stage_b_slices.yml. A Stage B that ran is these eight
+# and the admission job; tests/workflow_landing_go.py holds the names to the
+# workflow file.
+STAGE_B_SHARDS = ("midchain-1", "midchain-2", "midchain-2b", "midchain-3", "downstream-1", "downstream-2", "downstream-3", "downstream-4")
+STAGE_B_SHARD_CHECKS = frozenset(f"{STAGE_B_SLICE_PREFIX}stage-b-{name}" for name in STAGE_B_SHARDS)
+# Stage B is judged in the newest run of this workflow and nowhere else.
+QUALIFICATION_WORKFLOW = ".github/workflows/exact-head-qualification.yml"
+# How the newest run of a workflow may have ended. A run whose every job was
+# skipped ends "skipped"; that is not red, and what it leaves undone shows as
+# a required check that is not green.
+RUN_GREEN = frozenset({"success", "skipped"})
 # Written by scripts/stage_b_verdict.sh when a verified chain verdict stood in
 # for the chain (ADR-SYS-005 step 3): one notice annotation on stage-b-verdict.
 REUSE_NOTICE_TITLE = "stage-b-chain-verdict-reused"
@@ -210,14 +223,25 @@ def judge_verdict(reviews: Sequence[dict], sha: str) -> tuple[str, str, dict]:
     return OK, f"ACCEPT in review {review_id} of {submitted.isoformat()}", facts
 
 
-def current_runs(check_runs: Sequence[dict], workflow_runs: Sequence[dict]) -> tuple[list[dict], int]:
-    """The check-runs that count now, and how many workflow runs are unfinished.
+class Current(NamedTuple):
+    """What counts on the commit now."""
+    runs: list[dict]              # check-runs of the newest run of each workflow, and those from outside workflows
+    unfinished: int               # newest workflow runs that have not finished
+    not_green: list[str]          # newest workflow runs that finished as anything but green
+    qualification_suite: object   # the check suite of the newest qualification run, or None
+
+
+def current_runs(check_runs: Sequence[dict], workflow_runs: Sequence[dict]) -> Current:
+    """The check-runs that count now, and how the newest workflow runs stand.
 
     One commit collects several generations of the same checks: a draft that
     was made ready is qualified again, and closing a pull request runs every
     workflow once more with all jobs skipped. Only the newest run of each
     workflow counts. Check-runs that do not come from a workflow run (code
     scanning, for one) are kept as they are.
+
+    A workflow run is judged by its own conclusion as well as by its jobs: a
+    run that failed before any job came up has no red check-run to show.
     """
     newest: dict[object, dict] = {}
     for run in workflow_runs:
@@ -228,12 +252,19 @@ def current_runs(check_runs: Sequence[dict], workflow_runs: Sequence[dict]) -> t
     every_suite = {run.get("check_suite_id") for run in workflow_runs}
     current_suites = {run.get("check_suite_id") for run in newest.values()}
     unfinished = sum(1 for run in newest.values() if run.get("status") != "completed")
+    not_green = sorted(f"{run.get('name') or run.get('path') or run.get('workflow_id')} ({run.get('conclusion')})"
+                       for run in newest.values() if run.get("status") == "completed" and run.get("conclusion") not in RUN_GREEN)
+    qualification = [run for run in newest.values() if run.get("path") == QUALIFICATION_WORKFLOW]
+    suite = qualification[0].get("check_suite_id") if len(qualification) == 1 else None
     kept = []
     for run in check_runs:
-        suite = (run.get("check_suite") or {}).get("id")
-        if suite in current_suites or suite not in every_suite:
+        if _suite(run) in current_suites or _suite(run) not in every_suite:
             kept.append(run)
-    return kept, unfinished
+    return Current(kept, unfinished, not_green, suite)
+
+
+def _suite(run: dict) -> object:
+    return (run.get("check_suite") or {}).get("id")
 
 
 def _positive_int(value: object) -> bool:
@@ -251,24 +282,53 @@ def _all(found: Sequence[dict], conclusion: str) -> bool:
     return bool(found) and all(r.get("status") == "completed" and r.get("conclusion") == conclusion for r in found)
 
 
-def stage_b_shape(runs: Sequence[dict]) -> str:
-    """How Stage B looks on the commit: none, full, reused or incomplete.
+def stage_b_shape(runs: Sequence[dict], suite: object) -> str:
+    """How Stage B looks in the qualification run ``suite``: none, full, reused or incomplete.
 
-    ``reused`` is only the shape: a green admission job next to shards that
-    were all skipped. Whether a verdict really stood in is the notice's to say.
+    ``full`` is the admission job and each of the eight shards, by name, once,
+    all green: nothing missing and nothing more. ``reused`` is only the shape:
+    a green admission job next to shards that were skipped, listed either as
+    the eight by name or as the one job of a matrix that was never expanded.
+    Whether a verdict really stood in is the notice's to say. Check-runs of
+    other runs do not count, whatever they are called.
     """
-    by_name = _by_name(runs)
-    slices = [name for name in by_name if name.startswith(STAGE_B_SLICE_PREFIX)]
-    others = [name for name in slices if name != STAGE_B_ADMISSION]
+    if suite is None:
+        return "none"
+    by_name = _by_name([run for run in runs if _suite(run) == suite])
+    slices = {name for name in by_name if name.startswith(STAGE_B_SLICE_PREFIX)}
     if not slices:
         return "none"
-    if STAGE_B_ADMISSION not in slices or not others or not _all(by_name[STAGE_B_ADMISSION], "success"):
+    others = slices - {STAGE_B_ADMISSION}
+    if STAGE_B_ADMISSION not in slices or not others or len(by_name[STAGE_B_ADMISSION]) != 1 or not _all(by_name[STAGE_B_ADMISSION], "success"):
         return "incomplete"
-    if all(_all(by_name[name], "success") for name in others):
+    if any(len(by_name[name]) != 1 for name in others):
+        return "incomplete"
+    if others == STAGE_B_SHARD_CHECKS and all(_all(by_name[name], "success") for name in others):
         return "full"
-    if all(_all(by_name[name], "skipped") for name in others):
+    unexpanded = len(others) == 1 and not (others & STAGE_B_SHARD_CHECKS)
+    if (others == STAGE_B_SHARD_CHECKS or unexpanded) and all(_all(by_name[name], "skipped") for name in others):
         return "reused"
     return "incomplete"
+
+
+def required_contexts(protection: object) -> list[tuple[str, object]]:
+    """(context, app id) for each check branch protection requires.
+
+    Protection binds a required check to the app that must report it. A
+    check-run of that name from another app does not satisfy it. The app id
+    is None where protection names no app.
+    """
+    if not isinstance(protection, dict):
+        return []
+    required: list[tuple[str, object]] = []
+    for item in protection.get("checks") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("context"), str):
+            raise GitHubError("branch protection lists a required check that cannot be read")
+        app = item.get("app_id")
+        required.append((item["context"], app if _positive_int(app) else None))
+    named = {context for context, _app in required}
+    required += [(str(name), None) for name in protection.get("contexts") or [] if str(name) not in named]
+    return required
 
 
 def reused_verdict_run(annotations: Sequence[object]) -> int | None:
@@ -285,8 +345,9 @@ def reused_verdict_run(annotations: Sequence[object]) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, unfinished: int,
+def judge_checks(current: Current, required: Sequence[tuple[str, object]], status: dict,
                  reused_run: int | None = None) -> tuple[str, str, dict]:
+    runs, unfinished, suite = current.runs, current.unfinished, current.qualification_suite
     counts = {"success": 0, "skipped": 0, "failed": 0, "pending": 0}
     by_name = _by_name(runs)
     for run in runs:
@@ -300,8 +361,8 @@ def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, un
             counts["failed"] += 1
     facts = {"checks": counts, "required_contexts": len(required)}
 
-    def green(name: str) -> bool:
-        return _all(by_name.get(name, []), "success")
+    def green(name: str, app: object = None) -> bool:
+        return _all([run for run in by_name.get(name, []) if app is None or (run.get("app") or {}).get("id") == app], "success")
 
     if not required:
         raise GitHubError("branch protection lists no required checks; refusing to judge")
@@ -312,19 +373,22 @@ def judge_checks(runs: Sequence[dict], required: Sequence[str], status: dict, un
     if counts["failed"]:
         names = sorted({str(r.get("name")) for r in runs if r.get("status") == "completed" and r.get("conclusion") not in PASSING})
         return WAIT, "red checks: " + ", ".join(names[:6]), facts
-    missing = [name for name in required if not green(name)]
+    if current.not_green:
+        return WAIT, "workflow runs that did not end green: " + ", ".join(current.not_green[:6]), facts
+    missing = [name for name, app in required if not green(name, app)]
     if missing:
         return WAIT, "required checks not green on this commit: " + ", ".join(missing[:6]), facts
     if isinstance(status, dict) and status.get("total_count") and status.get("state") != "success":
         return WAIT, f"commit statuses are {status.get('state')!r}", facts
-    if not green(STAGE_B_VERDICT):
-        return WAIT, f"{STAGE_B_VERDICT} is not green on this commit", facts
-    slices = [name for name in by_name if name.startswith(STAGE_B_SLICE_PREFIX)]
+    verdict = [run for run in by_name.get(STAGE_B_VERDICT, []) if suite is not None and _suite(run) == suite]
+    if len(verdict) != 1 or not _all(verdict, "success"):
+        return WAIT, f"{STAGE_B_VERDICT} is not green in the newest qualification run on this commit", facts
+    slices = sorted({str(run.get("name")) for run in runs if _suite(run) == suite and str(run.get("name")).startswith(STAGE_B_SLICE_PREFIX)})
     facts["stage_b_jobs"] = len(slices)
     if not slices:
         return WAIT, ("Stage B did not run on this commit (a draft, or documentation only). "
                       "ADR-SYS-006 does not cover that; it lands by the ordinary rule"), facts
-    shape = stage_b_shape(runs)
+    shape = stage_b_shape(runs, suite)
     summary = f"{counts['success']} success, {counts['skipped']} skipped, 0 failed; {len(required)} required contexts green"
     if shape == "full":
         return OK, f"{summary}; Stage B ran ({len(slices)} jobs)", facts
@@ -398,17 +462,18 @@ def check(
     branch = fetch(f"{root}/branches/{BASE_BRANCH}")
     if not isinstance(branch, dict) or not _SHA.match(str((branch.get("commit") or {}).get("sha"))):
         raise GitHubError("unexpected answer for the base branch")
-    required = ((branch.get("protection") or {}).get("required_status_checks") or {}).get("contexts") or []
-    runs, unfinished = current_runs(
+    required = required_contexts((branch.get("protection") or {}).get("required_status_checks"))
+    current = current_runs(
         _pages(fetch, f"{root}/commits/{sha}/check-runs?filter=latest", "check_runs"),
         _pages(fetch, f"{root}/actions/runs?head_sha={sha}", "workflow_runs"),
     )
+    runs, suite = current.runs, current.qualification_suite
     status = fetch(f"{root}/commits/{sha}/status")
     reused_run = None
-    verdict_checks = [run for run in runs if run.get("name") == STAGE_B_VERDICT]
-    if stage_b_shape(runs) == "reused" and len(verdict_checks) == 1 and _positive_int(verdict_checks[0].get("id")):
+    verdict_checks = [run for run in runs if run.get("name") == STAGE_B_VERDICT and suite is not None and _suite(run) == suite]
+    if stage_b_shape(runs, suite) == "reused" and len(verdict_checks) == 1 and _positive_int(verdict_checks[0].get("id")):
         reused_run = reused_verdict_run(_pages(fetch, f"{root}/check-runs/{verdict_checks[0]['id']}/annotations"))
-    add("4 checks", judge_checks(runs, [str(name) for name in required], status if isinstance(status, dict) else {}, unfinished, reused_run))
+    add("4 checks", judge_checks(current, required, status if isinstance(status, dict) else {}, reused_run))
     tip = branch["commit"]["sha"]
     compare = fetch(f"{root}/compare/{tip}...{sha}")
     add("5 mergeable", judge_mergeable(pull, compare.get("behind_by") if isinstance(compare, dict) else None))
