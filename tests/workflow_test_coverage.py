@@ -275,8 +275,8 @@ check(
     stage_b_workflow.count(
         "run: PYTHONPATH=worker python3 -u tests/workflow_stage_b_physical_gate.py"
     )
-    == 2,
-    "admission and shards both enter through the locked physical-gate test",
+    == 3,
+    "admission prefix, admission chain and shards all enter through the locked physical-gate test",
 )
 check(
     'MODELRIG_STAGE_B_SLICE: admission' in stage_b_workflow
