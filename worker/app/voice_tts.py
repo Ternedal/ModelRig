@@ -101,9 +101,15 @@ def _voicerig_status(timeout: float = 1.5) -> dict:
             body = json.loads(resp.read().decode("utf-8"))
         if not isinstance(body, dict):
             raise ValueError("status payload is not an object")
-        return body
     except Exception as exc:  # noqa: BLE001 - health probe must be fail-soft
-        return {"ok": False, "detail": f"VoiceRig unavailable: {exc}"}
+        # Paired devices read this in /health/full: they get the kind, the log has the words.
+        logging.getLogger(__name__).warning("VoiceRig unavailable: %s: %s", type(exc).__name__, exc)
+        return {"ok": False, "detail": f"VoiceRig unavailable: {type(exc).__name__} (see the worker's log)"}
+    if body.get("ok") is True:
+        return body
+    # VoiceRig's own words about why it is not ready go the same way.
+    logging.getLogger(__name__).warning("VoiceRig is not ready: %s", body.get("detail"))
+    return {**body, "ok": False, "detail": "VoiceRig is not ready (see the worker's log)"}
 
 
 def _piper_voice_class():

@@ -9,10 +9,10 @@ Neither script starts, stops, restarts, updates or activates anything. The
 collector sends GET requests to loopback only and reads one file, the
 supervisor heartbeat.
 
-> **Not yet run on the rig.** The collector is covered by its contract test
-> against a fake appliance, on Linux and on a Windows CI runner. The scheduled
-> task and the real heartbeat path have not been exercised. Do the smoke in
-> step 0 before any run that is meant as evidence.
+> **Run on the rig 26–27/12-2026** for 2.0.23, with the scheduled task and the
+> real heartbeat: qualified in the third round (#2275, 8116412646). What made
+> the first two fail is in `docs/RIGDAG_V1.md`, section 5. Do the smoke in step
+> 0 before any run that is meant as evidence.
 
 ## What the gate requires
 
