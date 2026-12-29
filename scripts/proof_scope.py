@@ -183,11 +183,11 @@ def _uden_version(root: Path, sha: str, fil: str) -> tuple[str, str] | None:
     en for meget, eller peger grenen et andet sted hen, er det ikke et bump.
     """
     version, indhold = _indhold(root, sha, "VERSION"), _indhold(root, sha, fil)
-    if version is None or indhold is None or not re.fullmatch(r"\d+\.\d+\.\d+\s*", version[1]):
+    if version is None or indhold is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\r?\n?", version[1]):
         return None
     mode, tekst = indhold
     for linje, antal in _BUMPLINJER[fil]:
-        form = re.escape(linje).replace(r"\{v\}", re.escape(version[1].strip())).replace(r"\{n\}", r"\d+")
+        form = re.escape(linje).replace(r"\{v\}", re.escape(version[1].strip())).replace(r"\{n\}", r"[0-9]+")
         tekst, fundet = re.subn(rf"(?m)^([ \t]*){form}(?=[ \t]*(//.*)?\r?$)", lambda m: m[1] + linje, tekst)
         if fundet != antal:
             return None
@@ -197,7 +197,7 @@ def _uden_version(root: Path, sha: str, fil: str) -> tuple[str, str] | None:
 def _versionskode(root: Path, sha: str) -> int | None:
     """Appens build-nummer. None hvis Android ikke ville tage imod det."""
     gradle = _indhold(root, sha, "android/app/build.gradle.kts")
-    fundet = re.findall(r"(?m)^[ \t]*versionCode = ([1-9]\d{0,9})(?=\s)", gradle[1]) if gradle else []
+    fundet = re.findall(r"(?m)^[ \t]*versionCode = ([1-9][0-9]{0,9})(?=\s)", gradle[1]) if gradle else []
     return int(fundet[0]) if len(fundet) == 1 and int(fundet[0]) <= 2_100_000_000 else None
 
 

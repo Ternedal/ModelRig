@@ -205,7 +205,8 @@ assert code
 bump[gradle] = bump[gradle].replace(code[0], f"versionCode = {int(code[1]) + 1}")
 check(felled({**bump, "VERSION": f"{NEW}\n"}) == CHAIN - OVER_A_BUMP, f"a real bump of every site: {sorted(OVER_A_BUMP)} are carried")
 for number, carried_too in ((int(code[1]) + 1, True), (2_100_000_000, True), (2_100_000_001, False), (999999999999999999999, False),
-                            (int(code[1]) - 1, False), (0, False), (f"0{int(code[1]) + 1}", False)):
+                            (int(code[1]) - 1, False), (0, False), (f"0{int(code[1]) + 1}", False),
+                            ("30\u0663", False), ("30\u0664", False)):  # digits to Python, not to Kotlin (6541722044)
     lines = changed_line(gradle, code[0], f"versionCode = {number}")
     check(felled(lines) == {"scheduler_pilot", "stage_a"} | (set() if carried_too else {"voice"}),
           f"the app's build number {code[1]} to {number}: voice is {'carried' if carried_too else 'not carried'} (6541112625, P2.1d)")
@@ -218,6 +219,9 @@ check(felled(bump) == CHAIN, "the same bump without VERSION itself: all fall")
 check(felled({"VERSION": f"{NEW}\n"}) == CHAIN, "VERSION alone: all fall")
 check(felled({**bump, "VERSION": "main\n"}) == CHAIN, "VERSION is no version: all fall")
 check(felled({**bump, "VERSION": None}) == CHAIN, "VERSION is gone: all fall")
+for foreign in ("\u0669.8.7", "9.\u0668.7", "9.8.\u0667", "9.8.7\u00a0"):
+    check(felled({**{name: text.replace(NEW, foreign) for name, text in bump.items()}, "VERSION": f"{foreign}\n"}) == CHAIN,
+          f"the version {foreign!a}: all fall")
 check(felled({"worker/app/main.py": real("worker/app/main.py").replace(f'VERSION = "{OLD}"\n', "")}) == CHAIN, "the worker's version line deleted: all fall")
 check(felled(changed_line("worker/app/main.py", f'VERSION = "{OLD}"', 'VERSION = read()')) == CHAIN, "the worker's version worked out: all fall")
 for name in SITES:

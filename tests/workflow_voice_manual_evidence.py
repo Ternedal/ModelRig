@@ -299,6 +299,8 @@ for texts, voice, preflight, label in (
     ({APP: GRADLE.replace(MEDIA3[1], "9.9.9")}, "fail", "pass", "another Media3 (review 6528728471)"),
     ({APP: GRADLE.replace(CODE[0], "versionCode = 99999")}, "pass", "pass", "only the build number"),
     ({APP: GRADLE.replace(CODE[0], "versionCode = 999999999999999999999")}, "fail", "pass", "a build number Android cannot hold (review 6541112625)"),
+    ({APP: GRADLE.replace(CODE[0], "versionCode = 30\u0664")}, "fail", "pass", "a build number with a digit Kotlin does not know (review 6541722044)"),
+    ({**BUMP, APP: BUMP[APP].replace("versionCode = 99999", "versionCode = 30\u0664")}, "fail", "fail", "and in a whole version bump"),
     (BUMP, "pass", "fail", "a whole version bump (reviews 6537371588 and 6541112625)"),
     ({**BUMP, APP: BUMP[APP].replace(MEDIA3[1], "9.9.9")}, "fail", "fail", "a bump and Media3"),
 ):
