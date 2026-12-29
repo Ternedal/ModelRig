@@ -70,7 +70,7 @@ function Invoke-FailedStart([string]$Label) {
         -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-PlannerModel', 'none', '-EnableSchedulerPilot'
     $null = $run.Handle
     $deadline = (Get-Date).AddMinutes(8)
-    while ((Get-Owner 8099) -eq 0 -and -not $run.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    while (((Get-Owner 8099) -eq 0 -or (Get-Owner 8080) -eq 0) -and -not $run.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     $worker = Get-Owner 8099
     $backend = Get-Owner 8080
 
