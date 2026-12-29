@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -393,11 +394,12 @@ unlead(out / ".kaliv-backup-leads")
 with mock.patch.object(backup.os, "lstat", return_value=mock.Mock(st_mode=0o040755, st_reparse_tag=0x9000001A)):
     check(not backup._leads_elsewhere("x"), "a folder in the cloud is no link")
 SLOW = """
-import sys, time
+import os, sys, time
 from app import backup
 real = backup._create
 def slow(out_dir, work):
     print(work, flush=True)
+    print(os.getpid(), flush=True)
     sys.stdin.readline()
     return real(out_dir, work)
 backup._create = slow
@@ -414,14 +416,18 @@ check(slow.returncode == 0 and backup.verify(str(finished))["ok"] and not workin
 finished.unlink()
 killed = subprocess.Popen([sys.executable, "-c", SLOW, str(out)], env={**os.environ, "PYTHONPATH": str(ROOT / "worker")}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 working = Path(killed.stdout.readline().strip())
+works = int(killed.stdout.readline())  # a venv on Windows starts the one that works as a child
 os.utime(working, (time.time() - 3 * DAY,) * 2)
-killed.kill()
-killed.communicate()
+os.kill(works, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
+killed.wait(30)
+check(working.is_dir() and set(out.glob("*.tar.gz")) == known, "one that is killed leaves its folder, and makes no backup")
 end = time.time() + 20
 while working.exists() and time.time() < end:
     backup.prune(str(out))
     time.sleep(0.1)
-check(not working.exists(), "that of one that was killed goes")
+check(not working.exists(), "and that goes")
+killed.stdin.close()
+killed.stdout.close()
 
 print("two at a time")
 folder = Path(base.name) / "together"
