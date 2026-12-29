@@ -88,3 +88,88 @@ func TestAStoreThatCannotBeLockedIsNotTaken(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestTwoNamesForOneStoreGiveOneOwner(t *testing.T) {
+	defer func(d time.Duration) { OwnWait = d }(OwnWait)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "devices.json")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = anotherOwner(t, path)
+	OwnWait = 0
+
+	hard := filepath.Join(dir, "hard.json")
+	if err := os.Link(path, hard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Own(hard); !errors.Is(err, ErrTwoNames) {
+		t.Fatalf("a hard link gives a lock of its own: %v", err)
+	}
+
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{
+		filepath.Join(dir, "soft.json"):   path,
+		filepath.Join(sub, "soft.json"):   filepath.Join("..", "devices.json"),
+		filepath.Join(dir, "softer.json"): "soft.json",
+	}
+	for link, to := range links {
+		if err := os.Symlink(to, link); err != nil {
+			t.Skipf("no symbolic links here: %v", err) // Windows, without the right to make them
+		}
+	}
+	for link := range links {
+		if _, err := Own(link); !errors.Is(err, ErrInUse) {
+			t.Fatalf("%s gives a lock of its own: %v", link, err)
+		}
+	}
+	// And what is written by a link is in the store itself, not in one that takes the link's place.
+	_ = os.Remove(hard)
+	linked, err := Open(filepath.Join(dir, "softer.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := linked.AddDevice(Device{ID: "d1"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = Open(path); err != nil || len(st.Devices()) != 1 {
+		t.Fatalf("written beside the store: %v", err)
+	}
+}
+
+func TestAStoreWithAHardLinkHasNoOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if _, err := Open(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, path+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Own(path); !errors.Is(err, ErrTwoNames) {
+		t.Fatalf("%v", err)
+	}
+	_ = os.Remove(path + ".other")
+	lock, err := Own(path) // and the lock was given back
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = lock.Close()
+}
+
+func TestLinksWithoutAnEndAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	if os.Symlink(a, b) != nil || os.Symlink(b, a) != nil {
+		t.Skip("no symbolic links here")
+	}
+	if _, err := Own(a); err == nil {
+		t.Fatal("owned")
+	}
+	if _, err := Open(a); err == nil {
+		t.Fatal("opened")
+	}
+}

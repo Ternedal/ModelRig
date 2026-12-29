@@ -143,6 +143,12 @@ file itself before it looks. Use this version or a later one; it reads the old a
 If a database is damaged, the backup says `DAMAGED`, ends with an error, and holds the rest. Stop Kaliv before a
 **restore**. It removes the log that lies beside a database it replaces.
 
+**What a restore refuses, before it changes anything:** an archive that fails its check; a file that would land
+outside the notes folder, by its name or through a link; a kind of item that does not fit; and, without `--force`,
+anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
+that is left after a crash. Everything is written beside its place first. If the restore is cut off after that, run
+it again with `--force`. Files called `.kaliv-restore-*` are what one that was killed left, and can be deleted.
+
 ## Personal memory: 30 days
 
 A backup that holds personal memory is deleted when it is more than 30 days old (Anders, 29/12), so what has been
@@ -150,6 +156,12 @@ forgotten is gone from the backups by then. It happens when a new backup is made
 `python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, in
 every folder a backup has been made in. Backups without personal memory stay.
 
+- **An old archive that cannot be read, or whose memory store was damaged already, is kept.** Nobody can tell whether
+  personal memory is in it. Each backup and each `prune` says `CANNOT TELL` and ends with an error until you have
+  deleted or moved it.
+- It is a cleaning that comes by, not a clock: a backup can be some hours older than 30 days, or more if nothing runs.
+- What a backup that was cut off left (`.kaliv-backup-*`) goes after a day, if it is marked as ours and holds only
+  what we put there.
 - **It is also deleted if it is the only one.** Make new ones, for instance with the daily task.
 - An archive you have moved or copied to another folder is not found. Delete it yourself.
 - Memories forgotten since the backup was made come back with a restore. Forget them again.

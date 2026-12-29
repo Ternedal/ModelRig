@@ -23,3 +23,11 @@ func lockFile(path string) (io.Closer, error) {
 	}
 	return f, nil
 }
+
+func namesOf(path string) (uint64, error) {
+	var stat syscall.Stat_t
+	if err := syscall.Stat(path, &stat); err != nil {
+		return 0, err
+	}
+	return uint64(stat.Nlink), nil
+}

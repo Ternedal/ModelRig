@@ -50,7 +50,7 @@ def hold(store: Path, *, wait: float | None = None) -> IO[bytes]:
         deadline = time.monotonic() + (WAIT_SECONDS if wait is None else wait)
         while not _try(file):
             if time.monotonic() >= deadline:
-                raise StoreInUse("another process writes to this store of personal memory; it must end first")
+                raise StoreInUse(f"another process has {store.name}; it must end first")
             time.sleep(0.05)
         return file
     except BaseException:

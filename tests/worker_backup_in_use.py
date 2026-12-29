@@ -209,21 +209,170 @@ DB.unlink()
 stamp = lambda days: time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - days * DAY))  # noqa: E731
 cut = out / f"kaliv-backup-{stamp(63)}.tar.gz"
 cut.write_bytes(personal[29].read_bytes()[:200])
-half = out / f"kaliv-backup-{stamp(64)}.tar.gz.tmp"
-half.write_bytes(b"half")
-work = out / ".kaliv-backup-left"
-work.mkdir()
-(work / backup.MEMORY_KEY).write_bytes(b"left")
-os.utime(work, (time.time() - 2 * DAY,) * 2)
-others = [out / "kaliv-backup-20249999-000000.tar.gz", out / "ferie-20200101-000000.tar.gz", out / f"kaliv-backup-{stamp(90)}.tar.gz.migration.json", out / "notes.txt"]
+second = out / f"kaliv-backup-{stamp(64)}-2.tar.gz"
+second.write_bytes(personal[29].read_bytes())
+
+
+def left_folder(name, *files, mark=True):
+    folder = out / f".kaliv-backup-{name}"
+    folder.mkdir()
+    for file in (*files, *([backup._WORK_MARK] if mark else [])):
+        (folder / file).parent.mkdir(exist_ok=True)
+        (folder / file).write_bytes(b"left")
+    os.utime(folder, (time.time() - 2 * DAY,) * 2)
+    return folder
+
+
+work = left_folder("left", backup.MEMORY_KEY, backup.MEMORY_KEY + "-journal", "archive.tar.gz")
+somebodys = left_folder("mine", "ferie.jpg", mark=False)
+mixed = left_folder("mixed", backup.MEMORY_KEY, "album/ferie.jpg")
+others = [out / f"kaliv-backup-{stamp(65)}.tar.gz.tmp", out / "kaliv-backup-20249999-000000.tar.gz", out / "ferie-20200101-000000.tar.gz", out / f"kaliv-backup-{stamp(90)}.tar.gz.migration.json", out / "notes.txt"]
 for other in others:
     other.write_bytes(b"not one of these")
-gone, left = backup.prune(str(out))
-check(set(map(Path, gone)) == {personal[31], personal[400], cut, half, work} and left == [], "what holds personal memory and is older than 30 days goes, and what a cut-off backup left", (gone, left))
+gone, left, unknown = backup.prune(str(out))
+check(set(map(Path, gone)) == {personal[31], personal[400], second, work}, "what holds personal memory and is older than 30 days goes, and what a cut-off backup left", gone)
+check([Path(p) for p in unknown] == [cut] and cut.exists(), "one that cannot be read is kept, and said", unknown)
+check((somebodys / "ferie.jpg").exists() and [Path(p) for p in left] == [mixed] and (mixed / "album" / "ferie.jpg").exists() and (mixed / backup.MEMORY_KEY).exists(), "a folder that is not ours is let be, and one with something else in it is not emptied", left)
+said = io.StringIO()
+with redirect_stderr(said):
+    code = backup.main(["prune", "--out", str(out)])
+check(code == 1 and f"CANNOT TELL {cut}" in said.getvalue() and f"COULD NOT DELETE {mixed}" in said.getvalue(), "each time, as an error", said.getvalue())
+cut.unlink()
+__import__("shutil").rmtree(mixed)
 check(all(p.exists() for p in (personal[29], none, agents, nobodys, *others)), "a younger one, one without it, Agent 3's, nobody's, and other files stay")
 os.utime(personal[29], (1, 1))
-check(backup.prune(str(out)) == ([], []), "the age is that of the name, not of the file")
+check(backup.prune(str(out)) == ([], [], []), "the age is that of the name, not of the file")
 check([Path(p) for p in backup.prune(str(out), now=time.time() + 2 * DAY)[0]] == [personal[29]], "and its time comes")
+
+claim(DB, PERSONAL)
+remember("husk mig")
+good = DB.read_bytes()
+for what, start, stop_at in (("the first bytes", 0, 16), ("the mark", 68, 72)):
+    DB.write_bytes(good[:start] + b"\xee" * (stop_at - start) + good[stop_at:])
+    hurt = aged(backup.create(str(out)), 50)
+    check(backup.holds_personal_memory(str(hurt)) is None and backup.prune(str(out)) == ([], [], [str(hurt)]), f"a store damaged in {what} is not taken for one without personal memory")
+    hurt.unlink()
+DB.write_bytes(good[:68] + bytes(4) + good[72:4096] + b"\xff" * 4096 + good[8192:])
+hurt = aged(backup.create(str(out)), 50)
+check(backup._read_manifest(str(hurt))["files"][backup.MEMORY_KEY].get("damaged") and backup.holds_personal_memory(str(hurt)) is None, "nor one that is damaged and has no mark")
+hurt.unlink()
+DB.write_bytes(b"")
+check(backup.holds_personal_memory(backup.create(str(Path(base.name) / "empty"))) is False, "an empty file holds nothing")
+DB.unlink()
+
+print("two at a time")
+folder = Path(base.name) / "together"
+same = 1_700_000_000
+SAME = "import sys, time; from app import backup; time.localtime = lambda *_: time.gmtime(%d); [backup.create(sys.argv[1] + '/' + str(i) if i else sys.argv[1]) for i in range(int(sys.argv[2]), int(sys.argv[2]) + 12, 1) for i in (0, i)]" % same
+two = [subprocess.Popen([sys.executable, "-c", SAME, str(folder), str(first_one)], env={**os.environ, "PYTHONPATH": str(ROOT / "worker")}, stderr=subprocess.PIPE, text=True) for first_one in (100, 200)]
+said = [process.communicate(timeout=300)[1] for process in two]
+made = [p for p in folder.iterdir() if p.is_file()]
+check([p.returncode for p in two] == [0, 0] and len(made) == 24 and all(backup.verify(str(p))["ok"] for p in made), "two that make backups in the same second lose none", (len(made), said))
+check({str(folder), *(str(folder / str(n)) for start in (100, 200) for n in range(start, start + 12))} <= set(backup.folders()), "nor a folder on the list", len(backup.folders()))
+check(all(backup._ARCHIVE.fullmatch(p.name) for p in made), "and all have a name that is known again")
+
+print("what a restore does not do")
+
+
+def archive_of(name, files, manifest):
+    path = Path(base.name) / name
+    with tarfile.open(path, "w:gz") as new:
+        for member, content in (*files.items(), ("manifest.json", json.dumps({"schema": 2, "files": manifest}).encode())):
+            info = tarfile.TarInfo(member)
+            info.size = len(content)
+            new.addfile(info, io.BytesIO(content))
+    return str(path)
+
+
+def notes(*names):
+    digest = backup._sha256_bytes(b"ny")
+    return archive_of("notes.tar.gz", {f"data/notes/{n}": b"ny" for n in names}, {"notes": {"kind": "dir", "files": {n: digest for n in names}}})
+
+
+def refused(archive, kind=ValueError, **how):
+    try:
+        backup.restore(archive, **how)
+    except kind:
+        return True
+    return False
+
+
+def everything():
+    return {str(p): p.read_bytes() for p in Path(base.name).rglob("*") if p.is_file() and p.name != "notes.tar.gz"}
+
+
+before = everything()
+escapes = ["../ud.txt", "a/../../ud.txt", "/ud.txt", str(Path(base.name) / "ud.txt"), "..", ".", "a//b", "a/./b"]
+check([e for e in escapes if not refused(notes("fin.md", e), force=True)] == [] and everything() == before, "a name that leads out of the folder is refused, and nothing is written")
+root = str(rig / "notes")
+bad = [r"..\ud.txt", r"C:\ud.txt", "C:ud.txt", r"\\server\ud.txt", "a/fil:skjult", "a/.. /ud.txt", "a/x."]
+
+
+def goes(name, windows):
+    try:
+        return bool(backup._inside(root, f"data/notes/{name}", windows=windows))
+    except ValueError:
+        return False
+
+
+check([n for n in bad if goes(n, True)] == [] and goes("a/b c.md", True) and goes(r"a\b:c.", False), "on Windows also with its own signs")
+old_way = archive_of("notes.tar.gz", {"data/notes/../../ud.txt": b"ny"}, {"notes": {"kind": "dir", "files": {r"..\..\ud.txt": backup._sha256_bytes(b"ny")}}})
+check(refused(old_way, force=True) and everything() == before, "nor by the old Windows names")
+outside = Path(base.name) / "outside"
+outside.mkdir()
+(rig / "notes").mkdir(exist_ok=True)
+if os.name == "nt":
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(rig / "notes" / "vej"), str(outside)], check=True, capture_output=True)
+else:
+    (rig / "notes" / "vej").symlink_to(outside)
+check(refused(notes("vej/ud.txt"), force=True) and refused(notes("vej/ny/ud.txt"), force=True) and list(outside.iterdir()) == [], "nor through a link that lies there")
+(rig / "notes" / "vej").rmdir() if os.name == "nt" else (rig / "notes" / "vej").unlink()
+check(refused(archive_of("kind.tar.gz", {"data/audit.db/x": b"ny"}, {"audit.db": {"kind": "dir", "files": {"x": backup._sha256_bytes(b"ny")}}}), force=True), "nor as another kind of thing")
+
+plans = rig / "kaliv-agent3-plans.db"
+with closing(sqlite3.connect(plans)) as conn:
+    conn.execute("CREATE TABLE t(a)")
+    conn.execute("INSERT INTO t VALUES('fra backup')")
+    conn.commit()
+one = archive_of("one.tar.gz", {"data/agent3-plans.db": plans.read_bytes()}, {"agent3-plans.db": {"kind": "file", "sha256": backup._sha256_file(str(plans))}})
+plans.unlink()
+for beside in ("-wal", "-shm", "-journal"):
+    log = Path(str(plans) + beside)
+    log.write_bytes(b"alt hvad der er tilbage")
+    check(refused(one, FileExistsError) and log.read_bytes() == b"alt hvad der er tilbage" and not plans.exists(), f"a {beside} without its database is something that is there")
+    log.unlink()
+plans.write_bytes(b"gammel")
+log = Path(str(plans) + "-wal")
+log.write_bytes(b"gammel log")
+
+
+def as_it_was():
+    return plans.read_bytes() == b"gammel" and log.read_bytes() == b"gammel log" and not [p for p in rig.iterdir() if p.name.startswith(".kaliv-restore-") or p.name.endswith(".before-restore")]
+
+
+with mock.patch.object(backup.os, "fsync", side_effect=OSError("disk full")):
+    check(refused(one, OSError, force=True) and as_it_was(), "with --force, nothing is touched before all of the new is on the disk")
+real = os.replace
+
+
+def not_in_place(source, target):
+    if str(target) == str(plans):
+        raise PermissionError("in use")
+    return real(source, target)
+
+
+with mock.patch.object(backup.os, "replace", side_effect=not_in_place):
+    check(refused(one, PermissionError, force=True) and as_it_was(), "and a database that cannot be replaced keeps its log")
+backup.restore(one, force=True)
+with closing(sqlite3.connect(plans)) as conn:
+    check(conn.execute("SELECT a FROM t").fetchall() == [("fra backup",)] and not [p for p in rig.iterdir() if p.name.startswith(plans.name + "-")], "and then it is replaced, log and all")
+plans.unlink()
+if os.name != "nt":
+    (outside / "hos-mig.md").write_text("delt")
+    (rig / "notes" / "delt.md").symlink_to(outside / "hos-mig.md")
+    linked = backup.create(str(Path(base.name) / "linked"))
+    check(backup.verify(linked)["ok"], "a note that is a link is backed up as what it leads to", backup.verify(linked))
+    (rig / "notes" / "delt.md").unlink()
 
 print("who does it")
 claim(DB, PERSONAL)

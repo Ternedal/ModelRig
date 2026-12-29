@@ -74,6 +74,10 @@ type Store struct {
 
 // Open loads the store from path, creating an empty file if absent.
 func Open(path string) (*Store, error) {
+	path, err := theFile(path)
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{path: path, d: data{Pairings: map[string]Pairing{}}, disk: realDisk()}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
