@@ -95,6 +95,8 @@ object ConversationRecording {
         boundToThisRig: () -> Boolean = { true },
         onGone: () -> Unit = {},
         stillWritable: () -> Boolean = { true },
+        // U5-V5c: the rig stored the reply as new, so its copy is this answer and not its own.
+        onReplyStored: () -> Unit = {},
     ): Boolean {
         if (conversationRef == null || userText.isBlank() || reply.isBlank()) return false
         return try {
@@ -109,7 +111,7 @@ object ConversationRecording {
             if (!stillWritable()) return false
             client.append(conversationRef, userMessageId, "user", userText)
             if (!stillWritable()) return false
-            client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)
+            if (client.append(conversationRef, ConversationClient.replyMessageId(userMessageId), "assistant", reply)) runCatching { onReplyStored() }
             true
         } catch (e: dk.ternedal.modelrig.net.ConversationGoneException) {
             // U1-S3c (P2.3 on #2629): the rig answered 410; the caller marks the conversation

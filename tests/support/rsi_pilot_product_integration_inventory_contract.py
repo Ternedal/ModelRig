@@ -40,6 +40,8 @@ MEDIA_JOB_ROUTE_TRANSITION_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "media-job-route-source-transition.json"
 )
 NEXUS_ROUTE_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-route-transition.json"
+MEMORY_GRANT_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "personal-memory-grant-admin-route-transition.json"
+MEMORY_DEVICE_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "personal-memory-device-routes-transition.json"
 NEXUS_DIALOG_TRANSITION_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-control-center-transition.json"
 )
@@ -498,6 +500,179 @@ def run_contract() -> None:
             handler_refs += text.count("handleControlCenterNexusCatalog")
         assert route_refs == 1, f"Nexus route path referenced {route_refs} times (want the one guarded registration)"
         assert handler_refs == 2, f"handleControlCenterNexusCatalog referenced {handler_refs} times (want 1 definition + 1 registration)"
+    # U2-M1 (#2655): administration of the personal_memory grant (Anders 24/12, #2541
+    # comment 8027589411). One call in server.go, two NON-Bearer operator routes. The whole
+    # record is fixed HERE, hashes included: changing a guard together with the record is
+    # still a failure; a new boundary needs a new, reviewed transition.
+    httpapi_dir = ROOT / "backend" / "internal" / "httpapi"
+    memory_admin_go = httpapi_dir / "personal_memory_admin.go"
+    if memory_admin_go.is_file() or "registerPersonalMemoryRoutes" in server_src:
+        assert MEMORY_GRANT_TRANSITION_PATH.is_file(), "personal memory grant administration without its DC-L16 record"
+    if MEMORY_GRANT_TRANSITION_PATH.is_file():
+        memory = _load(MEMORY_GRANT_TRANSITION_PATH)
+        assert memory.pop("purpose")
+        assert memory == {'schema': 'kaliv-personal-memory-grant-admin-route-transition/v1',
+         'repository': 'Ternedal/ModelRig',
+         'scope': 'personal-memory-grant-admin-route-only',
+         'authorization': {'issue': 2541,
+                           'comment_id': 8027589411,
+                           'authorized_by': 'Ternedal',
+                           'decision': 'personal_memory grant administered like conversations and agent4:read'},
+         'registered_from': {'path': 'backend/internal/httpapi/personal_memory_admin.go',
+                             'function': 'registerPersonalMemoryRoutes',
+                             'handler_path': 'backend/internal/httpapi/personal_memory_admin.go'},
+         'routes': ['PUT /api/v1/admin/devices/{id}/grants/personal-memory',
+                    'DELETE /api/v1/admin/devices/{id}/grants/personal-memory'],
+         'implementation_choice': {'feature_flag': 'KALIV_PERSONAL_MEMORY_GRANT_ADMIN',
+                                   'exact_opt_in_value': '1',
+                                   'default_off': True,
+                                   'bearer_authenticated': False,
+                                   'loopback_only': True,
+                                   'admin_key_env': 'MODELRIG_ADMIN_KEY',
+                                   'admin_key_header': 'X-Admin-Key',
+                                   'constant_time_key_compare': True,
+                                   'audited': True,
+                                   'fixed_grant': 'personal_memory',
+                                   'independent_of_memory_flags': True,
+                                   'worker_reached': True,
+                                   'worker_reached_for': 'on revoke only: asks the loopback worker whether a memory write '
+                                                         'begun before a backend restart has ended',
+                                   'production_activation': False},
+         'authority_state': {'production_activation_authorized': False,
+                             'merge_authorized': False,
+                             'release_authorized': False},
+         'tracked_source_transition': {'path': 'backend/internal/httpapi/server.go',
+                                       'from_git_blob_sha': 'b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e',
+                                       'to_git_blob_sha': '6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6'},
+         'pinned_sources': {'normalization': 'tests/support/source_code.py code_of (comments stripped), the function '
+                                             'from its signature to its closing brace at column 0, whitespace runs '
+                                             'collapsed to one space, sha256 of the UTF-8 text',
+                            'functions': [{'path': 'backend/internal/httpapi/personal_memory_admin.go',
+                                           'signature': 'func (s *server) registerPersonalMemoryRoutes()',
+                                           'sha256': 'd172b31c09792451985dff1334ca48c23f1d364dfac0a8a199610cddb1b364d9'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_admin.go',
+                                           'signature': 'func (s *server) handlePersonalMemoryGrantAdmin(',
+                                           'sha256': 'c963182d81f0ce80de0b6e45530a5934c412fc0a4519cc8e812c84554b66873b'},
+                                          {'path': 'backend/internal/httpapi/handlers.go',
+                                           'signature': 'func isLoopbackRemote(',
+                                           'sha256': 'c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0'},
+                                          {'path': 'backend/internal/httpapi/handlers.go',
+                                           'signature': 'func clientIP(',
+                                           'sha256': '266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567'},
+                                          {'path': 'backend/internal/httpapi/agent4_grants_admin.go',
+                                           'signature': 'func constantTimeSecretEqual(',
+                                           'sha256': '54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81'}],
+                            'flag_constant': 'personalMemoryGrantAdmin = "KALIV_PERSONAL_MEMORY_GRANT_ADMIN"'}}
+        transitions.setdefault("backend/internal/httpapi/server.go", []).append(memory["tracked_source_transition"])
+        for f in memory["pinned_sources"]["functions"]:
+            source = code_of(ROOT / f["path"])
+            assert source.count(f["signature"]) == 1, f["signature"]
+            start = source.index(f["signature"])
+            body = source[start: source.index("\n}\n", start) + 2]
+            digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
+            assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        admin_src = " ".join(code_of(memory_admin_go).split())
+        assert admin_src.count(memory["pinned_sources"]["flag_constant"]) == 1
+        # The names and the path exist nowhere else in the non-test sources: no second,
+        # delegated or renamed registration.
+        found = {"handlePersonalMemoryGrantAdmin": 0, "registerPersonalMemoryRoutes": 0, "grants/personal-memory": 0,
+                 "personalMemoryGrantAdmin": 0, "SetPersonalMemoryGrant": 0}
+        for go_file in sorted((ROOT / "backend").rglob("*.go")):
+            if go_file.name.endswith("_test.go"):
+                continue
+            text = code_of(go_file)
+            for name in found:
+                found[name] += text.count(name)
+        # definition + 2 registrations; definition + the call; 2 paths; constant + its use; store method + its use
+        assert found == {"handlePersonalMemoryGrantAdmin": 3, "registerPersonalMemoryRoutes": 2, "grants/personal-memory": 2,
+                         "personalMemoryGrantAdmin": 2, "SetPersonalMemoryGrant": 2}, found
+    # U2-M1c-2 (#2655): three Bearer routes for devices that hold the grant (same decision).
+    # Fixed HERE like the record above.
+    memory_api_go = httpapi_dir / "personal_memory_api.go"
+    if memory_api_go.is_file() or MEMORY_DEVICE_TRANSITION_PATH.is_file():
+        device = _load(MEMORY_DEVICE_TRANSITION_PATH)
+        assert device.pop("purpose")
+        assert device == {'schema': 'kaliv-personal-memory-device-routes-transition/v1',
+         'repository': 'Ternedal/ModelRig',
+         'scope': 'personal-memory-device-routes-only',
+         'authorization': {'issue': 2541,
+                           'comment_id': 8027589411,
+                           'authorized_by': 'Ternedal',
+                           'decision': 'see, correct and forget memories from devices that hold the personal_memory grant; '
+                                       'accepted: a lost phone with the grant can see them until it is unpaired'},
+         'registered_from': {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                             'function': 'registerPersonalMemoryDeviceRoutes',
+                             'called_by': 'registerPersonalMemoryRoutes'},
+         'routes': ['POST /api/v1/memories/list', 'POST /api/v1/memories/correct', 'POST /api/v1/memories/forget'],
+         'implementation_choice': {'feature_flag': 'KALIV_PERSONAL_MEMORY_API',
+                                   'exact_opt_in_value': '1',
+                                   'default_off': True,
+                                   'bearer_authenticated': True,
+                                   'required_grant': 'personal_memory',
+                                   'grant_checked_before_the_worker_is_asked': True,
+                                   'grant_checked_again_before_memory_is_returned': True,
+                                   'changes_committed_under_the_grant': True,
+                                   'loopback_worker_only': True,
+                                   'audited': 'changes only, without the memory or its id',
+                                   'cloud_reached': False,
+                                   'production_activation': False,
+                                   'no_memory_id_in_an_address': True},
+         'authority_state': {'production_activation_authorized': False,
+                             'merge_authorized': False,
+                             'release_authorized': False},
+         'pinned_sources': {'normalization': 'as in personal-memory-grant-admin-route-transition.json',
+                            'functions': [{'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (s *server) registerPersonalMemoryDeviceRoutes()',
+                                           'sha256': '51f2a5fa68487abc13c3287e9bdd0f6d556c5b0b8db0a966a7a5620b17c05504'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (m *personalMemory) UnmarshalJSON(',
+                                           'sha256': 'e0bdc9776df659aef2236cb4ae2a0d90029588b4cedfcf9fd0ed2e405c2a1f1c'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func readPersonalMemoryRequest(',
+                                           'sha256': '168dd106d2f295f0290ab3242de347139f99fc240af2d19576f43b045cade39c'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (s *server) personalMemoryRefused(',
+                                           'sha256': '5c79b339f950ca4cd0f7e5e1deebb9267e06de4e80d2c0b520a55c1889028689'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (s *server) handlePersonalMemoryList(',
+                                           'sha256': '957b96bc7cbb759c93e00f12e5d2ad50fd154fa29b5bf871670cc3a0721e318c'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (s *server) handlePersonalMemoryCorrect(',
+                                           'sha256': '50f94c6df93a9a30629faa19d61248c0aa9e360151156819dd4ec4f1554a58ba'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (s *server) handlePersonalMemoryForget(',
+                                           'sha256': '4f0da06fa71a53087befeb82302075672bc1dcbab07ba8cf65909c4215029d70'},
+                                          {'path': 'backend/internal/httpapi/personal_memory_api.go',
+                                           'signature': 'func (s *server) changePersonalMemory(',
+                                           'sha256': '807bc74179bf60dcfb8ca9b5f9c1f0c77c829026a9dab79f6d8372163fd12dd5'},
+                                          {'path': 'backend/internal/httpapi/memory4_chat_write.go',
+                                           'signature': 'func (s *server) commitMemory4Ticket(',
+                                           'sha256': 'dc36262f4c442d578c3c1616ad699fbc367263831579c9f8385cca560da68078'},
+                                          {'path': 'backend/internal/httpapi/memory4_access.go',
+                                           'signature': 'func (s *server) memory4Allowed(',
+                                           'sha256': 'a2670ecec1fb0feccd5a3c32ad52c0b139d556af82e801cbf7259d482b49d678'},
+                                          {'path': 'backend/internal/httpapi/memory4_access.go',
+                                           'signature': 'func (s *server) whileMemory4Allowed(',
+                                           'sha256': '3d9021c262a2a634d6ad7b86ef4c94536c13c24a492f4a52ca527b64d9c36157'}],
+                            'flag_constant': 'personalMemoryAPIFlag = "KALIV_PERSONAL_MEMORY_API"'}}
+        for f in device["pinned_sources"]["functions"]:
+            source = code_of(ROOT / f["path"])
+            assert source.count(f["signature"]) == 1, f["signature"]
+            start = source.index(f["signature"])
+            body = source[start: source.index("\n}\n", start) + 2]
+            digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
+            assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        assert code_of(memory_api_go).count(device["pinned_sources"]["flag_constant"]) == 1
+        found = {"registerPersonalMemoryDeviceRoutes": 0, "/api/v1/memories": 0, "personalMemoryAPIFlag": 0,
+                 "handlePersonalMemoryList": 0, "handlePersonalMemoryCorrect": 0, "handlePersonalMemoryForget": 0}
+        for go_file in sorted((ROOT / "backend").rglob("*.go")):
+            if not go_file.name.endswith("_test.go"):
+                text = code_of(go_file)
+                for name in found:
+                    found[name] += text.count(name)
+        # definition + call; 3 paths; constant + its use; each handler: definition + registration
+        assert found == {"registerPersonalMemoryDeviceRoutes": 2, "/api/v1/memories": 3, "personalMemoryAPIFlag": 2,
+                         "handlePersonalMemoryList": 2, "handlePersonalMemoryCorrect": 2, "handlePersonalMemoryForget": 2}, found
     if NEXUS_DIALOG_TRANSITION_PATH.is_file():
         dialog = _load(NEXUS_DIALOG_TRANSITION_PATH)
         assert dialog["schema"] == "kaliv-nexus-catalog-control-center-source-transition/v1"

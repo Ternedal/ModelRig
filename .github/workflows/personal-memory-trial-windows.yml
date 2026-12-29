@@ -1,0 +1,86 @@
+name: personal-memory-trial-windows
+
+# scripts/personal_memory_trial.py is to run on the rig, which is Windows. Here it does so, from the
+# commit to the last word, and the two-device journey runs through it, with a scripted Ollama and from
+# a venv. It is run for changes to what the trial is about, not for every change to the product. It activates nothing and is no evidence from the rig. See docs/RIGDAG_HUKOMMELSE.md.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/personal_memory_trial.py"
+      - "tests/workflow_personal_memory_trial.py"
+      - "tests/backend_personal_memory_journey.py"
+      - "tests/worker_memory4_manage.py"
+      - "worker/app/entrypoint.py"
+      - "worker/app/main_impl.py"
+      - "worker/app/paths.py"
+      - "worker/app/memory/**"
+      - "worker/app/agent3/memory*.py"
+      - "worker/app/ollama_egress_probe_windows.py"
+      - "worker/requirements.txt"
+      - "backend/internal/httpapi/memory4*"
+      - "backend/internal/httpapi/personal_memory*"
+      - "backend/internal/store/**"
+      - "backend/internal/config/**"
+      - "backend/cmd/modelrig-server/**"
+      - "backend/go.mod"
+      - ".github/workflows/personal-memory-trial-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-memory-trial-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}  # the head itself, not its merge
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.23"
+          cache: false
+
+      - name: Install the worker's pinned dependencies in a venv
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP\venv"
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -m pip install -r worker\requirements.txt
+          exit $LASTEXITCODE
+
+      - name: What the script refuses, and one whole run of it
+        shell: pwsh
+        env:
+          KALIV_TRIAL_MUST_RUN: "1"
+          PYTHONUTF8: "1"
+        run: |
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\workflow_personal_memory_trial.py
+          exit $LASTEXITCODE
+
+      - name: The worker's own routes
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\worker_memory4_manage.py
+          exit $LASTEXITCODE
+
+      - name: Two devices on one rig, from the commit as at the rig
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $env:KALIV_JOURNEY_SHA = git rev-parse HEAD
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\backend_personal_memory_journey.py
+          exit $LASTEXITCODE

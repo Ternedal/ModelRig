@@ -70,7 +70,7 @@ class SafeErrorTextTest {
         assertEquals(
             "cloud chat failed (remote error)",
             shownFor(200, "{\"error\":\"secret_token_abc123\"}\n") {
-                dk.ternedal.modelrig.net.CloudClient("k", it).chatStream("m", listOf("user" to "hej")) { }
+                dk.ternedal.modelrig.net.CloudClient("k", it).chatStream("m", listOf("user" to "hej"), onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
             },
         )
     }

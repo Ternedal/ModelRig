@@ -88,14 +88,17 @@ class ConversationClient(baseUrl: String, private val token: String?) {
     /**
      * Appends one message (O5: a turn the cloud answered). Idempotent by
      * [clientMessageId]: sending the same message again is a replay, not a copy.
+     * True only when the rig stored it now (201). False for a replay (200): the same words were
+     * there already, and who wrote them is not known here.
      */
-    fun append(id: String, clientMessageId: String, role: String, content: String) {
+    fun append(id: String, clientMessageId: String, role: String, content: String): Boolean {
         require(isUuid(id) && isUuid(clientMessageId)) { "ids must be lowercase UUIDs" }
         require(role == "user" || role == "assistant") { "role must be user or assistant" }
         val body = JSONObject().put("client_message_id", clientMessageId).put("role", role).put("content", content)
-        http.newCall(request("$base$PATH/$id/messages").post(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
+        return http.newCall(request("$base$PATH/$id/messages").post(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
             when (resp.code) {
-                200, 201 -> Unit
+                201 -> true
+                200 -> false
                 410 -> if (isAuthorityGone(resp)) throw ConversationGoneException()
                     else throw ModelRigException("conversation append failed (410)")
                 else -> throw ModelRigException("conversation append failed (${resp.code})")
@@ -116,6 +119,30 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         return runCatching {
             http.newCall(request("$base$PATH/$id").get().build()).execute().use { resp -> isAuthorityGone(resp) }
         }.getOrDefault(false)
+    }
+
+    enum class Deletion { DELETED, NOT_THERE, FAILED }
+
+    /**
+     * Deletes [id] on the rig, for every device. Asking again is harmless. Only the authority's
+     * own answers count: 200 with `deleted: true`, or its own 404 for an id it never had. Anything
+     * else (off, no grant, unreachable, another system's answer) is a failure to try again later.
+     * Never throws.
+     */
+    fun delete(id: String): Deletion {
+        if (!isUuid(id)) return Deletion.FAILED
+        return runCatching {
+            http.newCall(request("$base$PATH/$id").delete().build()).execute().use { resp ->
+                val body = resp.takeIf { it.priorResponse == null && (it.code == 200 || it.code == 404) }
+                    ?.let { runCatching { JSONObject(it.peekBody(4096).string()) }.getOrNull() }
+                when {
+                    body == null -> Deletion.FAILED
+                    resp.code == 200 && body.opt("deleted") == true -> Deletion.DELETED
+                    resp.code == 404 && body.opt("error") == AUTHORITY_UNKNOWN_ERROR -> Deletion.NOT_THERE
+                    else -> Deletion.FAILED
+                }
+            }
+        }.getOrDefault(Deletion.FAILED)
     }
 
     /** A conversation as the rig lists it (U1-S3b). */
@@ -301,6 +328,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
 
         /** The exact body the rig's conversation authority answers a deleted conversation with. */
         const val AUTHORITY_GONE_ERROR = "conversation deleted"
+
+        /** What it answers for an id it never had; a rig without the routes answers no JSON. */
+        const val AUTHORITY_UNKNOWN_ERROR = "unknown conversation"
 
         /**
          * U1-S3c (P2.1 on #2629): whether a 410 is the rig's conversation authority saying the

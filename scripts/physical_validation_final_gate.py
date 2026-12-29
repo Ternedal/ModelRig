@@ -16,10 +16,15 @@ import json
 import platform
 import re
 import socket
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence_age  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "kaliv-physical-validation-final/v1"
@@ -401,6 +406,10 @@ def evaluate_final_gate(
         max_age_hours=max_age_hours,
         errors=errors,
     )
+    since = evidence_age.oldest([
+        evidence_age.of_items(campaign.get("evidence"), EXPECTED_CAMPAIGN_PROOFS),
+        attestation.get("generated_at"), json.loads(browser_raw).get("generated_at")])
+    evidence_age.require(errors, "the observations", since, now=now, max_age_hours=max_age_hours)
     base_passed = campaign_summary.get("passed")
     passed_names = list(base_passed) if isinstance(base_passed, list) else []
     if not errors:
@@ -417,6 +426,7 @@ def evaluate_final_gate(
             "platform": platform.platform(),
         },
         "configuration": {"max_age_hours": max_age_hours},
+        evidence_age.FIELD: since,
         "evidence": {
             "physical_campaign": {
                 "path": str(campaign_file.relative_to(root.resolve())),

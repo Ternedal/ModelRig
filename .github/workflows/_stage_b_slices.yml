@@ -6,6 +6,14 @@ on:
       head_sha:
         required: true
         type: string
+    # ADR-SYS-005: the admission job runs in two parts. The prefix reads product
+    # code and is never reused; the chain is what a verdict stands in for. A
+    # caller comparing a stored verdict with this run needs to know which of the
+    # two a red admission came from.
+    outputs:
+      admission_prefix:
+        description: Outcome of the admission prefix step (success, failure, skipped, or empty when it never started).
+        value: ${{ jobs.stage-b-admission.outputs.prefix }}
 
 permissions:
   contents: read
@@ -28,6 +36,8 @@ jobs:
     concurrency:
       group: modelrig-stage-b-admission-${{ inputs.head_sha }}-${{ github.workflow }}
       cancel-in-progress: false
+    outputs:
+      prefix: ${{ steps.admission_prefix.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,11 +77,37 @@ jobs:
         if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
         run: cd backend && go build -o /tmp/modelrig-server ./cmd/modelrig-server
 
-      - name: Run Stage-B admission and publish canonical cache root
+      # The admission slice in two processes (ADR-SYS-005). Together they run
+      # the same checks and contracts, in the same order, as the undivided slice.
+      - name: Run Stage-B admission prefix
+        id: admission_prefix
         if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
         env:
           MODELRIG_BIN: /tmp/modelrig-server
           MODELRIG_STAGE_B_SLICE: admission
+          MODELRIG_STAGE_B_PART: prefix
+          PYTHONUNBUFFERED: "1"
+        shell: bash
+        run: PYTHONPATH=worker python3 -u tests/workflow_stage_b_physical_gate.py
+
+      # ADR-SYS-005 D4: the chain runs in a directory that holds the files
+      # matched by stage_b_chain_inputs.txt and nothing else. A chain that
+      # needs a file outside the list fails here, in the pull request that
+      # introduces the dependency, instead of quietly reusing a verdict later.
+      - name: Materialize the chain inputs
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        env:
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+        shell: bash
+        run: python3 scripts/stage_b_chain.py materialize --dest "$RUNNER_TEMP/modelrig-stage-b-chain" "$EXPECTED_SHA"
+
+      - name: Run Stage-B admission chain and publish canonical cache root
+        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}/modelrig-stage-b-chain
+        env:
+          MODELRIG_BIN: /tmp/modelrig-server
+          MODELRIG_STAGE_B_SLICE: admission
+          MODELRIG_STAGE_B_PART: chain
           MODELRIG_STAGE_B_CACHE_ROOT: ${{ runner.temp }}/modelrig-stage-b-cache
           PYTHONUNBUFFERED: "1"
         shell: bash
@@ -184,7 +220,14 @@ jobs:
       - name: Build backend
         run: cd backend && go build -o /tmp/modelrig-server ./cmd/modelrig-server
 
+      - name: Materialize the chain inputs
+        env:
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+        shell: bash
+        run: python3 scripts/stage_b_chain.py materialize --dest "$RUNNER_TEMP/modelrig-stage-b-chain" "$EXPECTED_SHA"
+
       - name: Run bounded Stage-B shard
+        working-directory: ${{ runner.temp }}/modelrig-stage-b-chain
         env:
           MODELRIG_BIN: /tmp/modelrig-server
           MODELRIG_STAGE_B_SLICE: ${{ matrix.slice }}

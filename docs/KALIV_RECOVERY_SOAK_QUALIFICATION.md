@@ -152,6 +152,47 @@ Remove the task when the soak is over:
 schtasks /Delete /F /TN KalivSoakProbe
 ```
 
+### 1a. Around the Stage-B reboot
+
+Two things can cost the soak here, and both are in the operator's hands.
+
+**The gap.** The limit between two healthy probes also holds across Stage B's
+downtime, and a soak with too large a gap has to start again, with a new
+Stage B. A probe stamps its time one to ten seconds after it starts, because it
+waits for the supervisor heartbeat. Two probes scheduled fifteen minutes apart
+are therefore 900 seconds apart give or take nine, and 901 fails. Plan for ten
+minutes, and take probes by hand instead of waiting for the task:
+
+```powershell
+python scripts\kaliv_recovery_soak_collector.py sample --once
+python scripts\kaliv_recovery_soak_collector.py status --max-sample-gap-seconds 900
+```
+
+`status` then also prints `seconds_since_last_healthy` and `gap_seconds_left`.
+Only one probe is taken at a time. If the task is probing at that moment,
+`sample --once` says so and exits 3; the task's probe is the sample.
+
+**What the appliance depends on.** `worker_healthy` needs `/health/full` to
+report `ok`, and that asks Ollama. Stage B decides that the appliance is ready
+from `/healthz` alone, which does not. Red probes are left out only until Stage
+B's last recovery stamp, and that stamp, the worker's supervisor restart,
+follows by itself once the operator presses Enter after the reboot. So look
+before pressing it:
+
+```powershell
+curl.exe --fail --silent --show-error --max-time 10 http://127.0.0.1:8099/health/full
+```
+
+1. After the good update: a probe by hand. Green on the candidate: reboot at
+   once.
+2. After logging in: `/health/full`. When it reports `"ok":true`: a probe by
+   hand.
+3. Run the wizard again, press Enter, and let it restart backend and worker.
+4. `/health/full` again, a probe by hand, and `status`.
+
+If Ollama had to be started by hand, write down when and why. The journal may
+not show it, and whether the soak then counts is the owner's decision.
+
 ### 2. Run Stage B
 
 As the Stage-B runbook describes. Leave the appliance running afterwards.
@@ -211,7 +252,9 @@ Before the `kaliv-recovery-soak:` reference goes into a release manifest:
    as the qualifier's report.
 3. The journal's SHA-256 equals `journal.sha256` in the record.
 4. Every entry in `red_probes_excluded` is one the reviewer accepts as Stage-B
-   downtime. The record cannot make that judgement.
+   downtime. The record cannot make that judgement. Each entry says which
+   field was false and, when the worker named a fault, which one:
+   `worker_healthy false (worker reported: ollama)`.
 5. `probes_outside_declared_window` is 0, or the declared window is explained.
 6. `observed_in_samples` names only the source release and the candidate.
 

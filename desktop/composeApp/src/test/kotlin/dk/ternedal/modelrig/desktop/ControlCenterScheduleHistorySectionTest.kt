@@ -91,7 +91,7 @@ class ControlCenterScheduleHistorySectionTest {
             desktopControlCenterScheduleHistoryError("schedule history failed (502): unavailable"),
         )
         assertEquals(
-            "Ikke godkendt. Parringen mangler eller er udløbet.",
+            UNAUTHORIZED_TEXT,
             desktopControlCenterScheduleHistoryError("failed (401)"),
         )
         assertEquals(

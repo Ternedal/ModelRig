@@ -18,6 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence_age  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "kaliv-physical-validation-candidate-final/v1"
 CAMPAIGN_SCHEMA = "kaliv-physical-validation-candidate-campaign/v1"
@@ -186,6 +190,12 @@ def evaluate_candidate_gate(
         max_age_hours=max_age_hours,
         errors=errors,
     )
+    # The oldest observation behind this verdict. It is judged here and by whoever reuses the
+    # verdict later; generated_at is new each time this gate is run.
+    since = evidence_age.oldest([
+        evidence_age.of_items(campaign.get("evidence"), PROOF_NAMES),
+        attestation.get("generated_at"), json.loads(browser_raw).get("generated_at")])
+    evidence_age.require(errors, "the observations", since, now=now, max_age_hours=max_age_hours)
     passed_names = list(campaign_summary["passed"])
     if not errors:
         passed_names.append("browser_peer_physical")
@@ -194,6 +204,7 @@ def evaluate_candidate_gate(
         "generated_at": now.isoformat().replace("+00:00", "Z"),
         "candidate": dict(candidate),
         "configuration": {"max_age_hours": max_age_hours},
+        evidence_age.FIELD: since,
         "evidence": {
             "candidate_campaign": {
                 "path": str(campaign_file.relative_to(root.resolve())),
