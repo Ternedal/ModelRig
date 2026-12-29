@@ -470,6 +470,7 @@ touched.unlink()
 blank = good[:68] + bytes(4) + good[72:4096]
 check(backup._memories(b"\0" * 32 + blank + good[:4096]) == PERSONAL and backup._memories(b"\0" * 32 + blank.replace(b"agent_memories", b"noget_andet_her")) is None, "a log can hold the first page many times, and the mark only in the last")
 live = rig / "notes" / "live.db"
+os.environ["KALIV_AUDIT_DB"] = str(rig / "not-there.db")  # this process has the real one open, and Windows does not let it be replaced
 reader, mine = in_the_log(live)
 made = aged(backup.create(str(out)), 50)
 check(sorted(backup._read_manifest(str(made))["files"]["notes"]["files"]) == ["live.db"], "a database among the notes is copied whole, without its logs", backup._read_manifest(str(made))["files"]["notes"])
@@ -489,6 +490,7 @@ for what, archive in (("copied whole", made), ("copied with its log", raw)):
     check(code == 0 and "forgotten since" in said.getvalue() and values(live) == ["kun i loggen"], f"{what}: the memory comes back, and it is said", (code, said.getvalue()))
     check(backup.holds_personal_memory(str(archive)) is True, f"{what}: and the backup counts as one with personal memory")
 check(sorted(backup.prune(str(out))[0]) == sorted([str(made), str(raw)]), "both go after 30 days")
+del os.environ["KALIV_AUDIT_DB"]
 for path in (rig / "notes").iterdir():
     path.unlink()
 MemoryStore(str(live)).close()  # nothing in the store itself; a log of it that says nothing of its own
@@ -807,7 +809,7 @@ real = os.replace
 
 
 def not_in_place(source, target):
-    if str(target) == os.path.realpath(plans):  # on Windows the short name of a folder is written out
+    if source != target and str(target) == os.path.realpath(plans):  # on Windows the short name of a folder is written out
         raise PermissionError("in use")
     return real(source, target)
 
@@ -955,6 +957,30 @@ if links:
             backup.restore(with_store("fri.md"), force=True)
         check(len(held) == 2 and all("StoreInUse" in one for one in held) and values(rig / "notes" / "m.db") == ["husk mig"], "after each file another process still does not get the store, and the path leads to what was put back", held)
 shutil.rmtree(rig / "notes")
+
+print("a file that is in use")
+in_use = archive_of("in_use.tar.gz", {"data/agent3-plans.db": sqlite_bytes, "data/schedules.db": sqlite_bytes}, {key: {"kind": "file", "sha256": backup._sha256_bytes(sqlite_bytes)} for key in ("agent3-plans.db", "schedules.db")})
+schedules = rig / "kaliv-schedules.db"
+for path in (plans, schedules):
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS gammel(a)")
+        conn.commit()
+before = plans.read_bytes(), schedules.read_bytes()
+
+
+def in_windows(source, target):
+    if Path(target) == Path(os.path.realpath(schedules)):
+        raise PermissionError("in use")
+    return real(source, target)
+
+
+with closing(sqlite3.connect(schedules)) as conn:
+    conn.execute("SELECT count(*) FROM gammel").fetchone()
+    with mock.patch.object(backup.os, "replace", side_effect=os.replace if os.name == "nt" else in_windows):
+        check(refused(in_use, PermissionError, force=True), "a restore is refused when one of the files is in use")
+check((plans.read_bytes(), schedules.read_bytes()) == before and not list(rig.glob(".kaliv-restore-*")), "and has not replaced those that were not")
+schedules.unlink()
+plans.write_bytes(b"gammel")
 
 print("a lock that is a link")
 (rig / "notes").mkdir(exist_ok=True)

@@ -166,7 +166,8 @@ so: it is a note, and is not checked as Kaliv's own are.
 or something that is not on its list; a file that is also to be a folder; a file that would land
 outside the notes folder, by its name or through a link, or that cannot be called that on this system; a kind of item that does not fit; and, without `--force`,
 anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
-that is left after a crash. Everything is written beside its place first. If the restore is cut off after that, run
+that is left after a crash. A file that is in use is
+seen on Windows before the first one is replaced. Everything is written beside its place first. If the restore is cut off after that, run
 it again with `--force`. If it says that files called `*.before-restore` are here, they are the old database's log,
 moved aside: delete them if the restore is to be made anew. Files called `.kaliv-restore-*` are what one that was
 killed left, and can be deleted.

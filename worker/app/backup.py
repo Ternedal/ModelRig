@@ -972,6 +972,12 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
         in_the_way = [dest for _new, dest in ready if os.path.isdir(dest) and not os.path.islink(dest)]
         if in_the_way:
             raise IsADirectoryError("a folder lies where a file is to be: " + ", ".join(in_the_way))
+        for _new, dest in ready:
+            if os.path.lexists(dest):
+                try:
+                    os.replace(dest, dest)  # changes nothing, but Windows says no if somebody has it open
+                except PermissionError as error:
+                    raise PermissionError(f"{dest} is in use, or may not be replaced: stop Kaliv before a restore. Nothing has been changed") from error
         for new, dest in ready:
             _put(new, dest, with_log=dest in databases)
     finally:
