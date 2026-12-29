@@ -375,6 +375,16 @@ def capabilities() -> dict:
     return _capabilities()
 
 
+def _health_fault(what: str, exc: BaseException) -> str:
+    """What a health answer says about an exception: its kind, never its words.
+
+    The words can hold paths, addresses and a server's own reply, and paired devices read the
+    answer through the backend. They go to the worker's log, where the operator is sent.
+    """
+    _logger.warning("health: %s: %s: %s", what, type(exc).__name__, exc)
+    return f"{what}: {type(exc).__name__} (see the worker's log)"
+
+
 @app.get("/health/deep")
 async def health_deep() -> dict:
     """Actually round-trip an embedding through Ollama, so this proves the model
@@ -388,7 +398,7 @@ async def health_deep() -> dict:
         return {"ok": True, "embed_dims": len(vec), "latency_ms": dur_ms}
     except oc.OllamaError as e:
         dur_ms = int((_t.perf_counter() - start) * 1000)
-        return {"ok": False, "error": str(e), "latency_ms": dur_ms}
+        return {"ok": False, "error": _health_fault("embedding failed", e), "latency_ms": dur_ms}
 
 
 @app.get("/health/full")
@@ -424,7 +434,7 @@ async def health_full(deep: bool = False) -> dict:
         checks["ollama"] = {"ok": r.status_code == 200, "url": oc.OLLAMA_URL,
                             "detail": f"HTTP {r.status_code}"}
     except Exception as e:
-        checks["ollama"] = {"ok": False, "url": oc.OLLAMA_URL, "detail": str(e)[:120]}
+        checks["ollama"] = {"ok": False, "url": oc.OLLAMA_URL, "detail": _health_fault("not reachable", e)}
 
     # ASR / TTS: available? and crucially, on what device -- the whole GPU-voice
     # saga (v1.12.3) was ASR silently falling back off CUDA.
@@ -452,7 +462,7 @@ async def health_full(deep: bool = False) -> dict:
                           "total_gb": round(total / gb, 1),
                           "detail": "low space (<2 GB)" if low else None}
     except Exception as e:
-        checks["disk"] = {"ok": False, "detail": str(e)[:120]}
+        checks["disk"] = {"ok": False, "detail": _health_fault("cannot be read", e)}
 
     if deep:
         import time as _t
@@ -463,7 +473,7 @@ async def health_full(deep: bool = False) -> dict:
             checks["ollama"]["embed_ms"] = int((_t.perf_counter() - t0) * 1000)
         except oc.OllamaError as e:
             checks["ollama"]["ok"] = False
-            checks["ollama"]["detail"] = f"embedding failed: {e}"
+            checks["ollama"]["detail"] = _health_fault("embedding failed", e)
 
     # A subsystem that is off by choice (tools) must not drag the whole rig to
     # "unhealthy". Only the checks that represent a fault count against overall.

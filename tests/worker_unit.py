@@ -135,6 +135,49 @@ check("documents" in h["checks"]["worker"], "health_full: worker reports documen
 if not h["checks"]["asr"]["ok"]:
     check(h["checks"]["asr"]["detail"] is not None, "health_full: a down subsystem says why")
 
+# An exception's own words can hold paths and a server's reply. A paired device gets its kind;
+# the words go to the log (CodeQL alert 77, #2749).
+import logging as _logging  # noqa: E402
+import shutil as _shutil  # noqa: E402
+from unittest.mock import patch as _patch  # noqa: E402
+
+_SECRET = r"C:\Users\an001\secret and http://10.0.0.7:11434"
+_said: list = []
+
+
+class _Lines(_logging.Handler):
+    def emit(self, record):
+        _said.append(record.getMessage())
+
+
+async def _refuses(*_a, **_k):
+    raise _M.oc.OllamaError(_SECRET)
+
+
+def _breaks(*_a, **_k):
+    raise OSError(_SECRET)
+
+
+class _NoClient:
+    def __init__(self, *_a, **_k):
+        raise RuntimeError(_SECRET)
+
+
+_lines = _Lines()
+_logging.getLogger("modelrig.worker").addHandler(_lines)
+with _patch.object(_M.oc, "embed", _refuses), _patch.object(_shutil, "disk_usage", _breaks), _patch("httpx.AsyncClient", _NoClient):
+    _shallow, _broken, _deep = _aio.run(_M.health_full()), _aio.run(_M.health_full(deep=True)), _aio.run(_M.health_deep())
+_logging.getLogger("modelrig.worker").removeHandler(_lines)
+for _name, _answer in (("/health/full", _shallow), ("/health/full?deep=true", _broken), ("/health/deep", _deep)):
+    check(_answer["ok"] is False and "secret" not in repr(_answer) and "10.0.0.7" not in repr(_answer),
+          f"{_name}: a fault is reported without the exception's own words")
+check(_shallow["checks"]["ollama"]["detail"] == "not reachable: RuntimeError (see the worker's log)", "health_full: Ollama's fault has a kind")
+check(_shallow["checks"]["disk"]["detail"] == "cannot be read: OSError (see the worker's log)", "health_full: the disk's fault has a kind")
+check(_broken["checks"]["ollama"]["detail"] == _deep["error"] == "embedding failed: OllamaError (see the worker's log)",
+      "a failed embedding is said the same way in both")
+for _what in ("not reachable", "cannot be read", "embedding failed"):
+    check(any(_what in line and _SECRET in line for line in _said), f"the log has the words behind '{_what}'")
+
 # Health must consume the voice modules' PUBLIC status contracts. Private
 # configuration helpers are implementation details; make them explode so a
 # future reach-through fails this test immediately.
