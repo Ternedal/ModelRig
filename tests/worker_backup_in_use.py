@@ -490,7 +490,6 @@ for what, archive in (("copied whole", made), ("copied with its log", raw)):
     check(code == 0 and "forgotten since" in said.getvalue() and values(live) == ["kun i loggen"], f"{what}: the memory comes back, and it is said", (code, said.getvalue()))
     check(backup.holds_personal_memory(str(archive)) is True, f"{what}: and the backup counts as one with personal memory")
 check(sorted(backup.prune(str(out))[0]) == sorted([str(made), str(raw)]), "both go after 30 days")
-del os.environ["KALIV_AUDIT_DB"]
 for path in (rig / "notes").iterdir():
     path.unlink()
 MemoryStore(str(live)).close()  # nothing in the store itself; a log of it that says nothing of its own
@@ -512,6 +511,7 @@ with closing(sqlite3.connect(rig / "notes" / "b.db")) as conn:
 backup.restore(new_b, force=True)
 with closing(sqlite3.connect(rig / "notes" / "b.db")) as conn:
     check(conn.execute("SELECT a FROM t").fetchall() == [("ny",)], "an old log beside a database among the notes is not played into the one that is put back")
+del os.environ["KALIV_AUDIT_DB"]
 for path in (rig / "notes").iterdir():
     path.unlink()
 
@@ -962,6 +962,7 @@ print("a file that is in use")
 in_use = archive_of("in_use.tar.gz", {"data/agent3-plans.db": sqlite_bytes, "data/schedules.db": sqlite_bytes}, {key: {"kind": "file", "sha256": backup._sha256_bytes(sqlite_bytes)} for key in ("agent3-plans.db", "schedules.db")})
 schedules = rig / "kaliv-schedules.db"
 for path in (plans, schedules):
+    path.unlink(missing_ok=True)
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS gammel(a)")
         conn.commit()
