@@ -497,6 +497,39 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
         check(code == 1 and head(tree) == c1 and needle in str(receipt.get("reason")), f"{label}: the checkout does not move ({receipt.get('reason')})")
 
     verdict_only = [green_checks()[0]]
+
+    # Re-review of 29/12: a run's own word "skipped" is not taken for it. Its jobs are asked.
+    skipped_rig = workflow_run(3, 3, "rig", conclusion="skipped", check_suite_id=1003)
+
+    def rig_job(name: str, conclusion: str | None = "skipped", suite: object = 1003, status: str = "completed") -> dict:
+        return {"name": name, "status": status, "conclusion": conclusion, "app": {"id": ACTIONS}, "check_suite": {"id": suite} if suite is not None else None}
+
+    refused("a workflow run that calls itself skipped, with none of its jobs listed", "workflow run 'rig' ended 'skipped', with none of its jobs listed",
+            sha_runs={c3: green_runs() + [skipped_rig]})
+    refused("a workflow run that calls itself skipped while a job of it succeeded", "workflow run 'rig' ended 'skipped', but 1 of its 2 jobs were not skipped",
+            sha_runs={c3: green_runs() + [skipped_rig]}, checks={c3: green_checks() + [rig_job("rig-a"), rig_job("rig-b", "success")]})
+    refused("a workflow run that calls itself skipped while a job of it was neutral", "workflow run 'rig' ended 'skipped', but 1 of its 2 jobs were not skipped",
+            sha_runs={c3: green_runs() + [skipped_rig]}, checks={c3: green_checks() + [rig_job("rig-a"), rig_job("rig-b", "neutral")]})
+    refused("a workflow run that calls itself skipped, its jobs listed under another run's check suite", "with none of its jobs listed",
+            sha_runs={c3: green_runs() + [skipped_rig]}, checks={c3: green_checks() + [rig_job("rig-a", suite=1004)]})
+    refused("a workflow run that calls itself skipped and names no check suite", "with none of its jobs listed",
+            sha_runs={c3: green_runs() + [workflow_run(3, 3, "rig", conclusion="skipped")]}, checks={c3: green_checks() + [rig_job("rig-a", suite=None)]})
+    for conclusion_of, jobs, want in (
+            ("success", [], (True, "")),
+            ("failure", [rig_job("x")], (False, "ended 'failure'")),
+            (None, [], (False, "ended None")),
+            ("skipped", [rig_job("x"), rig_job("y")], (True, "")),
+            ("skipped", [rig_job("x"), rig_job("y", "success", suite=6)], (True, "")),
+            ("skipped", [rig_job("x", status="in_progress")], (False, "ended 'skipped', but 1 of its 1 jobs were not skipped")),
+            ("skipped", [rig_job("x", suite=6)], (False, "ended 'skipped', with none of its jobs listed")),
+            ("skipped", ["x", {"name": "y"}], (False, "ended 'skipped', with none of its jobs listed"))):
+        got = follow.run_ended_green({"check_suite_id": 1003, "conclusion": conclusion_of}, jobs)
+        check(got == want, f"a run that ended {conclusion_of} with {len(jobs)} check-runs listed: {got}")
+    for label, nameless in (("an empty check suite", {}), ("a check suite without an id", {"id": None})):
+        got = follow.run_ended_green({"conclusion": "skipped"}, [{"name": "x", "status": "completed", "conclusion": "skipped", "check_suite": nameless}])
+        check(got == (False, "ended 'skipped', with none of its jobs listed"), f"a run that names no check suite is not matched by a job with {label}: {got}")
+    check(not follow.judge_workflow_runs(green_runs() + [skipped_rig])[0] and follow.judge_workflow_runs(green_runs() + [skipped_rig], [rig_job("rig-a")]) == (True, ""),
+          "without the commit's check-runs a skipped run is not green; with its skipped job it is")
     refused("a green qualification and only the Stage B verdict", "required check 'exact-head-core' is missing", checks={c3: verdict_only})
     refused("a required check from another app", "required check 'exact-head-core' is missing",
             checks={c3: [green_checks()[0], {**green_checks()[1], "app": {"id": OTHER_APP}}, green_checks()[2]]})
@@ -526,7 +559,8 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     refused("a required check that cannot be read", "cannot be read", required={"contexts": [], "checks": ["exact-head-core"]})
     for label, kwargs in (
         ("a commit status that is green", {"statuses": {c3: {"state": "success", "total_count": 2}}}),
-        ("a workflow run whose every job was skipped", {"sha_runs": {c3: green_runs() + [workflow_run(3, 3, "rig", conclusion="skipped")]}}),
+        ("a workflow run that ended skipped, and every job of it was skipped",
+         {"sha_runs": {c3: green_runs() + [skipped_rig]}, "checks": {c3: green_checks() + [rig_job("rig-a"), rig_job("rig-b")]}}),
         ("an older red run of a workflow whose newest run is green", {"sha_runs": {c3: green_runs() + [workflow_run(0, 2, "ci", conclusion="failure", run_started_at="2026-12-29T07:00:00Z")]}}),
         ("protection that lists contexts without apps", {"required": {"contexts": ["exact-head-core", "legacy-merge-tree-equivalence"]}}),
         ("protection that names no app for a check", {"required": {"contexts": [], "checks": [{"context": "exact-head-core", "app_id": None}]}}),

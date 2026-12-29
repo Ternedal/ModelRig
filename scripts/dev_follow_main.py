@@ -83,7 +83,8 @@ ACCEPTED_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 # there and skipped; every other required check must have succeeded.
 PULL_REQUEST_ONLY = frozenset({"legacy-merge-tree-equivalence"})
 # How the newest run of a workflow may have ended: success, or skipped when
-# every job in it was skipped.
+# every job in it was skipped. For "skipped" the run's own word is not taken:
+# its jobs are asked (run_ended_green).
 RUN_GREEN = frozenset({"success", "skipped"})
 MARKER = "kaliv-dev-follow"
 PAUSE_FILE = "PAUSE"
@@ -216,8 +217,35 @@ def judge_check_runs(runs: Sequence[object], required: Sequence[tuple[str, objec
     return True, "", counts
 
 
-def judge_workflow_runs(runs: object) -> tuple[bool, str]:
-    """Has the newest run of every workflow on the commit ended green?"""
+def run_ended_green(run: dict, check_runs: Sequence[object]) -> tuple[bool, str]:
+    """Did this finished workflow run end green, and if not, how it ended.
+
+    ``success`` is green. ``skipped`` is green only where the run's jobs say
+    the same: at least one check-run of the run's own check suite is listed,
+    and every one of them was skipped. The run's own word is not taken for it.
+    """
+    conclusion = run.get("conclusion")
+    if conclusion not in RUN_GREEN:
+        return False, f"ended {conclusion!r}"
+    if conclusion != "skipped":
+        return True, ""
+    suite = run.get("check_suite_id")
+    jobs = [job for job in check_runs
+            if suite is not None and isinstance(job, dict) and isinstance(job.get("check_suite"), dict) and job["check_suite"].get("id") == suite]
+    if not jobs:
+        return False, "ended 'skipped', with none of its jobs listed"
+    ran = [job for job in jobs if not (job.get("status") == "completed" and job.get("conclusion") == "skipped")]
+    if ran:
+        return False, f"ended 'skipped', but {len(ran)} of its {len(jobs)} jobs were not skipped"
+    return True, ""
+
+
+def judge_workflow_runs(runs: object, check_runs: Sequence[object] = ()) -> tuple[bool, str]:
+    """Has the newest run of every workflow on the commit ended green?
+
+    ``check_runs`` are the commit's check-runs: a run that ended skipped is
+    held against its own jobs among them (run_ended_green).
+    """
     if not isinstance(runs, list) or not runs:
         return False, "GitHub lists no workflow run for the commit"
     newest: dict[object, dict] = {}
@@ -231,8 +259,9 @@ def judge_workflow_runs(runs: object) -> tuple[bool, str]:
         name = run.get("name") or run.get("path") or run["workflow_id"]
         if run.get("status") != "completed":
             return False, f"workflow run {name!r} has not finished"
-        if run.get("conclusion") not in RUN_GREEN:
-            return False, f"workflow run {name!r} ended {run.get('conclusion')!r}"
+        green, how = run_ended_green(run, check_runs)
+        if not green:
+            return False, f"workflow run {name!r} {how}"
     return True, ""
 
 
@@ -247,7 +276,8 @@ def judge_statuses(doc: object) -> tuple[bool, str]:
 
 def judge_commit(api_base: str, repository: str, sha: str, required: Sequence[tuple[str, object]]) -> tuple[bool, str, dict]:
     """Everything GitHub knows about one commit, asked and judged. Missing or running is not green."""
-    green, why, counts = judge_check_runs(_check_runs(api_base, repository, sha), required)
+    checks = _check_runs(api_base, repository, sha)
+    green, why, counts = judge_check_runs(checks, required)
     if not green:
         return False, why, counts
     doc = _get_json(f"{api_base}/repos/{repository}/actions/runs?" + urllib.parse.urlencode({"head_sha": sha, "per_page": 100}))
@@ -255,7 +285,7 @@ def judge_commit(api_base: str, repository: str, sha: str, required: Sequence[tu
         raise FollowError("GitHub's workflow-run answer for the commit has an unexpected shape")
     if doc["total_count"] != len(doc["workflow_runs"]):
         return False, "GitHub's list of workflow runs for the commit is incomplete", counts
-    green, why = judge_workflow_runs(doc["workflow_runs"])
+    green, why = judge_workflow_runs(doc["workflow_runs"], checks)
     if not green:
         return False, why, counts
     green, why = judge_statuses(_get_json(f"{api_base}/repos/{repository}/commits/{sha}/status"))
