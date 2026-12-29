@@ -467,6 +467,8 @@ with mock.patch.object(backup, "_snapshot", side_effect=and_somebody_writes):
 with closing(sqlite3.connect(Path(base.name) / "copy.db")) as conn:
     check(conn.execute("SELECT a FROM t").fetchall() == [("imens",)], "one that is written to while it is read is read anew")
 touched.unlink()
+blank = good[:68] + bytes(4) + good[72:4096]
+check(backup._memories(b"\0" * 32 + blank + good[:4096]) == PERSONAL and backup._memories(b"\0" * 32 + blank.replace(b"agent_memories", b"noget_andet_her")) is None, "a log can hold the first page many times, and the mark only in the last")
 live = rig / "notes" / "live.db"
 reader, mine = in_the_log(live)
 made = aged(backup.create(str(out)), 50)
@@ -974,6 +976,13 @@ if links:
         began = "is a link" not in str(error)
     os.environ[write_mount.MEMORY4_WRITE_FLAG] = "0"
     check(not began, "and a worker does not begin to write with one")
+    if os.name != "nt":
+        with mock.patch("app.memory.one_writer.leads_elsewhere", return_value=False):
+            try:
+                grab(DB, wait=0).close()
+                check(False, "nor if it becomes one after it was looked at")
+            except OSError:
+                check(True, "nor if it becomes one after it was looked at")
     lock.unlink()
 backup.restore(with_store("n.md"), force=True)
 check((rig / "notes" / "n.md").read_bytes() == b"ny", "with files of their own it goes as it should")
@@ -1225,8 +1234,9 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
     real_look, real_once = backup._may_hold, backup_expiry.look_once
 
     def slowly(file):
-        reads.set()
-        go_on.wait(30)
+        if file.name == str(second_old):  # others lie in the folders from before
+            reads.set()
+            go_on.wait(30)
         return real_look(file)
 
     def once(stop=lambda: False):
