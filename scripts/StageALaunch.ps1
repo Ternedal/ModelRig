@@ -102,6 +102,8 @@ namespace Kaliv {
             if (!SetInformationJobObject(job, 2, ref limits, Marshal.SizeOf(typeof(BasicLimits)))) throw Error();
         }
 
+        public int[] Consoles() { return new List<int>(consoles.Keys).ToArray(); }
+
         public bool IsConsole(int id) { return consoles.ContainsKey(id); }
 
         public bool Contains(IntPtr process) {
@@ -185,7 +187,8 @@ function Stop-LaunchedStack {
     # backend's shows why the start failed, and one that had not come to its program
     # yet can no longer start it. When a step fails, the rest is still done, and in
     # the end the whole job is ended, consoles and all: nothing may be left behind
-    # because the cleanup could not see it. Throws when even that cannot be done.
+    # because the cleanup could not see it. What still runs is named. Throws only when
+    # that cannot be found out either.
     param($Launch)
     $whole = $false
     try {
@@ -214,8 +217,20 @@ function Stop-LaunchedStack {
     if (-not $whole) { return }
 
     Write-Warning "Hele starten lukkes, også dens vinduer."
-    $Launch.Terminate()
     $deadline = (Get-Date).AddSeconds(10)
-    while (@($Launch.Members()).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    foreach ($id in @($Launch.Members())) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
+    try {
+        $Launch.Terminate()
+    }
+    catch {
+        Write-Warning "Starten kunne ikke lukkes som helhed: $($_.Exception.Message)"
+        $deadline = Get-Date
+    }
+    try {
+        while (@($Launch.Members()).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        foreach ($id in @($Launch.Members())) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
+    }
+    catch {
+        # Not even a list. The windows it opened are known without asking Windows.
+        throw "Startens processer kan ikke opgøres ($($_.Exception.Message)). Den åbnede vinduerne med proces $(@($Launch.Consoles()) -join ', '); luk dem og det, der kører under dem."
+    }
 }

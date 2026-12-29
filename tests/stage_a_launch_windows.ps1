@@ -290,6 +290,29 @@ Start-Sleep -Seconds 3
     Remove-Item -LiteralPath (Join-Path $repo 'healthy.txt') -Force
     Stop-Leftovers
 
+    # --- a start refused early, in a PowerShell that stays open ---
+    $busy = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 8080
+    $busy.Start()
+    New-NetFirewallRule -DisplayName 'ModelRig Stage A phone test 8080' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -RemoteAddress LocalSubnet | Out-Null
+    $seen = Join-Path $root 'early.txt'
+    $hostScript = Join-Path $root 'host.ps1'
+    Set-Content -LiteralPath $hostScript -Encoding UTF8 -Value @"
+try { & '$script' -PlannerModel none; 'started' | Set-Content -LiteralPath '$seen' }
+catch { `$_.Exception.Message | Set-Content -LiteralPath '$seen' }
+Start-Sleep -Seconds 120
+"@
+    $open = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$hostScript`""
+    $null = $open.Handle
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Test-Path -LiteralPath $seen) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Seconds 1
+    $why = if (Test-Path -LiteralPath $seen) { Get-Content -Raw -LiteralPath $seen } else { '' }
+    Check ($why -match 'port 8080' -and (Test-Firewall)) 'a start refused by a busy port leaves the firewall rule that is there'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Stop | Out-Null
+    Check ($LASTEXITCODE -eq 0 -and -not $open.HasExited) "and it does not lock out a stop while its PowerShell stays open (exit $LASTEXITCODE)"
+    $open.Kill()
+    $busy.Stop()
+
     # --- a start that cannot get its job ---
     $phone = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
     $original = [IO.File]::ReadAllText($phone)
@@ -303,7 +326,7 @@ Start-Sleep -Seconds 3
     # --- the same start without the cleanup: this is what the rig day saw ---
     $phone = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
     $text = [IO.File]::ReadAllText($phone)
-    $line = '    Stop-FailedStart -Launch $launch -LaunchId $launchId'
+    $line = '        Stop-FailedStart -Launch $launch -LaunchId $launchId'
     if (($text.Split([string[]]@($line), [StringSplitOptions]::None)).Count -ne 2) { throw 'the cleanup call moved' }
     [IO.File]::WriteAllText($phone, $text.Replace($line, ''), (New-Object Text.UTF8Encoding $true))
     $without = Invoke-FailedStart 'without-cleanup'
@@ -316,5 +339,5 @@ finally {
 }
 
 Write-Output "===== STAGE A LAUNCH ON WINDOWS: $script:passed passed, $script:failed failed ====="
-if ($script:failed -gt 0 -or $script:passed -ne 20) { exit 1 }
+if ($script:failed -gt 0 -or $script:passed -ne 22) { exit 1 }
 exit 0

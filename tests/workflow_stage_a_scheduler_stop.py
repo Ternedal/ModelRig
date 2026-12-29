@@ -177,13 +177,14 @@ function Get-HeldProcess {{
 }}
 $broken = '{broken}' -split ' '
 $script:lists = 0
-$job = [pscustomobject]@{{ Consoles = @({",".join(map(str, consoles))}) }}
+$job = [pscustomobject]@{{ Opened = @({",".join(map(str, consoles))}) }}
 $job | Add-Member ScriptMethod Freeze {{ if ($broken -contains 'Freeze') {{ throw 'no freeze' }}; [Console]::Out.WriteLine('FROZEN') }}
 $job | Add-Member ScriptMethod Members {{
     $script:lists++
     if ($broken -contains 'Members' -or ($broken -contains 'Members1' -and $lists -eq 1)) {{ throw 'no list' }}
     [Console]::Out.WriteLine('LISTED'); foreach ($p in $all.Values) {{ if (-not $p.Ended) {{ $p.Id }} }} }}
-$job | Add-Member ScriptMethod IsConsole {{ param($id) return $this.Consoles -contains $id }}
+$job | Add-Member ScriptMethod Consoles {{ return [int[]]$this.Opened }}
+$job | Add-Member ScriptMethod IsConsole {{ param($id) return $this.Opened -contains $id }}
 $job | Add-Member ScriptMethod Terminate {{
     if ($broken -contains 'Terminate') {{ throw 'no end' }}
     [Console]::Out.WriteLine('JOB-ENDED')
@@ -195,7 +196,7 @@ try {{
     [Console]::Out.WriteLine('FINISHED')
 }}
 catch {{ [Console]::Out.WriteLine('RAISED ' + $_.Exception.Message) }}
-foreach ($p in $all.Values) {{ if (-not $p.Ended -and $job.Consoles -notcontains $p.Id) {{ [Console]::Out.WriteLine("LEFT $($p.Id)") }} }}
+foreach ($p in $all.Values) {{ if (-not $p.Ended -and $job.Opened -notcontains $p.Id) {{ [Console]::Out.WriteLine("LEFT $($p.Id)") }} }}
 """
     run = pwsh(command)
     out = run.stdout + run.stderr
@@ -239,10 +240,16 @@ def cleanup_cases() -> None:
     check(left == [11] and "Proces 11 fra den mislykkede start" in out, "one that survives even that is named")
 
     gone, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True), proc(12)], broken="Terminate")
-    check((gone, left) == ([12], [11]) and "Proces 11 kunne ikke stoppes" in out and "RAISED" in out,
-          "when the job cannot be ended either, the process is named and the caller told")
+    check((gone, left) == ([12], [11]) and "Proces 11 fra den mislykkede start" in out and "FINISHED" in out,
+          "when the job cannot be ended either, what still runs is named")
+    for broken, stubborn in (("Members1 Terminate", False), ("Freeze Terminate", True), ("Freeze Members1 Terminate", False)):
+        _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=stubborn)], broken=broken)
+        check(left == [11] and "Proces 11 fra den mislykkede start" in out and "no end" in out and "FINISHED" in out,
+              f"what still runs is named when {broken} fail together ({left})")
     _, _, out = cleanup([10], [proc(10, "cmd"), proc(11)], broken="Members")
     check("JOB-ENDED" in out and "RAISED" in out, "a job that can never be listed is ended, and the caller told")
+    _, _, out = cleanup([10, 20], [proc(10, "cmd"), proc(20, "cmd"), proc(11)], broken="Members Terminate")
+    check("RAISED" in out and "10, 20" in out, "with no list at all, the windows it opened are named")
 
 
 def failed_start(*, raises: bool = False, launch: str = "'job'", owner: str = "$null", state: str | None = None):
@@ -332,20 +339,22 @@ foreach ($name in 'Enter-PhoneTestTurn', 'Exit-PhoneTestTurn') {{
 
 def wiring() -> None:
     text = code_of(PHONE)
-    tail = text[text.rindex("\ncatch {"):]
-    check(re.fullmatch(r"\ncatch \{\n    \$failure = \$_\n"
-                       r"    Stop-FailedStart -Launch \$launch -LaunchId \$launchId\n    throw \$failure\n\}"
-                       r"\nfinally \{\n    if \(\$null -ne \$launch\) \{ \$launch.Dispose\(\) \}\n"
-                       r"    Exit-PhoneTestTurn -Turn \$turn\n\}\s*", tail) is not None,
-          "a failed start cleans up after itself, still fails, and lets the next one go")
-    main = text[text.index("\nAssert-WindowsAdministrator\n"):]
-    order = ["$turn = Enter-PhoneTestTurn\n", "if ($Stop) {", "    Stop-TestStack\n}", "Assert-PortFree -Port 8080",
-             "$launch = $null\n", "\ntry {\n    $launch = New-Object Kaliv.StageALaunch\n    Remove-TestFirewall\n",
-             "    New-NetFirewallRule", "@stackArgs -Launch $launch\n"]
-    places = [main.find(item) for item in order]
+    outside, _, inside = text.partition("\n$turn = Enter-PhoneTestTurn\ntry {\n")
+    check(inside.rstrip().endswith("\n}\nfinally {\n    Exit-PhoneTestTurn -Turn $turn\n}")
+          and outside.rstrip().endswith("New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null")
+          and not re.search(r"^[^\s\"@}f]", re.sub(r'@"\n.*?\n"@', "", inside, flags=re.S), re.M),
+          "everything after the turn is taken is inside the try that gives it back")
+    check(re.search(r"\n    catch \{\n        \$failure = \$_\n"
+                    r"        Stop-FailedStart -Launch \$launch -LaunchId \$launchId\n        throw \$failure\n    \}"
+                    r"\n    finally \{\n        if \(\$null -ne \$launch\) \{ \$launch.Dispose\(\) \}\n    \}\n", inside) is not None,
+          "a failed start cleans up after itself and still fails")
+    order = ["    if ($Stop) {\n        Stop-TestStack\n        return\n", "        Stop-TestStack\n    }\n    Assert-PortFree -Port 8080",
+             "    $launch = $null\n", "\n    try {\n        $launch = New-Object Kaliv.StageALaunch\n        Remove-TestFirewall\n",
+             "        New-NetFirewallRule", "@stackArgs -Launch $launch\n"]
+    places = [inside.find(item) for item in order]
     check(-1 not in places and places == sorted(places),
-          f"the turn comes first, then free ports, and the job before the rule, all inside the try ({places})")
-    check("        launch_id = $launchId\n" in text, "the state file says which start wrote it")
+          f"free ports come first, then the job, then the rule ({places})")
+    check("            launch_id = $launchId\n" in text, "the state file says which start wrote it")
 
 
 if shutil.which("pwsh") is None:
