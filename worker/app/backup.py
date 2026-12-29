@@ -62,12 +62,13 @@ import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 import zlib
 from collections import Counter
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, NamedTuple, Optional
+from typing import BinaryIO, Callable, NamedTuple, Optional
 
 BACKUP_SCHEMA = 3
 SUPPORTED_BACKUP_SCHEMAS = frozenset({1, 2, BACKUP_SCHEMA})
@@ -82,6 +83,7 @@ _WORK = ".kaliv-backup-"
 _AWAY = ".before-restore"
 _WORK_MARK = "kaliv-backup-in-the-making"
 _WORK_ARCHIVE = "archive.tar.gz"
+_WORK_NOTE = "note.db"
 _LOCKS = {"data.json": ".lock", MEMORY_KEY: ".writer.lock"}  # what Kaliv holds beside them while it runs
 _BESIDE = ("-wal", "-shm", "-journal")  # what SQLite keeps beside a database
 
@@ -205,6 +207,15 @@ def _walk(path: str) -> list[str]:
     return sorted(out)
 
 
+_SQLITE = b"SQLite format 3\0"
+_SQLITE_LOGS = (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83", b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7")
+
+
+def _begins_as_sqlite(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(len(_SQLITE)) == _SQLITE
+
+
 def _owner(store: bytes) -> str:
     from .memory.ownership import NotAMemoryStore, owner_in
 
@@ -214,14 +225,30 @@ def _owner(store: bytes) -> str:
         return _NOT_KNOWN
 
 
-def _snapshot(source: str, copy: str) -> None:
+def _snapshot(source: str, copy: str, *, untouched: bool = False) -> None:
     """The database as it is now, whole, with what is still in its log, and nothing that waits there to go."""
-    with closing(sqlite3.connect(f"{Path(source).resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as live:
+    with closing(sqlite3.connect(f"{Path(source).resolve().as_uri()}?mode=ro{'&immutable=1' if untouched else ''}", uri=True, timeout=30)) as live:
         with closing(sqlite3.connect(copy)) as whole:
             live.backup(whole)
             [state] = whole.execute("PRAGMA quick_check(1)").fetchone()
             if state != "ok":
                 raise ValueError(f"{os.path.basename(source)} is damaged: {state}")
+
+
+def _snapshot_note(source: str, copy: str) -> None:
+    """As above, but without leaving a log of ours beside a file in somebody's folder. One that has no log is
+    read as it lies, and read anew if anybody has touched it meanwhile."""
+    def now() -> tuple:
+        there = os.stat(source)
+        return there.st_mtime_ns, there.st_size, [os.path.exists(os.path.realpath(source) + beside) for beside in _BESIDE]
+
+    before = now()
+    if not any(before[2]):
+        _snapshot(source, copy, untouched=True)
+        if now() == before:
+            return
+        os.remove(copy)
+    _snapshot(source, copy)
 
 
 def _alone_file() -> str:
@@ -308,11 +335,24 @@ def _create(out_dir: str, work: str) -> str:
                 if not os.path.isdir(it.path):
                     continue
                 filed: dict = {}
-                for f in _walk(it.path):
+                files, whole = _walk(it.path), os.path.join(work, _WORK_NOTE)
+                logs: set[str] = set()  # of databases that are in the backup with what was in their logs
+                for f in files:  # sorted: a database comes before its logs
+                    if f in logs:
+                        continue
+                    source = f
+                    if _begins_as_sqlite(f):
+                        try:
+                            _snapshot_note(f, whole)
+                            source = whole
+                            logs |= {f + beside for beside in _BESIDE}
+                        except (sqlite3.Error, ValueError):
+                            pass  # somebody has it, or it is damaged: it goes as the files it is, logs and all
                     rel = os.path.relpath(f, it.path).replace(os.sep, "/")
-                    arc = f"data/{it.key}/{rel}"
-                    filed[rel] = _sha256_file(f)
-                    tar.add(f, arcname=arc)
+                    filed[rel] = _sha256_file(source)
+                    tar.add(source, arcname=f"data/{it.key}/{rel}")
+                    if os.path.exists(whole):
+                        os.remove(whole)
                 manifest["files"][it.key] = {"kind": "dir", "files": filed}
 
         payload = json.dumps(manifest, indent=2, sort_keys=True).encode()
@@ -436,14 +476,26 @@ def holds_personal_memory(archive: str) -> Optional[bool]:
 
 
 def _memories(content: bytes) -> Optional[str]:
-    """Whose memories a file has, if it is a store of memories, wherever it lies and whatever it is called."""
+    """Whose memories a file has, if there is a store of memories in it, wherever it lies and whatever it is
+    called: the store itself, also if it is damaged, or one of its logs, which holds pages of it."""
     from .memory.ownership import PERSONAL, mark_in_header
 
-    if not content.startswith(b"SQLite format 3\0"):
+    if b"\0" not in content:
+        return None  # text, also if it is about this
+    at = content.find(_SQLITE)
+    while at >= 0:  # in a log the first page of the database comes after something else
+        if mark_in_header(content[at:at + 100]) == PERSONAL:
+            return PERSONAL
+        at = content.find(_SQLITE, at + 1)
+    if b"agent_memories" not in content:
         return None
-    if mark_in_header(content) == PERSONAL:
-        return PERSONAL  # also if it is damaged
-    return _owner(content) if b"agent_memories" in content else None
+    return PERSONAL if mark_in_header(content) == PERSONAL else _owner(content)
+
+
+def _another_kind(archive: BinaryIO) -> bool:
+    """A whole archive of a kind we do not make. It cannot be read as ours, but it is not ours damaged."""
+    archive.seek(0)
+    return zipfile.is_zipfile(archive)
 
 
 def _may_hold(archive: BinaryIO) -> bool | str:
@@ -457,6 +509,8 @@ def _may_hold(archive: BinaryIO) -> bool | str:
             return _NOT_OURS
         manifest = json.loads(manifest)
     except _UNREADABLE:
+        if _another_kind(archive):
+            return _NOT_OURS
         try:
             _read_to_the_end(archive)
             return _NOT_OURS  # all of it is as it was written, and we write no such thing
@@ -490,10 +544,9 @@ def _nobodys() -> str:
 
 
 def _leads_elsewhere(path: str) -> bool:
-    """A symbolic link, or what does the same on Windows without being called one: a junction, a mounted
-    folder. The bit says that the name stands for another place, which a file in the cloud does not."""
-    there = os.lstat(path)
-    return stat.S_ISLNK(there.st_mode) or bool(getattr(there, "st_reparse_tag", 0) & 0x20000000)
+    from .memory.one_writer import leads_elsewhere
+
+    return leads_elsewhere(path)
 
 
 def _delete_work(folder: str) -> bool:
@@ -510,7 +563,7 @@ def _delete_work(folder: str) -> bool:
     except StoreInUse:
         return False
     with closing(held):
-        ours = {_WORK_ARCHIVE, *(item.key + beside for item in items() for beside in ("", *_BESIDE))}
+        ours = {_WORK_ARCHIVE, *(name + beside for name in (_WORK_NOTE, *(item.key for item in items())) for beside in ("", *_BESIDE))}
         there = [entry for entry in os.scandir(folder) if entry.name != mark.name]
         if not all(entry.name in ours and entry.is_file(follow_symlinks=False) for entry in there):
             raise OSError("something else is in it")
@@ -527,12 +580,13 @@ class Pruned(NamedTuple):
     not_ours: list[str]  # called as a backup, and not known to be one that Kaliv made: let be
 
 
-def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY_DAYS) -> Pruned:
+def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY_DAYS, stop: Callable[[], bool] = lambda: False) -> Pruned:
     """Deletes what holds, or may hold, personal memory and is older than [days].
 
     The age is the one in the name: a copied file has another time. What a backup that was cut off
     left behind goes after a day. A name is not enough to delete by: a file that cannot be read must
-    be one of those made here, and not another that has got the name.
+    be one of those made here, and not another that has got the name. After [stop] says so, nothing more
+    is deleted, also not the one that is being looked at.
     """
     now = time.time() if now is None else now
     pruned = Pruned([], [], [])
@@ -543,6 +597,8 @@ def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY
         made = {}
     for name in sorted(os.listdir(out_dir)):
         path, archive = os.path.join(out_dir, name), _ARCHIVE.fullmatch(name)
+        if stop():
+            break
         try:
             if archive:
                 if now - time.mktime(time.strptime(archive[1], "%Y%m%d-%H%M%S")) <= days * 86400 or not os.path.isfile(path):
@@ -560,6 +616,8 @@ def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY
                     continue
                 if _which(os.stat(path)) != looked_at:
                     continue  # another one has got the name meanwhile: looked at next time
+                if stop():
+                    break
                 os.remove(path)
             elif not name.startswith(_WORK) or not os.path.isdir(path) or now - os.path.getmtime(path) <= 86400:
                 continue
@@ -598,6 +656,7 @@ class Checked:
     damaged: list[str]    # databases that were damaged when they were written, or are none
     misplaced: list[str]  # what has no place on this machine, whatever is there
     memories: dict[str, str]  # the files in it that are stores of memories, and whose those are
+    databases: set[str]  # the notes that are databases: they can have a log beside them where they are put
 
 
 def verify(archive: str) -> dict:
@@ -627,7 +686,8 @@ def _files_of(manifest: dict) -> dict:
 
 def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
     manifest = _read_manifest(archive)
-    seen = Checked(manifest, 0, [], [], [], {})
+    seen = Checked(manifest, 0, [], [], [], {}, set())
+    logs: set[str] = set()
     files = _files_of(manifest)
     kinds = {it.key: it.kind for it in items()}
     with _tar(archive) as tar:
@@ -652,6 +712,10 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
                 whose = _owner(content) if member == f"data/{MEMORY_KEY}" else _memories(content)
                 if whose is not None:
                     seen.memories[member] = whose
+                if content.startswith(_SQLITE):
+                    seen.databases.add(member)
+                elif content.startswith(_SQLITE_LOGS):
+                    logs.add(member)
                 return content
             return None
 
@@ -673,6 +737,13 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
                 if not _parts(member) or place in places:
                     seen.misplaced.append(f"{key}/{rel} can not be called that here, or is there twice")
                 places.add(place)
+            for place in sorted(places):
+                parts = place.split("/")
+                if any("/".join(parts[:n]) in places for n in range(1, len(parts))):
+                    seen.misplaced.append(f"{key}/{place} would need a folder where there is a file")
+    for log in logs:  # what is in it is not in the store beside it yet, or was taken out
+        if any(log == store + beside for store in seen.memories for beside in _BESIDE):
+            seen.memories.setdefault(log, _NOT_KNOWN)
     try:
         _read_to_the_end(archive)
     except (EOFError, gzip.BadGzipFile, zlib.error) as error:
@@ -876,6 +947,9 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
                 member = _member(names, key, rel)
                 dest = _inside(it.path, member)
                 take(dest, f"{key}/{rel}")
+                if member in seen.databases:
+                    databases.add(dest)
+                    cut_off += [dest + beside + _AWAY for beside in _BESIDE if os.path.lexists(dest + beside + _AWAY)]
                 put.append((member, dest, digest))
             # A folder with nothing in it is what a restore that was refused or cut off can leave.
             clashes += [it.path] if os.path.lexists(it.path) and not (os.path.isdir(it.path) and not _walk(it.path)) else []

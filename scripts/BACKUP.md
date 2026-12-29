@@ -154,12 +154,16 @@ there: files that exist, links, or Kaliv running. Both look into every database.
 For databases and settings a link is followed: the file it leads to is replaced, and the link stays. A file with a hard
 link is refused, and so are two that are set to the same file. In the notes a folder that is a link is followed if it
 stays within the notes; a note that is a link is itself replaced, and what it led to is not touched. A note is not put
-where something of Kaliv's is: a store, its log or lock, or a link on the way to one.
+where something of Kaliv's is: a store, its log or lock, or a link on the way to one. A lock that is itself a link is refused, by a restore and by the worker.
+
+**A database among the notes** is copied through SQLite as the others are, with what is in its log, and nothing is left
+beside it. If somebody has it locked, or it is damaged, it is copied as the files it is, logs and all, and is put back
+so: it is a note, and is not checked as Kaliv's own are.
 
 **Backups from this version (schema 3) cannot be restored by v2.0.23 or earlier.** The other way works.
 
 **What a restore refuses, before it changes anything:** an archive that fails its check, has something twice
-or something that is not on its list; a file that would land
+or something that is not on its list; a file that is also to be a folder; a file that would land
 outside the notes folder, by its name or through a link, or that cannot be called that on this system; a kind of item that does not fit; and, without `--force`,
 anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
 that is left after a crash. Everything is written beside its place first. If the restore is cut off after that, run
@@ -175,14 +179,16 @@ forgotten goes from the backups too. It happens when a new backup is made in the
 every folder a backup has been made in. Backups without personal memory stay.
 
 - **It counts wherever it lies in the backup**: a copy of the memory store among the notes is found by what it is, not by
-  its name. One inside another archive, or in a file that is no database, is not found.
+  its name, also if it is damaged or the memories are in its log. One inside another archive, or in text, is not found.
 - **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing, is
   twice or is not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
   rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
   neither damaged nor marked as personal: there was no personal memory then. That goes by the schema number in the
   archive, which is a rule and not a proof: nothing in a backup is signed.
 - **That goes for Kaliv's backups, not for files that are only called so.** An archive must have a manifest like ours,
-  also if there is a store of personal memory in it or it lies where one of ours did. A file that cannot be read must be the very file that was noted
+  also if there is a store of personal memory in it or it lies where one of ours did. That goes for whole gzip and ZIP
+  archives; another kind of file that has been written into the very file one of ours was in, with its old time kept,
+  looks like ours damaged. A file that cannot be read must be the very file that was noted
   when it was made (`kaliv-backup-folders.json`): the same one on the disk, not written to since. Others are let be,
   and `LET BE` is said. So a damaged **copy** of a backup is let be too: delete it yourself.
 - Keep the folder for backups. Just before it deletes a file, Kaliv looks whether it is still the one it has read, but
@@ -191,6 +197,8 @@ every folder a backup has been made in. Backups without personal memory stay.
 - If the list of backup folders (`kaliv-backup-folders.json`) cannot be read, the backup is made, but it says
   `BACKUP FOLDERS NOT KNOWN` and ends with an error: old ones in other folders are not found. The list is not written
   over. Delete it, and a new one begins with the folders backups are made in from then on.
+- The worker begins to look when it has started, and stops with it: after that it deletes nothing, also if it was in the
+  middle of reading a big archive.
 - It is a cleaning that comes by, not a clock: a backup can be some hours older than 30 days, or more if nothing runs.
 - What a backup that was cut off left (`.kaliv-backup-*`) goes after a day, if it is marked as ours, holds only
   what we put there, and no backup is still at work in it.

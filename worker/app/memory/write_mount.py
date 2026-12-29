@@ -83,6 +83,8 @@ def compose_memory4_write_lifespan(inner_lifespan):
     async def composed(app: FastAPI):
         try:
             async with inner_lifespan(app):
+                if getattr(app.state, _MOUNTED_STATE, False):
+                    backup_expiry.begin(app, "write")
                 yield
         finally:
             close_memory4_write(app)
@@ -212,7 +214,6 @@ def mount_memory4_write(
                 )
             )
 
-        backup_expiry.begin(app, "write")
         setattr(app.state, _LOCK_STATE, lock)
         setattr(app.state, _SUBSTRATE_STATE, substrate)
         setattr(app.state, _SERVICE_STATE, service)

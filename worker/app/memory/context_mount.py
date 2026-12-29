@@ -69,6 +69,8 @@ def compose_memory4_context_lifespan(inner_lifespan):
     async def composed(app: FastAPI):
         try:
             async with inner_lifespan(app):
+                if getattr(app.state, _MOUNTED_STATE, False):
+                    backup_expiry.begin(app, "context")
                 yield
         finally:
             close_memory4_context(app)
@@ -169,7 +171,6 @@ def mount_memory4_context(
                 raise RuntimeError("Memory 4 loopback policy must be callable")
             router_kwargs["loopback_allowed"] = loopback_allowed
         app.include_router(build_memory4_context_router(service, **router_kwargs))
-        backup_expiry.begin(app, "context")
 
         setattr(app.state, _SUBSTRATE_STATE, substrate)
         setattr(app.state, _SERVICE_STATE, service)

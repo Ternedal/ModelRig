@@ -9,6 +9,7 @@ the old one is gone, and has no route before it has it.
 from __future__ import annotations
 
 import os
+import stat
 import time
 from pathlib import Path
 from typing import IO
@@ -18,6 +19,17 @@ WAIT_SECONDS = 10.0
 
 class StoreInUse(RuntimeError):
     """Another process writes to the store."""
+
+
+def leads_elsewhere(path: str | Path) -> bool:
+    """A symbolic link, or what does the same on Windows without being called one: a junction, a mounted
+    folder. The bit says that the name stands for another place, which a file in the cloud does not."""
+    there = os.lstat(path)
+    return stat.S_ISLNK(there.st_mode) or bool(getattr(there, "st_reparse_tag", 0) & 0x20000000)
+
+
+def _no_link(name: str, flags: int) -> int:
+    return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o666)
 
 
 def _try(file: IO[bytes]) -> bool:
@@ -43,9 +55,13 @@ def _try(file: IO[bytes]) -> bool:
 def hold(store: Path, *, wait: float | None = None, lock: str = ".writer.lock") -> IO[bytes]:
     """The lock beside the store, held until it is closed or the process ends, however it ends.
 
-    The file is never removed: that would let two in.
+    The file is never removed: that would let two in. For the same reason it may not be a link.
     """
-    file = open(store.with_name(store.name + lock), "ab")
+    name = store.with_name(store.name + lock)
+    if os.path.lexists(name) and leads_elsewhere(name):
+        # What it leads to can be replaced, and then the next one gets another file and another lock.
+        raise OSError(f"{name} is a link; a lock must be a file of its own")
+    file = open(name, "ab", opener=_no_link)
     try:
         deadline = time.monotonic() + (WAIT_SECONDS if wait is None else wait)
         while not _try(file):

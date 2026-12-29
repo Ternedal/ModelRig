@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zipfile
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -394,6 +395,11 @@ hurt_where_it_lies(whole, Path(theirs_too).read_bytes())
 check(backup._which(os.stat(whole)) == backup._made()[str(out)][whole.name] and backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), "somebody's archive is let be also if it lies where ours did, as the same file on the disk")
 hurt_where_it_lies(whole, gzip.compress(b"min egen tekst"))
 check(backup.prune(str(out)) == ([], [], [str(whole)]), "and so is something else that is whole")
+package = io.BytesIO()
+with zipfile.ZipFile(package, "w") as new:
+    new.writestr("ferie.jpg", b"x" * 100)
+hurt_where_it_lies(whole, package.getvalue())
+check(backup.prune(str(out)) == ([], [], [str(whole)]), "a whole ZIP archive too")
 hurt_where_it_lies(whole, content[:len(content) // 2])
 check(backup.prune(str(out)) == ([str(whole)], [], []), "but not our own, cut off")
 if links:
@@ -411,18 +417,100 @@ print("personal memory in another place in the backup")
 for name, content, says in (
     ("gammel-hukommelse.db", good, True), ("uden-endelse", good, True), ("uden-maerke.db", good[:68] + bytes(4) + good[72:], True),
     ("beskadiget.db", good[:4096] + b"\xff" * 4096 + good[8192:], True), ("agent3.db", good[:68] + b"KAG1" + good[72:], False),
-    ("noter.md", b"tabellen hedder agent_memories, og KPM1 er maerket", False), ("tegn.md", b"x" * 68 + b"KPM1", False),
+    ("signatur.db", b"\xee" * 16 + good[16:], True), ("noter.md", b"tabellen hedder agent_memories, og KPM1 er maerket", False), ("tegn.md", b"x" * 68 + b"KPM1", False),
 ):
     (rig / "notes" / name).write_bytes(content)
     made = aged(backup.create(str(out)), 50)
     seen = backup.verify(str(made)), backup.holds_personal_memory(str(made)), backup.prune(str(out))
     check(seen[0]["ok"] and seen[1] is says and seen[2] == (([str(made)], [], []) if says else ([], [], [])), f"among the notes, {name}: {'goes' if says else 'stays'}", seen)
     made.unlink(missing_ok=True)
+    check((rig / "notes" / name).read_bytes() == content and not [p for p in (rig / "notes").iterdir() if p.name.startswith(name + "-")], f"{name} is left as it was, with nothing beside it")
     (rig / "notes" / name).unlink()
 
 (rig / "notes" / "kopi.db").write_bytes(good)
 goes("a personal store among the notes counts in a backup in the old format too", rewritten(backup.create(str(out)), lambda _files, _about: None, schema=2))
 (rig / "notes" / "kopi.db").unlink()
+
+
+def in_the_log(path):
+    """A real store of memories whose mark and memory are only in its log, since somebody is reading."""
+    MemoryStore(str(path)).close()
+    reader = sqlite3.connect(path, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM agent_memories").fetchone()
+    claim(path, PERSONAL)
+    mine = MemoryStore(str(path))
+    remember("kun i loggen", mine)
+    check(b"kun i loggen" not in path.read_bytes() and backup._memories(path.read_bytes()) != PERSONAL, "the memory and the mark are only in the log")
+    return reader, mine
+
+
+for path in (rig / "notes").iterdir():
+    path.unlink()
+touched = rig / "notes" / "roert.db"
+with closing(sqlite3.connect(touched)) as conn:
+    conn.execute("CREATE TABLE t(a)")
+    conn.commit()
+real_snapshot = backup._snapshot
+
+
+def and_somebody_writes(source, copy, **how):
+    real_snapshot(source, copy, **how)
+    if how:
+        with closing(sqlite3.connect(source)) as conn:
+            conn.execute("INSERT INTO t VALUES('imens')")
+            conn.commit()
+
+
+with mock.patch.object(backup, "_snapshot", side_effect=and_somebody_writes):
+    backup._snapshot_note(str(touched), str(Path(base.name) / "copy.db"))
+with closing(sqlite3.connect(Path(base.name) / "copy.db")) as conn:
+    check(conn.execute("SELECT a FROM t").fetchall() == [("imens",)], "one that is written to while it is read is read anew")
+touched.unlink()
+live = rig / "notes" / "live.db"
+reader, mine = in_the_log(live)
+made = aged(backup.create(str(out)), 50)
+check(sorted(backup._read_manifest(str(made))["files"]["notes"]["files"]) == ["live.db"], "a database among the notes is copied whole, without its logs", backup._read_manifest(str(made))["files"]["notes"])
+with mock.patch.object(backup, "_snapshot_note", side_effect=sqlite3.OperationalError("database is locked")):
+    raw = aged(backup.create(str(out)), 51)
+raw_files = sorted(backup._read_manifest(str(raw))["files"]["notes"]["files"])
+reader.close()
+mine.close()
+live.unlink()
+check({"live.db", "live.db-wal"} <= set(raw_files), "one that cannot be read is copied with them", raw_files)
+for what, archive in (("copied whole", made), ("copied with its log", raw)):
+    for path in (rig / "notes").iterdir():
+        path.unlink()
+    said = io.StringIO()
+    with redirect_stdout(said):
+        code = backup.main(["restore", str(archive), "--force"])
+    check(code == 0 and "forgotten since" in said.getvalue() and values(live) == ["kun i loggen"], f"{what}: the memory comes back, and it is said", (code, said.getvalue()))
+    check(backup.holds_personal_memory(str(archive)) is True, f"{what}: and the backup counts as one with personal memory")
+check(sorted(backup.prune(str(out))[0]) == sorted([str(made), str(raw)]), "both go after 30 days")
+for path in (rig / "notes").iterdir():
+    path.unlink()
+MemoryStore(str(live)).close()  # nothing in the store itself; a log of it that says nothing of its own
+Path(str(live) + "-wal").write_bytes(b"\x37\x7f\x06\x82" + b"\0" * 60)
+with mock.patch.object(backup, "_snapshot_note", side_effect=sqlite3.OperationalError("database is locked")):
+    goes("a log beside a store of memories counts, whatever can be read in it", backup.create(str(out)))
+for path in (rig / "notes").iterdir():
+    path.unlink()
+with closing(sqlite3.connect(rig / "notes" / "b.db")) as conn:
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t(a)")
+    conn.execute("INSERT INTO t VALUES('ny')")
+    conn.commit()
+    new_b = backup.create(str(Path(base.name) / "b"))
+    conn.execute("INSERT INTO t VALUES('efter')")
+    conn.commit()
+    old_log = (rig / "notes" / "b.db-wal").read_bytes()
+(rig / "notes" / "b.db-wal").write_bytes(old_log)
+backup.restore(new_b, force=True)
+with closing(sqlite3.connect(rig / "notes" / "b.db")) as conn:
+    check(conn.execute("SELECT a FROM t").fetchall() == [("ny",)], "an old log beside a database among the notes is not played into the one that is put back")
+for path in (rig / "notes").iterdir():
+    path.unlink()
+
 DB.write_bytes(good)
 ours = Path(backup.create(str(out)))
 ours.replace(whole)
@@ -617,11 +705,15 @@ unlead(rig / "notes" / "vej")
 check(refused(archive_of("kind.tar.gz", {"data/audit.db/x": b"ny"}, {"audit.db": {"kind": "dir", "files": {"x": backup._sha256_bytes(b"ny")}}}), force=True), "nor as another kind of thing")
 for what, archive in {
     "a name that leads out": notes("../ud.txt"),
+    "a file that is also to be a folder": notes("a", "a/b"),
+    "the same, the other way round": notes("a/b/c", "a/b"),
     "another kind of thing": archive_of("kind.tar.gz", {"data/audit.db/x": b"ny"}, {"audit.db": {"kind": "dir", "files": {"x": backup._sha256_bytes(b"ny")}}}),
 }.items():
     seen = backup.verify(archive)
     check(seen["ok"] and seen["misplaced"] and not seen["restorable"], f"and verify says so of {what}", seen)
+check(backup.verify(notes("a/b", "a/c", "ab", "a.b/c"))["restorable"], "but files side by side are as they should be")
 with mock.patch.object(backup.os.path, "normcase", side_effect=str.lower):
+    check(backup.verify(notes("A", "a/b"))["misplaced"], "also where case does not count")
     seen = backup.verify(notes("A.md", "a.md"))
     check(seen["misplaced"] and refused(notes("A.md", "a.md"), force=True), "two notes that are one where case does not count are refused", seen)
 DIGEST = backup._sha256_bytes(b"ny")
@@ -862,6 +954,31 @@ if links:
         check(len(held) == 2 and all("StoreInUse" in one for one in held) and values(rig / "notes" / "m.db") == ["husk mig"], "after each file another process still does not get the store, and the path leads to what was put back", held)
 shutil.rmtree(rig / "notes")
 
+print("a lock that is a link")
+(rig / "notes").mkdir(exist_ok=True)
+(rig / "notes" / "n.md").write_bytes(b"gammel")
+locks = {"the memories'": Path(str(DB) + ".writer.lock"), "the backend's": Path(os.environ["MODELRIG_DATA"] + ".lock"), "that of backups": rig / "kaliv-backup.writer.lock"}
+for what, lock in locks.items() if links else ():
+    lock.unlink(missing_ok=True)
+    lock.symlink_to(rig / "notes" / "n.md")
+    check(refused(with_store("n.md"), (OSError, InUse), force=True) and (rig / "notes" / "n.md").read_bytes() == b"gammel", f"a restore is refused when {what} lock is a link")
+    lock.unlink()
+if links:
+    lock = locks["the memories'"]
+    lock.symlink_to(rig / "notes" / "n.md")
+    os.environ[write_mount.MEMORY4_WRITE_FLAG] = "1"
+    try:
+        write_mount.mount_memory4_write(FastAPI(), extract_candidates=lambda turn: ())
+        began = True
+    except OSError as error:
+        began = "is a link" not in str(error)
+    os.environ[write_mount.MEMORY4_WRITE_FLAG] = "0"
+    check(not began, "and a worker does not begin to write with one")
+    lock.unlink()
+backup.restore(with_store("n.md"), force=True)
+check((rig / "notes" / "n.md").read_bytes() == b"ny", "with files of their own it goes as it should")
+shutil.rmtree(rig / "notes")
+
 print("what is said about memories that are back")
 personal_one = archive_of("personal.tar.gz", {STORE: good, "data/notes/n.md": b"ny"}, {backup.MEMORY_KEY: {"kind": "file", "sha256": backup._sha256_bytes(good)}, "notes": {"kind": "dir", "files": {"n.md": DIGEST}}})
 real_check = backup._check
@@ -1037,17 +1154,10 @@ def until(true, seconds=10):
     return true()
 
 
-with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
-    app = FastAPI()
-    write_mount.mount_memory4_write(app, extract_candidates=lambda turn: ())
-    check(until(lambda: not old.exists()), "the worker with personal memory deletes it without a new backup")
-    (Path(base.name) / "usb-not-here").rename(away)
-    check(until(lambda: not gone_disk.exists()), "also on a disk that was not there at first")
-    write_mount.close_memory4_write(app)
-    late = aged(backup.create(str(out)), 45)
-    time.sleep(0.4)
-    check(late.exists(), "and stops with the worker")
-late.unlink()
+from contextlib import asynccontextmanager, contextmanager  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
 from app.memory import context_mount  # noqa: E402
 
 
@@ -1055,29 +1165,99 @@ def looking():
     return sum(thread.name == "backup-expiry" for thread in threading.enumerate())
 
 
-def parts(write, context):
+@contextmanager
+def worker(write, context, starts=lambda: None):
+    """Mounted and run as app/entrypoint.py does it."""
     os.environ.update({write_mount.MEMORY4_WRITE_FLAG: write, context_mount.MEMORY4_CONTEXT_FLAG: context})
+
+    @asynccontextmanager
+    async def inner(_app):
+        starts()
+        yield
+
     app = FastAPI()
     write_mount.mount_memory4_write(app, extract_candidates=lambda turn: ())
     context_mount.mount_memory4_context(app)
-    return app
+    app.router.lifespan_context = write_mount.compose_memory4_write_lifespan(context_mount.compose_memory4_context_lifespan(inner))
+    try:
+        check(looking() == 0, "what is only mounted does not look")
+        with TestClient(app):
+            yield app
+    finally:
+        write_mount.close_memory4_write(app)
+        context_mount.close_memory4_context(app)
 
 
 with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
+    with worker("1", "0"):
+        check(until(lambda: not old.exists()), "the worker with personal memory deletes it without a new backup")
+        (Path(base.name) / "usb-not-here").rename(away)
+        check(until(lambda: not gone_disk.exists()), "also on a disk that was not there at first")
+    late = aged(backup.create(str(out)), 45)
+    time.sleep(0.4)
+    check(late.exists() and looking() == 0, "and stops with the worker")
+    late.unlink()
     old = aged(backup.create(str(out)), 45)
-    app = parts("0", "0")
-    check(looking() == 0, "with memory off nobody looks")
-    app = parts("0", "1")
-    check(looking() == 1 and until(lambda: not old.exists()), "with memory that is only read, the worker deletes old backups too")
-    context_mount.close_memory4_context(app)
-    context_mount.close_memory4_context(app)
+    with worker("0", "0"):
+        check(looking() == 0, "with memory off nobody looks")
+    with worker("0", "1"):
+        check(looking() == 1 and until(lambda: not old.exists()), "with memory that is only read, the worker deletes old backups too")
     check(looking() == 0, "and has stopped when it is closed")
-    app = parts("1", "1")
-    check(looking() == 1, "with both there is one that looks")
-    context_mount.close_memory4_context(app)
-    check(looking() == 1, "who goes on while one of them is on")
-    write_mount.close_memory4_write(app)
+    with worker("1", "1") as app:
+        check(looking() == 1, "with both there is one that looks")
+        context_mount.close_memory4_context(app)
+        check(looking() == 1, "who goes on while one of them is on")
     check(looking() == 0, "and stops with the last")
+
+    def breaks():
+        raise RuntimeError("something else does not start")
+
+    old = aged(backup.create(str(out)), 45)
+    try:
+        with worker("1", "1", starts=breaks):
+            check(False, "a worker that does not start is not run")
+    except RuntimeError:
+        time.sleep(0.3)
+        check(looking() == 0 and old.exists(), "a worker that does not start leaves nobody who looks, and has deleted nothing")
+
+    # One archive that takes long to read, and a worker that is closed and started again meanwhile.
+    reads, go_on, at_once = threading.Event(), threading.Event(), []
+    real_look, real_once = backup._may_hold, backup_expiry.look_once
+
+    def slowly(file):
+        reads.set()
+        go_on.wait(30)
+        return real_look(file)
+
+    def once(stop=lambda: False):
+        at_once.append(1)
+        try:
+            counted.append(len(at_once))
+            real_once(stop)
+        finally:
+            at_once.pop()
+
+    counted = []
+    second_old = aged(backup.create(str(out)), 46)
+    with mock.patch.object(backup, "_may_hold", side_effect=slowly), mock.patch.object(backup_expiry, "look_once", side_effect=once), mock.patch.object(backup_expiry, "END_SECONDS", 0.2):
+        with worker("1", "0"):
+            check(reads.wait(10), "a big archive is being read")
+        check(looking() == 1 and old.exists() and second_old.exists(), "the worker is closed without waiting for it to its end")
+        go_on.set()
+        check(until(lambda: looking() == 0) and old.exists() and second_old.exists(), "and it deletes nothing after that, neither this one nor the next")
+        reads.clear()
+        go_on.clear()
+        with worker("1", "0"):
+            reads.wait(10)
+        with TestClient(FastAPI()):
+            app = FastAPI()
+            backup_expiry.begin(app, "write")
+            time.sleep(0.5)
+            check(max(counted) == 1 and looking() == 2, "one that is started meanwhile waits for it", (counted, looking()))
+            go_on.set()
+            check(until(lambda: not old.exists() and not second_old.exists()) and max(counted) == 1, "and then takes over", counted)
+            backup_expiry.end(app, "write")
+    check(until(lambda: looking() == 0), "nobody is left")
 os.environ[context_mount.MEMORY4_CONTEXT_FLAG] = "0"
 os.environ[write_mount.MEMORY4_WRITE_FLAG] = "1"
 late = aged(backup.create(str(out)), 45)

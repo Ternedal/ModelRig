@@ -20,6 +20,9 @@ import tarfile
 import tempfile
 from contextlib import closing
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "support"))
+import own_rig  # noqa: E402,F401  this test deletes every store it knows: none of them may be a real rig's
+
 _root = tempfile.mkdtemp(prefix="kaliv-backup-test-")
 # One stable root exercises the same defaults used by a real Windows rig. The
 # backend pairing file and notes have their own authoritative locations.
@@ -28,6 +31,10 @@ os.environ["MODELRIG_DATA"] = os.path.join(_root, "backend", "modelrig-data.json
 os.environ["KALIV_TOOLS_DIR"] = os.path.join(_root, "notes")
 
 from app import backup  # noqa: E402
+
+_elsewhere = [it.path for it in backup.items() if not os.path.realpath(it.path).startswith(os.path.join(os.path.realpath(_root), ""))]
+if _elsewhere:
+    sys.exit(f"NOT RUN: these are not this test's own, and it would delete them: {_elsewhere}")
 
 passed = failed = 0
 

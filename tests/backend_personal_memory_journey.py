@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -146,6 +147,18 @@ def wait_for(what, seconds=20):
     return what()
 
 
+OLD_BACKUP = """
+import sys, time
+from pathlib import Path
+from app import backup
+made = Path(backup.create(sys.argv[1]))
+old = made.with_name(time.strftime("kaliv-backup-%Y%m%d-%H%M%S.tar.gz", time.localtime(time.time() - 40 * 86400)))
+made.rename(old)
+assert backup.holds_personal_memory(str(old))
+print(old)
+"""
+
+
 def held(store, lock):
     """Whether a restore would be refused, as worker/app/backup.py asks."""
     sys.path.insert(0, str(REPO / "worker"))
@@ -228,7 +241,12 @@ def main():
         print("both processes are restarted")
         left = [f.name for f in Path(folder).glob("memory.db*") for word in ("Solsikke", "Kornblomst") if word.encode() in f.read_bytes()]
         check(left == [], "neither text is in the store's files", left)
-        with Rig(folder, ollama) as rig:
+        rig = Rig(folder, ollama)
+        old = Path(subprocess.run([sys.executable, "-c", OLD_BACKUP, str(Path(folder) / "backups")], env=rig.env, check=True,
+                                  capture_output=True, text=True).stdout.strip())
+        check(old.is_file(), "there is a backup from 40 days ago, with personal memory")
+        with rig:
+            check(wait_for(lambda: not old.exists()), "the worker that starts deletes it by itself")
             check(rig.memories(pc) == [] and untouched(rig.say(pc, QUESTION)), "it does not come back")
 
             print("access is taken back")
