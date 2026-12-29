@@ -219,6 +219,7 @@ check(felled(bump) == CHAIN, "the same bump without VERSION itself: all fall")
 check(felled({"VERSION": f"{NEW}\n"}) == CHAIN, "VERSION alone: all fall")
 check(felled({**bump, "VERSION": "main\n"}) == CHAIN, "VERSION is no version: all fall")
 check(felled({**bump, "VERSION": None}) == CHAIN, "VERSION is gone: all fall")
+check(felled({**bump, "VERSION": f"{NEW}\u00a0\n"}) == CHAIN, "a whole bump, but VERSION has a space no version has: all fall")
 for foreign in ("\u0669.8.7", "9.\u0668.7", "9.8.\u0667", "9.8.7\u00a0"):
     check(felled({**{name: text.replace(NEW, foreign) for name, text in bump.items()}, "VERSION": f"{foreign}\n"}) == CHAIN,
           f"the version {foreign!a}: all fall")
