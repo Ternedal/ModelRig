@@ -56,6 +56,10 @@ grant per device, default deny. Person-bound records stay the long-term goal.
   never Bearer, every attempt audited. Independent of the memory flags. Recorded in
   [its DC-L16 transition](../devcontrol/dc-l16/personal-memory-grant-admin-route-transition.json).
 
+**Before you give it: an answer that builds on a memory stays in the conversation.** Every device with the
+`conversations` grant can read it there, also one without this grant, and also after the memory is forgotten
+(accepted by Anders, activation stop 2).
+
 On the rig itself (PowerShell; the backend needs the switch and the key when it starts):
 
 ```powershell
@@ -101,9 +105,14 @@ Personal memory must not be switched on for real data until each of these is clo
      connects it must close this again.
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
    own grant. A device that may read conversations but not memory can read it there. **Accepted** by Anders on 29/12
-   (#2541 comment 8182777972), if it is said clearly where the grant is given; that text is not built yet.
+   (#2541 comment 8182777972), if it is said clearly where the grant is given. **Closed** (U2-M1j): it is said above
+   the command that gives it, by the trial script when it gives it, and on the memory screen on both devices.
 3. **Retention and backup** (O4). **Decided** by Anders on 29/12 (the same comment): backups that hold memory are
-   deleted after 30 days. Not built yet. The memories themselves stay until they are forgotten or expire.
+   deleted after 30 days. The memories themselves stay until they are forgotten or expire. **Built** (U2-M1i), not
+   tried on the rig: a new backup deletes the old ones beside it, and the worker looks four times a day while memory
+   is on, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
+   memory off nobody looks but the next backup. A restore brings back what was forgotten since, and says so.
+   See `scripts/BACKUP.md`.
 4. A physical run on Windows and Android.
 5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open
    until it has landed and been tried there.
@@ -168,7 +177,7 @@ with a new app on the same file for each restart. It asserts the context the mod
   may still be in the log.
 - **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
   completed turn gets its own random `source_ref` and is sent once.
-- **Not covered:** backups made before the forget (O4), the conversation itself (deleted on its own), and
+- **Not covered:** backups made before the forget, for up to 30 days (stop 3), the conversation itself (deleted on its own), and
   copies outside SQLite's files (the disk, the file system).
 
 ### See, correct and forget from a device (M1c-2, the rig)

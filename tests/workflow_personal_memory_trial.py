@@ -696,6 +696,7 @@ class AtTheRig(unittest.TestCase):
         trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
         self.assertEqual(it.grant.call_args_list, [mock.call("1", give=True), mock.call("1", give=False)])
         self.assertIn("  Gjort.", said)
+        self.assertIn("også efter at mindet er glemt", "\n".join(said))  # a condition of Anders' choice of 29/12
         self.assertTrue(any("Ikke bekræftet (503)" in line for line in said))
 
 

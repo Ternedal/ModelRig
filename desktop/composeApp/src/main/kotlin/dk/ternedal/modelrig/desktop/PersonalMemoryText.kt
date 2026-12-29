@@ -6,7 +6,8 @@ import dk.ternedal.modelrig.desktop.net.RememberedItem
 /** U2-M1c-4: the app's own words for what Kaliv remembers, as on Android (#2722). Each says only what is known. */
 internal object PersonalMemoryText {
     const val TITLE = "Hukommelse"
-    const val INTRO = "Det, Kaliv husker. Det ligger på din rig, og programmet gemmer det ikke på denne pc."
+    const val INTRO = "Det, Kaliv husker. Det ligger på din rig, og programmet gemmer det ikke på denne pc. " +
+        "Et svar, der bygger på noget herfra, bliver i samtalen, og kan læses på dine andre enheder, også efter at det er glemt her."
     const val EMPTY = "Kaliv husker ikke noget endnu."
     const val MORE = "Hent flere"
     const val CORRECT = "Ret"

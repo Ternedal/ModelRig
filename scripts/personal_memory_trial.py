@@ -540,6 +540,9 @@ def at_the_rig(trial, say=print, read=input):
                 continue
             status = trial.grant(found[0], give=word == "adgang")
             say("  Gjort." if status == 200 else f"  Ikke bekræftet ({status}). Prøv igen.")
+            if status == 200 and word == "adgang":
+                say("  Et svar, der bygger på et minde, bliver i samtalen. Alle enheder med adgang til samtaler kan læse"
+                    " det, også dem uden adgang til hukommelsen, og også efter at mindet er glemt.")
         elif word == "genstart":
             trial.stop()
             trial.start()

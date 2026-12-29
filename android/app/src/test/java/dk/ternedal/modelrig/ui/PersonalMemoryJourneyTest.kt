@@ -113,6 +113,7 @@ class PersonalMemoryJourneyTest {
         until(PersonalMemoryText.TITLE)
         compose.onNodeWithText(PersonalMemoryText.TITLE).performScrollTo().performClick()
         until(PersonalMemoryText.INTRO)
+        until("bliver i samtalen, og kan læses på dine andre enheder") // a condition of Anders' choice of 29/12
     }
 
     /** The phone on its side, as Android tells the app. */
