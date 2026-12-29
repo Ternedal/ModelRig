@@ -58,7 +58,7 @@ func TestOnlyOneBackendHasTheStore(t *testing.T) {
 	}
 	// It is waited for, and a hard kill gives the store back.
 	OwnWait = 20 * time.Second
-	time.AfterFunc(300*time.Millisecond, func() { _ = other.Process.Kill(); _ = other.Wait() })
+	time.AfterFunc(300*time.Millisecond, func() { _ = other.Process.Kill() }) // the cleanup waits for it
 	began := time.Now()
 	lock, err := Own(path)
 	if err != nil {
