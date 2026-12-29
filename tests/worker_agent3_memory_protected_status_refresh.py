@@ -171,8 +171,9 @@ with tempfile.TemporaryDirectory(prefix="kaliv-protected-status-refresh-") as tm
         )
         after_delete = reader.status
         check(
-            after_delete.protected_rows == initial.protected_rows + 1
-            and after_delete.redacted_rows == initial.redacted_rows + 1
+            # U2-M1c: the version it was corrected from is erased with it.
+            after_delete.protected_rows == initial.protected_rows
+            and after_delete.redacted_rows == initial.redacted_rows + 2
             and after_delete.public_operational_rows
             == initial.public_operational_rows,
             "status refreshes protected and redacted counts after delete",

@@ -20,6 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence_age  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "kaliv-physical-validation-termination-campaign/v1"
 CANDIDATE_SCHEMA = "kaliv-physical-validation-candidate-campaign/v1"
@@ -232,6 +236,9 @@ def evaluate(
     errors: list[str] = []
     base_report, base_raw, base_file = _load_json(root, base_path)
     _fresh(errors, f"{stage} base.generated_at", base_report.get("generated_at"), now=now, hours=max_age_hours)
+    base_from = (evidence_age.of_items(base_report.get("evidence"), CANDIDATE_BASE_PROOFS)
+                 if stage == "candidate" else base_report.get(evidence_age.FIELD))
+    evidence_age.require(errors, f"{stage} base observations", base_from, now=now, max_age_hours=max_age_hours)
     if stage == "candidate":
         base_total, passed = _validate_candidate_base(base_report, candidate, errors)
     else:

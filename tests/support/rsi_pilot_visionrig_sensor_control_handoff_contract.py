@@ -96,7 +96,19 @@ def run_contract() -> None:
                     "from_git_blob_sha": "b2164d06f6254e41ed758dd3975a0f32131ffd6e",
                     "to_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e",
                 }
-                assert nexus["tracked_source_transition"]["to_git_blob_sha"] == server_sha
+                if nexus["tracked_source_transition"]["to_git_blob_sha"] != server_sha:
+                    # U2-M1 (Anders 2026-12-24, #2541 comment 8027589411): one call that
+                    # registers the personal memory routes. Exact link, as above.
+                    memory_path = ROOT / "docs/devcontrol/dc-l16/personal-memory-grant-admin-route-transition.json"
+                    assert memory_path.is_file(), "unregistered change to the sealed server.go"
+                    memory = _load(memory_path)
+                    assert memory["schema"] == "kaliv-personal-memory-grant-admin-route-transition/v1"
+                    assert memory["tracked_source_transition"] == {
+                        "path": "backend/internal/httpapi/server.go",
+                        "from_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e",
+                        "to_git_blob_sha": "6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6",
+                    }
+                    assert memory["tracked_source_transition"]["to_git_blob_sha"] == server_sha
             else:
                 assert conv["to_git_blob_sha"] == server_sha
         else:

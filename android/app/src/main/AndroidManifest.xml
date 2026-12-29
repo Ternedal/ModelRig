@@ -32,9 +32,13 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Kaliv.Splash">
+        <!-- configChanges: Compose lays the screen out again by itself. Without it Android starts the
+             activity again when the screen is turned, split or gets a keyboard, and what lives in the
+             screen is gone: the draft, the answer being written, a card waiting for an answer. -->
         <activity
             android:name=".MainActivity"
             android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

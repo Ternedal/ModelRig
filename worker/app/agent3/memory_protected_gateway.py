@@ -51,9 +51,9 @@ Clock = Callable[[], float]
 
 def memory_store_mode(value: str | None = None) -> str:
     raw = os.getenv(MEMORY_STORE_ENV, "") if value is None else value
-    mode = raw.strip()
-    if mode == "":
+    if raw == "":  # as in the backend: only nothing at all is the default
         return "legacy"
+    mode = raw.strip()
     if mode not in {"legacy", "protected"}:
         raise ProtectedMemoryApiAuthorizationError(
             f"{MEMORY_STORE_ENV} must be legacy or protected"

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -151,7 +152,12 @@ func (s *server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "missing device id")
 		return
 	}
+	s.settleEarlierMemory4Writes(r, id)
 	ok, err := s.Store.DeleteDevice(id)
+	if errors.Is(err, store.ErrMemoryUseUnsettled) {
+		writeErr(w, http.StatusServiceUnavailable, "device is unpaired, but a memory write from it is not known to have ended; try again")
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "revocation could not be persisted")
 		return
@@ -273,7 +279,12 @@ func (s *server) handleTokenRotate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "token generation failed")
 		return
 	}
+	s.settleEarlierMemory4Writes(r, dv.ID)
 	updated, ok, err := s.Store.RotateToken(dv.ID, hash)
+	if errors.Is(err, store.ErrMemoryUseUnsettled) {
+		writeErr(w, http.StatusServiceUnavailable, "token not rotated: a memory write under the old one is not known to have ended; try again")
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "token rotation could not be persisted")
 		return

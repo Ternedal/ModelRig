@@ -231,6 +231,77 @@ async def chat(messages: list[dict], model: str | None = None,
     return r.json().get("message", {}).get("content", "")
 
 
+class NotThisMachineError(OllamaError):
+    """The configured Ollama is not a loopback address; nothing was sent to it."""
+
+
+async def chat_on_this_machine(messages: list[dict], model: str, *,
+                               format: dict, num_predict: int, max_tokens: int) -> str:
+    """One chat that must stay on this machine and must be read whole.
+
+    For what Kaliv holds in mind: the user's words, what the camera reported,
+    memory. ``chat`` proves that the *model* is local to the daemon it asks;
+    where that daemon is comes from MODELRIG_OLLAMA_URL. Here the address must
+    also be a loopback IPv4 literal, the rule the egress barrier uses, and it is
+    checked before anything is sent, the model's name included. The model proof
+    and the barrier's admission then run as for every local call, and proof and
+    chat go to the same address, without proxies or redirects.
+
+    Ollama's default is to drop text from a prompt that is too long, and to
+    drop the start again while it answers. Both are switched off: it refuses the
+    prompt, counted with the model's own tokenizer and template, or ends the
+    answer. The window is the one the ordinary chat gets: asking for another size
+    makes Ollama load the model again, now and for the next ordinary chat. So
+    ``num_predict`` ends an answer that never stops.
+
+    Any status but 200 is refused here. So is anything but one unambiguous
+    document (no key twice) that says the model itself stopped: ``done`` true and
+    ``done_reason`` "stop". In Ollama 0.40.26 the reason is "length" when the room
+    or the limit ran out, and left out when the connection to the model was lost,
+    so a missing reason is not a finished answer. Prompt and answer may use
+    ``max_tokens`` together, by Ollama's own count. The caller plans for that; an
+    answer that used more, or does not say, is refused all the same.
+
+    Errors say what failed and never repeat what Ollama wrote back, which can
+    hold the prompt.
+    """
+    if ollama_egress_lock.canonical_endpoint(OLLAMA_URL) is None:
+        raise NotThisMachineError(
+            "the configured Ollama address is not an IPv4 loopback address; nothing was sent")
+    await require_local_model(model)
+    body = {"model": model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE,
+            "format": format, "options": {"num_predict": num_predict}, "truncate": False, "shift": False}
+    failure = ""
+    try:
+        async with _local_client(TIMEOUT) as c:
+            r = await c.post(f"{OLLAMA_URL}/api/chat", json=body)
+    except httpx.HTTPError as e:
+        failure = type(e).__name__
+    if failure:
+        # Raised out here: httpx's error keeps the request, and that is the prompt.
+        raise OllamaError(f"cannot reach the local Ollama ({failure})")
+    if r.status_code != 200:
+        raise OllamaError(f"the local chat was refused ({r.status_code})")
+    try:
+        answer = _strict_json(r)
+    except (ValueError, RecursionError):
+        answer = None  # refused below; the parser's error would hold the raw answer
+    message = answer.get("message") if isinstance(answer, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or answer.get("done") is not True:
+        raise OllamaError("the local Ollama gave no finished answer")
+    if answer.get("done_reason") == "length":
+        raise OllamaError("the answer did not fit the model's window or its limit")
+    if answer.get("done_reason") != "stop":
+        raise OllamaError("the local Ollama gave no finished answer")
+    used = [answer.get("prompt_eval_count"), answer.get("eval_count")]
+    if any(type(count) is not int or count < 1 for count in used):
+        raise OllamaError("the local Ollama did not say how many tokens it used")
+    if sum(used) > max_tokens:
+        raise OllamaError("the prompt and the answer used more than the token budget")
+    return content
+
+
 def _validate_cloud_url(base_url: str) -> None:
     """SSRF guard for the client-supplied cloud upstream.
 

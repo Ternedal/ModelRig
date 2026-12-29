@@ -184,6 +184,10 @@ object ConversationRecording {
  * Pull only, into the desktop's own database. Each page is applied by the database in one
  * transaction: deduped by client id, the rig's text winning over a provisional or different
  * local copy, media reconciled, the cursor moved with it -- or none of it.
+ *
+ * Anders, 24/12: "Slet" also deletes on the rig. What the user removed here ([Local.removedHere])
+ * is never taken again; found on the rig's list, it is deleted there, on whichever rig it is. So
+ * a rig that was off, an error or a new pairing needs no queue: the next pull settles it.
  */
 object ConversationSync {
 
@@ -195,6 +199,9 @@ object ConversationSync {
          * rig's or marked deleted on the rig.
          */
         fun rigSeq(ref: String, rigKey: String): Long?
+
+        /** The user removed this conversation here; never undone. */
+        fun removedHere(ref: String): Boolean
 
         /** U1-S3c-2: the rig ids of the conversations bound to [rigKey] and not marked deleted. */
         fun boundRefs(rigKey: String): List<String>
@@ -210,7 +217,9 @@ object ConversationSync {
         ): Applied
     }
 
-    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0, val markedDeleted: Int = 0)
+    data class Result(val conversationsCreated: Int, val messagesAdded: Int, val messagesReplaced: Int = 0, val markedDeleted: Int = 0,
+        /** Conversations removed here that this pull deleted on the rig. */
+        val deletedOnRig: Int = 0)
 
     private val single = Any()
 
@@ -230,6 +239,57 @@ object ConversationSync {
      */
     fun pull(client: ConversationClient, local: Local, rigKey: String, maxPages: Int = 50, maxListPages: Int = 10_000): Result = synchronized(single) {
         if (client.availability() != ConversationClient.Availability.AVAILABLE) return Result(0, 0)
+        val listed = HashSet<String>()
+        val taken = try {
+            take(client, local, rigKey, maxPages, maxListPages, listed)
+        } catch (e: Exception) {
+            // One conversation that cannot be read must not keep the removed ones on the rig: the
+            // list alone is walked, as far as it goes. The failure is still the caller's, the first
+            // one: another on the way out goes along with it, never instead of it.
+            try {
+                deleteRemoved(client, local, listed + idsOnly(client, maxListPages))
+            } catch (second: Exception) {
+                if (second !== e) e.addSuppressed(second)
+            }
+            throw e
+        }
+        // After the walk, so it reads one list.
+        return taken.copy(deletedOnRig = deleteRemoved(client, local, listed))
+    }
+
+    /** The unreadable ones too: the rig can delete those. */
+    private fun deleteRemoved(client: ConversationClient, local: Local, listed: Set<String>): Int =
+        listed.count { local.removedHere(it) && client.delete(it) == ConversationClient.Deletion.DELETED }
+
+    private fun idsOnly(client: ConversationClient, maxListPages: Int): Set<String> {
+        val ids = HashSet<String>()
+        val seen = HashSet<String>()
+        var cursor: String? = null
+        runCatching {
+            repeat(maxListPages) {
+                val page = client.list(cursor)
+                ids.addAll(page.listedIds)
+                cursor = page.next?.takeIf { page.hasMore && seen.add(it) } ?: return ids
+            }
+        }
+        return ids
+    }
+
+    /**
+     * Whether the rig is done with a conversation just removed here, asked at once. Its "never had
+     * it" only counts from the rig the conversation is bound to: another one's says nothing.
+     */
+    fun deletedNow(client: ConversationClient?, removed: Removed, rigKey: String?): Boolean =
+        when (client?.delete(removed.ref)) {
+            ConversationClient.Deletion.DELETED -> true
+            ConversationClient.Deletion.NOT_THERE -> removed.rigKey == rigKey
+            ConversationClient.Deletion.FAILED, null -> false
+        }
+
+    /** A conversation removed here that the rig [rigKey] names is known to have. */
+    data class Removed(val ref: String, val rigKey: String)
+
+    private fun take(client: ConversationClient, local: Local, rigKey: String, maxPages: Int, maxListPages: Int, listed: HashSet<String>): Result {
         var created = 0
         var added = 0
         var replaced = 0
@@ -239,7 +299,6 @@ object ConversationSync {
         val seenCursors = HashSet<String>()
         // U1-S3c-2 (as Android after #2629): what the rig still lists, and whether the walk
         // saw the whole list once -- only that may say a conversation is no longer there.
-        val listed = HashSet<String>()
         var walkedToEnd = false
         var inconsistent = false
         do {

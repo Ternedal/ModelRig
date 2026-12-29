@@ -45,7 +45,7 @@ class LegacyMemoryReader:
         self._closed = False
         self._conn: sqlite3.Connection | None = None
         self._validate_path()
-        uri = f"file:{self.path.resolve().as_posix()}?mode=ro"
+        uri = self.path.resolve().as_uri() + "?mode=ro"
         try:
             self._conn = sqlite3.connect(
                 uri,

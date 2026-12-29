@@ -280,6 +280,91 @@ class CognitiveCycleTests(unittest.TestCase):
             cognitive_profile_ref(self.profile()),
         )
 
+    def test_the_turn_to_answer_must_be_one_the_workspace_holds(self) -> None:
+        from app.consciousness_core.cycle import ReplyTarget
+
+        state, world, workspace, personality = self.context()
+
+        def cycle(reply_to):
+            engine = ContextAwareEngine()
+            result = run(
+                CognitiveCycleCoordinator(ConsciousnessCoreRuntime(engine)).run(
+                    state=state, world=world, workspace=workspace,
+                    personality_snapshot=personality, profile=self.profile(), reply_to=reply_to,
+                )
+            )
+            return engine, result
+
+        words, ref = "The user asked the Core to continue.", "event:user-turn"
+        engine, answered = cycle(ReplyTarget(source_ref=ref, text=words))
+        self.assertEqual(engine.context["reply_to"], {"source_ref": ref, "text": words})
+        engine, background = cycle(None)
+        self.assertNotIn("reply_to", engine.context)
+        self.assertNotEqual(answered.request.request_id, background.request.request_id)
+        for wrong in ((ref, "Something else"), ("event:other", words)):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "reply target"):
+                cycle(ReplyTarget(source_ref=wrong[0], text=wrong[1]))
+
+    def model_reads(self, text: str, *, source_ref: str = "event:user-turn", **parts) -> dict[str, Any] | None:
+        """One whole cycle through the real adapter; None if the turn was refused unasked."""
+        from app.consciousness_core import OllamaThoughtEngine
+        from app.consciousness_core.cycle import ReplyTarget
+
+        workspace = build_workspace(cycle_id="cycle-" + "e" * 32, max_active=2, candidates=[
+            WorkspaceCandidate(candidate_id="wc-" + "1" * 32, kind="perception", salience=0.95,
+                               summary=text, source_ref=source_ref)])
+        world, personality = self.world(), self.personality()
+        prompts: list[str] = []
+
+        async def chat(messages, model, limits):
+            prompts.append(messages[1]["content"])
+            fixed = ("schema", "proposal_id", "request_id", "state_mutations", "actions",
+                     "authority", "production_activation")
+            return json.dumps({k: v for k, v in FIXTURES["thought_proposal"].items() if k not in fixed})
+
+        try:
+            result = run(CognitiveCycleCoordinator(ConsciousnessCoreRuntime(OllamaThoughtEngine(chat))).run(
+                state=self.state(world, workspace, personality), world=world, workspace=workspace,
+                personality_snapshot=personality, reply_to=ReplyTarget(source_ref=source_ref, text=text),
+                profile=self.profile().model_copy(update={"context_capacity_tokens": 12288}), **parts))
+        except ThoughtEngineContractError as error:
+            self.assertIn("does not fit", str(error))
+            self.assertEqual(prompts, [], "a refused turn is not sent")
+            return None
+        self.assertEqual(result.request.relevant_memory_refs, parts.get("relevant_memory_refs", []),
+                         "what the cycle is bound to is not changed")
+        return json.loads(prompts[0])["context"]
+
+    def test_the_longest_danish_turn_fits_in_the_whole_packet(self) -> None:
+        """2048 letters of two bytes, whatever refs the packet carries (C15, Size)."""
+        refs = [f"memory4:{i:03d}:".ljust(256, "r") for i in range(64)]
+        for parts in ({}, {"relevant_memory_refs": refs[:3]}, {"relevant_memory_refs": refs[:20]},
+                      {"relevant_memory_refs": refs, "embodiment_state_ref": "b" * 256,
+                       "source_ref": "event:".ljust(256, "s")}):
+            with self.subTest(refs=len(parts.get("relevant_memory_refs", []))):
+                read = self.model_reads("\u00f8" * 2048, **parts)
+                self.assertIsNotNone(read, "refused")
+                self.assertEqual(read["reply_to"]["text"], "\u00f8" * 2048)
+
+    def test_refs_are_shown_whole_when_there_is_room_and_left_out_first_when_not(self) -> None:
+        refs = [f"memory4:{i:03d}:".ljust(100, "r") for i in range(20)]
+        parts = {"relevant_memory_refs": refs, "embodiment_state_ref": "embodiment:now"}
+        short = self.model_reads("Hej", **parts)
+        self.assertEqual(short["relevant_memory_refs"], refs)
+        self.assertEqual(short["embodiment_state_ref"], "embodiment:now")
+        longer = self.model_reads("x" * 1700, **parts)
+        self.assertNotIn("relevant_memory_refs", longer)
+        self.assertEqual(longer["embodiment_state_ref"], "embodiment:now")
+        self.assertEqual(len(longer["world_state"]["observations"]), 1)
+
+    def test_a_turn_of_three_byte_letters_has_a_limit_in_any_script(self) -> None:
+        """Bytes decide, not the script: U+1E17 is a Latin letter."""
+        for letter in ("\u6f22", "\u1e17"):
+            with self.subTest(letter):
+                read = self.model_reads(letter * 1850)
+                self.assertEqual(read["reply_to"]["text"], letter * 1850)
+                self.assertIsNone(self.model_reads(letter * 2048))
+
     def test_cycle_receipt_proves_no_model_state_or_execution_authority(self) -> None:
         state, world, workspace, personality = self.context()
         before = state.model_dump(mode="json")

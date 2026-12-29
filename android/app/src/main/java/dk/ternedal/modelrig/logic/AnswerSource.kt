@@ -13,6 +13,7 @@ package dk.ternedal.modelrig.logic
 object AnswerSource {
     const val LOCAL = "Alt kører på din rig"
     const val CLOUD = "Svarer fra Ollama Cloud"
+    const val CLOUD_WITHOUT_KEY = "Ollama Cloud mangler en nøgle"
     const val CLOUD_VOICE = "Tekst fra din rig, tale fra Ollama Cloud"
     const val CLOUD_FALLBACK = "Din rig svarer, ellers Ollama Cloud"
     const val CLOUD_VOICE_AND_FALLBACK = "Din rig. Tale og reserve: Ollama Cloud"
@@ -23,7 +24,8 @@ object AnswerSource {
         voiceUsesCloud: Boolean,
         autoCloudFallback: Boolean,
     ): String {
-        if (mode == "cloud") return CLOUD
+        // Without a key a cloud turn is refused before anything is sent, so nobody answers.
+        if (mode == "cloud") return if (hasCloudKey) CLOUD else CLOUD_WITHOUT_KEY
         val voice = hasCloudKey && voiceUsesCloud
         val fallback = hasCloudKey && autoCloudFallback
         return when {

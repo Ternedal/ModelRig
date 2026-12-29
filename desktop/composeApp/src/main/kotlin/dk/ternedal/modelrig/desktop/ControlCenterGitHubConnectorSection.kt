@@ -62,7 +62,7 @@ internal fun desktopGitHubOutboundDataLabel(): String =
 internal fun desktopGitHubConnectorError(raw: String?): String {
     val message = raw.orEmpty()
     return when {
-        message.contains("(401)") -> "Ikke godkendt. Parringen mangler eller er udløbet."
+        message.contains("(401)") -> UNAUTHORIZED_TEXT
         message.contains("(404)") && message.contains("GitHub connector POST") ->
             "GitHub-tilladelsen findes ikke længere eller er allerede tilbagekaldt. Opdatér status før et nyt forsøg."
         message.contains("(404)") -> "GitHub connector-piloten er slået fra eller ikke landet på denne rig."

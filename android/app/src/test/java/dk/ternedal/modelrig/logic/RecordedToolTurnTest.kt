@@ -401,8 +401,8 @@ class RecordedToolTurnTest {
         assertEquals(2, Regex("""RecordedToolSave\.plan\(\s*finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,\s*answer = toolAnswer, followUp = toolFollowUp,""").findAll(ui).count())
         assertEquals(2, Regex("""\.also \{ toolAnswer = turn\.answer; toolFollowUp = dk\.ternedal\.modelrig\.ui\.chat\.TurnNotices\.followUp\(turn\) \}""").findAll(ui).count())
         // Rev. 2 (P2.2a): reply and note in one transaction on both routes; no separate writes.
-        assertTrue(ui.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
-        assertTrue(ui.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
+        assertTrue(ui.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)"))
+        assertTrue(ui.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)"))
         assertFalse("no separate note write", ui.contains("plan.note?.let"))
         assertFalse("no separate reply write", ui.contains("clientId = plan.replyId, provisional"))
     }

@@ -165,7 +165,9 @@ def build_memory_router(store: MemoryStore) -> APIRouter:
     def memory_history(memory_id: str) -> dict[str, Any]:
         try:
             current = store.get(memory_id, include_deleted=True)
-            records = store.history(current.subject, current.predicate)
+            # A forgotten one has no subject left, so it can only answer for itself.
+            forgotten = current.lifecycle_status == "deleted"
+            records = [current] if forgotten else store.history(current.subject, current.predicate)
         except MemoryStoreError as exc:
             _raise(exc)
         return {"memories": [_payload(record) for record in records]}

@@ -108,7 +108,7 @@ class ClientErrorTextTest {
     @Test
     fun cloudStreamErrorIsNotEchoed() = withResponse(200, "{\"error\":\"secret_token_abc123\"}\n") { base ->
         assertNoSecret("cloud chat failed (remote error)") {
-            CloudClient("k", base).chatStream("m", listOf("user" to "hej")) { }
+            CloudClient("k", base).chatStream("m", listOf("user" to "hej"), onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
         }
     }
 
