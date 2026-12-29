@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -32,6 +36,23 @@ var directTransport = func() *http.Transport {
 // noRedirect: an upstream redirect is an instruction to send the body elsewhere.
 // It is returned to the caller as the response it was, never followed.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// Unreachable says why an upstream did not answer, in words a paired device may read. The
+// error itself holds the rig's own addresses and goes to the log, without the request's URL,
+// whose query can hold what the caller asked for.
+func Unreachable(err error) string {
+	cause := err
+	var asked *url.Error
+	if errors.As(err, &asked) {
+		cause = asked.Err
+	}
+	log.Printf("upstream unreachable: %v", cause)
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
+		return "it did not answer in time"
+	}
+	return "no connection"
+}
 
 func newHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: directTransport, CheckRedirect: noRedirect}
@@ -164,7 +185,7 @@ func (c *Client) forward(
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		http.Error(w, "upstream unreachable: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "upstream unreachable: "+Unreachable(err), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
