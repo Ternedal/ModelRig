@@ -733,7 +733,7 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
             for rel, want in meta["files"].items():
                 member = _member(names, key, rel)
                 same(member, want, f"{key}/{rel}")
-                place = os.path.normcase("/".join(_parts(member) or [""]))
+                place = "/".join(os.path.normcase(part) for part in _parts(member))  # by part: on Windows it turns the slashes too
                 if not _parts(member) or place in places:
                     seen.misplaced.append(f"{key}/{rel} can not be called that here, or is there twice")
                 places.add(place)

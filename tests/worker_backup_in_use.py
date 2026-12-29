@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Backups of a rig that runs, and how long one with personal memory lasts (U2-M1i, activation stop 3)."""
 import io
+import itertools
+import ntpath
 import gzip
 import json
 import os
@@ -667,9 +669,12 @@ check(all(backup._ARCHIVE.fullmatch(p.name) for p in made), "and all have a name
 print("what a restore does not do")
 
 
+count = itertools.count()  # each has a file of its own: two can be in use at the same time
+
+
 def notes(*names):
     digest = backup._sha256_bytes(b"ny")
-    return archive_of("notes.tar.gz", {f"data/notes/{n}": b"ny" for n in names}, {"notes": {"kind": "dir", "files": {n: digest for n in names}}})
+    return archive_of(f"notes-{next(count)}.tar.gz", {f"data/notes/{n}": b"ny" for n in names}, {"notes": {"kind": "dir", "files": {n: digest for n in names}}})
 
 
 def refused(archive, kind=ValueError, **how):
@@ -681,7 +686,7 @@ def refused(archive, kind=ValueError, **how):
 
 
 def everything():
-    return {str(p): p.read_bytes() for p in Path(base.name).rglob("*") if p.is_file() and p.name != "notes.tar.gz" and not p.name.endswith(".lock")}
+    return {str(p): p.read_bytes() for p in Path(base.name).rglob("*") if p.is_file() and not (p.name.startswith("notes") and p.name.endswith(".tar.gz")) and not p.name.endswith(".lock")}
 
 
 before = everything()
@@ -718,6 +723,8 @@ for what, archive in {
 check(backup.verify(notes("a/b", "a/c", "ab", "a.b/c"))["restorable"], "but files side by side are as they should be")
 with mock.patch.object(backup.os.path, "normcase", side_effect=str.lower):
     check(backup.verify(notes("A", "a/b"))["misplaced"], "also where case does not count")
+with mock.patch.object(backup.os.path, "normcase", side_effect=ntpath.normcase):
+    check(backup.verify(notes("a", "a/b"))["misplaced"] and not backup.verify(notes("a/b", "a/c"))["misplaced"], "and where the slashes are turned")
     seen = backup.verify(notes("A.md", "a.md"))
     check(seen["misplaced"] and refused(notes("A.md", "a.md"), force=True), "two notes that are one where case does not count are refused", seen)
 DIGEST = backup._sha256_bytes(b"ny")
