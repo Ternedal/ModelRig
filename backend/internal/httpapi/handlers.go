@@ -12,6 +12,7 @@ import (
 	"modelrig/internal/auth"
 	"modelrig/internal/config"
 	"modelrig/internal/pairing"
+	"modelrig/internal/proxy"
 	"modelrig/internal/store"
 )
 
@@ -232,7 +233,7 @@ func (s *server) handleHealthDeep(w http.ResponseWriter, r *http.Request) {
 				ollama["status"] = resp.StatusCode
 			}
 		} else {
-			ollama["error"] = err.Error()
+			ollama["error"] = proxy.Unreachable(err)
 		}
 		ollama["ok"] = ok
 		ollama["latency_ms"] = time.Since(start).Milliseconds()
@@ -257,7 +258,7 @@ func (s *server) handleHealthDeep(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
-			worker["error"] = err.Error()
+			worker["error"] = proxy.Unreachable(err)
 		}
 		worker["ok"] = ok
 		worker["latency_ms"] = time.Since(start).Milliseconds()
