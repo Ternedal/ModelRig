@@ -166,6 +166,10 @@ with _mock.patch.dict(_os.environ):
         _os.environ["KALIV_TOOL_ISOLATION"] = _value
         check(_closed(_files._require_process_isolation), f"{_value} is not enough for file capabilities")
     check(type(_tools._select_executor()).__name__ == "InProcessExecutor", "and a value that nobody knows leaves tools in the worker's process")
+    for _value in ("", "  "):
+        _os.environ["KALIV_OLLAMA_EGRESS_LOCK"] = _value
+        check((_lock._mode_for(("absent", None)), _lock._mode_for(("installed", "x"))) == ("off", "required") and "an empty value is as nothing set" in _modes["KALIV_OLLAMA_EGRESS_LOCK"][2],
+              f"an empty value for the egress lock is as nothing set ({_value!r})")
     _os.environ["KALIV_OLLAMA_EGRESS_LOCK"] = " REQUIRED "
     check(_lock._mode_for(("absent", None)) == "required" and "Capitals and spaces" in _modes["KALIV_OLLAMA_EGRESS_LOCK"][2],
           "nor do they for the egress lock")
