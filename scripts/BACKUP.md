@@ -148,7 +148,8 @@ outside the notes folder, by its name or through a link; a kind of item that doe
 anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
 that is left after a crash. Everything is written beside its place first. If the restore is cut off after that, run
 it again with `--force`. If it says that files called `*.before-restore` are here, they are the old database's log,
-moved aside: delete them if the restore is to be made anew. Files called `.kaliv-restore-*` are what one that was killed left, and can be deleted.
+moved aside: delete them if the restore is to be made anew. Files called `.kaliv-restore-*` are what one that was
+killed left, and can be deleted.
 
 ## Personal memory: 30 days
 
@@ -157,7 +158,7 @@ forgotten is gone from the backups by then. It happens when a new backup is made
 `python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, in
 every folder a backup has been made in. Backups without personal memory stay.
 
-- **So does one where it cannot be told** (Anders, 29/12): the archive cannot be read, its memory store was damaged,
+- **One where it cannot be told is deleted too** (Anders, 29/12): the archive cannot be read, its memory store was damaged,
   or there are memories in it and nothing says whose. The rest of such a backup is lost too. Backups from v2.0.23 and
   before stay, unless they cannot be read: there was no personal memory then.
 - One that is out of reach just then (in use, no access) is not guessed at: it is said, and tried again.
