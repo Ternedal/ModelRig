@@ -15,6 +15,7 @@ $instructionPath = Join-Path $runtimeDir "PHONE_TEST.txt"
 $pairingDataPath = Join-Path $runtimeDir "phone-test-modelrig-data.json"
 $backendExe = Join-Path $runtimeDir "modelrig-server-stage-a.exe"
 $firewallRule = "ModelRig Stage A phone test 8080"
+. (Join-Path $PSScriptRoot "StageALaunch.ps1")
 
 function Assert-WindowsAdministrator {
     if ($env:OS -ne "Windows_NT") {
@@ -104,51 +105,23 @@ function Stop-TestStack {
     Write-Host "Telefon-teststacken er stoppet. Isoleret pairing- og schedulerevidens er bevaret." -ForegroundColor Green
 }
 
-function Stop-UnrecordedLaunch {
-    # The state file is written only when both processes are up. A start that
-    # fails before that leaves nothing for Stop-TestStack to go by, and the
-    # worker stayed behind on 8099 (the 2.0.23 rig day). Ownership is proved by
-    # descent instead: cmd.exe with this repo's backend.cmd or worker.cmd,
-    # started by this run, and only the backend or worker below it. The backend's
-    # own console stays open, because it shows why the start failed.
-    param([datetime]$Since)
+function Stop-FailedStart {
+    param([System.Collections.ArrayList]$Consoles)
     try {
-        $all = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        $left = @(Stop-LaunchedStack -Consoles $Consoles -IsOurs {
+            param($id)
+            (Test-RecordedProcess -ProcessId $id -Kind "backend") -or
+                (Test-RecordedProcess -ProcessId $id -Kind "worker")
+        })
+        foreach ($id in $left) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
     }
     catch {
-        Write-Warning "Processerne kunne ikke læses. Kontrollér selv port 8080 og 8099, før du kører igen."
-        return
+        Write-Warning "Oprydningen efter den mislykkede start stoppede: $($_.Exception.Message)"
     }
-    $commands = @((Join-Path $runtimeDir "backend.cmd"), (Join-Path $runtimeDir "worker.cmd"))
-    $queue = New-Object System.Collections.Queue
-    # A missing start time counts as too old in both comparisons below.
-    foreach ($process in $all) {
-        if ([string]$process.Name -ine "cmd.exe") { continue }
-        if ($process.CreationDate -lt $Since) { continue }
-        $line = [string]$process.CommandLine
-        foreach ($command in $commands) {
-            if ($line.IndexOf($command, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                $queue.Enqueue($process)
-                break
-            }
-        }
-    }
-    $seen = @{}
-    while ($queue.Count -gt 0) {
-        $parent = $queue.Dequeue()
-        if ($seen.ContainsKey([int]$parent.ProcessId)) { continue }
-        $seen[[int]$parent.ProcessId] = $true
-        foreach ($child in $all) {
-            # A process id is reused: a real child is never older than its parent.
-            if ([int]$child.ParentProcessId -ne [int]$parent.ProcessId) { continue }
-            if ($child.CreationDate -lt $parent.CreationDate) { continue }
-            $queue.Enqueue($child)
-            $childId = [int]$child.ProcessId
-            if ((Test-RecordedProcess -ProcessId $childId -Kind "backend") -or
-                (Test-RecordedProcess -ProcessId $childId -Kind "worker")) {
-                Write-Host "  Stopper proces $childId fra den mislykkede start." -ForegroundColor Yellow
-                Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue
-            }
+    foreach ($port in @(8080, 8099)) {
+        $owner = Get-ListenerPid -Port $port
+        if ($null -ne $owner) {
+            Write-Warning "Port $port er stadig optaget af proces $owner. Se efter, hvad den er, før du kører igen."
         }
     }
 }
@@ -313,9 +286,9 @@ New-NetFirewallRule `
     -RemoteAddress LocalSubnet `
     -Profile Any | Out-Null
 
-$launchStartedAt = Get-Date
+$launched = New-Object System.Collections.ArrayList
 try {
-    & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs
+    & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs -Launched $launched
 
     $backendPid = Get-ListenerPid -Port 8080
     $workerPid = Get-ListenerPid -Port 8099
@@ -442,7 +415,8 @@ Ingen produktion er aktiveret.
     Write-Host "  production_activation=false" -ForegroundColor DarkGray
 }
 catch {
-    Stop-UnrecordedLaunch -Since $launchStartedAt
+    $failure = $_
     Stop-TestStack
-    throw
+    Stop-FailedStart -Consoles $launched
+    throw $failure
 }

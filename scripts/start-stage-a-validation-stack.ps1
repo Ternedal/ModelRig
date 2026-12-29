@@ -28,6 +28,10 @@ param(
 
     [switch]$HeadlessWorker,
 
+    # Filled with the consoles this call opens, so that the caller can clean up
+    # after its own start and no other. See scripts/StageALaunch.ps1.
+    [System.Collections.ArrayList]$Launched,
+
     [switch]$WorkerOnly,
     [switch]$EnableTaskUi,
 
@@ -122,9 +126,20 @@ function Wait-Endpoint {
     throw "Tjenesten blev ikke klar: $Url"
 }
 
+function Start-Console {
+    param([string]$Mode, [string]$Command, [string]$Directory)
+    $console = Start-Process -FilePath "cmd.exe" -ArgumentList $Mode, ('"' + $Command + '"') `
+        -WorkingDirectory $Directory -PassThru
+    if ($null -ne $Launched) {
+        # The open handle keeps Windows from giving the process id to another.
+        $null = $console.Handle
+        [void]$Launched.Add($console)
+    }
+}
+
 function Start-WorkerCommand {
     $mode = if ($HeadlessWorker) { "/c" } else { "/k" }
-    Start-Process -FilePath "cmd.exe" -ArgumentList $mode, ('"' + $workerCmd + '"') -WorkingDirectory $repoRoot | Out-Null
+    Start-Console -Mode $mode -Command $workerCmd -Directory $repoRoot
 }
 
 function Find-PairingData {
@@ -377,7 +392,7 @@ set "KALIV_SCHEDULER_APPROVAL_SECRET=$escapedSecret"
 "@ | Set-Content -LiteralPath $backendCmd -Encoding ASCII
 
 Write-Host "  Starter kandidatens backend og worker..." -ForegroundColor Cyan
-Start-Process -FilePath "cmd.exe" -ArgumentList "/k", ('"' + $backendCmd + '"') -WorkingDirectory $runtimeDir | Out-Null
+Start-Console -Mode "/k" -Command $backendCmd -Directory $runtimeDir
 Start-Sleep -Seconds 1
 Start-WorkerCommand
 

@@ -4,7 +4,9 @@
 On the 2.0.23 rig day RUN_STAGE_A_SCHEDULER_PILOT.cmd closed its administrator
 window together with the error, and the worker from the failed start stayed on
 8099. Both are run here, not read: the entrypoint against a stand-in python, and
-the cleanup against a made-up process table.
+the cleanup against made-up processes, for what real ones cannot be made to do on
+demand. tests/stage_a_launch_windows.ps1 runs both against real processes in
+Windows PowerShell 5.1.
 
 Needs pwsh, like the other PowerShell gates; without it the test fails.
 
@@ -25,6 +27,8 @@ sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "scripts" / "run-stage-a-scheduler-pilot.ps1"
+LAUNCH = ROOT / "scripts" / "StageALaunch.ps1"
+STACK = ROOT / "scripts" / "start-stage-a-validation-stack.ps1"
 PHONE = ROOT / "scripts" / "stage-a-phone-test.ps1"
 
 passed = failed = 0
@@ -54,7 +58,12 @@ def executable(path: Path, text: str) -> None:
 
 # --- the entrypoint ---------------------------------------------------------
 
-def run_entry(*, python_exit: int | None, elevated: bool, dirty: bool = False):
+def in_order(text: str, first: str, second: str) -> bool:
+    return first in text and second in text and text.index(first) < text.index(second)
+
+
+def run_entry(*, python_exit: int | None, elevated: bool, dirty: bool = False,
+              admin: bool = True, answer: bool = True):
     """Run the real entrypoint with only the administrator check replaced."""
     with tempfile.TemporaryDirectory(prefix="pilot-stop-") as name:
         repo = Path(name)
@@ -64,7 +73,7 @@ def run_entry(*, python_exit: int | None, elevated: bool, dirty: bool = False):
         source = ENTRY.read_text(encoding="utf-8-sig")
         source, count = re.subn(
             r"function Test-IsAdministrator \{.*?\n\}",
-            "function Test-IsAdministrator { return $true }", source, flags=re.S,
+            f"function Test-IsAdministrator {{ return ${str(admin).lower()} }}", source, flags=re.S,
         )
         assert count == 1, "the administrator check moved"
         script = repo / "scripts" / ENTRY.name
@@ -78,7 +87,9 @@ def run_entry(*, python_exit: int | None, elevated: bool, dirty: bool = False):
         env = {**os.environ, "OS": "Windows_NT", "PATH": str(tools)}
         flag = "-Elevated" if elevated else ""
         command = (
-            "function global:Read-Host { param($Prompt) [Console]::Out.WriteLine('PAUSED ' + $Prompt) }; "
+            "function global:Read-Host { param($Prompt) "
+            + ("[Console]::Out.WriteLine('PAUSED ' + $Prompt)" if answer else "throw 'no console'")
+            + " }; function global:Start-Sleep { param($Seconds) [Console]::Out.WriteLine(\"WAITED $Seconds\") }; "
             f"& '{script}' {flag}; exit $LASTEXITCODE"
         )
         return subprocess.run(
@@ -93,7 +104,7 @@ def entry_cases() -> None:
           "a passed pilot ends with 0 and does not wait")
 
     run = run_entry(python_exit=7, elevated=True)
-    check(run.returncode == 7 and run.stdout.find("PILOT-RAN") < run.stdout.find("PAUSED"),
+    check(run.returncode == 7 and in_order(run.stdout, "PILOT-RAN", "PAUSED"),
           "a stopped pilot keeps its own window open after the error and keeps the exit code")
 
     run = run_entry(python_exit=7, elevated=False)
@@ -102,118 +113,162 @@ def entry_cases() -> None:
 
     run = run_entry(python_exit=0, elevated=True, dirty=True)
     check(run.returncode == 1 and "PILOT-RAN" not in run.stdout
-          and 0 <= run.stdout.find("Tracked working tree") < run.stdout.find("PAUSED"),
+          and in_order(run.stdout, "Tracked working tree", "PAUSED"),
           "a refusal before the pilot is shown and waited for, and nothing runs")
 
     run = run_entry(python_exit=None, elevated=True)
-    check(run.returncode == 1 and 0 <= run.stdout.find("Python blev ikke") < run.stdout.find("PAUSED"),
+    check(run.returncode == 1 and in_order(run.stdout, "Python blev ikke", "PAUSED"),
           "a missing tool is shown and waited for")
+
+    run = run_entry(python_exit=0, elevated=True, admin=False)
+    check(run.returncode == 1 and "PILOT-RAN" not in run.stdout
+          and in_order(run.stdout, "ikke administratoradgang", "PAUSED"),
+          "an elevated copy without administrator rights shows it and waits")
+
+    run = run_entry(python_exit=7, elevated=True, answer=False)
+    check(run.returncode == 7 and in_order(run.stdout, "PILOT-RAN", "WAITED 60"),
+          "without a console to answer in, the window waits a minute and keeps the exit code")
 
 
 # --- the cleanup ------------------------------------------------------------
 
-RUNTIME = r"C:\Rig\repo\validation\stage-a-runtime"
-WORKER = "python -u -m uvicorn app.entrypoint:app --host 127.0.0.1 --port 8099"
+def proc(pid: int, parent: int, second: int, *, ours: bool = True, **more) -> dict:
+    """A process. ``now_parent``: the parent once the id is held (another owner).
+    ``from_look``: the first look it is in. ``stubborn``: it cannot be stopped."""
+    return {"Id": pid, "Parent": parent, "Second": second, "Ours": ours,
+            "NowParent": more.get("now_parent", parent), "FromLook": more.get("from_look", 1),
+            "Stubborn": more.get("stubborn", False), "Gone": more.get("gone", False)}
 
 
-def row(pid: int, parent: int, name: str, line: str, second: int, path: str = "") -> dict:
-    return {"ProcessId": pid, "ParentProcessId": parent, "Name": name,
-            "CommandLine": line, "ExecutablePath": path, "Second": second}
-
-
-def stopped(rows: list[dict], *, unreadable: bool = False) -> tuple[list[int], str]:
-    """Which processes the real cleanup stops, given this process table."""
-    with tempfile.TemporaryDirectory(prefix="pilot-table-") as name:
-        table = Path(name) / "table.json"
-        table.write_text(json.dumps(rows), encoding="utf-8")
-        command = f"""
+def cleanup(consoles: list[int], processes: list[dict], *, unreadable: bool = False):
+    """(stopped, left, output) after the real Stop-LaunchedStack."""
+    command = f"""
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$runtimeDir = '{RUNTIME}'
-$backendExe = '{RUNTIME}\\modelrig-server-stage-a.exe'
-$ast = [Management.Automation.Language.Parser]::ParseFile('{PHONE}', [ref]$null, [ref]$null)
-foreach ($name in 'Get-ProcessInfo', 'Test-RecordedProcess', 'Stop-UnrecordedLaunch') {{
-    $found = @($ast.FindAll({{ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }}, $true))
-    if ($found.Count -ne 1) {{ throw "function $name moved" }}
-    Invoke-Expression $found[0].Extent.Text
-}}
-# Join-Path on this machine writes '/', the rig writes '\\'.
-function Join-Path {{ param($Path, $ChildPath) return $Path + '\\' + $ChildPath }}
+. '{LAUNCH}'
 $epoch = [datetime]'2026-12-26T12:00:00'
-$rows = @(Get-Content -Raw '{table}' | ConvertFrom-Json | ForEach-Object {{ $_ }} | ForEach-Object {{
-    $when = if ($null -eq $_.Second) {{ $null }} else {{ $epoch.AddSeconds($_.Second) }}
-    $_ | Add-Member -NotePropertyName CreationDate -NotePropertyValue $when -PassThru }})
+$script:look = 0
+$all = @{{}}
+foreach ($item in ('{json.dumps(processes)}' | ConvertFrom-Json)) {{
+    $p = [pscustomobject]@{{ Id = [int]$item.Id; StartTime = $epoch.AddSeconds($item.Second); HasExited = [bool]$item.Gone; Spec = $item }}
+    $p | Add-Member ScriptMethod Kill {{
+        if ($this.Spec.Stubborn) {{ throw 'access denied' }}
+        $this.HasExited = $true
+        [Console]::Out.WriteLine("STOPPED $($this.Id)")
+    }}
+    $p | Add-Member ScriptMethod WaitForExit {{ param($ms) return $true }}
+    $p | Add-Member ScriptMethod Dispose {{ }}
+    $all[$p.Id] = $p
+}}
+function Get-HeldProcess {{ param([int]$ProcessId) if ($all[$ProcessId].HasExited) {{ return $null }}; return $all[$ProcessId] }}
 function Get-CimInstance {{
     [CmdletBinding()] param([Parameter(Position=0)]$ClassName, $Filter)
     if ({'$true' if unreadable else '$false'}) {{ throw 'access denied' }}
-    if ($Filter) {{ $id = [int]($Filter -replace '\\D', ''); return $rows | Where-Object {{ $_.ProcessId -eq $id }} }}
-    return $rows
+    if ($Filter) {{
+        $p = $all[[int]($Filter -replace '[^0-9]', '')]
+        return [pscustomobject]@{{ ProcessId = $p.Id; ParentProcessId = $p.Spec.NowParent }}
+    }}
+    $script:look++
+    foreach ($p in $all.Values) {{
+        if (-not $p.HasExited -and $p.Spec.FromLook -le $script:look) {{
+            [pscustomobject]@{{ ProcessId = $p.Id; ParentProcessId = $p.Spec.Parent }}
+        }}
+    }}
 }}
-function Stop-Process {{ [CmdletBinding()] param($Id, [switch]$Force) [Console]::Out.WriteLine("STOPPED $Id") }}
-Stop-UnrecordedLaunch -Since $epoch
-[Console]::Out.WriteLine('FINISHED')
+$consoles = New-Object System.Collections.ArrayList
+foreach ($id in @({",".join(map(str, consoles))})) {{ [void]$consoles.Add($all[$id]) }}
+try {{
+    foreach ($id in @(Stop-LaunchedStack -Consoles $consoles -TimeoutSeconds 4 -IsOurs {{ param($id) [bool]$all[$id].Spec.Ours }})) {{
+        [Console]::Out.WriteLine("LEFT $id")
+    }}
+    [Console]::Out.WriteLine('FINISHED')
+}}
+catch {{ [Console]::Out.WriteLine('RAISED ' + $_.Exception.Message) }}
 """
-        run = pwsh(command)
-        if run.returncode != 0 or "FINISHED" not in run.stdout:
-            return [-1], run.stdout + run.stderr
-        return sorted(int(v) for v in re.findall(r"^STOPPED (\d+)", run.stdout, re.M)), run.stdout + run.stderr
+    run = pwsh(command)
+    out = run.stdout + run.stderr
+    ids = lambda word: sorted(int(v) for v in re.findall(rf"^{word} (\d+)", run.stdout, re.M))  # noqa: E731
+    if "FINISHED" not in out and "RAISED" not in out:
+        print(out)
+    return ids("STOPPED"), ids("LEFT"), out
 
 
 def cleanup_cases() -> None:
-    worker_cmd = f'"C:\\Windows\\cmd.exe" /c "{RUNTIME}\\worker.cmd"'
-    backend_cmd = f'"C:\\Windows\\cmd.exe" /k "{RUNTIME}\\backend.cmd"'
-    backend_exe = f"{RUNTIME}\\modelrig-server-stage-a.exe"
-    started = [
-        row(10, 1, "cmd.exe", worker_cmd, 5),
-        row(11, 10, "python.exe", WORKER, 6),
-        row(20, 1, "cmd.exe", backend_cmd, 4),
-        row(21, 20, "modelrig-server-stage-a.exe", backend_exe, 5, backend_exe),
-        row(22, 20, "conhost.exe", "conhost.exe 0x4", 4),
-        row(0, 0, "System Idle Process", "", None),
-    ]
-    ids, log = stopped(started)
-    check(ids == [11, 21], f"worker and backend from a failed start are stopped, the consoles are not ({ids}) {log if ids == [-1] else ''}")
+    gone, left, _ = cleanup([10, 20], [
+        proc(10, 1, 5), proc(11, 10, 6), proc(20, 1, 4), proc(21, 20, 5), proc(22, 20, 4, ours=False)])
+    check((gone, left) == ([11, 21], []), f"both programs are stopped, consoles and strangers are not ({gone}, {left})")
 
-    ids, _ = stopped([row(10, 1, "cmd.exe", worker_cmd.upper(), 5), row(11, 10, "python.exe", WORKER, 6),
-                      row(12, 11, "python.exe", WORKER, 7)])
-    check(ids == [11, 12], f"a virtual environment's second python is stopped too ({ids})")
+    gone, left, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6), proc(30, 1, 6), proc(31, 30, 7)])
+    check((gone, left) == ([11], []), f"another run started later from the same checkout is left alone ({gone})")
 
-    ids, _ = stopped([row(30, 1, "cmd.exe", r'cmd.exe /c "C:\Rig\ModelRig\run-worker.cmd"', 5),
-                      row(31, 30, "python.exe", WORKER, 6), row(32, 1, "python.exe", WORKER, 6)])
-    check(ids == [], f"the appliance's worker, or one with no known start, is left alone ({ids})")
+    chain = [proc(10 + n, 9 + n, 5 + n, ours=n == 5) for n in range(6)]
+    gone, _, _ = cleanup([10], chain)
+    check(gone == [15], f"a program far down is found ({gone})")
 
-    ids, _ = stopped([row(10, 1, "cmd.exe", worker_cmd, -60), row(11, 10, "python.exe", WORKER, -59)])
-    check(ids == [], f"a worker this repo started before the run, such as a soak, is left alone ({ids})")
+    gone, _, _ = cleanup([10], [proc(10, 1, 5, gone=True), proc(11, 10, 6)])
+    check(gone == [11], f"a worker whose console has closed is found ({gone})")
 
-    ids, _ = stopped([row(10, 1, "cmd.exe", worker_cmd, 5), row(11, 10, "python.exe", WORKER, -500)])
-    check(ids == [], f"an older process under a reused process id is left alone ({ids})")
+    gone, _, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6, now_parent=77)])
+    check(gone == [], f"an id that passed to another process after the look is left alone ({gone})")
 
-    ids, _ = stopped([row(10, 1, "cmd.exe", worker_cmd, 5), row(11, 10, "python.exe", "python other.py", 6)])
-    check(ids == [], f"another program below our console is left alone ({ids})")
+    gone, _, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, -500)])
+    check(gone == [], f"a process older than its supposed parent is left alone ({gone})")
 
-    ids, _ = stopped([row(10, 1, "powershell.exe", f"powershell.exe notepad {RUNTIME}\\worker.cmd", 5),
-                      row(11, 10, "python.exe", WORKER, 6)])
-    check(ids == [], f"only cmd.exe counts as our console ({ids})")
+    gone, _, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6, from_look=3)])
+    check(gone == [11], f"a program that appears after the first look is found ({gone})")
 
-    ids, _ = stopped([row(10, 1, "cmd.exe", worker_cmd, 5), row(11, 10, "python.exe", WORKER, None)])
-    check(ids == [], f"a process without a start time is left alone ({ids})")
+    gone, _, _ = cleanup([10, 20], [proc(10, 1, 5), proc(11, 10, 6), proc(20, 1, 5), proc(21, 20, 7, from_look=4)])
+    check(gone == [11, 21], f"stopping one starts the count again ({gone})")
 
-    ids, _ = stopped([row(10, 10, "cmd.exe", worker_cmd, 5), row(11, 10, "python.exe", WORKER, 6)])
-    check(ids == [11], f"a process listed as its own parent does not hang the cleanup ({ids})")
+    gone, left, out = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6, stubborn=True), proc(12, 10, 6)])
+    check((gone, left) == ([12], [11]) and out.count("Proces 11 kunne ikke stoppes") == 1,
+          f"one that will not stop is returned and named once, and the rest are stopped ({gone}, {left})")
 
-    ids, log = stopped(started, unreadable=True)
-    check(ids == [] and "8099" in log, "an unreadable process table stops nothing and says so")
+    gone, left, _ = cleanup([], [proc(10, 1, 5), proc(11, 10, 6)])
+    check((gone, left) == ([], []), "a start that opened nothing stops nothing")
+
+    gone, _, out = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6)], unreadable=True)
+    check(gone == [] and "RAISED" in out, "an unreadable process table stops nothing and is not silent")
+
+
+def failed_start(*, raises: bool, left: str, owner: str) -> str:
+    """The real Stop-FailedStart around a stand-in cleanup and port."""
+    run = pwsh(f"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$ast = [Management.Automation.Language.Parser]::ParseFile('{PHONE}', [ref]$null, [ref]$null)
+$found = @($ast.FindAll({{ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stop-FailedStart' }}, $true))
+Invoke-Expression $found[0].Extent.Text
+function Stop-LaunchedStack {{ param($Consoles, $IsOurs) {"throw 'no table'" if raises else f"return @({left})"} }}
+function Get-ListenerPid {{ param([int]$Port) if ($Port -eq 8099) {{ return {owner} }}; return $null }}
+Stop-FailedStart -Consoles (New-Object System.Collections.ArrayList) 3>&1 | ForEach-Object {{ [Console]::Out.WriteLine("$_") }}
+[Console]::Out.WriteLine('FINISHED')
+""")
+    return run.stdout + run.stderr
+
+
+def report_cases() -> None:
+    out = failed_start(raises=False, left="", owner="$null")
+    check(out.strip() == "FINISHED", f"a clean result says nothing ({out.strip()[:200]})")
+    out = failed_start(raises=False, left="11", owner="11")
+    check("Proces 11" in out and "Port 8099" in out and "FINISHED" in out,
+          "a process that is left and a busy port are both named")
+    out = failed_start(raises=True, left="", owner="42")
+    check("no table" in out and "proces 42" in out and "FINISHED" in out,
+          "a cleanup that breaks is reported, and the ports are still looked at")
 
 
 def wiring() -> None:
     text = PHONE.read_text(encoding="utf-8-sig")
     tail = text[text.rindex("\ncatch {"):]
-    check(re.fullmatch(r"\ncatch \{\n    Stop-UnrecordedLaunch -Since \$launchStartedAt\n    Stop-TestStack\n    throw\n\}\s*", tail) is not None,
-          "a failed start runs the cleanup, removes the firewall rule and still fails")
-    start = text.index("$launchStartedAt = Get-Date")
-    check(text.index('Assert-PortFree -Port 8099 -Label "Worker"') < start
-          < text.index('"start-stage-a-validation-stack.ps1") @stackArgs'),
-          "the run's start is taken after the ports were free and before anything starts")
+    check(re.fullmatch(r"\ncatch \{\n    \$failure = \$_\n    Stop-TestStack\n"
+                       r"    Stop-FailedStart -Consoles \$launched\n    throw \$failure\n\}\s*", tail) is not None,
+          "a failed start removes the firewall rule, runs the cleanup and still fails")
+    check('"start-stage-a-validation-stack.ps1") @stackArgs -Launched $launched\n' in text,
+          "the stack script gets the list to fill")
+    stack = STACK.read_text(encoding="utf-8-sig")
+    check(len(re.findall(r"^\s*(?:\$\w+ = )?Start-Process\b", stack, re.M)) == 1,
+          "the stack opens consoles in one place, which records them")
 
 
 if shutil.which("pwsh") is None:
@@ -221,6 +276,7 @@ if shutil.which("pwsh") is None:
 else:
     entry_cases()
     cleanup_cases()
+    report_cases()
 wiring()
 
 print(f"===== SCHEDULER PILOT STOP: {passed} passed, {failed} failed =====")

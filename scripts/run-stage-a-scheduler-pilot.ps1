@@ -15,13 +15,31 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Wait-ForOperator {
+    # The elevated copy runs in a window of its own, and Windows closes that window
+    # the moment this script ends. A stop has to stay readable until the operator
+    # has seen it: on the 2.0.23 rig day the window closed together with the error.
+    if (-not $Elevated) { return }
+    Write-Host ""
+    try {
+        Read-Host "Læs fejlen ovenfor. Tryk Enter for at lukke dette vindue" | Out-Null
+    }
+    catch {
+        # Nobody to ask. The time is enough to read it, and the exit code stands.
+        Write-Host "  Vinduet lukker om et minut."
+        Start-Sleep -Seconds 60
+    }
+}
+
 if ($env:OS -ne "Windows_NT") {
     throw "Scheduler-piloten må kun køres på Windows-riggen."
 }
 
 if (-not (Test-IsAdministrator)) {
     if ($Elevated) {
-        throw "Windows gav ikke administratoradgang til scheduler-piloten."
+        Write-Host "  STOP  Windows gav ikke administratoradgang til scheduler-piloten." -ForegroundColor Red
+        Wait-ForOperator
+        exit 1
     }
     $quotedScript = '"' + $PSCommandPath.Replace('"', '""') + '"'
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File $quotedScript -Elevated"
@@ -39,9 +57,6 @@ if (-not (Test-IsAdministrator)) {
     exit $process.ExitCode
 }
 
-# The elevated copy runs in a window of its own, and Windows closes that window
-# the moment this script ends. A stop has to stay readable until the operator
-# has seen it: on the 2.0.23 rig day the window closed together with the error.
 $exitCode = 1
 $inRepo = $false
 try {
@@ -82,8 +97,5 @@ finally {
     if ($inRepo) { Pop-Location }
 }
 
-if ($exitCode -ne 0 -and $Elevated) {
-    Write-Host ""
-    Read-Host "Læs fejlen ovenfor. Tryk Enter for at lukke dette vindue" | Out-Null
-}
+if ($exitCode -ne 0) { Wait-ForOperator }
 exit $exitCode
