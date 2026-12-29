@@ -6,9 +6,11 @@ checkout. Until now somebody had to stand at the rig, pull and restart. This
 tool does the first half of that unattended, and only the safe half:
 
 1. Ask GitHub which commit on ``main`` is the newest one that is fully green:
-   its exact-head qualification on the push to main succeeded, and every
-   check-run on the commit has finished without a failure. Workflow runs and
-   check-runs are both asked, because one can be green while the other is red.
+   its exact-head qualification on the push to main succeeded; the newest run
+   of every workflow on the commit has ended green; every check branch
+   protection requires is there, from the app it names, and green; every
+   other check-run has finished without a failure; and no commit status is
+   red. Something missing or still running is not green.
 2. Move one dedicated worktree forward to that commit, by full SHA.
 3. Optionally run one command afterwards (the dev-appliance start script).
 4. Optionally watch what was just started for a while, with the soak gate's
@@ -19,25 +21,34 @@ What it deliberately does not do:
 
 * It does not produce evidence. Every receipt says ``channel: dev`` and
   ``evidence: false``. No gate reads its output.
-* It never touches a worktree that was not opted in with ``init``. The
-  campaign checkout on the rig is a clean, detached commit on main too; the
-  marker in the worktree's own git directory is what tells them apart.
+* It never touches a worktree that was not opted in with ``init``, and
+  ``init`` opts in a linked worktree only (``git worktree add``), never the
+  primary checkout of a repository, which is what a campaign runs from. The
+  marker in the worktree's own git directory names the worktree and the
+  status directory it was opted in with; a pass with another one is refused.
 * It never moves backwards, never touches a dirty tree or a branch, and does
-  nothing while ``PAUSE`` exists in the status directory. Rig days pause it.
+  nothing while ``PAUSE`` exists in the status directory. ``PAUSE`` is looked
+  for at the start, again immediately before the checkout, and again before
+  the appliance is started. Rig days pause it: ``pause --wait-seconds N``
+  writes ``PAUSE`` and waits until no pass is running.
+* One pass at a time: a pass holds a lock in the status directory, and a
+  second one that finds it held does nothing.
 * It needs no token. The repository is public; GITHUB_TOKEN or GH_TOKEN is
   used when present, only to raise the rate limit, and is never printed.
 
     python scripts/dev_follow_main.py init --worktree <dir> --status-dir <dir>
     python scripts/dev_follow_main.py resolve
+    python scripts/dev_follow_main.py pause --status-dir <dir> [--reason TEXT] [--wait-seconds N]
     python scripts/dev_follow_main.py run --worktree <dir> --status-dir <dir> \\
         [--dry-run] [--start-dev-appliance --appliance-dir <dir> [--skip-visionrig]] \\
         [--watch-seconds N [--watch-interval-seconds 300]]
 
-Exit codes for ``run``: 0 = moved, already current, or paused; 1 = nothing
-was changed and a person should look (a guard refused, or GitHub gave no
-usable answer); 2 = unusable arguments; 3 = moved, but the command afterwards
-failed; 4 = moved and started, but the watch saw a red probe or another
-commit. Stdlib only.
+Exit codes for ``run``: 0 = moved, already current, paused, or another pass
+is running; 1 = nothing was changed and a person should look (a guard
+refused, or GitHub gave no usable answer); 2 = unusable arguments; 3 = moved,
+but the command afterwards failed; 4 = moved and started, but the watch saw a
+red probe or another commit. ``pause`` exits 0 when nothing is running and 3
+when a pass still is. Stdlib only.
 """
 from __future__ import annotations
 
@@ -64,8 +75,16 @@ QUALIFICATION_WORKFLOW = "exact-head-qualification.yml"
 # The check-run that says the Stage B chain was judged green on the commit.
 REQUIRED_CHECK = "stage-b-verdict"
 ACCEPTED_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
+# Required checks that only a pull request runs. On a push to main they are
+# there and skipped; every other required check must have succeeded.
+PULL_REQUEST_ONLY = frozenset({"legacy-merge-tree-equivalence"})
+# How the newest run of a workflow may have ended: success, or skipped when
+# every job in it was skipped.
+RUN_GREEN = frozenset({"success", "skipped"})
 MARKER = "kaliv-dev-follow"
 PAUSE_FILE = "PAUSE"
+LOCK_FILE = "follow.lock"
+MAX_PAUSE_WAIT_SECONDS = 24 * 60 * 60
 MAX_CANDIDATES = 10
 MAX_CHECK_PAGES = 5
 HTTP_TIMEOUT_SECONDS = 20
@@ -89,6 +108,10 @@ class Refused(Exception):
     def __init__(self, guard: str, message: str) -> None:
         super().__init__(message)
         self.guard = guard
+
+
+class Paused(Exception):
+    """PAUSE is in the status directory. The message is its first line."""
 
 
 # ----------------------------------------------------------------- github ---
@@ -131,10 +154,35 @@ def _check_runs(api_base: str, repository: str, sha: str) -> list[dict]:
     return runs
 
 
-def judge_check_runs(runs: Sequence[object]) -> tuple[bool, str, dict]:
-    """Is a commit fully green by its check-runs? Returns (green, why not, counts)."""
+def required_contexts(api_base: str, repository: str) -> list[tuple[str, object]]:
+    """(context, app id) for every check branch protection requires on main."""
+    doc = _get_json(f"{api_base}/repos/{repository}/branches/{BRANCH}")
+    protection = ((doc.get("protection") or {}).get("required_status_checks") or {}) if isinstance(doc, dict) else None
+    if not isinstance(protection, dict):
+        raise FollowError("GitHub's answer for the branch has no required checks")
+    required: list[tuple[str, object]] = []
+    for item in protection.get("checks") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("context"), str):
+            raise FollowError("branch protection lists a required check that cannot be read")
+        app = item.get("app_id")
+        required.append((item["context"], app if isinstance(app, int) and not isinstance(app, bool) and app > 0 else None))
+    named = {context for context, _app in required}
+    required += [(str(name), None) for name in protection.get("contexts") or [] if str(name) not in named]
+    if not required:
+        raise FollowError("branch protection lists no required checks; refusing to call anything green")
+    return required
+
+
+def judge_check_runs(runs: Sequence[object], required: Sequence[tuple[str, object]] = ()) -> tuple[bool, str, dict]:
+    """Is a commit fully green by its check-runs? Returns (green, why not, counts).
+
+    Every check-run has finished without a failure, the Stage B verdict
+    succeeded, and each required check is there from the app protection names
+    for it and succeeded. A required check may be skipped only when it is one
+    that a pull request alone runs.
+    """
     counts: dict[str, int] = {}
-    required = False
+    verdict = False
     for run in runs:
         if not isinstance(run, dict) or not isinstance(run.get("name"), str):
             return False, "a check-run has an unexpected shape", counts
@@ -147,10 +195,64 @@ def judge_check_runs(runs: Sequence[object]) -> tuple[bool, str, dict]:
         if run["name"] == REQUIRED_CHECK:
             if conclusion != "success":
                 return False, f"check-run {REQUIRED_CHECK!r} ended {conclusion!r}", counts
-            required = True
-    if not required:
+            verdict = True
+    if not verdict:
         return False, f"check-run {REQUIRED_CHECK!r} is missing", counts
+    for context, app in required:
+        found = [run for run in runs if run["name"] == context and (app is None or (run.get("app") or {}).get("id") == app)]
+        if not found:
+            return False, f"required check {context!r} is missing", counts
+        allowed = {"success", "skipped"} if context in PULL_REQUEST_ONLY else {"success"}
+        for run in found:
+            if run.get("conclusion") not in allowed:
+                return False, f"required check {context!r} ended {run.get('conclusion')!r}", counts
     return True, "", counts
+
+
+def judge_workflow_runs(runs: object) -> tuple[bool, str]:
+    """Has the newest run of every workflow on the commit ended green?"""
+    if not isinstance(runs, list) or not runs:
+        return False, "GitHub lists no workflow run for the commit"
+    newest: dict[object, dict] = {}
+    for run in runs:
+        if not isinstance(run, dict) or not isinstance(run.get("id"), int) or run.get("workflow_id") is None:
+            return False, "a workflow run has an unexpected shape"
+        stamp = (str(run.get("run_started_at") or run.get("created_at") or ""), run["id"])
+        if run["workflow_id"] not in newest or stamp > newest[run["workflow_id"]]["_stamp"]:
+            newest[run["workflow_id"]] = {**run, "_stamp": stamp}
+    for run in sorted(newest.values(), key=lambda r: str(r.get("name"))):
+        name = run.get("name") or run.get("path") or run["workflow_id"]
+        if run.get("status") != "completed":
+            return False, f"workflow run {name!r} has not finished"
+        if run.get("conclusion") not in RUN_GREEN:
+            return False, f"workflow run {name!r} ended {run.get('conclusion')!r}"
+    return True, ""
+
+
+def judge_statuses(doc: object) -> tuple[bool, str]:
+    """No commit status is red or pending. A commit without statuses passes."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("total_count"), int) or isinstance(doc.get("total_count"), bool):
+        return False, "GitHub's commit-status answer has an unexpected shape"
+    if doc["total_count"] and doc.get("state") != "success":
+        return False, f"commit statuses are {doc.get('state')!r}"
+    return True, ""
+
+
+def judge_commit(api_base: str, repository: str, sha: str, required: Sequence[tuple[str, object]]) -> tuple[bool, str, dict]:
+    """Everything GitHub knows about one commit, asked and judged. Missing or running is not green."""
+    green, why, counts = judge_check_runs(_check_runs(api_base, repository, sha), required)
+    if not green:
+        return False, why, counts
+    doc = _get_json(f"{api_base}/repos/{repository}/actions/runs?" + urllib.parse.urlencode({"head_sha": sha, "per_page": 100}))
+    if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list) or not isinstance(doc.get("total_count"), int):
+        raise FollowError("GitHub's workflow-run answer for the commit has an unexpected shape")
+    if doc["total_count"] != len(doc["workflow_runs"]):
+        return False, "GitHub's list of workflow runs for the commit is incomplete", counts
+    green, why = judge_workflow_runs(doc["workflow_runs"])
+    if not green:
+        return False, why, counts
+    green, why = judge_statuses(_get_json(f"{api_base}/repos/{repository}/commits/{sha}/status"))
+    return green, why, counts
 
 
 def resolve_green(api_base: str = API_BASE, repository: str = REPOSITORY) -> dict:
@@ -161,6 +263,7 @@ def resolve_green(api_base: str = API_BASE, repository: str = REPOSITORY) -> dic
         raise FollowError("GitHub's workflow-run answer has an unexpected shape")
     rejected: list[dict] = []
     seen: set[str] = set()
+    required: list[tuple[str, object]] | None = None
     for run in doc["workflow_runs"]:
         if not isinstance(run, dict):
             raise FollowError("GitHub's workflow-run answer has an unexpected shape")
@@ -171,12 +274,15 @@ def resolve_green(api_base: str = API_BASE, repository: str = REPOSITORY) -> dic
         if run.get("conclusion") != "success" or not isinstance(sha, str) or not _SHA40.match(sha) or sha in seen:
             continue
         seen.add(sha)
-        green, why, counts = judge_check_runs(_check_runs(api_base, repository, sha))
+        if required is None:
+            required = required_contexts(api_base, repository)
+        green, why, counts = judge_commit(api_base, repository, sha, required)
         if green:
             return {
                 "sha": sha,
                 "qualification_run_id": run.get("id"),
                 "check_runs": counts,
+                "required_checks": len(required),
                 "rejected": rejected,
             }
         rejected.append({"sha": sha, "reason": why})
@@ -226,15 +332,41 @@ def marker_path(worktree: Path) -> Path:
     return git_dir / MARKER
 
 
-def check_worktree(worktree: Path, expected_remote: str) -> str:
+def is_linked_worktree(worktree: Path) -> bool:
+    """True for a worktree made with ``git worktree add``; False for a repository's primary checkout.
+
+    A linked worktree has a git directory of its own beside the repository's
+    common one. The primary checkout, which is what a clone is and what a
+    campaign runs from, has only the common one.
+    """
+    own = Path(_git_ok(worktree, "rev-parse", "--absolute-git-dir")).resolve()
+    common = (worktree / _git_ok(worktree, "rev-parse", "--git-common-dir")).resolve()
+    return own != common
+
+
+def marker_identity(worktree: Path, status_dir: Path) -> dict:
+    return {"worktree": str(worktree.resolve()), "status_dir": str(status_dir.resolve())}
+
+
+def check_worktree(worktree: Path, expected_remote: str, status_dir: Path) -> str:
     """Every guard that does not need GitHub. Returns the current HEAD."""
     if not worktree.is_dir():
         raise FollowError(f"{worktree} is not a directory")
     top = Path(_git_ok(worktree, "rev-parse", "--show-toplevel")).resolve()
     if top != worktree.resolve():
         raise Refused("worktree", f"{worktree} is not the top of a worktree")
-    if not marker_path(worktree).is_file():
+    if not is_linked_worktree(worktree):
+        raise Refused("linked-worktree", "this is the primary checkout of a repository; the dev channel follows a dedicated linked worktree only")
+    marker = marker_path(worktree)
+    if not marker.is_file():
         raise Refused("marker", "this worktree was never opted in; run init on the dedicated dev worktree, never on the campaign checkout")
+    try:
+        recorded = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        recorded = None
+    wanted = marker_identity(worktree, status_dir)
+    if not isinstance(recorded, dict) or {key: recorded.get(key) for key in wanted} != wanted:
+        raise Refused("marker-identity", "the marker was not written for this worktree and this status directory; run init again if they are the right ones")
     remote = _git_ok(worktree, "remote", "get-url", "origin")
     if not _same_remote(remote, expected_remote):
         raise Refused("remote", "origin is not the expected repository")
@@ -256,8 +388,12 @@ def _is_ancestor(worktree: Path, older: str, newer: str) -> bool:
     return code == 0
 
 
-def move_to(worktree: Path, head: str, target: str, *, dry_run: bool) -> None:
-    """Fetch main and the target by full SHA, check the direction, check out."""
+def move_to(worktree: Path, head: str, target: str, *, dry_run: bool, before_checkout: Callable[[], None] | None = None) -> None:
+    """Fetch main and the target by full SHA, check the direction, check out.
+
+    ``before_checkout`` runs after the fetches and immediately before the
+    checkout: the last moment at which the pass can still be stopped.
+    """
     if not _SHA40.match(target):
         raise FollowError("the target is not a full commit SHA")
     _git_ok(worktree, "fetch", "--no-tags", "origin", BRANCH)
@@ -269,6 +405,8 @@ def move_to(worktree: Path, head: str, target: str, *, dry_run: bool) -> None:
         raise Refused("not-on-main", f"the green commit is not on {BRANCH}")
     if not _is_ancestor(worktree, head, target):
         raise Refused("direction", "the worktree is not behind the green commit; this tool only moves forward")
+    if before_checkout is not None:
+        before_checkout()
     if dry_run:
         return
     _git_ok(worktree, "checkout", "--detach", target)
@@ -375,6 +513,71 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def pause_reason(status_dir: Path) -> str | None:
+    """None when nothing pauses the pass; otherwise the first line of PAUSE, or a stand-in for an empty one."""
+    pause = status_dir / PAUSE_FILE
+    if not pause.exists():
+        return None
+    first = pause.read_text(encoding="utf-8", errors="replace").strip().splitlines()[:1] if pause.is_file() else []
+    return first[0][:200] if first else "PAUSE exists in the status directory"
+
+
+def take_lock(status_dir: Path):
+    """The pass lock, or None when another pass holds it. The system drops it when the process ends."""
+    status_dir.mkdir(parents=True, exist_ok=True)
+    handle = (status_dir / LOCK_FILE).open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def release_lock(handle) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        handle.close()
+
+
+def pause(status_dir: Path, reason: str, wait_seconds: int, *, clock: Callable[[], float] = time.monotonic,
+          sleep: Callable[[float], None] = time.sleep) -> tuple[int, dict]:
+    """Write PAUSE, then wait until no pass is running. Exit 0 when idle, 3 when a pass still runs."""
+    status_dir.mkdir(parents=True, exist_ok=True)
+    marker = status_dir / PAUSE_FILE
+    if not marker.exists():
+        marker.write_text((reason.strip() or "paused") + "\n", encoding="utf-8")
+    started = clock()
+    while True:
+        handle = take_lock(status_dir)
+        if handle is not None:
+            release_lock(handle)
+            return 0, {"paused": True, "idle": True, "reason": pause_reason(status_dir), "status_dir": str(status_dir)}
+        if clock() - started >= wait_seconds:
+            return 3, {"paused": True, "idle": False, "reason": pause_reason(status_dir), "status_dir": str(status_dir),
+                       "note": "a pass is still running; it stops at its next look for PAUSE"}
+        sleep(min(1.0, max(0.0, wait_seconds - (clock() - started))))
+
+
 def write_receipt(status_dir: Path, receipt: dict) -> None:
     status_dir.mkdir(parents=True, exist_ok=True)
     text = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
@@ -414,61 +617,85 @@ def run(
         "watch": None,
     }
     code = 1
+    remote = expected_remote or f"https://github.com/{repository}"
+    lock = take_lock(status_dir)
+    if lock is None:
+        # The running pass owns the status directory; this one leaves no trace in it.
+        receipt.update(outcome="busy", reason="another pass holds the lock in the status directory")
+        return 0, receipt
     try:
-        pause = status_dir / PAUSE_FILE
-        if pause.exists():
-            first = pause.read_text(encoding="utf-8", errors="replace").strip().splitlines()[:1] if pause.is_file() else []
-            receipt.update(outcome="paused", reason=(first[0][:200] if first else "PAUSE exists in the status directory"))
+        reason = pause_reason(status_dir)
+        if reason is not None:
+            raise Paused(reason)
+        head = check_worktree(worktree, remote, status_dir)
+        receipt["from_sha"] = head
+        green = resolve_green(api_base, repository)
+        receipt.update(to_sha=green["sha"], qualification_run_id=green["qualification_run_id"], check_runs=green["check_runs"])
+        if green["sha"] == head:
+            receipt.update(outcome="current", reason="the worktree is already at the newest green commit")
             code = 0
         else:
-            head = check_worktree(worktree, expected_remote or f"https://github.com/{repository}")
-            receipt["from_sha"] = head
-            green = resolve_green(api_base, repository)
-            receipt.update(to_sha=green["sha"], qualification_run_id=green["qualification_run_id"], check_runs=green["check_runs"])
-            if green["sha"] == head:
-                receipt.update(outcome="current", reason="the worktree is already at the newest green commit")
-                code = 0
-            else:
-                move_to(worktree, head, green["sha"], dry_run=dry_run)
-                receipt.update(outcome="would-move" if dry_run else "moved")
-                code = 0
-                if restart and not dry_run:
-                    try:
-                        done = subprocess.run(list(restart), cwd=str(worktree), timeout=RESTART_TIMEOUT_SECONDS)
-                        receipt["restart"] = {"ran": True, "exit_code": done.returncode}
-                    except subprocess.TimeoutExpired:
-                        receipt["restart"] = {"ran": True, "exit_code": None, "timed_out": True}
-                    except OSError as exc:
-                        receipt["restart"] = {"ran": False, "error": type(exc).__name__}
-                    if receipt["restart"].get("exit_code") != 0:
-                        receipt.update(outcome="moved-restart-failed", reason="the worktree moved, but the command afterwards did not succeed")
-                        code = 3
-                    elif watch_plan is not None:
-                        receipt["watch"] = watch(
-                            watch_plan["probe"],
-                            backend_url=watch_plan["backend_url"],
-                            worker_url=watch_plan["worker_url"],
-                            seconds=watch_plan["seconds"],
-                            interval=watch_plan["interval"],
-                            expected_sha=green["sha"],
-                            journal=status_dir / f"watch-{green['sha'][:12]}.jsonl",
-                        )
-                        if receipt["watch"]["verdict"] != "healthy":
-                            receipt.update(outcome="moved-unhealthy", reason="the appliance started, but the watch saw a red probe or another commit")
-                            code = 4
+
+            def still_clear() -> None:
+                # Asking GitHub and fetching take time. What held at the start is asked again.
+                again = pause_reason(status_dir)
+                if again is not None:
+                    raise Paused(again)
+                if check_worktree(worktree, remote, status_dir) != head:
+                    raise Refused("moved-meanwhile", "HEAD changed while GitHub was being asked")
+
+            move_to(worktree, head, green["sha"], dry_run=dry_run, before_checkout=still_clear)
+            receipt.update(outcome="would-move" if dry_run else "moved")
+            code = 0
+            if restart and not dry_run:
+                again = pause_reason(status_dir)
+                if again is not None:
+                    receipt.update(outcome="moved-paused", reason="the worktree moved; PAUSE appeared before the command afterwards, which was not run: " + again)
+                    restart = None
+            if restart and not dry_run:
+                try:
+                    done = subprocess.run(list(restart), cwd=str(worktree), timeout=RESTART_TIMEOUT_SECONDS)
+                    receipt["restart"] = {"ran": True, "exit_code": done.returncode}
+                except subprocess.TimeoutExpired:
+                    receipt["restart"] = {"ran": True, "exit_code": None, "timed_out": True}
+                except OSError as exc:
+                    receipt["restart"] = {"ran": False, "error": type(exc).__name__}
+                if receipt["restart"].get("exit_code") != 0:
+                    receipt.update(outcome="moved-restart-failed", reason="the worktree moved, but the command afterwards did not succeed")
+                    code = 3
+                elif watch_plan is not None:
+                    receipt["watch"] = watch(
+                        watch_plan["probe"],
+                        backend_url=watch_plan["backend_url"],
+                        worker_url=watch_plan["worker_url"],
+                        seconds=watch_plan["seconds"],
+                        interval=watch_plan["interval"],
+                        expected_sha=green["sha"],
+                        journal=status_dir / f"watch-{green['sha'][:12]}.jsonl",
+                    )
+                    if receipt["watch"]["verdict"] != "healthy":
+                        receipt.update(outcome="moved-unhealthy", reason="the appliance started, but the watch saw a red probe or another commit")
+                        code = 4
+    except Paused as exc:
+        receipt.update(outcome="paused", reason=str(exc))
+        code = 0
     except Refused as exc:
         receipt.update(outcome="blocked", reason=str(exc), guard=exc.guard)
         code = 1
     except FollowError as exc:
         receipt.update(outcome="error", reason=str(exc))
         code = 1
-    if not dry_run:
-        write_receipt(status_dir, receipt)
+    finally:
+        try:
+            if not dry_run:
+                write_receipt(status_dir, receipt)
+        finally:
+            release_lock(lock)
     return code, receipt
 
 
 def init(worktree: Path, status_dir: Path, expected_remote: str) -> dict:
-    """Opt one worktree in. Refuses anything that is not a clean, detached checkout of the repository."""
+    """Opt one worktree in. Refuses anything that is not a clean, detached, linked worktree of the repository."""
     if not worktree.is_dir():
         raise FollowError(f"{worktree} is not a directory")
     top = Path(_git_ok(worktree, "rev-parse", "--show-toplevel")).resolve()
@@ -480,8 +707,11 @@ def init(worktree: Path, status_dir: Path, expected_remote: str) -> dict:
         raise FollowError("HEAD is on a branch; check out a detached commit first")
     if _git_ok(worktree, "status", "--porcelain"):
         raise FollowError("the worktree has local changes or untracked files")
+    if not is_linked_worktree(worktree):
+        raise FollowError("this is the primary checkout of a repository, which is what a campaign runs from; "
+                          "make a dedicated worktree with 'git worktree add --detach <dir>' and opt that in")
     marker = marker_path(worktree)
-    marker.write_text(json.dumps({"schema": SCHEMA, "opted_in_utc": _utc_now()}) + "\n", encoding="utf-8")
+    marker.write_text(json.dumps({"schema": SCHEMA, "opted_in_utc": _utc_now(), **marker_identity(worktree, status_dir)}) + "\n", encoding="utf-8")
     status_dir.mkdir(parents=True, exist_ok=True)
     return {"ok": True, "worktree": str(worktree), "marker": str(marker), "status_dir": str(status_dir), "head": _git_ok(worktree, "rev-parse", "HEAD")}
 
@@ -494,6 +724,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--expected-remote")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("resolve")
+    p = sub.add_parser("pause", help="write PAUSE in the status directory and wait until no pass is running")
+    p.add_argument("--status-dir", required=True)
+    p.add_argument("--reason", default="")
+    p.add_argument("--wait-seconds", type=int, default=0)
     for name in ("init", "run"):
         p = sub.add_parser(name)
         p.add_argument("--worktree", required=True)
@@ -519,7 +753,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", args.repository):
             raise FollowError("--repository must be owner/name")
-        if args.command != "resolve":
+        if args.command == "pause":
+            if not Path(args.status_dir).is_absolute() or not 0 <= args.wait_seconds <= MAX_PAUSE_WAIT_SECONDS:
+                raise FollowError("--status-dir must be an absolute path and --wait-seconds 0 to 86400")
+        elif args.command != "resolve":
             worktree = Path(args.worktree)
             status_dir = Path(args.status_dir)
             if not worktree.is_absolute() or not status_dir.is_absolute():
@@ -561,6 +798,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FollowError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, indent=2, sort_keys=True))
         return 2
+    if args.command == "pause":
+        code, answer = pause(Path(args.status_dir), args.reason, args.wait_seconds)
+        print(json.dumps(answer, indent=2, sort_keys=True))
+        return code
     if args.command in ("resolve", "init"):
         try:
             answer = resolve_green(api_base, args.repository) if args.command == "resolve" else init(worktree, status_dir, expected_remote)

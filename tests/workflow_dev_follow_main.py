@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -59,12 +60,34 @@ REPO = "Ternedal/ModelRig"
 TOKEN = "t0ken-that-must-never-be-printed"
 
 
+ACTIONS = 15368   # the GitHub Actions app, as branch protection names it
+OTHER_APP = 57789
+
+
 def green_checks() -> list[dict]:
+    """What a green push to main carries: the pull-request-only required check is there, skipped."""
     return [
-        {"name": "stage-b-verdict", "status": "completed", "conclusion": "success"},
-        {"name": "exact-head-core", "status": "completed", "conclusion": "success"},
-        {"name": "freeze-guard", "status": "completed", "conclusion": "skipped"},
+        {"name": "stage-b-verdict", "status": "completed", "conclusion": "success", "app": {"id": ACTIONS}},
+        {"name": "exact-head-core", "status": "completed", "conclusion": "success", "app": {"id": ACTIONS}},
+        {"name": "legacy-merge-tree-equivalence", "status": "completed", "conclusion": "skipped", "app": {"id": ACTIONS}},
     ]
+
+
+def required_checks() -> list[dict]:
+    return [{"context": "exact-head-core", "app_id": ACTIONS}, {"context": "legacy-merge-tree-equivalence", "app_id": ACTIONS}]
+
+
+REQUIRED = [("exact-head-core", ACTIONS), ("legacy-merge-tree-equivalence", ACTIONS)]
+
+
+def workflow_run(run_id: int, workflow_id: int, name: str, **changes) -> dict:
+    run = {"id": run_id, "workflow_id": workflow_id, "name": name, "status": "completed", "conclusion": "success", "run_started_at": "2026-12-29T08:00:00Z"}
+    run.update(changes)
+    return run
+
+
+def green_runs() -> list[dict]:
+    return [workflow_run(1, 1, "exact-head-qualification"), workflow_run(2, 2, "ci")]
 
 
 def qualified(sha: str, run_id: int, **changes) -> dict:
@@ -74,10 +97,14 @@ def qualified(sha: str, run_id: int, **changes) -> dict:
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
-    """The two endpoints the tool asks, answered from class state."""
+    """The endpoints the tool asks, answered from class state."""
 
     runs: list[dict] = []
     checks: dict[str, list[dict]] = {}
+    required: object = None          # the required_status_checks object of the branch answer
+    sha_runs: dict[str, object] = {}  # workflow runs per commit; a commit not named has the green pair
+    statuses: dict[str, object] = {}  # combined status per commit; a commit not named has none
+    during: object = None             # called while the candidate list is being answered
     mode = "ok"
     seen: list[dict] = []
 
@@ -100,8 +127,19 @@ class FakeGitHub(BaseHTTPRequestHandler):
         if FakeGitHub.mode == "notjson":
             return self._send(200, b"<html>")
         if split.path == f"/repos/{REPO}/actions/workflows/exact-head-qualification.yml/runs":
+            if FakeGitHub.during is not None:
+                FakeGitHub.during()
             doc = [] if FakeGitHub.mode == "shape" else {"workflow_runs": (["x"] if FakeGitHub.mode == "runshape" else []) + FakeGitHub.runs}
             return self._send(200, json.dumps(doc).encode())
+        if split.path == f"/repos/{REPO}/branches/main":
+            return self._send(200, json.dumps({"name": "main", "protection": {"enabled": True, "required_status_checks": FakeGitHub.required}}).encode())
+        if split.path == f"/repos/{REPO}/actions/runs":
+            listed = FakeGitHub.sha_runs.get(query.get("head_sha", ""), green_runs())
+            doc = listed if not isinstance(listed, list) else {"total_count": len(listed) + (1 if FakeGitHub.mode == "shortruns" else 0), "workflow_runs": listed}
+            return self._send(200, json.dumps(doc).encode())
+        if split.path.startswith(f"/repos/{REPO}/commits/") and split.path.endswith("/status"):
+            sha = split.path[len(f"/repos/{REPO}/commits/"): -len("/status")]
+            return self._send(200, json.dumps(FakeGitHub.statuses.get(sha, {"state": "pending", "total_count": 0, "statuses": []})).encode())
         prefix, suffix = f"/repos/{REPO}/commits/", "/check-runs"
         if split.path.startswith(prefix) and split.path.endswith(suffix):
             runs = FakeGitHub.checks.get(split.path[len(prefix): -len(suffix)], [])
@@ -194,12 +232,18 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
 
     clones = iter(range(1, 1000))
 
-    def clone(name: str, at: str, *, opt_in: bool = True) -> Path:
-        tree = base / f"{name}-{next(clones)}"
-        git(base, "clone", "-q", str(origin), str(tree))
-        git(tree, "checkout", "-q", "--detach", at)
+    def clone(name: str, at: str, *, opt_in: bool = True, linked: bool = True, status_dir: Path | None = None) -> Path:
+        """A dedicated dev worktree: a linked worktree of a clone, opted in. ``linked=False`` gives the clone itself."""
+        number = next(clones)
+        primary = base / f"{name}-{number}" if not linked else base / f"{name}-{number}-campaign"
+        git(base, "clone", "-q", str(origin), str(primary))
+        git(primary, "checkout", "-q", "--detach", at)
+        if not linked:
+            return primary
+        tree = base / f"{name}-{number}"
+        git(primary, "worktree", "add", "-q", "--detach", str(tree), at)
         if opt_in:
-            proc = subprocess.run([*cli, "init", "--worktree", str(tree), "--status-dir", str(status)], capture_output=True, text=True)
+            proc = subprocess.run([*cli, "init", "--worktree", str(tree), "--status-dir", str(status_dir or status)], capture_output=True, text=True)
             assert proc.returncode == 0, proc.stdout
         return tree
 
@@ -214,9 +258,12 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     def head(tree: Path) -> str:
         return git(tree, "rev-parse", "HEAD")
 
-    def world(runs: list[dict], checks: dict[str, list[dict]] | None = None, mode: str = "ok") -> None:
+    def world(runs: list[dict], checks: dict[str, list[dict]] | None = None, mode: str = "ok", *, required: object = "default",
+              sha_runs: dict[str, object] | None = None, statuses: dict[str, object] | None = None, during=None) -> None:
         FakeGitHub.runs, FakeGitHub.mode = runs, mode
         FakeGitHub.checks = checks if checks is not None else {run["head_sha"]: green_checks() for run in runs if isinstance(run.get("head_sha"), str)}
+        FakeGitHub.required = {"contexts": [item["context"] for item in required_checks()], "checks": required_checks()} if required == "default" else required
+        FakeGitHub.sha_runs, FakeGitHub.statuses, FakeGitHub.during = sha_runs or {}, statuses or {}, during
         FakeGitHub.seen.clear()
 
     # --- 1b. which commit is the newest green one ---------------------------------------
@@ -230,7 +277,8 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     asked = FakeGitHub.seen[0]
     check(asked["query"] == {"branch": "main", "event": "push", "status": "completed", "per_page": "30"} and asked["agent"] == "kaliv-dev-follow", "GitHub is asked for completed pushes to main")
     check(all(entry["authorization"] is None for entry in FakeGitHub.seen), "without a token no credential is sent")
-    check([entry["path"].rsplit("/", 1)[-1] for entry in FakeGitHub.seen] == ["runs", "check-runs"], "one pass costs two requests when the newest qualified push is green")
+    check([entry["path"].rsplit("/", 1)[-1] for entry in FakeGitHub.seen] == ["runs", "main", "check-runs", "runs", "status"],
+          "one pass costs five requests when the newest qualified push is green: the pushes, the required checks, and the commit's check-runs, workflow runs and statuses")
     check(json.loads((status / "last-run.json").read_text(encoding="utf-8")) == receipt, "the receipt is written to the status directory")
     code, receipt, _ = run(dev)
     check(code == 0 and receipt.get("outcome") == "current" and head(dev) == c3, "a second pass finds the worktree current and changes nothing")
@@ -296,7 +344,7 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     tree = clone("paged-red", c1)
     code, _, _ = run(tree)
     check(code == 1 and head(tree) == c1, "a failure on the second page is seen")
-    many = [{"name": "stage-b-verdict", "status": "completed", "conclusion": "success"}] + [{"name": f"job-{n}", "status": "completed", "conclusion": "success"} for n in range(10)]
+    many = green_checks() + [{"name": f"job-{n}", "status": "completed", "conclusion": "success"} for n in range(8)]
     for count, expect_code in ((10, 0), (11, 1)):
         tree = clone("pages", c1)
         world([qualified(c3, 30)], {c3: many[:count]}, mode="paged")
@@ -394,7 +442,7 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
 
         follow._git = fake
         try:
-            return follow.run(tree, base / f"unit-status-{next(clones)}", api_base=API, repository=REPO, expected_remote=str(origin))
+            return follow.run(tree, status, api_base=API, repository=REPO, expected_remote=str(origin))
         finally:
             follow._git = real_git
 
@@ -405,7 +453,7 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
         ("the fetch returned another commit", [(lambda a, n: a == ("rev-parse", "FETCH_HEAD"), (0, c4))], "the fetch did not return the commit that was asked for"),
         ("git cannot compare the commits", [(lambda a, n: a[:1] == ("merge-base",), (128, "fatal: bad object"))], "git could not compare the two commits"),
         ("checkout reports success without moving", [(lambda a, n: a[:1] == ("checkout",), (0, ""))], "HEAD is not the green commit after checkout"),
-        ("the tree is dirty after checkout", [(lambda a, n: a == ("status", "--porcelain") and n == 2, (0, " M file.txt"))], "the worktree is not clean after checkout"),
+        ("the tree is dirty after checkout", [(lambda a, n: a == ("status", "--porcelain") and n == 3, (0, " M file.txt"))], "the worktree is not clean after checkout"),
     ):
         tree = clone("unit", c1)
         code, receipt = in_process(tree, overrides)
@@ -420,8 +468,7 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
 
     # PAUSE: an expected state, exit 0, nothing asked and nothing moved.
     paused_status = base / "paused-status"
-    paused = clone("paused", c1)
-    paused_status.mkdir()
+    paused = clone("paused", c1, status_dir=paused_status)
     (paused_status / "PAUSE").write_text("rigdag 26/12\nsecond line\n", encoding="utf-8")
     world([qualified(c3, 30)])
     code, receipt, _ = run(paused, status_dir=paused_status)
@@ -436,10 +483,194 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     code, receipt, _ = run(paused, status_dir=paused_status)
     check(code == 0 and receipt.get("outcome") == "moved" and head(paused) == c3, "removing PAUSE lets the next pass move")
 
-    dry = clone("dry", c1)
     dry_status = base / "dry-status"
+    dry = clone("dry", c1, status_dir=dry_status)
     code, receipt, _ = run(dry, "--dry-run", status_dir=dry_status)
-    check(code == 0 and receipt.get("outcome") == "would-move" and receipt.get("to_sha") == c3 and head(dry) == c1 and not dry_status.exists(), "--dry-run says what it would do, moves nothing and writes nothing")
+    check(code == 0 and receipt.get("outcome") == "would-move" and receipt.get("to_sha") == c3 and head(dry) == c1
+          and not (dry_status / "last-run.json").exists() and not (dry_status / "history.jsonl").exists(), "--dry-run says what it would do, moves nothing and writes no receipt")
+
+    # --- 3a. Review 6542978384, P2.1: nothing moves unless the whole commit is proved green ----
+    def refused(label: str, needle: str, **kwargs) -> None:
+        tree = clone("proof", c1)
+        world([qualified(c3, 30)], **kwargs)
+        code, receipt, _ = run(tree)
+        check(code == 1 and head(tree) == c1 and needle in str(receipt.get("reason")), f"{label}: the checkout does not move ({receipt.get('reason')})")
+
+    verdict_only = [green_checks()[0]]
+    refused("a green qualification and only the Stage B verdict", "required check 'exact-head-core' is missing", checks={c3: verdict_only})
+    refused("a required check from another app", "required check 'exact-head-core' is missing",
+            checks={c3: [green_checks()[0], {**green_checks()[1], "app": {"id": OTHER_APP}}, green_checks()[2]]})
+    refused("a required check that was skipped", "required check 'exact-head-core' ended 'skipped'",
+            checks={c3: [green_checks()[0], {**green_checks()[1], "conclusion": "skipped"}, green_checks()[2]]})
+    refused("a required check that was neutral", "required check 'exact-head-core' ended 'neutral'",
+            checks={c3: [green_checks()[0], {**green_checks()[1], "conclusion": "neutral"}, green_checks()[2]]})
+    refused("the pull-request-only check missing altogether", "required check 'legacy-merge-tree-equivalence' is missing", checks={c3: green_checks()[:2]})
+    refused("the pull-request-only check neutral", "required check 'legacy-merge-tree-equivalence' ended 'neutral'",
+            checks={c3: green_checks()[:2] + [{**green_checks()[2], "conclusion": "neutral"}]})
+    refused("a required check listed green and red", "ended 'failure'", checks={c3: green_checks() + [{**green_checks()[1], "conclusion": "failure"}]})
+    for status_now in ("queued", "in_progress", "waiting", "requested", "pending"):
+        refused(f"a workflow run that is {status_now}, before its first check-run", "workflow run 'codeql' has not finished",
+                sha_runs={c3: green_runs() + [workflow_run(3, 3, "codeql", status=status_now, conclusion=None)]})
+    for conclusion in ("failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale", "neutral", None):
+        refused(f"a workflow run that ended {conclusion}, its check-runs green", f"workflow run 'ci' ended {conclusion!r}",
+                sha_runs={c3: [green_runs()[0], workflow_run(2, 2, "ci", conclusion=conclusion)]})
+    refused("no workflow run listed for the commit", "lists no workflow run", sha_runs={c3: []})
+    refused("a list of workflow runs that GitHub says is longer", "is incomplete", mode="shortruns")
+    refused("a workflow run that cannot be read", "unexpected shape", sha_runs={c3: green_runs() + ["x"]})
+    refused("workflow runs answered as a bare list", "unexpected shape", sha_runs={c3: "bare"})
+    for state in ("failure", "error", "pending"):
+        refused(f"a commit status that is {state}", f"commit statuses are {state!r}", statuses={c3: {"state": state, "total_count": 1}})
+    refused("a commit-status answer that cannot be read", "unexpected shape", statuses={c3: {"state": "success"}})
+    refused("branch protection without required checks", "lists no required checks", required={"contexts": [], "checks": []})
+    refused("no protection in the branch answer", "no required checks", required=None)
+    refused("a required check that cannot be read", "cannot be read", required={"contexts": [], "checks": ["exact-head-core"]})
+    for label, kwargs in (
+        ("a commit status that is green", {"statuses": {c3: {"state": "success", "total_count": 2}}}),
+        ("a workflow run whose every job was skipped", {"sha_runs": {c3: green_runs() + [workflow_run(3, 3, "rig", conclusion="skipped")]}}),
+        ("an older red run of a workflow whose newest run is green", {"sha_runs": {c3: green_runs() + [workflow_run(0, 2, "ci", conclusion="failure", run_started_at="2026-12-29T07:00:00Z")]}}),
+        ("protection that lists contexts without apps", {"required": {"contexts": ["exact-head-core", "legacy-merge-tree-equivalence"]}}),
+        ("protection that names no app for a check", {"required": {"contexts": [], "checks": [{"context": "exact-head-core", "app_id": None}]}}),
+    ):
+        tree = clone("proved", c1)
+        world([qualified(c3, 30)], **kwargs)
+        code, receipt, _ = run(tree)
+        check(code == 0 and head(tree) == c3, f"{label}: the commit is green and the checkout moves ({receipt.get('reason')})")
+    tree = clone("older-green", c1)
+    world([qualified(c4, 40), qualified(c3, 30)], sha_runs={c4: green_runs() + [workflow_run(3, 3, "codeql", status="queued", conclusion=None)]})
+    code, receipt, _ = run(tree)
+    check(code == 0 and head(tree) == c3 and receipt.get("to_sha") == c3, "a newest push with a workflow still queued is passed over for the newest proved one")
+    check(follow.judge_check_runs(green_checks(), REQUIRED)[0] and follow.judge_check_runs(verdict_only)[0] and not follow.judge_check_runs(verdict_only, REQUIRED)[0],
+          "the required checks are asked for by name; without the list only the verdict is")
+    check(follow.judge_workflow_runs(green_runs()) == (True, "") and follow.judge_statuses({"state": "pending", "total_count": 0}) == (True, "")
+          and not follow.judge_statuses({"state": "success", "total_count": True})[0] and not follow.judge_workflow_runs(None)[0],
+          "green runs and a commit without statuses pass; an answer of another shape does not")
+    check(follow.PULL_REQUEST_ONLY == frozenset({"legacy-merge-tree-equivalence"}) and follow.RUN_GREEN == frozenset({"success", "skipped"}),
+          "one required check may be skipped on a push, and a run is green as success or as all skipped")
+
+    # --- 3b. Review 6542978384, P2.2: PAUSE and the worktree are looked at again before the checkout ---
+    def meanwhile(action):
+        """Something happens on the rig while GitHub is being asked."""
+        done = []
+
+        def once() -> None:
+            if not done:
+                done.append(True)
+                action()
+        return once
+
+    late_status = base / "late-status"
+    late = clone("late-pause", c1, status_dir=late_status)
+    world([qualified(c3, 30)], during=meanwhile(lambda: (late_status / "PAUSE").write_text("rigdag begynder\n", encoding="utf-8")))
+    code, receipt, _ = run(late, status_dir=late_status)
+    check(code == 0 and receipt.get("outcome") == "paused" and receipt.get("reason") == "rigdag begynder" and head(late) == c1 and receipt.get("to_sha") == c3,
+          f"PAUSE written while GitHub was being asked stops the pass before the checkout ({receipt.get('outcome')}, {receipt.get('reason')})")
+    (late_status / "PAUSE").unlink()
+    code, receipt, _ = run(late, status_dir=late_status)
+    check(code == 0 and receipt.get("outcome") == "moved" and head(late) == c3, "...and the next pass, with PAUSE gone, moves")
+    for label, action_for, guard, stays in (
+        ("HEAD moved by hand", lambda tree: (lambda: git(tree, "checkout", "-q", "--detach", c2)), "moved-meanwhile", c2),
+        ("a file edited", lambda tree: (lambda: (tree / "file.txt").write_text("edited meanwhile\n", encoding="utf-8")), "dirty", c1),
+        ("a branch checked out", lambda tree: (lambda: git(tree, "checkout", "-q", "-b", "work-meanwhile")), "branch", c1),
+        ("the marker removed", lambda tree: (lambda: follow.marker_path(tree).unlink()), "marker", c1),
+    ):
+        tree = clone("meanwhile", c1)
+        world([qualified(c3, 30)], during=meanwhile(action_for(tree)))
+        code, receipt, _ = run(tree)
+        check(code == 1 and receipt.get("outcome") == "blocked" and receipt.get("guard") == guard and head(tree) == stays,
+              f"{label} while GitHub was being asked: the pass stops before the checkout ({receipt.get('guard')})")
+    fetch_status = base / "fetch-status"
+    fetching = clone("fetch-pause", c1, status_dir=fetch_status)
+    world([qualified(c3, 30)])
+
+    def git_with_pause(worktree, *args):
+        if args[:1] == ("fetch",):
+            (fetch_status / "PAUSE").write_text("under fetch\n", encoding="utf-8")
+        return real_git(worktree, *args)
+
+    follow._git = git_with_pause
+    try:
+        code, receipt = follow.run(fetching, fetch_status, api_base=API, repository=REPO, expected_remote=str(origin))
+    finally:
+        follow._git = real_git
+    check(code == 0 and receipt.get("outcome") == "paused" and receipt.get("reason") == "under fetch" and head(fetching) == c1, "PAUSE written during the fetch stops the pass too: the look is the last thing before the checkout")
+    start_status = base / "start-status"
+    starting = clone("start-pause", c1, status_dir=start_status)
+    started_flag = base / "started-although-paused.txt"
+    world([qualified(c3, 30)])
+    real_move = follow.move_to
+
+    def move_then_pause(*args, **kwargs):
+        real_move(*args, **kwargs)
+        (start_status / "PAUSE").write_text("efter checkout\n", encoding="utf-8")
+
+    follow.move_to = move_then_pause
+    try:
+        code, receipt = follow.run(starting, start_status, api_base=API, repository=REPO, expected_remote=str(origin),
+                                   restart=[sys.executable, "-c", f"import pathlib; pathlib.Path(r'{started_flag}').write_text('x')"])
+    finally:
+        follow.move_to = real_move
+    check(code == 0 and receipt.get("outcome") == "moved-paused" and "efter checkout" in str(receipt.get("reason")) and receipt.get("restart") is None
+          and head(starting) == c3 and not started_flag.exists(), "PAUSE written after the checkout: the worktree has moved, and the command afterwards is not run")
+
+    # One pass at a time, and a pause that waits until none is running.
+    lock_status = base / "lock-status"
+    locked = clone("locked", c1, status_dir=lock_status)
+    world([qualified(c3, 30)])
+    held = follow.take_lock(lock_status)
+    check(held is not None and follow.take_lock(lock_status) is None, "the lock is taken once")
+    code, receipt, _ = run(locked, status_dir=lock_status)
+    check(code == 0 and receipt.get("outcome") == "busy" and head(locked) == c1 and not FakeGitHub.seen and not (lock_status / "history.jsonl").exists(),
+          f"a pass that finds the lock held does nothing: nothing asked, nothing moved, no receipt ({receipt.get('outcome')})")
+    proc = subprocess.run([*cli, "pause", "--status-dir", str(lock_status), "--reason", "rigdag 30/12"], capture_output=True, text=True)
+    answer = json.loads(proc.stdout)
+    check(proc.returncode == 3 and answer.get("idle") is False and (lock_status / "PAUSE").read_text(encoding="utf-8") == "rigdag 30/12\n",
+          "pause writes PAUSE with its reason and says, with exit 3, that a pass is still running")
+    threading.Timer(1.0, lambda: follow.release_lock(held)).start()
+    proc = subprocess.run([*cli, "pause", "--status-dir", str(lock_status), "--reason", "another", "--wait-seconds", "30"], capture_output=True, text=True, timeout=60)
+    answer = json.loads(proc.stdout)
+    check(proc.returncode == 0 and answer.get("idle") is True and answer.get("reason") == "rigdag 30/12", "pause --wait-seconds returns when the pass is done, and keeps the PAUSE that was there")
+    code, receipt, _ = run(locked, status_dir=lock_status)
+    check(code == 0 and receipt.get("outcome") == "paused" and head(locked) == c1, "after the pause nothing moves")
+    (lock_status / "PAUSE").unlink()
+    slow = json.dumps([sys.executable, "-c", "import time; time.sleep(4)"])
+    first = subprocess.Popen([*cli, "run", "--worktree", str(locked), "--status-dir", str(lock_status), "--restart-json", slow], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env={k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")})
+    deadline = time.monotonic() + 30
+    while head(locked) != c3 and time.monotonic() < deadline:
+        time.sleep(0.1)
+    code, receipt, _ = run(locked, status_dir=lock_status)
+    out, _ = first.communicate(timeout=60)
+    check(head(locked) == c3 and code == 0 and receipt.get("outcome") == "busy" and json.loads(out).get("outcome") == "moved",
+          f"a second pass started while the first is still at its command afterwards is busy ({receipt.get('outcome')})")
+    for label, argv in (("a relative status directory", ["pause", "--status-dir", "relative"]), ("a negative wait", ["pause", "--status-dir", str(lock_status), "--wait-seconds", "-1"]),
+                        ("a wait of more than a day", ["pause", "--status-dir", str(lock_status), "--wait-seconds", "86401"])):
+        check(subprocess.run([*cli, *argv], capture_output=True, text=True).returncode == 2, f"pause with {label} is unusable input")
+
+    # --- 3c. Review 6542978384, P2.3: only a dedicated linked worktree can be opted in -----------
+    primary = clone("primary", c1, opt_in=False, linked=False)
+    proc = subprocess.run([*cli, "init", "--worktree", str(primary), "--status-dir", str(status)], capture_output=True, text=True)
+    check(proc.returncode == 1 and "primary checkout" in proc.stdout and "git worktree add" in proc.stdout and not follow.marker_path(primary).exists(),
+          "init refuses the primary checkout of a repository, clean and detached as it is, and says what to do instead")
+    follow.marker_path(primary).write_text(json.dumps({"schema": follow.SCHEMA, **follow.marker_identity(primary, status)}) + "\n", encoding="utf-8")
+    world([qualified(c3, 30)])
+    code, receipt, _ = run(primary)
+    check(code == 1 and receipt.get("guard") == "linked-worktree" and head(primary) == c1 and not FakeGitHub.seen,
+          "a primary checkout with a marker put there by hand is not moved, and GitHub is not asked")
+    for label, content in (
+        ("a marker from before the identity was written into it", json.dumps({"schema": follow.SCHEMA, "opted_in_utc": "2026-12-25T10:00:00Z"})),
+        ("a marker written for another worktree", json.dumps({"schema": follow.SCHEMA, **follow.marker_identity(primary, status)})),
+        ("a marker written for another status directory", None),
+        ("a marker that is not JSON", "opted in"),
+        ("an empty marker", ""),
+    ):
+        tree = clone("identity", c1)
+        other_status = base / f"other-status-{next(clones)}"
+        if content is not None:
+            follow.marker_path(tree).write_text(content + "\n", encoding="utf-8")
+        world([qualified(c3, 30)])
+        code, receipt, _ = run(tree, status_dir=other_status if content is None else None)
+        check(code == 1 and receipt.get("guard") == "marker-identity" and head(tree) == c1 and not FakeGitHub.seen, f"{label}: the worktree is not moved ({receipt.get('guard')})")
+    check(follow.is_linked_worktree(dev) and not follow.is_linked_worktree(primary), "a worktree made with git worktree add is linked; a clone is not")
 
     # --- 4. the command afterwards ------------------------------------------------------------
     flag = base / "restarted.txt"
@@ -486,14 +717,14 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
 
     # A linked worktree (git worktree add) has its own git directory: opting it in
     # does not opt in the checkout it was added from. On the rig that checkout is the campaign one.
-    main_tree = clone("campaign-main", c1, opt_in=False)
+    main_tree = clone("campaign-main", c1, opt_in=False, linked=False)
     linked = base / "linked-dev"
     git(main_tree, "worktree", "add", "-q", "--detach", str(linked), c1)
     proc = subprocess.run([*cli, "init", "--worktree", str(linked), "--status-dir", str(status)], capture_output=True, text=True)
     check(proc.returncode == 0 and follow.marker_path(linked).is_file() and not follow.marker_path(main_tree).exists(), "opting a linked worktree in leaves the checkout it came from out")
     world([qualified(c3, 30)])
     code, receipt, _ = run(main_tree)
-    check(code == 1 and receipt.get("guard") == "marker" and head(main_tree) == c1, "the checkout a linked dev worktree was added from is still not touched")
+    check(code == 1 and receipt.get("guard") == "linked-worktree" and head(main_tree) == c1, "the checkout a linked dev worktree was added from is still not touched")
     code, receipt, _ = run(linked)
     check(code == 0 and receipt.get("outcome") == "moved" and head(linked) == c3 and head(main_tree) == c1, "the linked dev worktree moves, and the checkout it came from stays where it was")
     check(git(main_tree, "status", "--porcelain") == "" and git(linked, "status", "--porcelain") == "", "both stay clean")
@@ -650,7 +881,10 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     fresh = clone("init-fresh", c1, opt_in=False)
     proc = subprocess.run([*cli, "init", "--worktree", str(fresh), "--status-dir", str(base / "fresh-status")], capture_output=True, text=True)
     marker = follow.marker_path(fresh)
-    check(proc.returncode == 0 and marker.is_file() and (base / "fresh-status").is_dir(), "init opts a clean detached checkout in and creates the status directory")
+    check(proc.returncode == 0 and marker.is_file() and (base / "fresh-status").is_dir(), "init opts a clean, detached, linked worktree in and creates the status directory")
+    written = json.loads(marker.read_text(encoding="utf-8"))
+    check(written.get("worktree") == str(fresh.resolve()) and written.get("status_dir") == str((base / "fresh-status").resolve()) and written.get("schema") == follow.SCHEMA,
+          "the marker names the worktree and the status directory it was written for")
     check(fresh.resolve() not in marker.resolve().parents or ".git" in marker.parts, "the marker lives in the git directory")
     check(git(fresh, "status", "--porcelain") == "", "...so opting in does not make the worktree dirty")
 

@@ -19,13 +19,13 @@ To ting på riggen må ikke forveksles, og det er hele sikkerhedsspørgsmålet h
 
 ## 2. Beslutninger
 
-**D1. Ét dedikeret dev-worktree.** Det oprettes med `git worktree add` ved siden af kampagne-checkouten og tilmeldes med `dev_follow_main.py init`. Tilmeldingen er en markør i worktree'ets egen git-mappe, ikke i træet. Et worktree uden markør røres ikke, heller ikke hvis nogen peger værktøjet på det ved en fejl.
+**D1. Ét dedikeret dev-worktree.** Det oprettes med `git worktree add` ved siden af kampagne-checkouten og tilmeldes med `dev_follow_main.py init`. Tilmeldingen er en markør i worktree'ets egen git-mappe, ikke i træet. Et worktree uden markør røres ikke, heller ikke hvis nogen peger værktøjet på det ved en fejl. `init` tilmelder kun et linket worktree (`git worktree add`) og nægter et repos primære checkout, som er det, en kampagne kører fra. Markøren navngiver worktree'et og statusmappen, den blev skrevet for, og en kørsel med en anden statusmappe afvises; så er det også givet, hvor `PAUSE` skal ligge.
 
-**D2. "Grøn main" afgøres mekanisk, ad to veje.** Den nyeste commit på `main`, hvor (a) `exact-head-qualification` på pushet til `main` endte `success`, og (b) alle check-runs på commit'en er færdige, ingen er fejlet, og `stage-b-verdict` er `success`. Begge spørges, fordi workflows kan være grønne, mens et check-run er rødt. Er den nyeste ikke helt grøn, vælges den nyeste, der er. Findes ingen, sker der ingenting.
+**D2. "Grøn main" afgøres mekanisk, og alt skal være bevist.** Den nyeste commit på `main`, hvor (a) `exact-head-qualification` på pushet til `main` endte `success`, (b) alle check-runs på commit'en er færdige, ingen er fejlet, og `stage-b-verdict` er `success`, (c) den nyeste kørsel af hver workflow på commit'en er endt grøn, (d) hvert check, branch protection kræver, findes fra den app, den nævner, og er `success` (det ene, som kun en PR kører, findes som sprunget over), og (e) ingen commit-status er rød eller afventer. Mangler noget, eller kører noget endnu, er commit'en ikke grøn. Er den nyeste ikke helt grøn, vælges den nyeste, der er. Findes ingen, sker der ingenting.
 
 **D3. Kun fremad, kun på fuld SHA.** Worktree'et flyttes med `git fetch origin <fuld sha>` og `git checkout --detach`, og `HEAD` kontrolleres bagefter. Det flyttes ikke, hvis det har lokale ændringer eller utrackede filer, står på en gren, har en anden `origin`, eller ikke ligger bag den grønne commit.
 
-**D4. `PAUSE` stopper alt.** Ligger filen `PAUSE` i statusmappen, spørger værktøjet ikke engang GitHub. Første linje i filen er begrundelsen i kvitteringen. En rigdag begynder med at sætte `PAUSE` og køre `start-dev-appliance.ps1 -Stop`, så release-appliancen er tilbage.
+**D4. `PAUSE` stopper alt.** Ligger filen `PAUSE` i statusmappen, spørger værktøjet ikke engang GitHub. Der ses efter den igen umiddelbart før checkout, sammen med alt det andet, der gjaldt ved starten (markør, ren, detached, samme `HEAD`), og en tredje gang før appliancen startes. Kun én kørsel ad gangen: en kørsel holder en lås i statusmappen, og en anden, der finder den holdt, gør ingenting. `pause --wait-seconds N` skriver `PAUSE` og venter, til ingen kørsel er i gang. Første linje i filen er begrundelsen i kvitteringen. En rigdag begynder med at sætte `PAUSE` og køre `start-dev-appliance.ps1 -Stop`, så release-appliancen er tilbage.
 
 **D5. Efter et flyt startes dev-appliancen med det eksisterende script.** `--start-dev-appliance` kalder `scripts\start-dev-appliance.ps1` fra det flyttede worktree på samme måde som `START_DEV_APPLIANCE.cmd`. Der er ingen ny startlogik. Scriptet melder selv, om appliancen kom op; kom den ikke, slutter kørslen med exit 3, og kvitteringen siger, at worktree'et er flyttet, men starten fejlede. Kom den op, men bliver ikke sund, er det exit 4 (D8).
 
@@ -93,7 +93,7 @@ Den holder øje i ti minutter efter starten. Den planlagte opgave oprettes førs
 Pause før en rigdag, og tilbage til release:
 
 ```powershell
-Set-Content C:\Rig\ModelRig\dev-follow\PAUSE "rigdag"
+py -3.11 C:\Users\an001\Desktop\ModelRig-dev\scripts\dev_follow_main.py pause --status-dir C:\Rig\ModelRig\dev-follow --reason "rigdag" --wait-seconds 900
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\an001\Desktop\ModelRig-dev\scripts\start-dev-appliance.ps1 -Stop
 ```
 
@@ -131,3 +131,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\an001\Desktop\Model
 - **Vagten:** den rigtige soak-probe svarer med det samme uden heartbeat og bærer workerens commit med. Sund appliance på rigtig commit giver exit 0; usund worker, fejl i tool-gaten, forkert commit eller ingen på portene giver exit 4.
 - **Mutationssweep over `scripts/dev_follow_main.py`:** fuldt sweep før vagten kom til: 309 mutanter, 296 fanget. De linjer, vagten tilføjede eller ændrede, er kørt for sig: 103 mutanter, 97 fanget. Ingen overlevende ændrer en afgørelse: de er JSON-indrykning i udskrifter, ækvivalente, eller en gren, der ikke kan nås.
 - **Repoets egne gates:** alle øvrige `tests/workflow_*.py` kørt på det endelige træ. De eneste tre røde kræver `pwsh` og er også røde på uændret `main` i samme miljø.
+
+## 10. Efter review 6542978384, 29/12
+
+ChatGPT's review af `65b68a670a183d5548aaed5814bd3485239f51e6` gav tre blokerende fund. Alle tre er rettet på grenen.
+
+- **Checkoutet kunne flyttes uden bevis for grøn CI.** En grøn kvalifikation og `stage-b-verdict` alene var nok. Nu gælder D2 (c) til (e), og et check, der mangler, er ikke grønt. Én kørsel koster fem forespørgsler mod før to.
+- **`PAUSE` skrevet, mens GitHub blev spurgt, stoppede ikke flyttet.** Nu ses der efter den igen før checkout og før start (D4), og en lås sørger for én kørsel ad gangen.
+- **Et almindeligt, rent, detached checkout kunne tilmeldes ved en fejl.** Nu kan kun et linket worktree tilmeldes, og markøren er bundet til worktree og statusmappe (D1).
+
+**Efterprøvet lokalt:** `tests/workflow_dev_follow_main.py` har 251 kontroller (185 før), med rigtige Git-repoer og en efterlignet GitHub. De nye tests er røde mod den reviewede kode.
+
+**Ikke verificeret:** låsen på Windows (`msvcrt`), `pause` på riggen, og alt det, der i forvejen ikke er prøvet dér.
