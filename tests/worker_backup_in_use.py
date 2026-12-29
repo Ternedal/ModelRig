@@ -68,7 +68,14 @@ def aged(archive, days):
 
 def noted(archive):
     """As create notes one it makes."""
-    backup._remember(str(archive.parent), made={archive.name: backup._known_by(str(archive))})
+    backup._remember(str(archive.parent), made={archive.name: backup._which(os.stat(archive))})
+
+
+def hurt_where_it_lies(archive, content):
+    """As a disk that fails or a power cut does it: the same file, which nobody has written to since."""
+    then = archive.stat()
+    archive.write_bytes(content)
+    os.utime(archive, ns=(then.st_atime_ns, then.st_mtime_ns))
 
 
 def backdated(archive, schema):
@@ -224,7 +231,7 @@ stamp = lambda days: time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() -
 cut = out / f"kaliv-backup-{stamp(63)}.tar.gz"
 cut.write_bytes(personal[29].read_bytes())
 noted(cut)
-cut.write_bytes(cut.read_bytes()[:200])
+hurt_where_it_lies(cut, cut.read_bytes()[:200])
 second = out / f"kaliv-backup-{stamp(64)}-2.tar.gz"
 second.write_bytes(personal[29].read_bytes())
 
@@ -334,22 +341,18 @@ whole = aged(backup.create(str(out)), 50)
 check(backup.prune(str(out)) == ([], [], []) and whole.exists(), "one without a store, of which all is there, stays")
 content = whole.read_bytes()
 strange = {"cut off": content[:len(content) // 2], "not an archive": b"min egen fil", "empty": b""}
-for what, bytes_ in (("cut off", content[:len(content) // 2]), ("damaged in the middle", content[:100] + bytes(100) + content[200:])):
+for what, bytes_ in {
+    "cut off": strange["cut off"], "damaged in the middle": content[:100] + bytes(100) + content[200:],
+    "damaged from the first byte": bytes(len(content)), "empty, as after a power cut": b"",
+}.items():
     whole.write_bytes(content)
     noted(whole)
-    whole.write_bytes(bytes_)
-    check(backup.prune(str(out)) == ([str(whole)], [], []), f"{what}: goes, if it was made here")
-for what, bytes_ in (("damaged from the first byte", bytes(len(content))), ("empty, as after a power cut", b"")):
-    whole.write_bytes(content)
-    noted(whole)
-    then = whole.stat()
-    whole.write_bytes(bytes_)
-    os.utime(whole, ns=(then.st_atime_ns, then.st_mtime_ns))
-    check(backup.prune(str(out)) == ([str(whole)], [], []), f"{what}: goes, since it is the same file on the disk")
+    hurt_where_it_lies(whole, bytes_)
+    check(backup.prune(str(out)) == ([str(whole)], [], []), f"{what}: goes, if it is the file that was made here")
 whole.write_bytes(content)
 noted(whole)
 whole.unlink()
-for what, bytes_ in {"not an archive": strange["not an archive"], "empty": b"", "another archive, cut off": gzip.compress(os.urandom(5000))[:3000]}.items():
+for what, bytes_ in {"not an archive": strange["not an archive"], "empty": b"", "one that begins as ours did": strange["cut off"]}.items():
     (out / "ny").write_bytes(bytes_)
     (out / "ny").replace(whole)
     check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.read_bytes() == bytes_, f"{what}: another file that has got the name of one made here is let be")
@@ -367,6 +370,36 @@ for what, manifest in (("no", None), ("another program's", b'{"schema": "x/v1", 
 for what, manifest in (("one like ours in schema 3", {"schema": 3, "created": "20260101-000000", "files": {}}), ("one like ours, with files we do not have", {"schema": 2, "created": "20260101-000000", "files": {"ferie": {"kind": "file"}}}), ("one like ours, made some other way", {"schema": 1, "created": "i går", "files": {}})):
     whole.write_bytes(Path(archive_of("theirs.tar.gz", {"ferie.jpg": b"x"}, {}, whole=manifest)).read_bytes())
     check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), f"and with {what}")
+for what, manifest in (("no manifest", None), ("a manifest of its own", {"schema": 3, "made_by": "somebody", "files": {}})):
+    theirs_too = archive_of("theirs.tar.gz", {STORE: good}, {}, whole=manifest)
+    if manifest is None:
+        with tarfile.open(theirs_too, "w:gz") as new:
+            info = tarfile.TarInfo(STORE)
+            info.size = len(good)
+            new.addfile(info, io.BytesIO(good))
+    whole.write_bytes(Path(theirs_too).read_bytes())
+    check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), f"also with a real store of personal memory in it, and {what}")
+DB.write_bytes(good)
+ours = Path(backup.create(str(out)))
+ours.replace(whole)
+real_look = backup._may_hold
+
+
+def and_then_another(file):
+    answer = real_look(file)
+    if file.name != str(whole):
+        return answer
+    check(answer is True, "it is ours when it is looked at")
+    file.close()  # Windows does not let it be replaced while it is open
+    (out / "ny").write_bytes(b"min egen")
+    (out / "ny").replace(whole)
+    return answer
+
+
+with mock.patch.object(backup, "_may_hold", side_effect=and_then_another):
+    seen = backup.prune(str(out))
+check(seen == ([], [], []) and whole.read_bytes() == b"min egen", "one that gets the name after ours has been looked at is not deleted in its place", seen)
+DB.unlink()
 whole.unlink()
 for schema in (1, 2, 3):
     whole_one = backup.create(str(out))
@@ -518,15 +551,11 @@ def everything():
 before = everything()
 escapes = ["../ud.txt", "a/../../ud.txt", "/ud.txt", str(Path(base.name) / "ud.txt"), "..", ".", "a//b", "a/./b"]
 check([e for e in escapes if not refused(notes("fin.md", e), force=True)] == [] and everything() == before, "a name that leads out of the folder is refused, and nothing is written")
-root = str(rig / "notes")
 bad = [r"..\ud.txt", r"C:\ud.txt", "C:ud.txt", r"\\server\ud.txt", "a/fil:skjult", "a/.. /ud.txt", "a/x."]
 
 
 def fits(name, windows):
-    try:
-        return bool(backup._inside(root, f"data/notes/{name}", windows=windows))
-    except ValueError:
-        return False
+    return bool(backup._parts(f"data/notes/{name}", windows=windows))
 
 
 check([n for n in bad if fits(n, True)] == [] and fits("a/b c.md", True) and fits(r"a\b:c.", False), "on Windows also with its own signs")
@@ -539,6 +568,35 @@ lead(rig / "notes" / "vej", outside)
 check(refused(notes("vej/ud.txt"), force=True) and refused(notes("vej/ny/ud.txt"), force=True) and list(outside.iterdir()) == [], "nor through a link that lies there")
 unlead(rig / "notes" / "vej")
 check(refused(archive_of("kind.tar.gz", {"data/audit.db/x": b"ny"}, {"audit.db": {"kind": "dir", "files": {"x": backup._sha256_bytes(b"ny")}}}), force=True), "nor as another kind of thing")
+for what, archive in {
+    "a name that leads out": notes("../ud.txt"),
+    "another kind of thing": archive_of("kind.tar.gz", {"data/audit.db/x": b"ny"}, {"audit.db": {"kind": "dir", "files": {"x": backup._sha256_bytes(b"ny")}}}),
+}.items():
+    seen = backup.verify(archive)
+    check(seen["ok"] and seen["misplaced"] and not seen["restorable"], f"and verify says so of {what}", seen)
+with mock.patch.object(backup.os.path, "normcase", side_effect=str.lower):
+    seen = backup.verify(notes("A.md", "a.md"))
+    check(seen["misplaced"] and refused(notes("A.md", "a.md"), force=True), "two notes that are one where case does not count are refused", seen)
+for what, manifest in (("no files", {"schema": 3}), ("an item without a kind", {"schema": 3, "files": {"audit.db": {}}}), ("no list", [])):
+    formed = archive_of("formed.tar.gz", {}, {}, whole=manifest or [1])
+    said = io.StringIO()
+    with redirect_stderr(said), redirect_stdout(io.StringIO()):
+        codes = [backup.main([word, formed]) for word in ("verify", "restore")]
+    check(codes == [1, 1], f"a manifest with {what} is said to be wrong, by both", said.getvalue())
+if os.name != "nt":
+    (outside / "min.md").write_text("min")
+    (rig / "notes" / "n.md").symlink_to(outside / "min.md")
+    backup.restore(notes("n.md"), force=True)
+    check((outside / "min.md").read_text() == "min" and not (rig / "notes" / "n.md").is_symlink() and (rig / "notes" / "n.md").read_bytes() == b"ny", "a note that is a link is replaced itself, and what it led to is not touched")
+    (rig / "notes" / "n.md").unlink()
+    (outside / "min.md").unlink()
+    (rig / "notes" / "rigtig").mkdir()
+    (rig / "notes" / "vej").symlink_to(rig / "notes" / "rigtig")
+    backup.restore(notes("vej/n.md"), force=True)
+    check((rig / "notes" / "rigtig" / "n.md").read_bytes() == b"ny" and (rig / "notes" / "vej").is_symlink(), "a folder that is a link within the notes is followed")
+    check(refused(notes("vej/n.md", "rigtig/n.md"), force=True), "and two notes that become one by it are refused")
+    (rig / "notes" / "vej").unlink()
+    shutil.rmtree(rig / "notes" / "rigtig")
 
 plans = rig / "kaliv-agent3-plans.db"
 with closing(sqlite3.connect(plans)) as conn:
@@ -676,6 +734,54 @@ if links:
     memories.unlink()
     if put_aside is not None:
         memories.write_bytes(put_aside)
+plans.write_bytes(b"gammel")
+
+print("two that are set to the same file, and an archive that changes")
+both = archive_of("both.tar.gz", {"data/agent3-plans.db": sqlite_bytes, "data/schedules.db": sqlite_bytes, "data/notes/n.md": b"ny"}, {
+    **{key: {"kind": "file", "sha256": backup._sha256_bytes(sqlite_bytes)} for key in ("agent3-plans.db", "schedules.db")}, "notes": {"kind": "dir", "files": {"n.md": backup._sha256_bytes(b"ny")}}})
+settings_of = {"by the same name": str(plans), "as the other's log": str(plans) + "-wal"}
+if links:
+    (far / "other.db").symlink_to(plans)
+    settings_of["through a link"] = str(far / "other.db")
+if os.name == "nt":
+    settings_of["in other letters"] = str(plans).upper()
+for what, path in settings_of.items():
+    with mock.patch.dict(os.environ, {"KALIV_SCHEDULES_DB": path}):
+        check(refused(both, force=True) and plans.read_bytes() == b"gammel", f"two databases on one file, {what}, are refused")
+with mock.patch.dict(os.environ, {"KALIV_AGENT3_PLAN_DB": str(rig / "notes" / "n.md")}):
+    check(refused(both, force=True) and not (rig / "notes" / "n.md").exists(), "and a database that is set to one of the notes")
+half_bad = archive_of("half_bad.tar.gz", {"data/agent3-plans.db": bytes(torn), "data/schedules.db": sqlite_bytes}, {
+    "agent3-plans.db": {"kind": "file", "sha256": backup._sha256_bytes(bytes(torn))}, "schedules.db": {"kind": "file", "sha256": backup._sha256_bytes(sqlite_bytes)}})
+with mock.patch.dict(os.environ, {"KALIV_SCHEDULES_DB": str(plans)}):
+    check(refused(half_bad, force=True, skip_damaged=True) and plans.read_bytes() == b"gammel", "also when one of them is left out: it is to stay as it is")
+
+bad_one = Path(archive_of("bad_one.tar.gz", {"data/agent3-plans.db": bytes(torn)}, {"agent3-plans.db": {"kind": "file", "sha256": backup._sha256_bytes(bytes(torn))}})).read_bytes()
+real_check = backup._check
+for how in ("another gets its name", "it is written over where it lies"):
+    changing = Path(base.name) / "changing.tar.gz"
+    changing.write_bytes(Path(one).read_bytes())
+    plans.write_bytes(b"gammel")
+
+    def changes(file, **more):
+        seen = real_check(file, **more)
+        if how.startswith("another"):
+            (out / "ny").write_bytes(bad_one)
+            try:
+                (out / "ny").replace(changing)
+            except PermissionError:
+                (out / "ny").unlink()  # Windows does not let go of a name that is in use
+        else:
+            changing.write_bytes(bad_one)
+        return seen
+
+    with mock.patch.object(backup, "_check", side_effect=changes):
+        try:
+            backup.restore(str(changing), force=True)
+            done = True
+        except (ValueError, OSError, EOFError, KeyError, tarfile.TarError):
+            done = False
+    now = plans.read_bytes()
+    check(now == (sqlite_bytes if how.startswith("another") else b"gammel") and done == how.startswith("another") and not list(rig.glob(".kaliv-restore-*")), f"an archive that changes after the check ({how}): only what was checked is put back", (done, now[:20]))
 plans.write_bytes(b"gammel")
 
 print("two restores, a restore and a backup, a restore and Kaliv")

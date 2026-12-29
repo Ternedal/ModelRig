@@ -145,11 +145,15 @@ If a database is damaged, the backup says `DAMAGED`, ends with an error, and hol
 log that lies beside a database it replaces. A backup and a restore wait for each other, and so do two of a kind.
 
 **A database that is damaged in the backup is not restored**, whether the backup said so or it shows now: the whole
-restore is refused, and nothing is changed. `restore FILE --skip-damaged` restores the rest and leaves what is there of
+restore is refused, and nothing is changed. The archive is held open from the check to the last file, and only what was
+checked is put back. `restore FILE --skip-damaged` restores the rest and leaves what is there of
 the damaged ones. `verify` ends with an error for a backup that holds one (`ok` is about the archive itself,
-`restorable` about whether what is in it can be put back). Both `verify` and `restore` look into every database.
+`restorable` about whether what is in it is whole and has a place on this machine). Neither says what a restore finds
+there: files that exist, links, or Kaliv running. Both look into every database.
 
-A link is followed: the file it leads to is replaced, and the link stays. A file with a hard link is refused.
+For databases and settings a link is followed: the file it leads to is replaced, and the link stays. A file with a hard
+link is refused, and so are two that are set to the same file. In the notes a folder that is a link is followed if it
+stays within the notes; a note that is a link is itself replaced, and what it led to is not touched.
 
 **Backups from this version (schema 3) cannot be restored by v2.0.23 or earlier.** The other way works.
 
@@ -173,9 +177,12 @@ every folder a backup has been made in. Backups without personal memory stay.
   rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
   neither damaged nor marked as personal: there was no personal memory then. That goes by the schema number in the
   archive, which is a rule and not a proof: nothing in a backup is signed.
-- **That goes for Kaliv's backups, not for files that are only called so.** An archive must have a manifest like ours. A
-  file that cannot be read must be the one that was noted when it was made (`kaliv-backup-folders.json`): it begins
-  the same way, or it is the same file on the disk, not written to since. Others are let be, and `LET BE` is said.
+- **That goes for Kaliv's backups, not for files that are only called so.** An archive must have a manifest like ours,
+  also if there is a store of personal memory in it. A file that cannot be read must be the very file that was noted
+  when it was made (`kaliv-backup-folders.json`): the same one on the disk, not written to since. Others are let be,
+  and `LET BE` is said. So a damaged **copy** of a backup is let be too: delete it yourself.
+- Keep the folder for backups. Just before it deletes a file, Kaliv looks whether it is still the one it has read, but
+  another program that swaps files under these names in that very moment is not kept out.
 - One that is out of reach just then (in use, no access) is not guessed at: it is said, and tried again.
 - If the list of backup folders (`kaliv-backup-folders.json`) cannot be read, the backup is made, but it says
   `BACKUP FOLDERS NOT KNOWN` and ends with an error: old ones in other folders are not found. The list is not written

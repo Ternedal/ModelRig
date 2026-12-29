@@ -66,7 +66,7 @@ import zlib
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import BinaryIO, NamedTuple, Optional
 
 BACKUP_SCHEMA = 3
 SUPPORTED_BACKUP_SCHEMAS = frozenset({1, 2, BACKUP_SCHEMA})
@@ -317,7 +317,7 @@ def _create(out_dir: str, work: str) -> str:
     archive = _take_name(out_dir, stamp)
     try:
         try:
-            _remember(out_dir, made={os.path.basename(archive): _known_by(tmp)})
+            _remember(out_dir, made={os.path.basename(archive): _which(os.stat(tmp))})
         except FoldersUnknown:
             pass  # as above
         os.replace(tmp, archive)
@@ -347,16 +347,14 @@ class FoldersUnknown(OSError):
     """The list is there, and cannot be read. That is not an empty one: it is not written over."""
 
 
-def _known_by(file: str) -> dict:
-    """What a file can be known by again when it cannot be read: how it begins, or, if that is what is
-    damaged, which file it is on the disk and when it was written."""
-    there = os.stat(file)
-    with open(file, "rb") as f:
-        return {"head": _sha256_bytes(f.read(64)), "file": [there.st_ino, there.st_mtime_ns]}
+def _which(file: os.stat_result) -> list[int]:
+    """Which file it is on the disk, and when it was last written to. A copy, and one that has got the
+    name since, is another. A file that was damaged where it lies is not."""
+    return [file.st_ino, file.st_mtime_ns]
 
 
-def _made() -> dict[str, dict[str, dict]]:
-    """The folders backups have been made in, and in each the names of those made there, with what they are known by."""
+def _made() -> dict[str, dict[str, list[int]]]:
+    """The folders backups have been made in, and in each the names of those made there, and which files they are."""
     try:
         with open(_folders_file(), encoding="utf-8") as f:
             made = json.load(f)
@@ -364,7 +362,7 @@ def _made() -> dict[str, dict[str, dict]]:
         return {}
     except (OSError, ValueError) as error:
         raise FoldersUnknown(f"{_folders_file()} cannot be read ({type(error).__name__})") from error
-    if not isinstance(made, dict) or not all(isinstance(names, dict) and all(isinstance(known, dict) for known in names.values()) for names in made.values()):
+    if not isinstance(made, dict) or not all(isinstance(names, dict) and all(isinstance(which, list) for which in names.values()) for names in made.values()):
         raise FoldersUnknown(f"{_folders_file()} is not a list of folders")
     return made
 
@@ -375,11 +373,11 @@ def folders() -> list[str]:
         return list(_made())
 
 
-def _remember(out_dir: str, *, made: Optional[dict[str, dict]] = None, gone: tuple[str, ...] = ()) -> None:
+def _remember(out_dir: str, *, made: Optional[dict[str, list[int]]] = None, gone: tuple[str, ...] = ()) -> None:
     folder, file = os.path.abspath(out_dir), _folders_file()
     with _folders_held():
         before = _made()
-        after = {**before, folder: {**{name: known for name, known in before.get(folder, {}).items() if name not in gone}, **(made or {})}}
+        after = {**before, folder: {**{name: which for name, which in before.get(folder, {}).items() if name not in gone}, **(made or {})}}
         if after == before:
             return
         with open(file + ".tmp", "w", encoding="utf-8") as f:
@@ -402,8 +400,14 @@ def _is_ours(manifest: dict) -> bool:
     return re.fullmatch(r"\d{8}-\d{6}", manifest["created"]) is not None and manifest["files"].keys() <= {item.key for item in items()}
 
 
-def _read_to_the_end(archive: str) -> None:
+def _tar(archive: BinaryIO) -> tarfile.TarFile:
+    archive.seek(0)
+    return tarfile.open(fileobj=archive, mode="r:gz")
+
+
+def _read_to_the_end(archive: BinaryIO) -> None:
     """tarfile stops when it has found the last file. What the archive ends with says whether it is all there."""
+    archive.seek(0)
     with gzip.open(archive, "rb") as content:
         while content.read(1 << 20):
             pass
@@ -411,21 +415,19 @@ def _read_to_the_end(archive: str) -> None:
 
 def holds_personal_memory(archive: str) -> Optional[bool]:
     """False only if it is certain that it does not. True also if it is one of Kaliv's and it cannot be
-    told (Anders, 29/12: those go too). None if it cannot even be read whose the file is. A file that is
-    out of reach is no answer, and raises."""
+    told (Anders, 29/12: those go too). None if it cannot even be read whose the file is, or if it is not
+    Kaliv's, whatever is in it. A file that is out of reach is no answer, and raises."""
+    with open(archive, "rb") as file:
+        return _may_hold(file)
+
+
+def _may_hold(archive: BinaryIO) -> Optional[bool]:
     from .memory.ownership import AGENT3, NEW, PERSONAL
 
-    store = None
     try:
-        with tarfile.open(archive, "r:gz") as tar:
-            names = []
-            for member in tar:
-                names.append(member.name)
-                if member.name == f"data/{MEMORY_KEY}":
-                    store = tar.extractfile(member).read()
-                    if _owner(store) == PERSONAL:
-                        return True
-            manifest = json.load(tar.extractfile("manifest.json"))
+        with _tar(archive) as tar:
+            names = tar.getnames()
+        manifest = _read_manifest(archive)
         if not _is_ours(manifest):
             return None
     except _UNREADABLE:
@@ -433,19 +435,23 @@ def holds_personal_memory(archive: str) -> Optional[bool]:
     # It is a backup of ours.
     try:
         _read_to_the_end(archive)
+        with _tar(archive) as tar:
+            store = _content(tar, f"data/{MEMORY_KEY}")
         about = manifest["files"].get(MEMORY_KEY)
         if store is None and about is None:
             owner = NEW
-        elif about.get("damaged") or _sha256_bytes(store) != about["sha256"] or _owner(store) == _NOT_KNOWN:
+        elif about.get("damaged") or _sha256_bytes(store) != about["sha256"]:
             return True
         else:
             owner = _owner(store)
+        if owner in (PERSONAL, _NOT_KNOWN):
+            return True
         if manifest["schema"] < _WITH_OWNER:
-            return False  # from before there was personal memory; a mark would have been seen above
+            return False  # from before there was personal memory
         listed = {"manifest.json"}
         for key, meta in manifest["files"].items():
             listed |= {f"data/{key}"} if meta["kind"] == "file" else {f"data/{key}/{rel}" for rel in meta["files"]}
-        whole = not _check(archive)[1] and sorted(names) == sorted(listed)
+        whole = not _check(archive).problems and sorted(names) == sorted(listed)
         return not (whole and owner in (AGENT3, NEW) and (about is None or about["owner"] == owner))
     except _UNREADABLE:
         return True
@@ -483,11 +489,6 @@ def _delete_work(folder: str) -> bool:
     return True
 
 
-def _is_the_one(path: str, known: dict) -> bool:
-    now = _known_by(path)
-    return any(now[what] == known.get(what) for what in now)
-
-
 class Pruned(NamedTuple):
     gone: list[str]
     left: list[str]      # to go, and could not be deleted
@@ -514,12 +515,16 @@ def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY
             if archive:
                 if now - time.mktime(time.strptime(archive[1], "%Y%m%d-%H%M%S")) <= days * 86400 or not os.path.isfile(path):
                     continue
-                personal = holds_personal_memory(path)
-                if personal is None and not _is_the_one(path, made.get(name, {})):
+                with open(path, "rb") as file:
+                    looked_at = _which(os.fstat(file.fileno()))
+                    personal = _may_hold(file)
+                if personal is None and looked_at != made.get(name):
                     pruned.not_ours.append(path)
                     continue
                 if personal is False:
                     continue
+                if _which(os.stat(path)) != looked_at:
+                    continue  # another one has got the name meanwhile: looked at next time
                 os.remove(path)
             elif not name.startswith(_WORK) or not os.path.isdir(path) or now - os.path.getmtime(path) <= 86400:
                 continue
@@ -538,60 +543,92 @@ def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY
     return pruned
 
 
-def _read_manifest(archive: str) -> dict:
-    with tarfile.open(archive, "r:gz") as tar:
-        try:
-            f = tar.extractfile("manifest.json")
-        except KeyError:
-            raise ValueError("not a Kaliv backup: no manifest.json")
-        if f is None:
-            raise ValueError("manifest.json is not a file")
-        return json.loads(f.read())
+def _read_manifest(archive: BinaryIO | str) -> dict:
+    if isinstance(archive, str):
+        with open(archive, "rb") as file:
+            return _read_manifest(file)
+    with _tar(archive) as tar:
+        content = _content(tar, "manifest.json")
+    if content is None:
+        raise ValueError("not a Kaliv backup: no manifest.json")
+    return json.loads(content)
+
+
+@dataclass
+class Checked:
+    """What has been looked at. What is restored is this, and not what another look would find."""
+    manifest: dict
+    checked: int
+    problems: list[str]   # the archive is not what was written
+    damaged: list[str]    # databases that were damaged when they were written, or are none
+    misplaced: list[str]  # what has no place on this machine, whatever is there
 
 
 def verify(archive: str) -> dict:
     """Check every stored file against its recorded hash WITHOUT extracting, and that the databases are whole.
 
-    ok: the archive is what was written. restorable: and what was written can be put back."""
-    checked, problems, damaged = _check(archive, databases=True)
-    return {"ok": not problems, "checked": checked, "problems": problems, "damaged": damaged, "restorable": not problems and not damaged}
+    ok: the archive is what was written. restorable: and all of it has a place, and can be put there. It
+    does not say what a restore finds there: a file that exists, a link, or Kaliv running."""
+    with open(archive, "rb") as file:
+        seen = _check(file, thorough=True)
+    return {
+        "ok": not seen.problems, "checked": seen.checked, "problems": seen.problems, "damaged": seen.damaged,
+        "misplaced": seen.misplaced, "restorable": not (seen.problems or seen.damaged or seen.misplaced),
+    }
 
 
-def _check(archive: str, *, databases: bool = False) -> tuple[int, list[str], list[str]]:
-    manifest = _read_manifest(archive)
+def _files_of(manifest: dict) -> dict:
+    """Raises unless the manifest is formed as ours are."""
     if manifest.get("schema") not in SUPPORTED_BACKUP_SCHEMAS:
         raise ValueError(f"unsupported backup schema: {manifest.get('schema')}")
+    files = manifest.get("files")
+    for meta in files.values() if isinstance(files, dict) else [None]:
+        one = isinstance(meta, dict) and meta.get("kind") == "file" and isinstance(meta.get("sha256"), str)
+        if not one and not (isinstance(meta, dict) and meta.get("kind") == "dir" and isinstance(meta.get("files"), dict)):
+            raise ValueError("the list in the archive is not one that Kaliv writes")
+    return files
 
-    problems: list[str] = []
-    damaged: list[str] = []
-    checked = 0
-    with tarfile.open(archive, "r:gz") as tar:
+
+def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
+    manifest = _read_manifest(archive)
+    seen = Checked(manifest, 0, [], [], [])
+    kinds = {it.key: it.kind for it in items()}
+    with _tar(archive) as tar:
         names = frozenset(tar.getnames())
-        for key, meta in manifest["files"].items():
-            if meta["kind"] == "file":
-                content = _content(tar, f"data/{key}")
-                if content is None:
-                    problems.append(f"missing from archive: {key}")
-                elif _sha256_bytes(content) != meta["sha256"]:
-                    problems.append(f"hash mismatch: {key}")
-                else:
-                    checked += 1
-                    if meta.get("damaged") or (databases and key.endswith(".db") and _damage(content)):
-                        damaged.append(key)
+
+        def same(member: str, want: str, what: str) -> Optional[bytes]:
+            content = _content(tar, member)
+            if content is None:
+                seen.problems.append(f"missing from archive: {what}")
+            elif _sha256_bytes(content) != want:
+                seen.problems.append(f"hash mismatch: {what}")
             else:
-                for rel, want in meta["files"].items():
-                    content = _content(tar, _member(names, key, rel))
-                    if content is None:
-                        problems.append(f"missing from archive: {key}/{rel}")
-                    elif _sha256_bytes(content) != want:
-                        problems.append(f"hash mismatch: {key}/{rel}")
-                    else:
-                        checked += 1
+                seen.checked += 1
+                return content
+            return None
+
+        for key, meta in _files_of(manifest).items():
+            if kinds.get(key, meta["kind"]) != meta["kind"]:
+                seen.misplaced.append(f"{key} is a {meta['kind']} in the archive, and is to be a {kinds[key]}")
+            if meta["kind"] == "file":
+                content = same(f"data/{key}", meta["sha256"], key)
+                if content is not None and (meta.get("damaged") or (thorough and key.endswith(".db") and _damage(content))):
+                    seen.damaged.append(key)
+                continue
+            places: set[str] = set()
+            for rel, want in meta["files"].items():
+                member = _member(names, key, rel)
+                same(member, want, f"{key}/{rel}")
+                place = os.path.normcase("/".join(_parts(member) or [""]))
+                if not _parts(member) or place in places:
+                    seen.misplaced.append(f"{key}/{rel} leads out of its folder, or is there twice")
+                places.add(place)
     try:
         _read_to_the_end(archive)
     except (EOFError, gzip.BadGzipFile, zlib.error) as error:
-        problems.append(f"the archive is cut off or damaged at its end ({error})")
-    return checked, problems, sorted(damaged)
+        seen.problems.append(f"the archive is cut off or damaged at its end ({error})")
+    seen.damaged.sort()
+    return seen
 
 
 def _damage(database: bytes) -> bool:
@@ -622,20 +659,27 @@ def _content(tar: tarfile.TarFile, name: str) -> Optional[bytes]:
     return None if f is None else f.read()
 
 
-def _inside(root: str, member: str, *, windows: bool = os.name == "nt") -> str:
-    """Where a file of the folder [root] goes. The names are the archive's, and nobody knows who made
-    it: one that leads out of the folder is refused, also through a link that lies in it."""
+def _parts(member: str, *, windows: bool = os.name == "nt") -> list[str]:
+    """The folders and the name of a file of a folder, or nothing if one of them leads out of it. The
+    names are the archive's, and nobody knows who made it."""
     parts = member.split("/")[2:]
     for part in parts:
         if part in ("", ".", "..") or "\0" in part or (windows and (re.search(r'[\\:]', part) or part[-1] in ". ")):
-            raise ValueError(f"the archive has a file that does not belong in {root}: {member}")
+            return []
+    return parts
+
+
+def _inside(root: str, member: str) -> str:
+    """Where a file of the folder [root] goes. A folder in it that is a link may lead elsewhere in it, and
+    not out of it. If the file itself is a link, the link is replaced, and not what it leads to."""
+    parts = _parts(member)
     if not parts:
-        raise ValueError(f"the archive has a file without a name: {member}")
+        raise ValueError(f"the archive has a file that does not belong in {root}: {member}")
     dest = os.path.join(root, *parts)
     real, folder = os.path.realpath(root), os.path.realpath(os.path.dirname(dest))
     if folder != real and not folder.startswith(os.path.join(real, "")):
         raise ValueError(f"a link leads out of {root}: {dest}")
-    return dest
+    return os.path.join(folder, parts[-1])
 
 
 def _stopped(targets: dict[str, Item]):
@@ -680,34 +724,45 @@ def restore(archive: str, force: bool = False, skip_damaged: bool = False) -> di
     with _alone(wait=10):
         targets = {it.key: _by_its_one_name(it) for it in items()}
         with _stopped(targets):
-            return _restore(archive, targets, force, skip_damaged)
+            with open(archive, "rb") as file:  # one and the same from the check to the last file, whatever gets its name
+                return _restore(file, targets, force, skip_damaged)
 
 
-def _restore(archive: str, targets: dict[str, Item], force: bool, skip_damaged: bool) -> dict:
-    check = verify(archive)
-    if not check["ok"]:
-        raise ValueError(f"archive failed verification, refusing to restore: {check['problems']}")
+def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged: bool) -> dict:
+    seen = _check(archive, thorough=True)
+    if seen.problems or seen.misplaced:
+        raise ValueError(f"archive failed verification, refusing to restore: {[*seen.problems, *seen.misplaced]}")
 
-    skipped = check["damaged"]
+    skipped = seen.damaged
     if skipped and not skip_damaged:
         raise ValueError(
             f"damaged in the backup itself: {', '.join(skipped)}. Nothing has been changed. Use another backup, or --skip-damaged "
             "to restore the rest and leave what is there of these"
         )
 
-    manifest = _read_manifest(archive)
+    manifest = seen.manifest
     put: list[tuple[str, str, str]] = []  # the file in the archive, where it goes, its hash
     clashes: list[str] = []
     cut_off: list[str] = []
     databases: set[str] = set()
-    with tarfile.open(archive, "r:gz") as tar:
+    taken: dict[str, str] = {}  # each place in use, and by what
+
+    def take(path: str, what: str) -> None:
+        other = taken.setdefault(os.path.normcase(path), what)
+        if other != what:
+            raise ValueError(f"{other} and {what} are set to the same file ({path}): one would be put over the other")
+
+    with _tar(archive) as tar:
         names = frozenset(tar.getnames())
     for key, meta in manifest["files"].items():
         it = targets.get(key)
-        if it is None or key in skipped:
+        if it is None:
             continue  # schema-1 archives may contain keys not known here
-        if meta["kind"] != it.kind:
-            raise ValueError(f"the archive has {key} as a {meta['kind']}, and it is a {it.kind}")
+        if it.kind == "file":
+            for beside in ("", *_BESIDE, *(name + _AWAY for name in _BESIDE)) if it.database else ("",):
+                take(it.path + beside, key)
+        if key in skipped:
+            continue
         if it.kind == "file":
             if os.path.isfile(it.path) and os.stat(it.path).st_nlink > 1:
                 # Only one of them would get the new file, and nothing says which is the right one.
@@ -722,7 +777,9 @@ def _restore(archive: str, targets: dict[str, Item], force: bool, skip_damaged: 
         else:
             for rel, digest in meta["files"].items():
                 member = _member(names, key, rel)
-                put.append((member, _inside(it.path, member), digest))
+                dest = _inside(it.path, member)
+                take(dest, f"{key}/{rel}")
+                put.append((member, dest, digest))
             # A folder with nothing in it is what a restore that was refused or cut off can leave.
             clashes += [it.path] if os.path.lexists(it.path) and not (os.path.isdir(it.path) and not _walk(it.path)) else []
     if cut_off:
@@ -738,7 +795,7 @@ def _restore(archive: str, targets: dict[str, Item], force: bool, skip_damaged: 
         for key in manifest["files"]:
             if key in targets and targets[key].kind == "dir":
                 os.makedirs(targets[key].path, exist_ok=True)
-        with tarfile.open(archive, "r:gz") as tar:
+        with _tar(archive) as tar:
             for member, dest, digest in put:
                 ready.append((_beside(tar, member, dest, digest), dest))
         in_the_way = [dest for _new, dest in ready if os.path.isdir(dest) and not os.path.islink(dest)]
@@ -832,7 +889,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.cmd == "prune":
         return _say_pruned(args.out)
     if args.cmd == "verify":
-        res = verify(args.archive)
+        try:
+            res = verify(args.archive)
+        except (*_UNREADABLE, OSError) as why:
+            print(f"NOT A BACKUP THAT CAN BE READ: {why}", file=sys.stderr)
+            return 1
         print(json.dumps(res, indent=2))
         return 0 if res["restorable"] else 1
     if args.cmd == "restore":
@@ -840,7 +901,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         try:
             res = restore(args.archive, force=args.force, skip_damaged=args.skip_damaged)
-        except (ValueError, OSError, StoreInUse) as why:
+        except (*_UNREADABLE, OSError, StoreInUse) as why:
             print(f"NOT RESTORED: {why}", file=sys.stderr)
             return 1
         print(f"restored {len(res['restored'])} files")
