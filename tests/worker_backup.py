@@ -165,7 +165,7 @@ check(os.path.exists(archive), "create: archive written")
 check(archive.endswith(".tar.gz"), "create: archive is a gzip tarball")
 check(not os.path.exists(archive + ".tmp"), "create: no leftover temp file")
 manifest = backup._read_manifest(archive)
-check(manifest["schema"] == 2, "schema: expanded 2.x inventory writes schema 2")
+check(manifest["schema"] == 3, "schema: a backup that says whose the memories are writes schema 3")
 check(1 in backup.SUPPORTED_BACKUP_SCHEMAS, "schema: current code retains schema-1 restore compatibility")
 
 verified = backup.verify(archive)
@@ -177,6 +177,9 @@ check(verified["checked"] == len(before), "verify: every seeded file is in the a
 legacy = os.path.join(_root, "legacy-schema-1.tar.gz")
 archive_with_schema(archive, legacy, 1)
 check(backup.verify(legacy)["ok"], "schema: current code still verifies legacy schema 1")
+archive_with_schema(archive, legacy, 2)
+check(backup.verify(legacy)["ok"], "schema: and schema 2, of v2.0.23 and before")
+archive_with_schema(archive, legacy, 1)
 future = os.path.join(_root, "unsupported-schema.tar.gz")
 archive_with_schema(archive, future, 999)
 try:
@@ -248,7 +251,7 @@ check(len(forced["restored"]) == len(before), "restore --force: overwrites clean
 wipe()
 empty = backup.create(os.path.join(_root, "empty"))
 check(backup.verify(empty)["ok"], "create: an empty rig produces a valid empty backup")
-check(backup._read_manifest(empty)["schema"] == 2, "create: empty rig still emits current schema 2")
+check(backup._read_manifest(empty)["schema"] == 3, "create: empty rig still emits current schema 3")
 
 # --- complete-rig orchestration contract -----------------------------------
 # Keep this in the existing backup test instead of adding a new tests/*.py file:

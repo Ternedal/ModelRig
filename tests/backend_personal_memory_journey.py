@@ -144,6 +144,18 @@ def wait_for(what, seconds=20):
     return what()
 
 
+def held(store, lock):
+    """Whether a restore would be refused, as worker/app/backup.py asks."""
+    sys.path.insert(0, str(REPO / "worker"))
+    from app.memory.one_writer import StoreInUse, hold
+
+    try:
+        hold(Path(os.path.realpath(store)), wait=0, lock=lock).close()
+    except (StoreInUse, PermissionError):
+        return True
+    return False
+
+
 def everything_in(folder):
     return {str(f.relative_to(folder)): f.read_bytes() if f.is_file() else None for f in folder.rglob("*")}
 
@@ -318,6 +330,8 @@ def main():
             check(all(w not in log for w in ("Solsikke", "Kornblomst", "Pjuske", "Boble", "Forgetbar", "Hurtig", first["id"], now["id"])), "no memory and no id is in the rig's log")
 
         with Rig(folder, ollama) as rig:
+            for store, lock in (("MODELRIG_DATA", ".lock"), ("KALIV_AGENT3_MEMORY_DB", ".writer.lock")):
+                check(held(rig.env[store], lock), f"while it runs, a restore does not get the lock beside {store}")
             check(known_after := [m["value"] for m in rig.memories(watch)], "after one more restart the rig still remembers")
             check(not any("bar" in value for value in known_after), "but not what was forgotten or corrected", known_after)
 

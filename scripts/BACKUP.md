@@ -141,7 +141,15 @@ a new backup, and keep an old one only if you know that Kaliv was stopped.
 file itself before it looks. Use this version or a later one; it reads the old archives.
 
 If a database is damaged, the backup says `DAMAGED`, ends with an error, and holds the rest. Stop Kaliv before a
-**restore**. It removes the log that lies beside a database it replaces.
+**restore**: while the backend runs, or a worker that writes memories, it is refused, also with `--force`. It removes the
+log that lies beside a database it replaces. A backup and a restore wait for each other, and so do two of a kind.
+
+**A database that is damaged in the backup is not restored**, whether the backup said so or it shows now: the whole
+restore is refused, and nothing is changed. `restore FILE --skip-damaged` restores the rest and leaves what is there of
+the damaged ones. `verify` ends with an error for a backup that is known to hold one (`ok` is about the archive itself,
+`restorable` about whether it can be put back).
+
+**Backups from this version (schema 3) cannot be restored by v2.0.23 or earlier.** The other way works.
 
 **What a restore refuses, before it changes anything:** an archive that fails its check; a file that would land
 outside the notes folder, by its name or through a link; a kind of item that does not fit; and, without `--force`,
@@ -158,9 +166,12 @@ forgotten is gone from the backups by then. It happens when a new backup is made
 `python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, in
 every folder a backup has been made in. Backups without personal memory stay.
 
-- **One where it cannot be told is deleted too** (Anders, 29/12): the archive cannot be read, its memory store was damaged,
-  or there are memories in it and nothing says whose. The rest of such a backup is lost too. Backups from v2.0.23 and
-  before stay, unless they cannot be read: there was no personal memory then.
+- **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing or is
+  not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
+  rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
+  neither damaged nor marked as personal: there was no personal memory then.
+- **That goes for Kaliv's backups, not for files that are only called so.** A file that cannot be read is deleted only if
+  it is on the list of backups made here (`kaliv-backup-folders.json`). Another one is let be, and `LET BE` is said.
 - One that is out of reach just then (in use, no access) is not guessed at: it is said, and tried again.
 - If the list of backup folders (`kaliv-backup-folders.json`) cannot be read, the backup is made, but it says
   `BACKUP FOLDERS NOT KNOWN` and ends with an error: old ones in other folders are not found. The list is not written

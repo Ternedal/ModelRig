@@ -40,12 +40,12 @@ def _try(file: IO[bytes]) -> bool:
     return True
 
 
-def hold(store: Path, *, wait: float | None = None) -> IO[bytes]:
+def hold(store: Path, *, wait: float | None = None, lock: str = ".writer.lock") -> IO[bytes]:
     """The lock beside the store, held until it is closed or the process ends, however it ends.
 
     The file is never removed: that would let two in.
     """
-    file = open(store.with_name(store.name + ".writer.lock"), "ab")
+    file = open(store.with_name(store.name + lock), "ab")
     try:
         deadline = time.monotonic() + (WAIT_SECONDS if wait is None else wait)
         while not _try(file):

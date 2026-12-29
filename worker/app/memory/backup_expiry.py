@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 def look_once() -> None:
     for folder in backup.folders():
         try:
-            gone, left = backup.prune(folder)
+            gone, left, not_ours = backup.prune(folder)
         except FileNotFoundError:
             continue  # a disk that is not there now: looked for again
         except Exception as error:  # one folder must not keep the others
@@ -27,6 +27,8 @@ def look_once() -> None:
             log.info("backups with personal memory: %d older than %d days deleted", len(gone), backup.PERSONAL_MEMORY_DAYS)
         if left:
             log.warning("backups with personal memory: %d older than %d days could NOT be deleted", len(left), backup.PERSONAL_MEMORY_DAYS)
+        if not_ours:
+            log.info("backups: %d files are called as one, but cannot be read and were not made here; let be", len(not_ours))
 
 
 class BackupExpiry:

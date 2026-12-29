@@ -112,7 +112,8 @@ Personal memory must not be switched on for real data until each of these is clo
    tried on the rig: a new backup deletes the old ones beside it, and the worker looks four times a day while memory
    is on, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
    memory off nobody looks but the next backup. Where it cannot be
-   told whether memory is in an old archive, it is deleted too (Anders 29/12, #2541 comment 8186843524). A restore brings back what was forgotten since, and says so.
+   told whether memory is in an old archive, it is deleted too (Anders 29/12, #2541 comment 8186843524),
+   if Kaliv made it; a file that is only called as a backup is let be. A restore brings back what was forgotten since, and says so.
    See `scripts/BACKUP.md`.
 4. A physical run on Windows and Android.
 5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open
