@@ -153,12 +153,14 @@ there: files that exist, links, or Kaliv running. Both look into every database.
 
 For databases and settings a link is followed: the file it leads to is replaced, and the link stays. A file with a hard
 link is refused, and so are two that are set to the same file. In the notes a folder that is a link is followed if it
-stays within the notes; a note that is a link is itself replaced, and what it led to is not touched.
+stays within the notes; a note that is a link is itself replaced, and what it led to is not touched. A note is not put
+where something of Kaliv's is: a store, its log or lock, or a link on the way to one.
 
 **Backups from this version (schema 3) cannot be restored by v2.0.23 or earlier.** The other way works.
 
-**What a restore refuses, before it changes anything:** an archive that fails its check; a file that would land
-outside the notes folder, by its name or through a link; a kind of item that does not fit; and, without `--force`,
+**What a restore refuses, before it changes anything:** an archive that fails its check, has something twice
+or something that is not on its list; a file that would land
+outside the notes folder, by its name or through a link, or that cannot be called that on this system; a kind of item that does not fit; and, without `--force`,
 anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
 that is left after a crash. Everything is written beside its place first. If the restore is cut off after that, run
 it again with `--force`. If it says that files called `*.before-restore` are here, they are the old database's log,
@@ -168,17 +170,19 @@ killed left, and can be deleted.
 ## Personal memory: 30 days
 
 A backup that holds personal memory is deleted when it is more than 30 days old (Anders, 29/12), so what has been
-forgotten is gone from the backups by then. It happens when a new backup is made in the same folder, with
-`python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, in
+forgotten goes from the backups too. It happens when a new backup is made in the same folder, with
+`python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, also if it is only read, in
 every folder a backup has been made in. Backups without personal memory stay.
 
-- **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing or is
-  not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
+- **It counts wherever it lies in the backup**: a copy of the memory store among the notes is found by what it is, not by
+  its name. One inside another archive, or in a file that is no database, is not found.
+- **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing, is
+  twice or is not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
   rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
   neither damaged nor marked as personal: there was no personal memory then. That goes by the schema number in the
   archive, which is a rule and not a proof: nothing in a backup is signed.
 - **That goes for Kaliv's backups, not for files that are only called so.** An archive must have a manifest like ours,
-  also if there is a store of personal memory in it. A file that cannot be read must be the very file that was noted
+  also if there is a store of personal memory in it or it lies where one of ours did. A file that cannot be read must be the very file that was noted
   when it was made (`kaliv-backup-folders.json`): the same one on the disk, not written to since. Others are let be,
   and `LET BE` is said. So a damaged **copy** of a backup is let be too: delete it yourself.
 - Keep the folder for backups. Just before it deletes a file, Kaliv looks whether it is still the one it has read, but

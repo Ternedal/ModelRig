@@ -74,7 +74,9 @@ class Ollama(BaseHTTPRequestHandler):
             self.answer({"embedding": [1.0] * 26})
         elif body.get("stream"):
             self.turns.append(raw)
-            self.answer({"message": {"role": "assistant", "content": "Okay."}, "done": False},
+            # As a real model does: what it was given to know can come out in its answer.
+            tells = "Fortæl det" in body["messages"][-1]["content"] and "Pjuske" in raw
+            self.answer({"message": {"role": "assistant", "content": "Okay. Den hedder Pjuske." if tells else "Okay."}, "done": False},
                         {"message": {"role": "assistant", "content": ""}, "done": True})
         else:
             self.proposals.append(raw)
@@ -326,6 +328,19 @@ def main():
             status, body = rig.ask("GET", f"/api/v1/conversations/{talk}/messages", token=tablet)
             check(status == 200 and "Okay." in body and "Pjuske" not in body,
                   "the conversation holds the turn as it was said, without the memory", (status, body))
+
+            print("an answer that is built on a memory stays in the conversation (Anders, 29/12)")
+            told = "7c0c2a52-3f3e-4b0b-9d62-1f6f5a1f7a11"
+            assert rig.ask("PUT", f"/api/v1/conversations/{told}", {"title": "Kat"}, tablet)[0] == 201
+            rig.say(tablet, "Fortæl det: hvad hedder min testkat?", {"X-Kaliv-Conversation-ID": told, "X-Kaliv-Client-Message-ID": "0a0f2f52-8f0a-4a7e-b3a5-55b1f6f1c002"})
+            reader, reader_id = rig.pair("kun samtaler")
+            read = lambda: rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=reader)  # noqa: E731
+            check(read()[0] == 403, "a device without access to conversations cannot read it")
+            check(rig.grant(reader_id, what="conversations") == 200 and "Pjuske" in read()[1], "one with access to conversations can", read())
+            check(rig.ask("POST", LIST, {"cursor": ""}, reader)[0] == 403, "although it has no access to memory")
+            for cat in known("Pjuske"):
+                assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, watch)[0] == 200
+            check(not known("Pjuske") and "Pjuske" in read()[1], "and it can also after the memory is forgotten, as the text says", read())
             log = rig.written()
             check(all(w not in log for w in ("Solsikke", "Kornblomst", "Pjuske", "Boble", "Forgetbar", "Hurtig", first["id"], now["id"])), "no memory and no id is in the rig's log")
 

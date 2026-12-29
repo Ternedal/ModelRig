@@ -592,6 +592,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_memory4_one_way_in.py`
 - `tests/worker_memory4_one_writer.py`
 - `tests/worker_memory4_personal_journey.py`
+- `tests/worker_memory4_tests_keep_out.py`
 - `tests/worker_memory_forget_chain.py`
 - `tests/worker_migrate.py`
 - `tests/worker_netguard.py`

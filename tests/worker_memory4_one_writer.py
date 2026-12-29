@@ -14,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "worker"), str(ROOT / "tests")]
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+import own_rig  # noqa: E402,F401  before the worker: it must not find the files of a real rig
 passed = failed = 0
 
 # A worker: mounts the writer as app/entrypoint.py does, says what came of it, and lives until its input ends.

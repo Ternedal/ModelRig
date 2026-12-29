@@ -203,7 +203,7 @@ third.mkdir()
 check(command(third, "restore", str(windows)).returncode == 0 and (third / "notes" / "sub" / "dyb.md").is_file(), "and can be restored, its folders too")
 
 said, heard = io.StringIO(), io.StringIO()
-with mock.patch.object(backup, "verify", return_value={"ok": False, "checked": 1, "problems": ["hash mismatch: x"]}), redirect_stdout(said), redirect_stderr(heard):
+with mock.patch.object(backup, "verify", return_value={"ok": False, "checked": 1, "problems": ["hash mismatch: x"], "misplaced": [], "damaged": []}), redirect_stdout(said), redirect_stderr(heard):
     code = backup.main(["create", "--out", str(Path(base.name) / "unverified")])
 check(code == 1 and "NOT VERIFIED" in heard.getvalue() and "verified)" not in said.getvalue(), "one that fails its check is not called verified", said.getvalue())
 
@@ -213,6 +213,13 @@ there = os.environ.pop("KALIV_TOOLS_DIR")
 same = [backup._notes_dir() == tools.tools_dir()]
 os.environ["KALIV_TOOLS_DIR"] = there
 check(all([*same, backup._notes_dir() == tools.tools_dir()]), "the notes are where the tools have them")
+
+try:
+    (Path(base.name) / "a-link").symlink_to(rig)
+    (Path(base.name) / "a-link").unlink()
+    links = True
+except OSError:
+    links = False  # Windows, without the right to make them
 
 print("how long it lasts")
 out = Path(base.name) / "lasts"
@@ -379,6 +386,40 @@ for what, manifest in (("no manifest", None), ("a manifest of its own", {"schema
             new.addfile(info, io.BytesIO(good))
     whole.write_bytes(Path(theirs_too).read_bytes())
     check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), f"also with a real store of personal memory in it, and {what}")
+own = backup.create(str(out))
+Path(own).replace(whole)
+content = whole.read_bytes()
+noted(whole)
+hurt_where_it_lies(whole, Path(theirs_too).read_bytes())
+check(backup._which(os.stat(whole)) == backup._made()[str(out)][whole.name] and backup.prune(str(out)) == ([], [], [str(whole)]) and whole.exists(), "somebody's archive is let be also if it lies where ours did, as the same file on the disk")
+hurt_where_it_lies(whole, gzip.compress(b"min egen tekst"))
+check(backup.prune(str(out)) == ([], [], [str(whole)]), "and so is something else that is whole")
+hurt_where_it_lies(whole, content[:len(content) // 2])
+check(backup.prune(str(out)) == ([str(whole)], [], []), "but not our own, cut off")
+if links:
+    (out / "elsewhere.gz").write_bytes(Path(backup.create(str(out))).read_bytes())
+    DB.write_bytes(good)
+    theirs_too = backup.create(str(Path(base.name) / "linked-to"))
+    DB.unlink()
+    whole.symlink_to(theirs_too)
+    check(backup.prune(str(out)) == ([], [], [str(whole)]) and whole.is_symlink(), "a link is no backup that was made here, whatever it leads to")
+    whole.unlink()
+    (out / "elsewhere.gz").unlink()
+
+print("personal memory in another place in the backup")
+(rig / "notes").mkdir(exist_ok=True)
+for name, content, says in (
+    ("gammel-hukommelse.db", good, True), ("uden-endelse", good, True), ("uden-maerke.db", good[:68] + bytes(4) + good[72:], True),
+    ("beskadiget.db", good[:4096] + b"\xff" * 4096 + good[8192:], True), ("agent3.db", good[:68] + b"KAG1" + good[72:], False),
+    ("noter.md", b"tabellen hedder agent_memories, og KPM1 er maerket", False), ("tegn.md", b"x" * 68 + b"KPM1", False),
+):
+    (rig / "notes" / name).write_bytes(content)
+    made = aged(backup.create(str(out)), 50)
+    seen = backup.verify(str(made)), backup.holds_personal_memory(str(made)), backup.prune(str(out))
+    check(seen[0]["ok"] and seen[1] is says and seen[2] == (([str(made)], [], []) if says else ([], [], [])), f"among the notes, {name}: {'goes' if says else 'stays'}", seen)
+    made.unlink(missing_ok=True)
+    (rig / "notes" / name).unlink()
+
 DB.write_bytes(good)
 ours = Path(backup.create(str(out)))
 ours.replace(whole)
@@ -558,6 +599,9 @@ def fits(name, windows):
     return bool(backup._parts(f"data/notes/{name}", windows=windows))
 
 
+bad += ["NUL", "nul.txt", "con/x.md", "COM1.tar.gz", "Lpt9", "aux .md", "CONOUT$", "COM\u00b9", "a?.md", "a|b", 'a"b', "a<b", "a*", "a\tb"]
+check([n for n in ("console.md", "com10", "nul-er-nul.md", "a.con", "æøå (2).md", ".skjult", "com") if not fits(n, True)] == [], "names that only look like them are let through")
+check(all(fits(n, False) for n in ("NUL", "a?.md", "a|b")), "and here they are names like others")
 check([n for n in bad if fits(n, True)] == [] and fits("a/b c.md", True) and fits(r"a\b:c.", False), "on Windows also with its own signs")
 old_way = archive_of("notes.tar.gz", {"data/notes/../../ud.txt": b"ny"}, {"notes": {"kind": "dir", "files": {r"..\..\ud.txt": backup._sha256_bytes(b"ny")}}})
 check(refused(old_way, force=True) and everything() == before, "nor by the old Windows names")
@@ -577,6 +621,42 @@ for what, archive in {
 with mock.patch.object(backup.os.path, "normcase", side_effect=str.lower):
     seen = backup.verify(notes("A.md", "a.md"))
     check(seen["misplaced"] and refused(notes("A.md", "a.md"), force=True), "two notes that are one where case does not count are refused", seen)
+DIGEST = backup._sha256_bytes(b"ny")
+whole_list = {"notes": {"kind": "dir", "files": {"n.md": DIGEST}}}
+
+
+def with_members(*members):
+    path = Path(base.name) / "members.tar.gz"
+    with tarfile.open(path, "w:gz") as new:
+        for name, bytes_ in (*members, ("manifest.json", json.dumps({"schema": 3, "made_by": backup._MADE_BY, "created": "20260101-000000", "files": whole_list}).encode())):
+            info = tarfile.TarInfo(name)
+            if bytes_ is None:
+                info.type, info.linkname = tarfile.SYMTYPE, "data/notes/n.md"
+                new.addfile(info)
+                continue
+            info.size = len(bytes_)
+            new.addfile(info, io.BytesIO(bytes_))
+    return str(path)
+
+
+NOTE = ("data/notes/n.md", b"ny")
+for what, archive in {
+    "the same name twice, with other content first": with_members(("data/notes/n.md", b"en anden"), NOTE),
+}.items():
+    seen = backup.verify(archive)
+    check(not seen["ok"] and not seen["restorable"] and refused(archive, force=True), f"an archive with {what} is not whole", seen)
+for what, members in {"a file that is not on the list": (NOTE, ("data/notes/ekstra.md", b"x")), "something beside": (NOTE, ("readme.txt", b"x")), "a link that is not on it": (NOTE, ("data/notes/link.md", None)), "two manifests": (("manifest.json", b"{}"), NOTE)}.items():
+    archive = with_members(*members)
+    seen = backup.verify(archive)
+    check(not seen["ok"] and refused(archive, force=True), f"nor one with {what}", seen)
+strange_key = archive_of("strange.tar.gz", {"data/unknown.db": b""}, {"unknown.db": {"kind": "file", "sha256": backup._sha256_bytes(b"")}})
+seen = backup.verify(strange_key)
+check(seen["misplaced"] and not seen["restorable"] and refused(strange_key), "something we have no place for is said, and not passed over", seen)
+with mock.patch.object(backup, "_parts", return_value=[]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as said:
+    (rig / "notes" / "n.md").write_bytes(b"ny")
+    code = backup.main(["create", "--out", str(Path(base.name) / "misplaced")])
+    (rig / "notes" / "n.md").unlink()
+check(code == 1 and "NOT VERIFIED" in said.getvalue(), "a backup that could not be put back is not called verified", said.getvalue())
 for what, manifest in (("no files", {"schema": 3}), ("an item without a kind", {"schema": 3, "files": {"audit.db": {}}}), ("no list", [])):
     formed = archive_of("formed.tar.gz", {}, {}, whole=manifest or [1])
     said = io.StringIO()
@@ -736,6 +816,87 @@ if links:
         memories.write_bytes(put_aside)
 plans.write_bytes(b"gammel")
 
+print("a note where something of Kaliv's is")
+MINE = {"MEMORY": "KALIV_AGENT3_MEMORY_DB", "OTHER": "KALIV_AGENT3_PLAN_DB"}
+from app.memory.one_writer import StoreInUse as InUse, hold as grab  # noqa: E402
+
+shutil.rmtree(rig / "notes", ignore_errors=True)
+(rig / "notes").mkdir()
+(far / "actual.db").write_bytes(good)
+with_store = lambda name: archive_of("over.tar.gz", {STORE: good, f"data/notes/{name}": b"ny"}, {backup.MEMORY_KEY: {"kind": "file", "sha256": backup._sha256_bytes(good)}, "notes": {"kind": "dir", "files": {name: DIGEST}}})  # noqa: E731
+only_note = lambda name: notes(name)  # noqa: E731
+places = {"its lock": ("m.db", "m.db.writer.lock"), "its log": ("m.db", "m.db-wal"), "the file itself": ("m.db", "m.db"), "what a restore moves aside": ("m.db", "m.db-wal.before-restore")}
+for what, (store_name, note) in places.items():
+    with mock.patch.dict(os.environ, {"KALIV_AGENT3_MEMORY_DB": str(rig / "notes" / store_name)}):
+        for archive in (with_store(note), only_note(note)):
+            check(refused(archive, force=True) and not (rig / "notes" / note).exists() or note.endswith(".lock") and refused(archive, force=True) and (rig / "notes" / note).read_bytes() != b"ny", f"a note is not put where {what} is, with the store in the archive or not")
+with mock.patch.dict(os.environ, {"MODELRIG_DATA": str(rig / "notes" / "d.json")}):
+    check(refused(only_note("d.json.lock"), force=True), "nor where the backend's lock is")
+with mock.patch.dict(os.environ, {"KALIV_DATA_DIR": str(rig / "notes")}):
+    check(all(refused(only_note(name), force=True) for name in ("kaliv-backup-folders.json", "kaliv-backup.writer.lock", "kaliv-audit.db")), "nor where our own list and lock are, nor another store")
+if links:
+    (rig / "notes" / "m.db").symlink_to(far / "actual.db")
+    (rig / "notes" / "one.db").symlink_to("m.db")
+    (far / "in").symlink_to(rig / "notes" / "sub")
+    (rig / "notes" / "sub").mkdir()
+    (rig / "notes" / "to-far").symlink_to(rig / "notes" / "sub")
+    for what, store, note in (("the link that the store is set to", "notes/m.db", "m.db"), ("the second link on the way", "notes/one.db", "m.db"), ("a linked folder on the way", "notes/to-far/x.db", "to-far")):
+        with mock.patch.dict(os.environ, {"KALIV_AGENT3_MEMORY_DB": str(rig / store)}):
+            for archive in (with_store(note), only_note(note)):
+                was = os.readlink(rig / "notes" / note)
+                check(refused(archive, (ValueError, OSError), force=True) and os.readlink(rig / "notes" / note) == was and (far / "actual.db").read_bytes() == good, f"a note does not take the place of {what}")
+    with mock.patch.dict(os.environ, {"KALIV_AGENT3_MEMORY_DB": str(rig / "notes" / "m.db")}):
+        held = []
+        real_put = backup._put
+        ASK = "import sys; from pathlib import Path; from app.memory.one_writer import hold; hold(Path(sys.argv[1]).resolve(), wait=0)"
+
+        def asks(*a, **k):
+            real_put(*a, **k)
+            held.append(subprocess.run([sys.executable, "-c", ASK, os.environ["KALIV_AGENT3_MEMORY_DB"]], env={**os.environ, "PYTHONPATH": str(ROOT / "worker")}, capture_output=True, text=True).stderr)
+
+        with mock.patch.object(backup, "_put", side_effect=asks):
+            backup.restore(with_store("fri.md"), force=True)
+        check(len(held) == 2 and all("StoreInUse" in one for one in held) and values(rig / "notes" / "m.db") == ["husk mig"], "after each file another process still does not get the store, and the path leads to what was put back", held)
+shutil.rmtree(rig / "notes")
+
+print("what is said about memories that are back")
+personal_one = archive_of("personal.tar.gz", {STORE: good, "data/notes/n.md": b"ny"}, {backup.MEMORY_KEY: {"kind": "file", "sha256": backup._sha256_bytes(good)}, "notes": {"kind": "dir", "files": {"n.md": DIGEST}}})
+real_check = backup._check
+for what in ("another gets its name", "its name is gone"):
+    moving = Path(base.name) / "moving.tar.gz"
+    moving.write_bytes(Path(personal_one).read_bytes())
+
+    def moves(file, **more):
+        seen = real_check(file, **more)
+        try:
+            moving.unlink()
+            if what.startswith("another"):
+                moving.write_bytes(Path(notes("n.md")).read_bytes())
+        except PermissionError:
+            pass  # Windows does not let go of a name that is in use
+        return seen
+
+    said = io.StringIO()
+    with mock.patch.object(backup, "_check", side_effect=moves), redirect_stdout(said):
+        code = backup.main(["restore", str(moving), "--force"])
+    check(code == 0 and "forgotten since" in said.getvalue() and values() == ["husk mig"], f"it is said from what was put back, also if {what} meanwhile", (code, said.getvalue()))
+torn_store = b"\0" * 16 + good[16:]
+for what, archive, says in (
+    ("without memories", notes("n.md"), False),
+    ("where the store is left out", archive_of("left_out.tar.gz", {STORE: torn_store, "data/notes/n.md": b"ny"}, {backup.MEMORY_KEY: {"kind": "file", "sha256": backup._sha256_bytes(torn_store)}, "notes": {"kind": "dir", "files": {"n.md": DIGEST}}}), False),
+    ("with a store among the notes", archive_of("among.tar.gz", {"data/notes/g.db": good}, {"notes": {"kind": "dir", "files": {"g.db": backup._sha256_bytes(good)}}}), True),
+):
+    said = io.StringIO()
+    with redirect_stdout(said), redirect_stderr(io.StringIO()):
+        code = backup.main(["restore", archive, "--force", "--skip-damaged"])
+    check(code == 0 and ("forgotten since" in said.getvalue()) is says, f"and one {what}: {'said' if says else 'not said'}", (code, said.getvalue()))
+nameless = io.BytesIO(Path(personal_one).read_bytes())
+done = backup._restore(nameless, {item.key: backup._by_its_one_name(item) for item in backup.items()}, True, False)
+check(done["memories"] and len(done["restored"]) == 2, "all of it comes from the archive that is open: one that has no name can be restored")
+DB.unlink()
+shutil.rmtree(rig / "notes")
+(rig / "notes").mkdir()
+
 print("two that are set to the same file, and an archive that changes")
 both = archive_of("both.tar.gz", {"data/agent3-plans.db": sqlite_bytes, "data/schedules.db": sqlite_bytes, "data/notes/n.md": b"ny"}, {
     **{key: {"kind": "file", "sha256": backup._sha256_bytes(sqlite_bytes)} for key in ("agent3-plans.db", "schedules.db")}, "notes": {"kind": "dir", "files": {"n.md": backup._sha256_bytes(b"ny")}}})
@@ -883,6 +1044,40 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
     late = aged(backup.create(str(out)), 45)
     time.sleep(0.4)
     check(late.exists(), "and stops with the worker")
+late.unlink()
+from app.memory import context_mount  # noqa: E402
+
+
+def looking():
+    return sum(thread.name == "backup-expiry" for thread in threading.enumerate())
+
+
+def parts(write, context):
+    os.environ.update({write_mount.MEMORY4_WRITE_FLAG: write, context_mount.MEMORY4_CONTEXT_FLAG: context})
+    app = FastAPI()
+    write_mount.mount_memory4_write(app, extract_candidates=lambda turn: ())
+    context_mount.mount_memory4_context(app)
+    return app
+
+
+with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
+    old = aged(backup.create(str(out)), 45)
+    app = parts("0", "0")
+    check(looking() == 0, "with memory off nobody looks")
+    app = parts("0", "1")
+    check(looking() == 1 and until(lambda: not old.exists()), "with memory that is only read, the worker deletes old backups too")
+    context_mount.close_memory4_context(app)
+    context_mount.close_memory4_context(app)
+    check(looking() == 0, "and has stopped when it is closed")
+    app = parts("1", "1")
+    check(looking() == 1, "with both there is one that looks")
+    context_mount.close_memory4_context(app)
+    check(looking() == 1, "who goes on while one of them is on")
+    write_mount.close_memory4_write(app)
+    check(looking() == 0, "and stops with the last")
+os.environ[context_mount.MEMORY4_CONTEXT_FLAG] = "0"
+os.environ[write_mount.MEMORY4_WRITE_FLAG] = "1"
+late = aged(backup.create(str(out)), 45)
 FOLDERS = rig / "kaliv-backup-folders.json"
 
 
@@ -895,7 +1090,7 @@ def unknown():
 
 
 late.rename(out / late.name)
-for broken in ("{broken", '{"a": 1}', "[1]", '{"a": [1]}', ""):
+for broken in ("{broken", '{"a": 1}', "[1]", '{"a": [1]}', '{"a": {"b": ["invalid"]}}', '{"a": {"b": [1, 2]}}', '{"a": {"b": [1, 2, true]}}', ""):
     FOLDERS.write_text(broken)
     said, heard = io.StringIO(), io.StringIO()
     before = set(out.iterdir())

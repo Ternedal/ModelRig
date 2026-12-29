@@ -140,6 +140,12 @@ def _mark(store: sqlite3.Connection) -> str | None:
     raise NotAMemoryStore("the file set for memory is another program's database")
 
 
+def mark_in_header(header: bytes) -> str | None:
+    """The owner that the first 100 bytes of a store say, for one that is not open and may be damaged."""
+    mark = int.from_bytes(header[68:72], "big")
+    return next((owner for owner, known in _MARKS.items() if known == mark), None)
+
+
 def opened(content: bytes) -> sqlite3.Connection:
     """A database that is not a file here, such as one in a backup. Raises if it is none, or damaged."""
     store = sqlite3.connect(":memory:")

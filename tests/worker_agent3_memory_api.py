@@ -4,10 +4,14 @@ import asyncio
 import hashlib
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+import own_rig  # noqa: E402,F401  before the worker: it must not find the files of a real rig
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

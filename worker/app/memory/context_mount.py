@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from . import backup_expiry
 from .context_api import LoopbackPolicy, build_memory4_context_router
 from .context_service import MemoryContextForTurnService
 from .ownership import PERSONAL, must_be, owner_of, the_store
@@ -35,6 +36,7 @@ def memory4_semantic_enabled() -> bool:
 
 def close_memory4_context(app: FastAPI) -> None:
     """Close process-owned R04 substrate state; safe to call repeatedly."""
+    backup_expiry.end(app, "context")
     reader = getattr(app.state, _SUBSTRATE_STATE, None)
     if reader is not None:
         close = getattr(reader, "close", None)
@@ -167,6 +169,7 @@ def mount_memory4_context(
                 raise RuntimeError("Memory 4 loopback policy must be callable")
             router_kwargs["loopback_allowed"] = loopback_allowed
         app.include_router(build_memory4_context_router(service, **router_kwargs))
+        backup_expiry.begin(app, "context")
 
         setattr(app.state, _SUBSTRATE_STATE, substrate)
         setattr(app.state, _SERVICE_STATE, service)

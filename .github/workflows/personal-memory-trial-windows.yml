@@ -94,7 +94,7 @@ jobs:
           PYTHONUTF8: "1"
           PYTHONPATH: worker
         run: |
-          foreach ($test in "worker_memory4_clean_store", "worker_backup", "worker_backup_in_use") {
+          foreach ($test in "worker_memory4_clean_store", "worker_backup", "worker_backup_in_use", "worker_memory4_tests_keep_out") {
             & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B "tests\$test.py"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

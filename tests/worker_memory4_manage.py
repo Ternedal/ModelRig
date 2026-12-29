@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+import own_rig  # noqa: E402,F401  before the worker: it must not find the files of a real rig
 
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402

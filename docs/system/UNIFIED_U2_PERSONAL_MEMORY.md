@@ -110,8 +110,8 @@ Personal memory must not be switched on for real data until each of these is clo
 3. **Retention and backup** (O4). **Decided** by Anders on 29/12 (the same comment): backups that hold memory are
    deleted after 30 days. The memories themselves stay until they are forgotten or expire. **Built** (U2-M1i), not
    tried on the rig: a new backup deletes the old ones beside it, and the worker looks four times a day while memory
-   is on, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
-   memory off nobody looks but the next backup. Where it cannot be
+   is on, also if it is only read, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
+   memory off nobody looks but the next backup, so 30 days is when a backup may go, not a promise to the hour. Where it cannot be
    told whether memory is in an old archive, it is deleted too (Anders 29/12, #2541 comment 8186843524),
    if Kaliv made it; a file that is only called as a backup is let be. A restore brings back what was forgotten since, and says so.
    See `scripts/BACKUP.md`.
@@ -180,7 +180,7 @@ with a new app on the same file for each restart. It asserts the context the mod
   may still be in the log.
 - **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
   completed turn gets its own random `source_ref` and is sent once.
-- **Not covered:** backups made before the forget, for up to 30 days (stop 3), the conversation itself (deleted on its own), and
+- **Not covered:** backups made before the forget: they go when they are more than 30 days old and a cleaning comes by (stop 3), the conversation itself (deleted on its own), and
   copies outside SQLite's files (the disk, the file system).
 
 ### See, correct and forget from a device (M1c-2, the rig)

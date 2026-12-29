@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import Any
 
 from .. import backup
 
@@ -28,7 +29,7 @@ def look_once() -> None:
         if left:
             log.warning("backups with personal memory: %d older than %d days could NOT be deleted", len(left), backup.PERSONAL_MEMORY_DAYS)
         if not_ours:
-            log.info("backups: %d files are called as one, but cannot be read and were not made here; let be", len(not_ours))
+            log.info("backups: %d files are called as one, but are not known to be made here; let be", len(not_ours))
 
 
 class BackupExpiry:
@@ -48,4 +49,25 @@ class BackupExpiry:
                 return
 
     def close(self) -> None:
+        """Waits for a look that is under way, but not for a disk that does not answer."""
         self._stop.set()
+        self._thread.join(10)
+
+
+_STATE, _WHO = "memory4_backup_expiry", "memory4_backup_expiry_for"
+
+
+def begin(app: Any, who: str) -> None:
+    """One for the process, as long as any part of personal memory is on: also if it is only read."""
+    needed = getattr(app.state, _WHO, None) or set()
+    if not needed:
+        setattr(app.state, _STATE, BackupExpiry())
+    setattr(app.state, _WHO, needed | {who})
+
+
+def end(app: Any, who: str) -> None:
+    needed = getattr(app.state, _WHO, None) or set()
+    setattr(app.state, _WHO, needed - {who})
+    if needed == {who}:
+        getattr(app.state, _STATE).close()
+        setattr(app.state, _STATE, None)
