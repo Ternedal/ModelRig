@@ -88,7 +88,7 @@ class ChatRouterRefusalTest {
             assertEquals(RigRefusalText.EGRESS_LOCK, e.message)
             assertEquals(e.message, ClientErrorCopy.safeOrNull(e.message.orEmpty()), "the screen shows it verbatim")
             assertFalse(e.message.orEmpty().contains("super-secret"), "nothing the server sent is shown")
-            // apiErrorHint explains "(403)" as the tool layer being off and any "401" as
+            // apiErrorHint explains "(403)" by its number alone and any "401" as
             // a pairing problem; the sentence carries no status and no digits at all.
             assertFalse(e.message.orEmpty().contains("(403)"), "it must not be read as 'tool layer off'")
             assertFalse(e.message.orEmpty().any { it.isDigit() }, "no status code may leak into the status mapping")

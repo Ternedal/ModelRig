@@ -860,14 +860,10 @@ private fun friendlyError(err: Throwable): String {
 private fun friendlyError(msg: String): String {
     // A direct cloud turn never passed the rig, so nothing below about the rig is its cause.
     dk.ternedal.modelrig.logic.CloudFailureText.of(msg)?.let { return it }
+    dk.ternedal.modelrig.logic.RigForbiddenText.of(msg)?.let { return it }
     return when {
         msg.contains("ingen cloud-nøgle") ->
             "Ingen cloud-nøgle gemt. Tilføj en under Indstillinger."
-        // Tool layer off on the rig (KALIV_TOOLS_ENABLED not set). This was
-        // surfacing as a misleading "modellen svarede ikke i tide" -- name the
-        // real cause so nobody chases a timeout that never existed.
-        msg.contains("tool layer is disabled") || msg.contains("(403)") ->
-            "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
         // Device tokens do not expire: the rig answers 401 "invalid token" only when
         // the token is no longer in its store (revoked, rotated or re-paired; store.go
         // TouchByTokenHash). "Udløbet" sent people looking for a timeout (rig run 20/12, F4).
