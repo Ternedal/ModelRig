@@ -62,12 +62,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import re
 import subprocess
 import sys
-import tarfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping
@@ -140,6 +138,10 @@ _UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _REF = re.compile(r"^refs/(heads/[A-Za-z0-9._/-]+|pull/[1-9][0-9]*/merge)$")
 _ENVIRONMENT = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 _CONCLUSION = re.compile(r"^[a-z_]{1,40}$")
+
+
+# Git modes of a regular file. Links and gitlinks are refused: see select_inputs.
+REGULAR_FILE_MODES = frozenset({"100644", "100755"})
 
 
 class ChainError(ValueError):
@@ -225,6 +227,9 @@ def select_inputs(repo_root: Path, sha: str, globs: Iterable[str]) -> list[tuple
         if hit:
             if mode == "160000":
                 raise ChainError(f"input {path!r} is a submodule pointer; the chain reads files, not gitlinks")
+            if mode not in REGULAR_FILE_MODES:
+                # A symbolic link can point at a file outside the list.
+                raise ChainError(f"input {path!r} has mode {mode}; the chain reads regular files only")
             selected.append((path, mode, obj))
     dead = [g for g, n in matched_by.items() if n == 0]
     if dead:
@@ -237,13 +242,7 @@ def select_inputs(repo_root: Path, sha: str, globs: Iterable[str]) -> list[tuple
 
 
 # ------------------------------------------------------------ fingerprint ---
-def compute(repo_root: Path, rev: str = "HEAD") -> dict:
-    try:
-        sha = rf.resolve_sha(repo_root, rev)
-        globs, list_sha = load_inputs(repo_root, sha)
-        selected = select_inputs(repo_root, sha, globs)
-    except rf.FingerprintError as exc:
-        raise ChainError(str(exc)) from exc
+def _fingerprint_of(selected: Iterable[tuple[str, str, str]]) -> str:
     digest = hashlib.sha256()
     digest.update(FINGERPRINT_SCHEMA.encode("ascii"))
     digest.update(b"\n")
@@ -254,10 +253,20 @@ def compute(repo_root: Path, rev: str = "HEAD") -> dict:
         digest.update(b"\0")
         digest.update(obj.encode("ascii"))
         digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def compute(repo_root: Path, rev: str = "HEAD") -> dict:
+    try:
+        sha = rf.resolve_sha(repo_root, rev)
+        globs, list_sha = load_inputs(repo_root, sha)
+        selected = select_inputs(repo_root, sha, globs)
+    except rf.FingerprintError as exc:
+        raise ChainError(str(exc)) from exc
     return {
         "schema": FINGERPRINT_SCHEMA,
         "git_sha": sha,
-        "chain_fingerprint": digest.hexdigest(),
+        "chain_fingerprint": _fingerprint_of(selected),
         "inputs_list_sha256": list_sha,
         "input_files": len(selected),
         "globs": list(globs),
@@ -273,24 +282,64 @@ def input_paths(repo_root: Path, rev: str = "HEAD") -> list[str]:
         raise ChainError(str(exc)) from exc
 
 
+def _blob_id(data: bytes, like: str) -> str:
+    """The Git object id of ``data`` as a blob, in the hash the repository uses."""
+    algorithm = {40: "sha1", 64: "sha256"}.get(len(like))
+    if algorithm is None:
+        raise ChainError(f"object id {like!r} is neither SHA-1 nor SHA-256")
+    digest = hashlib.new(algorithm)
+    digest.update(b"blob %d\0" % len(data))
+    digest.update(data)
+    return digest.hexdigest()
+
+
+def _write_input(target: Path, mode: str, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    target.chmod(0o755 if mode == "100755" else 0o644)
+
+
 def materialize(repo_root: Path, dest: Path, rev: str = "HEAD") -> dict:
-    """Write exactly the chain inputs of ``rev`` into the empty directory ``dest``."""
+    """Write exactly the chain inputs of ``rev`` into the empty directory ``dest``.
+
+    Every file is the Git object the fingerprint names, unchanged. Nothing
+    that Git does on checkout or export applies here: no .gitattributes, no
+    line-ending conversion, no ``export-subst``, no ``export-ignore``. Those
+    are decided by files outside the list, so two commits with one fingerprint
+    could otherwise give the chain different bytes (ADR-SYS-005 D3).
+    """
     summary = compute(repo_root, rev)
-    paths = input_paths(repo_root, summary["git_sha"])
+    sha = summary["git_sha"]
+    try:
+        globs, _ = load_inputs(repo_root, sha)
+        selected = select_inputs(repo_root, sha, globs)
+    except rf.FingerprintError as exc:
+        raise ChainError(str(exc)) from exc
+    if _fingerprint_of(selected) != summary["chain_fingerprint"]:
+        raise ChainError("the inputs to write are not the inputs of the fingerprint")
     dest = dest.resolve()
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise ChainError(f"destination {dest} must be an empty directory")
+    blobs: list[tuple[str, str, bytes]] = []
+    for path, mode, obj in selected:
+        if any(part in {"", ".", "..", ".git"} for part in path.split("/")):
+            raise ChainError(f"input {path!r} is not a path inside the destination")
+        code, data = _git_bytes(repo_root, "cat-file", "blob", obj)
+        if code != 0:
+            raise ChainError(f"object {obj} of {path!r} could not be read")
+        if _blob_id(data, obj) != obj:
+            raise ChainError(f"object {obj} of {path!r} does not hash to its id")
+        blobs.append((path, mode, data))
+    # Nothing is written before every object has been read and checked.
     dest.mkdir(parents=True, exist_ok=True)
-    code, archive = _git_bytes(repo_root, "archive", "--format=tar", summary["git_sha"], "--", *paths)
-    if code != 0:
-        raise ChainError(f"git archive failed for {summary['git_sha']}")
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-        members = [m for m in tar.getmembers() if m.isfile() or m.issym()]
-        names = sorted(m.name for m in members)
-        if names != sorted(paths):
-            raise ChainError("git archive did not return exactly the listed inputs")
-        tar.extractall(path=str(dest), filter="data")
-    summary["materialized_files"] = len(paths)
+    for path, mode, data in blobs:
+        _write_input(dest.joinpath(*path.split("/")), mode, data)
+    # Two inputs whose names differ only in case are one file on some file
+    # systems. What is on disk afterwards is compared with what was meant.
+    written = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if not p.is_dir())
+    if written != sorted(path for path, _mode, _data in blobs):
+        raise ChainError("the destination does not hold exactly the listed inputs")
+    summary["materialized_files"] = len(blobs)
     summary["destination"] = str(dest)
     return summary
 

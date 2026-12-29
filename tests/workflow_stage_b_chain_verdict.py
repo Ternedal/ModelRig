@@ -678,11 +678,98 @@ shadow_job = caller.split("\n  stage-b-chain-shadow:\n", 1)[1].split("\n  legacy
 verdict_job = caller.split("\n  stage-b-verdict:\n", 1)[1].split("\n  stage-b-chain-shadow:\n", 1)[0]
 check("    needs: [release-class, stage-b-slices]\n" in verdict_job and "shadow" not in verdict_job, "the required check does not depend on the shadow job")
 check(not re.search(r"^\s*needs:.*stage-b-chain-shadow", caller, flags=re.MULTILINE), "no job waits for the shadow job")
-check("    needs: [stage-b-slices]\n" in shadow_job, "the shadow job waits for the chain")
+check("    needs: [exact-head-core, release-class, stage-b-slices, stage-b-verdict]\n" in shadow_job, "the shadow job waits for the chain and for every other job of a push run")
 check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure'" in shadow_job, "the shadow job only runs next to a chain that finished")
 steps = re.split(r"\n      - ", shadow_job.split("\n    steps:\n", 1)[1])
 check(len(steps) == 8 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the eight shadow steps carries continue-on-error")
-check("exit 1" not in shadow_job and "timeout-minutes: 10" in shadow_job, "the shadow job has no explicit failure and a short timeout")
+check("exit 1" not in shadow_job, "the shadow job has no explicit failure")
+
+# Review 6542977432, P2.3: nothing in this job may make the run red, a hang included.
+shadow_head = shadow_job.split("\n    steps:\n", 1)[0]
+step_limits = [re.findall(r"^        timeout-minutes: (\d+)$", step, flags=re.MULTILINE) for step in steps]
+job_limit = re.findall(r"^    timeout-minutes: (\d+)$", shadow_head, flags=re.MULTILINE)
+check(all(len(limit) == 1 for limit in step_limits), "every shadow step has its own time limit, so a hang ends as a failed step and the job goes on")
+check(len(job_limit) == 1 and sum(int(limit[0]) for limit in step_limits if limit) < int(job_limit[0]) <= 30,
+      f"the job's limit is longer than the steps' together, so it is never the limit that ends the job ({step_limits}, {job_limit})")
+check("\n    continue-on-error: true\n" in "\n" + shadow_head, "the job itself carries continue-on-error: what no step can catch does not make the run red")
+check(not re.search(r"^    needs:.*\bstage-b-chain-shadow\b", caller, flags=re.MULTILINE) and "needs.stage-b-chain-shadow" not in caller, "no job waits for the shadow job or reads its result")
+
+
+# Review 6542977432, P2.2: the conditions are evaluated, not read. A small
+# evaluator for the part of GitHub's expression language these conditions use:
+# strings, context values, == and !=, &&, ||, !, parentheses and cancelled().
+def evaluate(expression: str, context: dict[str, str], *, cancelled: bool = False):
+    tokens = re.findall(r"\s*(&&|\|\||==|!=|!|\(|\)|'[^']*'|[A-Za-z_][\w.-]*)", expression)
+    if "".join(tokens) != re.sub(r"\s+", "", expression):
+        raise ValueError(f"cannot read the expression: {expression!r}")
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take(expected=None):
+        nonlocal position
+        token = peek()
+        if token is None or (expected is not None and token != expected):
+            raise ValueError(f"unexpected {token!r} in {expression!r}")
+        position += 1
+        return token
+
+    def atom():
+        token = take()
+        if token == "(":
+            value = either()
+            take(")")
+            return value
+        if token.startswith("'"):
+            return token[1:-1]
+        if token == "cancelled":
+            take("(")
+            take(")")
+            return cancelled
+        if token not in context:
+            raise ValueError(f"unknown value {token!r} in {expression!r}")
+        return context[token]
+
+    def unary():
+        if peek() == "!":
+            take()
+            return not unary()
+        return atom()
+
+    def compare():
+        left = unary()
+        if peek() in ("==", "!="):
+            operator = take()
+            right = unary()
+            return (left == right) if operator == "==" else (left != right)
+        return left
+
+    def both():
+        value = compare()
+        while peek() == "&&":
+            take()
+            right = compare()
+            value = value and right
+        return value
+
+    def either():
+        value = both()
+        while peek() == "||":
+            take()
+            right = both()
+            value = value or right
+        return value
+
+    result = either()
+    if peek() is not None:
+        raise ValueError(f"trailing {peek()!r} in {expression!r}")
+    return bool(result)
+
+
+check(evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}) and not evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}, cancelled=True)
+      and not evaluate("a == 'x' || b == 'x' && a == 'z'", {"a": "y", "b": "x"}) and evaluate("(a == 'x' || b == 'x') && a == 'y'", {"a": "y", "b": "x"}),
+      "the evaluator reads comparisons, && before ||, parentheses and cancelled()")
 check(shadow_job.count("--allowed-ref refs/heads/main ") == 1 and shadow_job.count("--allowed-ref") == 1, "only main may have minted a verdict the shadow job accepts")
 check('--actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n' in shadow_job and "          status=0\n" in shadow_job, "exit 3 does not end the comparison step before it has reported (the runner's bash has -e)")
 check('--actual "$ACTUAL"' in shadow_job and "      ACTUAL: ${{ (needs.stage-b-slices.outputs.chain_reused == 'true' || (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure')) && 'skipped' || needs.stage-b-slices.result }}\n" in shadow_job, "the comparison is against the chain's result; a red admission prefix and a reused verdict are not held against a chain verdict")
@@ -696,7 +783,45 @@ NOT_CACHED = "steps.stage_b_shared_cache.outputs.cache-hit != 'true'"
 NOT_REUSED = "steps.chain_decision.outputs.reuse != 'true'"
 check(workflow.count("MODELRIG_STAGE_B_PART:") == 2 and f"        if: {NOT_CACHED}\n" in prefix_step and f"        if: {NOT_CACHED} && {NOT_REUSED}\n" in chain_step,
       "the prefix runs as the undivided slice did; the chain also stands back for a verified verdict; no shard sets a part")
-check("          github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n          needs.stage-b-slices.result == 'success' &&\n          needs.stage-b-slices.outputs.chain_ran == 'success' &&\n          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main where the chain itself ran, with no reusable verdict stored")
+mint_block = [step for step in steps if step.startswith("name: Mint a chain verdict\n")][0]
+mint_if = " ".join(line.strip() for line in mint_block.split("        if: >-\n", 1)[1].split("        continue-on-error: true\n", 1)[0].split("\n") if line.strip())
+other_jobs = [name for name in re.findall(r"^  ([a-z0-9-]+):$", caller.split("\njobs:\n", 1)[1], flags=re.MULTILINE) if name != "stage-b-chain-shadow"]
+push_jobs = [name for name in other_jobs if "github.event_name == 'pull_request' &&" not in caller.split(f"\n  {name}:\n", 1)[1].split("\n", 2)[0]]
+check(sorted(push_jobs) == ["exact-head-core", "release-class", "stage-b-slices", "stage-b-verdict"] and sorted(other_jobs) == sorted(push_jobs + ["legacy-merge-tree-equivalence"]),
+      f"the jobs a push to main runs are the four the shadow job needs; the fifth runs on pull requests only ({other_jobs})")
+RESULTS = ("success", "failure", "cancelled", "skipped")
+wrong = []
+for event in ("push", "pull_request", "workflow_dispatch", "merge_group", "schedule"):
+    for ref in ("refs/heads/main", "refs/heads/other", "refs/pull/7/merge", "refs/tags/v1"):
+        for lookup in ("", "reusable", "none", "rejected"):
+            for core in RESULTS:
+                for klass in RESULTS:
+                    for slices in RESULTS:
+                        for verdict in RESULTS:
+                            for chain_ran in ("success", "failure", "skipped", ""):
+                                got = evaluate(mint_if, {"github.event_name": event, "github.ref": ref, "steps.shadow.outputs.lookup": lookup, "needs.exact-head-core.result": core,
+                                                         "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict,
+                                                         "needs.stage-b-slices.outputs.chain_ran": chain_ran})
+                                want = (event == "push" and ref == "refs/heads/main" and lookup not in ("", "reusable") and (core, klass, slices, verdict) == ("success",) * 4
+                                        and chain_ran == "success")
+                                if got != want:
+                                    wrong.append((event, ref, lookup, core, klass, slices, verdict, chain_ran))
+check(not wrong, f"a verdict is minted only by a push to main whose every job is green and where the chain itself ran, and only when none can be reused: {wrong[:3]}")
+check(all(f"needs.{name}.result == 'success'" in mint_if for name in push_jobs), "each job a push runs is asked for success by name, so a new job cannot be left out unnoticed")
+shadow_if = " ".join(line.strip() for line in shadow_head.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0].split("\n") if line.strip())
+check(all(evaluate(shadow_if, {"needs.stage-b-slices.result": result}) == (result in ("success", "failure")) for result in RESULTS)
+      and not any(evaluate(shadow_if, {"needs.stage-b-slices.result": result}, cancelled=True) for result in RESULTS),
+      "the shadow job runs next to a chain that ended green or red, whatever the other jobs ended as, and not in a cancelled run")
+check("          github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n          needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' &&\n"
+      "          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&\n          needs.stage-b-slices.outputs.chain_ran == 'success' &&\n"
+      "          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main where the chain itself ran, with no reusable verdict stored")
+failure_block = [step for step in steps if step.startswith("name: Record a failed chain run on main\n")][0]
+failure_if = " ".join(line.strip() for line in failure_block.split("        if: >-\n", 1)[1].split("        continue-on-error: true\n", 1)[0].split("\n") if line.strip())
+wrong = [(ref, slices, prefix, lookup) for ref in ("refs/heads/main", "refs/heads/other", "refs/pull/7/merge") for slices in RESULTS for prefix in ("success", "failure", "skipped", "")
+         for lookup in ("", "reusable", "none", "rejected")
+         if evaluate(failure_if, {"github.ref": ref, "needs.stage-b-slices.result": slices, "needs.stage-b-slices.outputs.admission_prefix": prefix, "steps.shadow.outputs.lookup": lookup})
+         != (ref == "refs/heads/main" and slices == "failure" and prefix == "success" and lookup == "reusable")]
+check(not wrong, f"a failure is recorded only on main, for a red chain behind a green prefix, while a verdict could still be reused: {wrong[:3]}")
 check("      CHAIN_ENVIRONMENT: ${{ needs.stage-b-slices.outputs.chain_environment }}\n" in shadow_job and 'environment="${CHAIN_ENVIRONMENT:-${ImageOS:-unknown}-py$(python3 -c \'import platform; print(platform.python_version())\')}"\n' in shadow_job,
       "a minted verdict carries the environment of the runner the chain ran on")
 check('--ref "$GITHUB_REF"' in shadow_job and '--all-jobs "$ACTUAL"' in shadow_job and '--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"' in shadow_job, "the minted verdict names the ref, the run and the chain result as GitHub reports them")
