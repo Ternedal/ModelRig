@@ -157,11 +157,22 @@ class FakeAppliance(BaseHTTPRequestHandler):
     full_ok = True
     tools_ok = True
     commit: str | None = None
+    delay = 0.0   # seconds before every answer: a slow or stalled appliance
+    hits = 0      # requests that have arrived, counted before the delay
 
     def log_message(self, *args) -> None:
         pass
 
     def do_GET(self) -> None:
+        FakeAppliance.hits += 1
+        if FakeAppliance.delay:
+            time.sleep(FakeAppliance.delay)
+        try:
+            self.answer()
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the prober gave up on a slow answer
+
+    def answer(self) -> None:
         if self.path == "/healthz":
             doc = {"status": "ok", "version": "dev"}
         elif self.path == "/health/full":
@@ -894,6 +905,111 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     check(report["verdict"] == "paused" and report["pause_reason"] == "rigdag 30/12" and flicker["probes"] == 1 and flicker["looks"] == 5,
           f"a PAUSE that was seen once ends the watch, also if it is gone at the next look ({flicker['probes']} probes, {flicker['looks']} looks)")
 
+    # Review 6546248284 of #2762, P2.2: a probe that is under way is not interrupted, so (1) PAUSE is looked for
+    # after every probe, the last one too, and (2) a probe has a limit of its own.
+    def slow_watch(records, seconds, interval, pause_at, probe_takes):
+        """As paused_watch, with probes that take ``probe_takes`` seconds of the made-up clock each."""
+        now = [0.0]
+        looks: list[float] = []
+        probed_at: list[float] = []
+
+        def nap(duration: float) -> None:
+            if duration <= 0 or len(looks) > 5000:
+                raise AssertionError("the watch does not stop waiting")
+            now[0] += duration
+
+        def paused():
+            looks.append(now[0])
+            return "rigdag 30/12" if pause_at is not None and now[0] >= pause_at else None
+
+        def probe(**_kwargs):
+            probed_at.append(now[0])
+            if len(probed_at) > 50:
+                raise AssertionError("the watch does not stop")
+            now[0] += probe_takes
+            return records[min(len(probed_at), len(records)) - 1]
+
+        journal = base / f"watch-unit-{next(clones)}" / "watch.jsonl"
+        report = follow.watch(probe, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=seconds, interval=interval, expected_sha=c3, journal=journal,
+                              paused=paused, sleep=nap, clock=lambda: now[0])
+        return report, probed_at, looks, now[0]
+
+    report, probed_at, looks, ended_at = slow_watch([green_probe()], 300, 300, 305, 10)
+    check(report["verdict"] == "paused" and report["ended"] == "paused" and report["pause_reason"] == "rigdag 30/12" and probed_at == [0.0, 300.0] and report["healthy_probes"] == 2,
+          f"PAUSE that comes while the last probe is under way: the watch says paused, not healthy ({report['verdict']}, probes at {probed_at})")
+    check(looks[-1] == ended_at == 310.0, f"it is seen at the look after that probe, and nothing is waited for after it (ended at {ended_at})")
+    report, probed_at, _, _ = slow_watch([green_probe(), green_probe(worker_healthy=False)], 300, 300, 305, 10)
+    check(report["verdict"] == "unhealthy" and report["ended"] == "paused" and report["first_red"]["red"] == ["worker_healthy"] and probed_at == [0.0, 300.0],
+          "PAUSE that comes while a red last probe is under way: the probe is finished and counted, and the watch is unhealthy")
+    report, probed_at, _, ended_at = slow_watch([green_probe()], 3600, 300, 5, 10)
+    check(report["verdict"] == "paused" and probed_at == [0.0] and ended_at == 10.0 and report["probes"] == 1,
+          f"PAUSE that comes while the first of many probes is under way ends the watch when that probe is done, with no wait after it ({probed_at}, ended at {ended_at})")
+    report, probed_at, _, _ = slow_watch([green_probe()], 300, 300, None, 10)
+    check(report["verdict"] == "healthy" and report["ended"] == "time" and probed_at == [0.0, 300.0] and report["unanswered_probes"] == 0, "slow probes and no PAUSE: healthy, as before")
+    now_plain = [0.0]
+
+    def plain_slow(**_kwargs):
+        now_plain[0] += 10
+        return green_probe()
+
+    report = follow.watch(plain_slow, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=300, interval=300, expected_sha=c3,
+                          journal=base / f"watch-unit-{next(clones)}" / "watch.jsonl", sleep=lambda d: now_plain.__setitem__(0, now_plain[0] + d), clock=lambda: now_plain[0])
+    check(report["verdict"] == "healthy" and report["probes"] == 2 and report["ended"] == "time", "a watch that is not told about PAUSE is as it was")
+
+    # The limit on one probe, in real time: a probe that is stuck does not keep the watch, and so not the lock.
+    release = threading.Event()
+    stuck_calls: list[dict] = []
+
+    def stuck(**kwargs):
+        stuck_calls.append(kwargs)
+        release.wait(30)
+        return green_probe()
+
+    try:
+        check(follow.bounded_probe(lambda **kw: {"saw": kw}, 5, a=1, b="x") == {"saw": {"a": 1, "b": "x"}}, "a probe that answers in time: its answer, and it was given the arguments")
+        began = time.monotonic()
+        check(follow.bounded_probe(stuck, 0.3, a=1) is None and 0.25 <= time.monotonic() - began < 5, "a probe that has not answered by the limit: no answer, and the wait ends at the limit")
+
+        def raising(**_kwargs):
+            raise KeyError("from the probe")
+
+        try:
+            follow.bounded_probe(raising, 5)
+            raised = None
+        except KeyError as exc:
+            raised = str(exc)
+        check(raised is not None and "from the probe" in raised, "what a probe raises is raised to the watch, not swallowed in the helper thread")
+        fake_now = [0.0]
+        unanswered_journal = base / f"watch-unit-{next(clones)}" / "watch.jsonl"
+        began = time.monotonic()
+        report = follow.watch(stuck, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=1, interval=1, expected_sha=c3, journal=unanswered_journal,
+                              probe_limit=0.3, sleep=lambda d: fake_now.__setitem__(0, fake_now[0] + max(d, 1.0)), clock=lambda: fake_now[0])
+        took = time.monotonic() - began
+        journalled = [json.loads(line) for line in unanswered_journal.read_text(encoding="utf-8").splitlines()]
+        check(report["verdict"] == "unhealthy" and report["probes"] == 2 and report["unanswered_probes"] == 2 and report["healthy_probes"] == 0
+              and report["first_red"]["red"] == list(follow.DEV_HEALTH_FIELDS) and report["probe_limit_seconds"] == 0.3 and took < 5,
+              f"a probe that does not answer by its limit is a red probe, and the watch goes on without it ({report['unanswered_probes']} unanswered in {took:.1f} s)")
+        check(len(journalled) == 2 and all(line.get("probe_unanswered") is True and "had not answered after 0.3 seconds" in line.get("detail", "") for line in journalled),
+              "and the journal says so for each of them")
+        pause_seen = {"looks": 0}
+
+        def pause_after_first_look():
+            pause_seen["looks"] += 1
+            return "rigdag 30/12" if pause_seen["looks"] >= 2 else None
+
+        began = time.monotonic()
+        report = follow.watch(stuck, backend_url="http://127.0.0.1:1", worker_url="http://127.0.0.1:2", seconds=3600, interval=300, expected_sha=c3,
+                              journal=base / f"watch-unit-{next(clones)}" / "watch.jsonl", paused=pause_after_first_look, probe_limit=0.3,
+                              sleep=lambda d: fake_now.__setitem__(0, fake_now[0] + d), clock=lambda: fake_now[0])
+        took = time.monotonic() - began
+        check(report["verdict"] == "unhealthy" and report["ended"] == "paused" and report["unanswered_probes"] == 1 and report["probes"] == 1 and took < 5,
+              f"PAUSE while a probe is stuck: the watch ends when the limit is up, and the unanswered probe stays red ({took:.1f} s)")
+    finally:
+        release.set()
+    check(follow.WATCH_PROBE_LIMIT_SECONDS == 30 and follow.MAX_WATCH_PROBE_LIMIT_SECONDS == 600 and follow.WATCH_PROBE_LIMIT_SECONDS > 15,
+          "one probe is waited for 30 seconds unless told otherwise: longer than the collector's three timeouts of five seconds")
+
+
     # A PAUSE that is there and cannot be read is a pause, not an error in the middle of a watch.
     unreadable = base / "unreadable-status"
     unreadable.mkdir()
@@ -918,8 +1034,8 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
 
 
     # End to end: the real probe against a loopback appliance, after a real move.
-    def appliance_is(full_ok: bool = True, tools_ok: bool = True, commit: str | None = c3) -> None:
-        FakeAppliance.full_ok, FakeAppliance.tools_ok, FakeAppliance.commit = full_ok, tools_ok, commit
+    def appliance_is(full_ok: bool = True, tools_ok: bool = True, commit: str | None = c3, delay: float = 0.0) -> None:
+        FakeAppliance.full_ok, FakeAppliance.tools_ok, FakeAppliance.commit, FakeAppliance.delay = full_ok, tools_ok, commit, delay
 
     world([qualified(c3, 30)])
     watch_flags = ["--restart-json", json.dumps([sys.executable, "-c", "pass"]), "--watch-seconds", "2", "--watch-interval-seconds", "1", "--backend-url", APPLIANCE, "--worker-url", APPLIANCE]
@@ -979,6 +1095,67 @@ with tempfile.TemporaryDirectory(prefix="dev-follow-") as tmp:
     check(last.get("outcome") == "moved-watch-paused" and follow.take_lock(pause_status) is not None, "its receipt is written, and the lock is free")
     code, receipt, _ = run(tree, *long_watch, status_dir=pause_status)
     check(code == 0 and receipt.get("outcome") == "paused" and receipt.get("watch") is None, "and the next pass stops at its start")
+
+    # Review 6546248284, with real processes. First: PAUSE written by hand while the last probe is under way.
+    world([qualified(c3, 30)])
+    appliance_is(delay=1.0)                      # three answers of one second each: a probe takes about three seconds
+    last_status = base / "watch-last-probe-status"
+    tree = clone("watch-last-probe", c1, status_dir=last_status)
+    start_flag = base / "watch-last-probe-started.txt"
+    touch = json.dumps([sys.executable, "-c", f"import pathlib; pathlib.Path(r'{start_flag}').write_text('x')"])
+    hits_before = FakeAppliance.hits
+    watching = subprocess.Popen([*cli, "run", "--worktree", str(tree), "--status-dir", str(last_status), "--restart-json", touch, "--watch-seconds", "1", "--watch-interval-seconds", "1",
+                                 "--backend-url", APPLIANCE, "--worker-url", APPLIANCE], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")})
+    deadline = time.monotonic() + 30
+    while FakeAppliance.hits == hits_before and time.monotonic() < deadline:
+        time.sleep(0.02)
+    probe_under_way = FakeAppliance.hits > hits_before   # its first request has arrived, and its answers are a second each
+    (last_status / "PAUSE").write_text("rigdag 30/12\n", encoding="utf-8")
+    try:
+        out, _ = watching.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        watching.kill()
+        out, _ = watching.communicate()
+    receipt = json.loads(out) if out.strip().startswith("{") else {}
+    seen_watch = receipt.get("watch") or {}
+    check(start_flag.exists() and probe_under_way and watching.returncode == 0 and receipt.get("outcome") == "moved-watch-paused" and seen_watch.get("verdict") == "paused" and seen_watch.get("probes") == 1
+          and seen_watch.get("healthy_probes") == 1 and seen_watch.get("ended") == "paused" and head(tree) == c3,
+          f"PAUSE written while the last probe is under way: the pass says the watch ended at PAUSE, not that the appliance was healthy for the whole watch ({receipt.get('outcome')}, {seen_watch.get('verdict')})")
+
+    # Second: an appliance that does not answer. The probe is given up on at its limit, and a pause is not kept waiting.
+    world([qualified(c3, 30)])
+    appliance_is(delay=8.0)                      # longer than the collector's own timeout of five seconds
+    stuck_status = base / "watch-stuck-status"
+    tree = clone("watch-stuck", c1, status_dir=stuck_status)
+    watching = subprocess.Popen([*cli, "run", "--worktree", str(tree), "--status-dir", str(stuck_status), "--restart-json", json.dumps([sys.executable, "-c", "pass"]),
+                                 "--watch-seconds", "120", "--watch-interval-seconds", "60", "--watch-probe-limit-seconds", "1", "--backend-url", APPLIANCE, "--worker-url", APPLIANCE],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")})
+    stuck_journal = stuck_status / f"watch-{c3[:12]}.jsonl"
+    deadline = time.monotonic() + 30
+    while not (stuck_journal.is_file() and stuck_journal.read_text(encoding="utf-8").strip()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    began = time.monotonic()
+    proc = subprocess.run([*cli, "pause", "--status-dir", str(stuck_status), "--reason", "rigdag 30/12", "--wait-seconds", "30"], capture_output=True, text=True, timeout=90)
+    took = time.monotonic() - began
+    try:
+        out, _ = watching.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        watching.kill()
+        out, _ = watching.communicate()
+    appliance_is()
+    receipt = json.loads(out) if out.strip().startswith("{") else {}
+    seen_watch = receipt.get("watch") or {}
+    check(proc.returncode == 0 and json.loads(proc.stdout).get("idle") is True and took < 20,
+          f"an appliance that does not answer does not keep a pause waiting (exit {proc.returncode} after {took:.1f} s)")
+    check(watching.returncode == 4 and receipt.get("outcome") == "moved-unhealthy" and seen_watch.get("verdict") == "unhealthy" and seen_watch.get("unanswered_probes") == 1
+          and seen_watch.get("ended") == "paused" and seen_watch.get("probe_limit_seconds") == 1 and head(tree) == c3,
+          f"and the pass says what it saw: a probe that did not answer by its limit is red, exit 4 ({receipt.get('outcome')}, {seen_watch.get('unanswered_probes')} unanswered)")
+    for extra, needle in ((["--watch-probe-limit-seconds", "0"], "--watch-probe-limit-seconds must be 1 to 600"), (["--watch-probe-limit-seconds", "601"], "--watch-probe-limit-seconds must be 1 to 600")):
+        proc = subprocess.run([*cli, "run", "--worktree", str(tree), "--status-dir", str(stuck_status), "--restart-json", json.dumps([sys.executable, "-c", "pass"]), "--watch-seconds", "5",
+                               "--watch-interval-seconds", "1", *extra], capture_output=True, text=True)
+        check(proc.returncode == 2 and needle in proc.stdout, f"{' '.join(extra)}: unusable input")
+
 
     started = follow.time.monotonic()
     record = collector.probe(backend_url=APPLIANCE, worker_url=APPLIANCE, heartbeat=base / "no-heartbeat", heartbeat_settle_seconds=0.0)

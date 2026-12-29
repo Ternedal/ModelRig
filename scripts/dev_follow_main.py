@@ -29,12 +29,15 @@ What it deliberately does not do:
 * It never moves backwards and never touches a dirty tree or a branch.
 * A pass stops where it finds ``PAUSE`` in the status directory. It looks at
   the start, again immediately before the checkout, again before the
-  appliance is started, and every few seconds of the watch. Between two
+  appliance is started, and in the watch before and after every probe and
+  at least every two seconds of the wait between two probes. Between two
   looks it does not see the file: a ``PAUSE`` written by hand in the instant
-  between the look and the checkout does not stop that one move. Rig days
-  therefore use ``pause --wait-seconds N``. It writes ``PAUSE`` and waits
-  until no pass is running; once it answers 0, nothing is running and the
-  next pass stops at its start.
+  between the look and the checkout does not stop that one move, and a probe
+  that is under way is not interrupted. A probe is waited for at most
+  ``--watch-probe-limit-seconds`` (30 by default); one that has not answered
+  by then is a red probe. Rig days therefore use ``pause --wait-seconds N``.
+  It writes ``PAUSE`` and waits until no pass is running; once it answers 0,
+  nothing is running and the next pass stops at its start.
 * One pass at a time: a pass holds a lock in the status directory, and a
   second one that finds it held does nothing.
 * It needs no token. The repository is public; GITHUB_TOKEN or GH_TOKEN is
@@ -45,7 +48,7 @@ What it deliberately does not do:
     python scripts/dev_follow_main.py pause --status-dir <dir> [--reason TEXT] [--wait-seconds N]
     python scripts/dev_follow_main.py run --worktree <dir> --status-dir <dir> \\
         [--dry-run] [--start-dev-appliance --appliance-dir <dir> [--skip-visionrig]] \\
-        [--watch-seconds N [--watch-interval-seconds 300]]
+        [--watch-seconds N [--watch-interval-seconds 300] [--watch-probe-limit-seconds 30]]
 
 Exit codes for ``run``: 0 = moved, already current, paused, or another pass
 is running; 1 = nothing was changed and a person should look (a guard
@@ -63,6 +66,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -94,9 +98,16 @@ MAX_CANDIDATES = 10
 MAX_CHECK_PAGES = 5
 HTTP_TIMEOUT_SECONDS = 20
 RESTART_TIMEOUT_SECONDS = 900
-# A watch can last an hour. It looks for PAUSE at least this often, so that a
-# pause is not kept waiting by a pass that is only watching.
+# A watch can last an hour. Between two probes it looks for PAUSE at least
+# this often, so that a pause is not kept waiting by a pass that is only
+# watching.
 WATCH_PAUSE_LOOK_SECONDS = 2.0
+# A probe that is under way is not interrupted, so it gets a limit of its own.
+# With the collector's timeouts a probe of an appliance that does not answer
+# takes about fifteen seconds; one that has not come back by the limit is a
+# red probe, and the watch goes on without it.
+WATCH_PROBE_LIMIT_SECONDS = 30
+MAX_WATCH_PROBE_LIMIT_SECONDS = 600
 # What "healthy" means on the dev channel: the soak gate's fields, minus the
 # supervisor heartbeat. The dev appliance stops the installed appliance's
 # supervisor, so that file stands still by design.
@@ -493,6 +504,31 @@ def same_commit(reported: object, expected: str) -> bool | None:
     return expected.startswith(reported)
 
 
+def bounded_probe(probe: Callable[..., dict], limit: float, **kwargs) -> dict | None:
+    """One probe, waited for at most ``limit`` seconds. None when it has not answered by then.
+
+    The probe runs in a helper thread, because nothing else can put a limit
+    on a call that is stuck. A probe that is given up on is left to end by
+    itself; its answer is never used. What the probe raises is raised here.
+    """
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["record"] = probe(**kwargs)
+        except BaseException as exc:  # handed to the caller, not swallowed
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, name="dev-follow-probe", daemon=True)
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        return None
+    if "error" in box:
+        raise box["error"]
+    return box["record"]
+
+
 def watch(
     probe: Callable[..., dict],
     *,
@@ -503,16 +539,23 @@ def watch(
     expected_sha: str,
     journal: Path,
     paused: Callable[[], str | None] | None = None,
+    probe_limit: float = WATCH_PROBE_LIMIT_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
     """Probe what was just started until ``seconds`` have passed. Every probe is journalled.
 
+    A probe is waited for at most ``probe_limit`` seconds. One that has not
+    answered by then is journalled as such and is red in every field.
+
     ``paused`` answers the reason in ``PAUSE``, or None. Where it is given,
-    the watch asks before every probe and at least every
-    WATCH_PAUSE_LOOK_SECONDS in between, and ends when there is one. A watch
-    that ended that way is ``unhealthy`` if a probe was red and ``paused``
-    otherwise: it never says ``healthy`` about time it did not watch.
+    the watch asks before its first probe, after every probe (the last one
+    too) and at least every WATCH_PAUSE_LOOK_SECONDS of the wait between two
+    probes, and ends when there is one. It does not ask while a probe is
+    under way: a probe is never cut short, so a red probe is never lost to a
+    pause. A watch that ended at PAUSE is ``unhealthy`` if a probe was red
+    and ``paused`` otherwise: it never says ``healthy`` about time it did not
+    watch.
     """
     absent = journal.with_name("no-supervisor-on-the-dev-channel")
     started = clock()
@@ -527,6 +570,8 @@ def watch(
         "journal": str(journal),
         "ended": "time",
         "pause_reason": None,
+        "probe_limit_seconds": probe_limit,
+        "unanswered_probes": 0,
     }
     journal.parent.mkdir(parents=True, exist_ok=True)
     # One look before the first probe, then one after every piece of every wait.
@@ -534,7 +579,11 @@ def watch(
     reason = paused() if paused is not None else None
     with journal.open("a", encoding="utf-8") as handle:
         while reason is None:
-            record = probe(backend_url=backend_url, worker_url=worker_url, heartbeat=absent, heartbeat_settle_seconds=0.0)
+            record = bounded_probe(probe, probe_limit, backend_url=backend_url, worker_url=worker_url, heartbeat=absent, heartbeat_settle_seconds=0.0)
+            if record is None:
+                report["unanswered_probes"] += 1
+                record = {"observed_at": _utc_now(), "probe_unanswered": True,
+                          "detail": f"the probe had not answered after {probe_limit} seconds and was not waited for"}
             handle.write(json.dumps(record, sort_keys=True, default=str) + "\n")
             handle.flush()
             report["probes"] += 1
@@ -550,6 +599,11 @@ def watch(
                 report["healthy_probes"] += 1
             elif report["first_red"] is None:
                 report["first_red"] = {"observed_at": record.get("observed_at"), "red": red}
+            if paused is not None:
+                # After every probe, the last one too: a PAUSE that came while it was under way is seen here.
+                reason = paused()
+                if reason is not None:
+                    break
             remaining = seconds - (clock() - started)
             if remaining <= 0:
                 break
@@ -647,7 +701,8 @@ def pause(status_dir: Path, reason: str, wait_seconds: int, *, clock: Callable[[
         if clock() - started >= wait_seconds:
             return 3, {"paused": True, "idle": False, "reason": pause_reason(status_dir), "status_dir": str(status_dir),
                        "note": "a pass is still running; it ends at its next look for PAUSE (before a checkout, before the start, "
-                               "and every few seconds of a watch). A start command that is already running is waited out"}
+                               "and in a watch after every probe and every two seconds between probes). A start command "
+                               "or a probe that is under way is waited out"}
         sleep(min(1.0, max(0.0, wait_seconds - (clock() - started))))
 
 
@@ -743,6 +798,7 @@ def run(
                         worker_url=watch_plan["worker_url"],
                         seconds=watch_plan["seconds"],
                         interval=watch_plan["interval"],
+                        probe_limit=watch_plan.get("probe_limit", WATCH_PROBE_LIMIT_SECONDS),
                         expected_sha=green["sha"],
                         journal=status_dir / f"watch-{green['sha'][:12]}.jsonl",
                         paused=lambda: pause_reason(status_dir),
@@ -818,6 +874,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--skip-visionrig", action="store_true", help="pass -SkipVisionRig to the start script")
             p.add_argument("--watch-seconds", type=int, help="after a start, probe the appliance for this long; PAUSE ends the watch")
             p.add_argument("--watch-interval-seconds", type=int, default=300)
+            p.add_argument("--watch-probe-limit-seconds", type=int, default=WATCH_PROBE_LIMIT_SECONDS,
+                           help="how long one probe is waited for; one that has not answered by then is red")
             p.add_argument("--backend-url", default="http://127.0.0.1:8080")
             p.add_argument("--worker-url", default="http://127.0.0.1:8099")
     try:
@@ -861,6 +919,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise FollowError("--watch-seconds needs a start command: there is nothing new to watch otherwise")
             if not 1 <= args.watch_seconds <= MAX_WATCH_SECONDS or not 1 <= args.watch_interval_seconds <= args.watch_seconds:
                 raise FollowError("--watch-seconds must be 1 to 86400, and the interval between 1 and that")
+            if not 1 <= args.watch_probe_limit_seconds <= MAX_WATCH_PROBE_LIMIT_SECONDS:
+                raise FollowError(f"--watch-probe-limit-seconds must be 1 to {MAX_WATCH_PROBE_LIMIT_SECONDS}")
             # Loaded before anything moves, so this file and the collector are from the same commit.
             collector = load_collector()
             try:
@@ -870,6 +930,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "worker_url": collector.loopback_url(args.worker_url, "--worker-url"),
                     "seconds": args.watch_seconds,
                     "interval": args.watch_interval_seconds,
+                    "probe_limit": args.watch_probe_limit_seconds,
                 }
             except collector.CollectorError as exc:
                 raise FollowError(str(exc)) from exc
