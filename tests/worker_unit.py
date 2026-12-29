@@ -135,6 +135,85 @@ check("documents" in h["checks"]["worker"], "health_full: worker reports documen
 if not h["checks"]["asr"]["ok"]:
     check(h["checks"]["asr"]["detail"] is not None, "health_full: a down subsystem says why")
 
+# An exception's own words can hold paths and a server's reply. A paired device gets its kind;
+# the words go to the log (CodeQL alert 77, #2749).
+import logging as _logging  # noqa: E402
+import shutil as _shutil  # noqa: E402
+from unittest.mock import patch as _patch  # noqa: E402
+
+_SECRET = r"C:\Users\an001\secret and http://10.0.0.7:11434"
+_said: list = []
+
+
+class _Lines(_logging.Handler):
+    def emit(self, record):
+        _said.append(record.getMessage())
+
+
+async def _refuses(*_a, **_k):
+    raise _M.oc.OllamaError(_SECRET)
+
+
+def _breaks(*_a, **_k):
+    raise OSError(_SECRET)
+
+
+class _NoClient:
+    def __init__(self, *_a, **_k):
+        raise RuntimeError(_SECRET)
+
+
+_lines = _Lines()
+_logging.getLogger("modelrig.worker").addHandler(_lines)
+with _patch.object(_M.oc, "embed", _refuses), _patch.object(_shutil, "disk_usage", _breaks), _patch("httpx.AsyncClient", _NoClient):
+    _shallow, _broken, _deep = _aio.run(_M.health_full()), _aio.run(_M.health_full(deep=True)), _aio.run(_M.health_deep())
+_logging.getLogger("modelrig.worker").removeHandler(_lines)
+for _name, _answer in (("/health/full", _shallow), ("/health/full?deep=true", _broken), ("/health/deep", _deep)):
+    check(_answer["ok"] is False and "secret" not in repr(_answer) and "10.0.0.7" not in repr(_answer),
+          f"{_name}: a fault is reported without the exception's own words")
+check(_shallow["checks"]["ollama"]["detail"] == "not reachable: RuntimeError (see the worker's log)", "health_full: Ollama's fault has a kind")
+check(_shallow["checks"]["disk"]["detail"] == "cannot be read: OSError (see the worker's log)", "health_full: the disk's fault has a kind")
+check(_broken["checks"]["ollama"]["detail"] == _deep["error"] == "embedding failed: OllamaError (see the worker's log)",
+      "a failed embedding is said the same way in both")
+for _what in ("not reachable", "cannot be read", "embedding failed"):
+    check(any(_what in line and _SECRET in line for line in _said), f"the log has the words behind '{_what}'")
+
+# The same for VoiceRig: gone, or there and saying in its own words why it is not ready.
+import json as _json  # noqa: E402
+import io as _io  # noqa: E402
+import urllib.error as _urlerror  # noqa: E402
+from app import voice_tts as _tts  # noqa: E402
+
+
+def _voicerig_gone(*_a, **_k):
+    raise _urlerror.URLError(_SECRET)
+
+
+def _voicerig_says(body):
+    return lambda *_a, **_k: _io.BytesIO(_json.dumps(body).encode("utf-8"))
+
+
+_logging.getLogger("app.voice_tts").addHandler(_lines)
+for _provider in ("voicerig", "auto"):
+    for _case, _answers, _kind in (
+        ("gone", _voicerig_gone, "VoiceRig unavailable: URLError (see the worker's log)"),
+        ("not ready", _voicerig_says({"ok": False, "detail": _SECRET}), "VoiceRig is not ready (see the worker's log)"),
+        ("not ready, and ok is no boolean", _voicerig_says({"ok": "yes", "detail": _SECRET}), "VoiceRig is not ready (see the worker's log)"),
+    ):
+        _said.clear()
+        with _patch.object(_tts, "_provider_setting", lambda p=_provider: p), _patch.object(_tts, "_has_mrvoice", lambda: True), \
+                _patch.object(_tts, "_piper_available", lambda: False), _patch.object(_tts.urllib.request, "urlopen", _answers):
+            _health = _aio.run(_M.health_full())
+        _tts_check = _health["checks"]["tts"]
+        check(_tts_check["ok"] is False and _kind in _tts_check["detail"] and "secret" not in repr(_health),
+              f"health_full, {_provider}, VoiceRig {_case}: its kind and not its words")
+        check(any(_SECRET in line for line in _said), f"health_full, {_provider}, VoiceRig {_case}: the words are in the log")
+with _patch.object(_tts, "_provider_setting", lambda: "voicerig"), \
+        _patch.object(_tts.urllib.request, "urlopen", _voicerig_says({"ok": True, "voice": "v", "package": "p", "device": "cuda"})):
+    check(_tts.status() == {"ok": True, "provider": "voicerig", "voice": "v", "package": "p", "device": "cuda", "detail": None},
+          "a VoiceRig that is ready is reported as before")
+_logging.getLogger("app.voice_tts").removeHandler(_lines)
+
 # Health must consume the voice modules' PUBLIC status contracts. Private
 # configuration helpers are implementation details; make them explode so a
 # future reach-through fails this test immediately.
