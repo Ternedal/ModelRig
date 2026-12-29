@@ -400,12 +400,14 @@ jobs:
       # stand on the newest such record and on nothing else. A run where a
       # verdict stood in for the chain is not a full run and records nothing.
       # A green record is written by a green run only, as a verdict is (D5):
-      # every job of the run is asked for success.
+      # every job a run on main runs is asked for success. release-class is for
+      # pull requests and is skipped on main; it may be skipped, not red.
       - name: Record a full chain run of this commit
         id: commit_record
         if: >-
           github.ref == 'refs/heads/main' && steps.chain.outputs.environment != '' &&
-          ((needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' &&
+          ((needs.exact-head-core.result == 'success' &&
+          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&
           needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&
           needs.stage-b-slices.outputs.chain_ran == 'success') ||
           (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'success'))

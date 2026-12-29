@@ -1183,7 +1183,8 @@ for other in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
 commit_record_step = shadow_job.split("      - name: Record a full chain run of this commit\n", 1)[1].split("      - name: Store the record of this commit\n", 1)[0]
 store_commit_step = shadow_job.split("      - name: Store the record of this commit\n", 1)[1]
 check("        id: commit_record\n        if: >-\n          github.ref == 'refs/heads/main' && steps.chain.outputs.environment != '' &&\n"
-      "          ((needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' &&\n"
+      "          ((needs.exact-head-core.result == 'success' &&\n"
+      "          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&\n"
       "          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&\n"
       "          needs.stage-b-slices.outputs.chain_ran == 'success') ||\n"
       "          (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'success'))\n        continue-on-error: true\n" in commit_record_step,
@@ -1201,7 +1202,7 @@ for ref in ("refs/heads/main", "refs/heads/other", "refs/tags/v1"):
                                 got = evaluate(commit_if, {"github.ref": ref, "steps.chain.outputs.environment": environment, "needs.exact-head-core.result": core,
                                                            "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict,
                                                            "needs.stage-b-slices.outputs.chain_ran": chain_ran, "needs.stage-b-slices.outputs.admission_prefix": prefix})
-                                green_run = (core, klass, slices, verdict) == ("success",) * 4 and chain_ran == "success"
+                                green_run = (core, slices, verdict) == ("success",) * 3 and klass in ("success", "skipped") and chain_ran == "success"
                                 red_chain = slices == "failure" and prefix == "success"
                                 if got != (ref == "refs/heads/main" and environment != "" and (green_run or red_chain)):
                                     wrong.append((ref, environment, core, klass, slices, verdict, chain_ran, prefix))
@@ -1212,6 +1213,16 @@ check(not any(evaluate(commit_if, {"github.ref": "refs/heads/main", "steps.chain
       "a push with a green chain and core tests that are not green leaves no green record for a release build to stand on")
 check("steps.shadow.outputs.lookup" not in commit_record_step and "github.event_name" not in commit_record_step,
       "it does not depend on whether a verdict for the chain inputs exists, and a dispatched full run on main counts")
+# 29/12: release-class is for pull requests and is skipped on a push and on a dispatched run. Asked for success, as this
+# condition first did, no run on main could have left a green record, and a release build would have had nothing to stand on.
+for event in ("push", "workflow_dispatch"):
+    check(not evaluate(job_condition("release-class"), {**PUSH, "github.event_name": event}), f"release-class does not run on {event}, by its own condition")
+record_on_main = {"github.ref": "refs/heads/main", "steps.chain.outputs.environment": "ubuntu26-py3.12.16", "needs.exact-head-core.result": "success",
+                  "needs.release-class.result": "skipped", "needs.stage-b-slices.result": "success", "needs.stage-b-verdict.result": "success",
+                  "needs.stage-b-slices.outputs.chain_ran": "success", "needs.stage-b-slices.outputs.admission_prefix": "success"}
+check(evaluate(commit_if, record_on_main) is True, "the results the green push run 52592624922 on main had leave a green record under the commit")
+for name, result in (("release-class", "failure"), ("release-class", "cancelled"), ("exact-head-core", "skipped"), ("stage-b-verdict", "skipped"), ("stage-b-verdict", "failure")):
+    check(evaluate(commit_if, {**record_on_main, f"needs.{name}.result": result}) is False, f"that run with {name} {result} leaves no green record")
 check('          rm -rf "$RUNNER_TEMP/stage-b-chain-commit"\n          if [ "$RESULT" = "success" ]; then\n' in commit_record_step and "          RESULT: ${{ needs.stage-b-slices.result }}\n" in commit_record_step
       and commit_record_step.count("verdict-create ") == 2 and commit_record_step.count("--record-failure") == 1
       and "--record-failure" in commit_record_step.split("          else\n", 1)[1] and "--record-failure" not in commit_record_step.split("          else\n", 1)[0]
