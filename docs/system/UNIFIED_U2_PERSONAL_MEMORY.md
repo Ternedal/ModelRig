@@ -111,13 +111,15 @@ Personal memory must not be switched on for real data until each of these is clo
    deleted after 30 days. The memories themselves stay until they are forgotten or expire. **Built** (U2-M1i), not
    tried on the rig: a new backup deletes the old ones beside it, and the worker looks four times a day while memory
    is on, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
-   memory off nobody looks but the next backup. A restore brings back what was forgotten since, and says so.
+   memory off nobody looks but the next backup. An old archive nobody can read, or whose store was damaged, is kept,
+   and said each time: it cannot be told whether memory is in it. A restore brings back what was forgotten since, and says so.
    See `scripts/BACKUP.md`.
 4. A physical run on Windows and Android.
 5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open
    until it has landed and been tried there.
    - **One backend.** The backend takes a lock beside the device store (`<file>.lock`) before it reads it, and holds
      it until the process has ended. A second one waits 10 seconds and then does not start.
+     A link leads to the same lock, and a store with a hard link is refused.
    - **One writing worker.** A worker that writes takes a lock beside the memory store (`<file>.writer.lock`) before
      it has any route. In the packaged worker the supervisor stops only the outermost process; while the one inside
      it lives, a new worker does not start, and the supervisor tries again. So a worker that answers is the only one

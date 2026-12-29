@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -226,19 +227,21 @@ def left_folder(name, *files, mark=True):
 work = left_folder("left", backup.MEMORY_KEY, backup.MEMORY_KEY + "-journal", "archive.tar.gz")
 somebodys = left_folder("mine", "ferie.jpg", mark=False)
 mixed = left_folder("mixed", backup.MEMORY_KEY, "album/ferie.jpg")
+mixed_too = left_folder("mixed-too", backup.MEMORY_KEY, "ferie.jpg")
 others = [out / f"kaliv-backup-{stamp(65)}.tar.gz.tmp", out / "kaliv-backup-20249999-000000.tar.gz", out / "ferie-20200101-000000.tar.gz", out / f"kaliv-backup-{stamp(90)}.tar.gz.migration.json", out / "notes.txt"]
 for other in others:
     other.write_bytes(b"not one of these")
 gone, left, unknown = backup.prune(str(out))
 check(set(map(Path, gone)) == {personal[31], personal[400], second, work}, "what holds personal memory and is older than 30 days goes, and what a cut-off backup left", gone)
 check([Path(p) for p in unknown] == [cut] and cut.exists(), "one that cannot be read is kept, and said", unknown)
-check((somebodys / "ferie.jpg").exists() and [Path(p) for p in left] == [mixed] and (mixed / "album" / "ferie.jpg").exists() and (mixed / backup.MEMORY_KEY).exists(), "a folder that is not ours is let be, and one with something else in it is not emptied", left)
+check((somebodys / "ferie.jpg").exists() and [Path(p) for p in left] == [mixed, mixed_too] and (mixed_too / "ferie.jpg").exists() and (mixed / "album" / "ferie.jpg").exists() and (mixed / backup.MEMORY_KEY).exists(), "a folder that is not ours is let be, and one with something else in it is not emptied", left)
 said = io.StringIO()
 with redirect_stderr(said):
     code = backup.main(["prune", "--out", str(out)])
 check(code == 1 and f"CANNOT TELL {cut}" in said.getvalue() and f"COULD NOT DELETE {mixed}" in said.getvalue(), "each time, as an error", said.getvalue())
 cut.unlink()
-__import__("shutil").rmtree(mixed)
+shutil.rmtree(mixed)
+shutil.rmtree(mixed_too)
 check(all(p.exists() for p in (personal[29], none, agents, nobodys, *others)), "a younger one, one without it, Agent 3's, nobody's, and other files stay")
 os.utime(personal[29], (1, 1))
 check(backup.prune(str(out)) == ([], [], []), "the age is that of the name, not of the file")
@@ -269,6 +272,12 @@ said = [process.communicate(timeout=300)[1] for process in two]
 made = [p for p in folder.iterdir() if p.is_file()]
 check([p.returncode for p in two] == [0, 0] and len(made) == 24 and all(backup.verify(str(p))["ok"] for p in made), "two that make backups in the same second lose none", (len(made), said))
 check({str(folder), *(str(folder / str(n)) for start in (100, 200) for n in range(start, start + 12))} <= set(backup.folders()), "nor a folder on the list", len(backup.folders()))
+late = Path(base.name) / "late"
+with backup._folders_held():
+    waiting = subprocess.Popen([sys.executable, "-c", "import sys; from app import backup; backup._remember_folder(sys.argv[1])", str(late)], env={**os.environ, "PYTHONPATH": str(ROOT / "worker")})
+    time.sleep(2)
+    held = waiting.poll() is None and str(late) not in backup._known_folders()
+check(waiting.wait(30) == 0 and held and str(late) in backup.folders(), "one waits while another has the list", held)
 check(all(backup._ARCHIVE.fullmatch(p.name) for p in made), "and all have a name that is known again")
 
 print("what a restore does not do")
