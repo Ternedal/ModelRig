@@ -5,14 +5,21 @@ import copy
 import json
 import uuid
 from functools import lru_cache
-from typing import Any, Awaitable, Callable, Mapping, Protocol
+from typing import Any, Awaitable, Callable, Mapping, NamedTuple, Protocol
 
 from pydantic import ValidationError
 
 from .contracts import CognitiveProfile, ThoughtProposal, ThoughtRequest
 
 
-ChatFn = Callable[[list[dict[str, str]], str | None], Awaitable[str]]
+class TokenLimits(NamedTuple):
+    """What one call may use: the answer alone, and prompt and answer together."""
+
+    answer: int
+    total: int
+
+
+ChatFn = Callable[[list[dict[str, str]], str | None, TokenLimits], Awaitable[str]]
 
 
 class ThoughtEngineContractError(RuntimeError):
@@ -154,12 +161,13 @@ def _complete_proposal(parsed: dict[str, Any], request: ThoughtRequest) -> dict[
     return proposal
 
 
-# The window asked for in the local model call, in tokens. The call is made so
-# that Ollama refuses a longer prompt instead of cutting it (ollama_client.
-# chat_on_this_machine); the limit below keeps an ordinary prompt from getting
-# there.
-CONTEXT_WINDOW_TOKENS = 12288
-_ANSWER_TOKENS = 2048
+# What a prompt and its answer may take of the model's window, in tokens. It is
+# Kaliv's own budget: the window itself is the one Ollama gives the model, and
+# the call is made so that Ollama refuses a prompt that does not fit instead of
+# cutting it (ollama_client.chat_on_this_machine).
+CONTEXT_BUDGET_TOKENS = 12288
+_ANSWER_TOKENS = 2048  # always left free for the answer
+ANSWER_LIMIT_TOKENS = 4096  # an answer never gets more, however short the prompt is
 _TEMPLATE_TOKENS = 256  # role markers and the like around the two messages
 
 _CONTEXT_RULES = (
@@ -297,6 +305,7 @@ class OllamaThoughtEngine:
             system += " " + _CONTEXT_RULES
             if context.get("reply_to") is not None:
                 system += " " + _REPLY_RULES
+        window = min(CONTEXT_BUDGET_TOKENS, cognitive_profile.context_capacity_tokens)
         payload: dict[str, Any]
         if context is None:
             payload = {
@@ -308,19 +317,18 @@ class OllamaThoughtEngine:
             # receipt, and Kaliv checks the answer against it; the model has no
             # use for it, and the room is needed for what was said and seen.
             payload = {"requested_reasoning_mode": request.requested_reasoning_mode}
-            window = min(CONTEXT_WINDOW_TOKENS, cognitive_profile.context_capacity_tokens)
             room = window - _ANSWER_TOKENS - _TEMPLATE_TOKENS
             frame = _size(system) + _size(_json({**payload, "context": {}})) - len("{}")
             payload["context"] = _model_context(context, max_bytes=room - frame)
+        user = _json(payload)
+        # What the prompt left of the budget, with or without a context.
+        left = window - _TEMPLATE_TOKENS - _size(system) - _size(user)
+        if left < _ANSWER_TOKENS:
+            raise ThoughtEngineContractError("the prompt does not fit the token budget")
         raw = await self._chat_fn(
-            [
-                {"role": "system", "content": system},
-                {
-                    "role": "user",
-                    "content": _json(payload),
-                },
-            ],
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
             cognitive_profile.model,
+            TokenLimits(answer=min(ANSWER_LIMIT_TOKENS, left), total=window),
         )
         parsed = _complete_proposal(_strict_json_object(raw), request)
         proposal: ThoughtProposal | None = None
