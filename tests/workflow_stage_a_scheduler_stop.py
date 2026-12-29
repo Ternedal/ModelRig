@@ -88,7 +88,7 @@ def run_entry(*, python_exit: int | None, elevated: bool, dirty: bool = False,
         flag = "-Elevated" if elevated else ""
         command = (
             "function global:Read-Host { param($Prompt) "
-            + ("[Console]::Out.WriteLine('PAUSED ' + $Prompt)" if answer else "throw 'no console'")
+            + ("[Console]::Out.WriteLine('PAUSED')" if answer else "throw 'no console'")
             + " }; function global:Start-Sleep { param($Seconds) [Console]::Out.WriteLine(\"WAITED $Seconds\") }; "
             f"& '{script}' {flag}; exit $LASTEXITCODE"
         )
@@ -104,7 +104,8 @@ def entry_cases() -> None:
           "a passed pilot ends with 0 and does not wait")
 
     run = run_entry(python_exit=7, elevated=True)
-    check(run.returncode == 7 and in_order(run.stdout, "PILOT-RAN", "PAUSED"),
+    check(run.returncode == 7 and in_order(run.stdout, "PILOT-RAN", "Tryk Enter")
+          and in_order(run.stdout, "Tryk Enter", "PAUSED"),
           "a stopped pilot keeps its own window open after the error and keeps the exit code")
 
     run = run_entry(python_exit=7, elevated=False)

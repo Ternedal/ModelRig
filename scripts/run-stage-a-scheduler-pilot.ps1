@@ -22,7 +22,8 @@ function Wait-ForOperator {
     if (-not $Elevated) { return }
     Write-Host ""
     try {
-        Read-Host "Læs fejlen ovenfor. Tryk Enter for at lukke dette vindue" | Out-Null
+        Write-Host "  Læs fejlen ovenfor. Tryk Enter for at lukke dette vindue."
+        Read-Host | Out-Null
     }
     catch {
         # Nobody to ask. The time is enough to read it, and the exit code stands.

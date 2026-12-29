@@ -6,7 +6,7 @@
 # backend is built and started, the consoles, ports, process table and firewall rule are
 # real. Only the worker is a stand-in: a uvicorn.py that takes port 8099 and never gets
 # healthy, which is a worker that hangs while it starts. Meanwhile another worker from the
-# same worker.cmd is started by hand, and has to survive.
+# same checkout is started by hand, and has to survive.
 #
 # The same start is run once without the cleanup, to show that the worker then stays.
 # For a CI runner, not for the rig: it uses ports 8080 and 8099. Needs administrator
@@ -74,11 +74,14 @@ function Invoke-FailedStart([string]$Label) {
     $worker = Get-Owner 8099
     $backend = Get-Owner 8080
 
-    # Another run, from the same checkout and with the same command line, a moment later.
+    # Another run from the same checkout, a moment later: the same worker.cmd, except that
+    # it does not write to the first run's log, which Windows keeps locked.
     $before = @(Get-Workers)
-    $cmdFile = Join-Path $repo 'validation\stage-a-runtime\worker.cmd'
+    $cmdFile = Join-Path $repo 'validation\stage-a-runtime\other-worker.cmd'
     $other = 0
     if ($worker -ne 0) {
+        (Get-Content -LiteralPath (Join-Path $repo 'validation\stage-a-runtime\worker.cmd')) -replace ' >> .*$', '' |
+            Set-Content -LiteralPath $cmdFile -Encoding ASCII
         Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$cmdFile`"" -WorkingDirectory $repo -WindowStyle Hidden
         $deadline2 = (Get-Date).AddSeconds(30)
         while ($other -eq 0 -and (Get-Date) -lt $deadline2) {
@@ -132,7 +135,7 @@ try {
     Check ($with.Text -match '8099/healthz') 'it failed because the worker was not healthy'
     Check ($with.Workers -notcontains $with.Worker -and $with.Port8099 -eq 0) 'its worker is gone and port 8099 is free'
     Check ($with.Port8080 -eq 0) 'its backend is gone and port 8080 is free'
-    Check ($with.Other -ne 0 -and $with.Workers -contains $with.Other) 'the other worker from the same worker.cmd still runs'
+    Check ($with.Other -ne 0 -and $with.Workers -contains $with.Other) "the other worker with the same command line still runs (process $($with.Other))"
     Check (-not (Test-Firewall)) 'the firewall rule is removed'
     Stop-Leftovers
 
