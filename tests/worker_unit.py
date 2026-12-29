@@ -178,6 +178,42 @@ check(_broken["checks"]["ollama"]["detail"] == _deep["error"] == "embedding fail
 for _what in ("not reachable", "cannot be read", "embedding failed"):
     check(any(_what in line and _SECRET in line for line in _said), f"the log has the words behind '{_what}'")
 
+# The same for VoiceRig: gone, or there and saying in its own words why it is not ready.
+import json as _json  # noqa: E402
+import io as _io  # noqa: E402
+import urllib.error as _urlerror  # noqa: E402
+from app import voice_tts as _tts  # noqa: E402
+
+
+def _voicerig_gone(*_a, **_k):
+    raise _urlerror.URLError(_SECRET)
+
+
+def _voicerig_says(body):
+    return lambda *_a, **_k: _io.BytesIO(_json.dumps(body).encode("utf-8"))
+
+
+_logging.getLogger("app.voice_tts").addHandler(_lines)
+for _provider in ("voicerig", "auto"):
+    for _case, _answers, _kind in (
+        ("gone", _voicerig_gone, "VoiceRig unavailable: URLError (see the worker's log)"),
+        ("not ready", _voicerig_says({"ok": False, "detail": _SECRET}), "VoiceRig is not ready (see the worker's log)"),
+        ("not ready, and ok is no boolean", _voicerig_says({"ok": "yes", "detail": _SECRET}), "VoiceRig is not ready (see the worker's log)"),
+    ):
+        _said.clear()
+        with _patch.object(_tts, "_provider_setting", lambda p=_provider: p), _patch.object(_tts, "_has_mrvoice", lambda: True), \
+                _patch.object(_tts, "_piper_available", lambda: False), _patch.object(_tts.urllib.request, "urlopen", _answers):
+            _health = _aio.run(_M.health_full())
+        _tts_check = _health["checks"]["tts"]
+        check(_tts_check["ok"] is False and _kind in _tts_check["detail"] and "secret" not in repr(_health),
+              f"health_full, {_provider}, VoiceRig {_case}: its kind and not its words")
+        check(any(_SECRET in line for line in _said), f"health_full, {_provider}, VoiceRig {_case}: the words are in the log")
+with _patch.object(_tts, "_provider_setting", lambda: "voicerig"), \
+        _patch.object(_tts.urllib.request, "urlopen", _voicerig_says({"ok": True, "voice": "v", "package": "p", "device": "cuda"})):
+    check(_tts.status() == {"ok": True, "provider": "voicerig", "voice": "v", "package": "p", "device": "cuda", "detail": None},
+          "a VoiceRig that is ready is reported as before")
+_logging.getLogger("app.voice_tts").removeHandler(_lines)
+
 # Health must consume the voice modules' PUBLIC status contracts. Private
 # configuration helpers are implementation details; make them explode so a
 # future reach-through fails this test immediately.
