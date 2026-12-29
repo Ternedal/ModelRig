@@ -596,7 +596,7 @@ class PersonalMemoryDialogTest {
                     assertFalse(shows(PersonalMemoryText.INTRO))
                     click(PersonalMemoryText.TITLE)
                     assertTrue(shows(PersonalMemoryText.INTRO))
-                    assertTrue("bliver i samtalen, og kan læses på dine andre enheder" in PersonalMemoryText.INTRO) // a condition of Anders' choice of 29/12
+                    assertTrue("også dem uden adgang til hukommelsen, og også efter" in PersonalMemoryText.INTRO) // a condition of Anders' choice of 29/12
                     click(PersonalMemoryText.CLOSE)
                     assertFalse(shows(PersonalMemoryText.INTRO))
                 }
