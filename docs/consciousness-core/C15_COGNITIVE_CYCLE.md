@@ -57,10 +57,13 @@ and hashes only.
 - **A copy, without what only Kaliv can use.** Unselected workspace candidates,
   ids and the reference-only request are left out. The packet and the refs bound
   to it are unchanged.
-- **Size.** Prompt and answer have a budget of 12288 tokens, or less if the
-  profile says less. 2048 of them are left free for the answer and 256 for the
-  template. The rest is counted in UTF-8 bytes, because a token stands for at least one byte in the
-  tokenizers local models use. Too much context loses, in this order: the memory
+- **Size.** Prompt and answer share a budget of 12288 tokens, or less if the
+  profile says less. 256 of them are for the template and at least 2048 for the
+  answer. The answer gets what the prompt left, up to 4096, reasoning included,
+  and is refused if it reaches that. The same budget holds for a request without
+  a context: it is refused if it is too long. The prompt is counted in UTF-8
+  bytes, because a token stands for at least one byte in the tokenizers local
+  models use. Too much context loses, in this order: the memory
   refs, the embodiment ref (the model cannot look either up), the episode outline,
   the oldest observations, the least salient workspace entries, the
   present context, continuity, self state. `reply_to` is never left out; if it
@@ -69,8 +72,9 @@ and hashes only.
   thinking route and the ordinary chat share the loaded model. Asking for another
   size loads it again, both ways. Ollama's window must therefore be at least 12288
   (`CONTEXT` in `ollama ps`); in a smaller one long prompts and answers are
-  refused, not cut. An answer, reasoning included, is ended at 4096 tokens and
-  refused: a large window would let one that never stops run for many minutes.
+  refused, not cut. In a larger one the budget above still holds: the call sends
+  the answer's limit, and an answer for which Ollama counts more tokens than the
+  budget, or gives no count, is refused.
 - **Ollama does not cut the prompt either.** The call sends `truncate: false` and
   `shift: false`. Ollama 0.40.26 then refuses a prompt that is too long, counted
   with the model's own tokenizer and template. An answer counts as finished only

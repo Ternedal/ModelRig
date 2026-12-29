@@ -236,7 +236,7 @@ class NotThisMachineError(OllamaError):
 
 
 async def chat_on_this_machine(messages: list[dict], model: str, *,
-                               format: dict, num_predict: int) -> str:
+                               format: dict, num_predict: int, max_tokens: int) -> str:
     """One chat that must stay on this machine and must be read whole.
 
     For what Kaliv holds in mind: the user's words, what the camera reported,
@@ -258,7 +258,9 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
     document (no key twice) that says the model itself stopped: ``done`` true and
     ``done_reason`` "stop". In Ollama 0.40.26 the reason is "length" when the room
     or the limit ran out, and left out when the connection to the model was lost,
-    so a missing reason is not a finished answer.
+    so a missing reason is not a finished answer. Prompt and answer may use
+    ``max_tokens`` together, by Ollama's own count. The caller plans for that; an
+    answer that used more, or does not say, is refused all the same.
 
     Errors say what failed and never repeat what Ollama wrote back, which can
     hold the prompt.
@@ -292,6 +294,11 @@ async def chat_on_this_machine(messages: list[dict], model: str, *,
         raise OllamaError("the answer did not fit the model's window or its limit")
     if answer.get("done_reason") != "stop":
         raise OllamaError("the local Ollama gave no finished answer")
+    used = [answer.get("prompt_eval_count"), answer.get("eval_count")]
+    if any(type(count) is not int or count < 1 for count in used):
+        raise OllamaError("the local Ollama did not say how many tokens it used")
+    if sum(used) > max_tokens:
+        raise OllamaError("the prompt and the answer used more than the token budget")
     return content
 
 

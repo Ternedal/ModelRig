@@ -35,6 +35,9 @@ FIXTURES = json.loads(
         encoding="utf-8"
     )
 )
+# The fixture's 4096 tokens are fewer than the instructions take with room for an
+# answer. A test of what the model said needs a prompt that is sent.
+ROOMY_PROFILE = {**FIXTURES["cognitive_profile"], "context_capacity_tokens": 32768}
 
 
 def run(coro):
@@ -64,7 +67,7 @@ class ConsciousnessCoreRuntimeTests(unittest.TestCase):
         return copy.deepcopy(FIXTURES["thought_request"])
 
     def valid_profile(self) -> dict[str, Any]:
-        return copy.deepcopy(FIXTURES["cognitive_profile"])
+        return copy.deepcopy(ROOMY_PROFILE)
 
     def valid_proposal(self) -> dict[str, Any]:
         return copy.deepcopy(FIXTURES["thought_proposal"])
@@ -80,7 +83,7 @@ class ConsciousnessCoreRuntimeTests(unittest.TestCase):
     def test_flag_off_factory_returns_none_without_model_call(self) -> None:
         calls = 0
 
-        async def forbidden_chat(messages, model):
+        async def forbidden_chat(messages, model, limits):
             nonlocal calls
             calls += 1
             raise AssertionError("flag-off must not call a model")
@@ -195,7 +198,7 @@ class ConsciousnessCoreRuntimeTests(unittest.TestCase):
         self.assertEqual(result.state_mutations, [])
 
     def test_ollama_adapter_rejects_markdown_and_duplicate_json(self) -> None:
-        async def fenced(messages, model):
+        async def fenced(messages, model, limits):
             return "~~~json\n" + json.dumps(self.valid_proposal()) + "\n~~~"
 
         request = ThoughtRequest.model_validate(self.valid_request())
@@ -212,7 +215,7 @@ class ConsciousnessCoreRuntimeTests(unittest.TestCase):
             1,
         )
 
-        async def duplicated(messages, model):
+        async def duplicated(messages, model, limits):
             return duplicate
 
         with self.assertRaises(ThoughtEngineContractError):
@@ -221,7 +224,7 @@ class ConsciousnessCoreRuntimeTests(unittest.TestCase):
     def test_ollama_adapter_uses_transient_profile_model(self) -> None:
         observed: dict[str, Any] = {}
 
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             observed["messages"] = messages
             observed["model"] = model
             return json.dumps(self.valid_proposal())
@@ -303,7 +306,7 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.request = ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"]))
-        self.profile = CognitiveProfile.model_validate(copy.deepcopy(FIXTURES["cognitive_profile"]))
+        self.profile = CognitiveProfile.model_validate(copy.deepcopy(ROOMY_PROFILE))
 
     def content(self) -> dict[str, Any]:
         """What a model writes under the content schema: the fixture minus Kaliv's fields."""
@@ -311,7 +314,7 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
         return {key: value for key, value in proposal.items() if key not in FIXED_BY_KALIV}
 
     def think(self, answer: str) -> ThoughtProposal:
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             return answer
 
         return run(OllamaThoughtEngine(chat).think(self.request, self.profile))
@@ -339,7 +342,7 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
 
         seen: dict[str, Any] = {}
 
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             seen["system"] = messages[0]["content"]
             return json.dumps(self.content())
 
@@ -424,9 +427,9 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
 
         seen: dict[str, Any] = {}
 
-        async def fake_chat(messages, model=None, *, format, num_predict):
+        async def fake_chat(messages, model=None, *, format, num_predict, max_tokens):
             seen["model"] = model
-            seen["num_predict"] = num_predict
+            seen["limits"] = (num_predict, max_tokens)
             seen["format"] = format
             return json.dumps(self.content())
 
@@ -434,12 +437,12 @@ class ThoughtEngineStructuredOutputTests(unittest.TestCase):
         ollama_client.chat_on_this_machine = fake_chat
         try:
             runtime = compose_runtime(env={"KALIV_CONSCIOUSNESS_CORE_ENABLED": "1"})
-            result = run(runtime.think(copy.deepcopy(FIXTURES["thought_request"]), copy.deepcopy(FIXTURES["cognitive_profile"])))
+            result = run(runtime.think(copy.deepcopy(FIXTURES["thought_request"]), copy.deepcopy(ROOMY_PROFILE)))
         finally:
             ollama_client.chat_on_this_machine = original
         self.assertEqual(seen["format"], proposal_content_schema())
-        self.assertEqual(seen["num_predict"], 4096)
-        self.assertEqual(seen["model"], FIXTURES["cognitive_profile"]["model"])
+        self.assertEqual(seen["limits"], (4096, 12288))
+        self.assertEqual(seen["model"], ROOMY_PROFILE["model"])
         self.assertEqual(result.request_id, FIXTURES["thought_request"]["request_id"])
 
     def test_chat_sends_format_only_when_given(self) -> None:
@@ -493,7 +496,7 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
 
     def profile(self, capacity: int = 32768) -> CognitiveProfile:
         return CognitiveProfile.model_validate(
-            {**FIXTURES["cognitive_profile"], "context_capacity_tokens": capacity}
+            {**ROOMY_PROFILE, "context_capacity_tokens": capacity}
         )
 
     @staticmethod
@@ -524,7 +527,7 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
     def ask(self, context, *, capacity: int = 32768, answer=None) -> tuple[list[Any], ThoughtProposal]:
         seen: list[Any] = []
 
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             seen.append(messages)
             content = {k: v for k, v in FIXTURES["thought_proposal"].items() if k not in FIXED_BY_KALIV}
             return json.dumps({**content, **(answer or {})})
@@ -580,6 +583,54 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
                 system, _, _ = self.prompt(context)
                 self.assertNotIn("Be brief", system)
                 self.assertNotIn("A statement is answered too", system)
+
+    def limits(self, context, *, request=None, capacity: int = 32768) -> tuple[int, int, int] | None:
+        """(prompt bytes, answer limit, total) as the client gets them; None if nothing was asked."""
+        seen: list[tuple[int, int, int]] = []
+
+        async def chat(messages, model, limits):
+            seen.append((sum(len(m["content"].encode()) for m in messages), limits.answer, limits.total))
+            return json.dumps({k: v for k, v in FIXTURES["thought_proposal"].items() if k not in FIXED_BY_KALIV})
+
+        try:
+            run(OllamaThoughtEngine(chat).think(request or self.request, self.profile(capacity), context=context))
+        except ThoughtEngineContractError as error:
+            self.assertIn("does not fit", str(error))
+            self.assertEqual(seen, [], "refused before the model is asked")
+            return None
+        return seen[0]
+
+    def test_prompt_and_answer_share_one_budget(self) -> None:
+        """Review 6542339124 P2.1: what the prompt takes, the answer cannot."""
+        capped = shared = 0
+        for length in range(0, 2049, 128):
+            for capacity in (8192, 12288, 32768):
+                for context in (self.context("x" * max(length, 1)), self.context("\u00f8" * max(length, 1))):
+                    found = self.limits(context, capacity=capacity)
+                    if found is None:
+                        continue
+                    prompt, answer, total = found
+                    self.assertEqual(total, min(12288, capacity))
+                    self.assertEqual(answer, min(4096, total - 256 - prompt))
+                    self.assertGreaterEqual(answer, 2048)
+                    capped += answer == 4096
+                    shared += answer < 4096
+        self.assertTrue(capped and shared, "both a short and a long prompt were tried")
+
+    def test_a_request_without_context_has_the_same_budget(self) -> None:
+        small = self.limits(None)
+        self.assertEqual(small[2], 12288)
+        self.assertEqual(small[1], min(4096, 12288 - 256 - small[0]))
+        refs = [f"memory4:{i:02d}:".ljust(256, "r") for i in range(64)]
+        large = self.request.model_copy(update={"relevant_memory_refs": refs})
+        self.assertIsNone(self.limits(None, request=large), "over the budget")
+        self.assertIsNone(self.limits(None, capacity=4096), "over what the profile holds")
+        # The edge, to the byte: 2048 left for the answer is enough, 2047 is not.
+        # The capacity is itself in this prompt, so it is measured with one of four digits.
+        prompt = self.limits(None, capacity=9999)[0]
+        edge = prompt + 256 + 2048
+        self.assertEqual(self.limits(None, capacity=edge), (prompt, 2048, edge))
+        self.assertIsNone(self.limits(None, capacity=edge - 1))
 
     def test_without_a_context_nothing_new_is_said(self) -> None:
         system, payload, _ = self.prompt(None)
@@ -658,7 +709,7 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
         for raw, why in (("", "one raw JSON object"), ("```json\n{}\n```", "one raw JSON object"),
                          ("[]", "must be one JSON object"), ("{} {}", "valid unambiguous JSON"),
                          ("[" * 200_000, "valid unambiguous JSON")):
-            async def chat(messages, model, raw=raw):
+            async def chat(messages, model, limits, raw=raw):
                 return raw
 
             with self.subTest(raw[:12]), self.assertRaisesRegex(ThoughtEngineContractError, why):
@@ -701,7 +752,7 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
         for capacity, reply in ((1, "Hej"), (4096, "Hej"), (32768, "\U0001f9d1" * 2048)):
             calls: list[Any] = []
 
-            async def chat(messages, model):
+            async def chat(messages, model, limits):
                 calls.append(messages)
                 return "{}"
 
@@ -735,7 +786,7 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
         else:
             self.fail("an answer of the wrong type was accepted")
 
-        async def broken(messages, model):
+        async def broken(messages, model, limits):
             return '{"uncertainty": "' + private
 
         with self.assertRaises(ThoughtEngineContractError) as caught:
@@ -746,7 +797,8 @@ class ThoughtEngineReadsContextTests(unittest.TestCase):
 class ChatOnThisMachineTests(unittest.TestCase):
     """The call that carries what Kaliv holds in mind (#2746 reviews 6521010770, 6522397380)."""
 
-    FINISHED = {"message": {"content": "SVAR"}, "done": True, "done_reason": "stop"}
+    FINISHED = {"message": {"content": "SVAR"}, "done": True, "done_reason": "stop",
+                "prompt_eval_count": 1500, "eval_count": 300}
     # Every call, in order: the proof, then one chat.
     ASKED_ONCE = [
         ("GET", "http://127.0.0.1:11434/api/tags"),
@@ -776,7 +828,7 @@ class ChatOnThisMachineTests(unittest.TestCase):
             path = request.url.path
             if path == "/api/tags":
                 return httpx.Response(200, json={"models": [
-                    record, {**record, "name": FIXTURES["cognitive_profile"]["model"] + ":latest"}]})
+                    record, {**record, "name": ROOMY_PROFILE["model"] + ":latest"}]})
             if path == "/api/show":
                 return httpx.Response(200, json=record)
             if lost:
@@ -810,7 +862,7 @@ class ChatOnThisMachineTests(unittest.TestCase):
         from app import ollama_client
 
         return self.with_ollama(lambda: ollama_client.chat_on_this_machine(
-            [{"role": "user", "content": "PRIVAT"}], "m", format={"type": "object"}, num_predict=4096),
+            [{"role": "user", "content": "PRIVAT"}], "m", format={"type": "object"}, num_predict=4096, max_tokens=12288),
             url=url, **kwargs)
 
     def test_proof_and_chat_go_to_the_same_loopback_address_and_nothing_is_cut(self) -> None:
@@ -848,27 +900,28 @@ class ChatOnThisMachineTests(unittest.TestCase):
     @staticmethod
     def unfinished(content: str) -> dict[str, bytes]:
         message = json.dumps({"content": content})
+        used = '"prompt_eval_count": 1500, "eval_count": 300, '
         return {
-            "length": f'{{"message": {message}, "done": true, "done_reason": "length"}}'.encode(),
-            "no reason": f'{{"message": {message}, "done": true}}'.encode(),
-            "empty reason": f'{{"message": {message}, "done": true, "done_reason": ""}}'.encode(),
-            "null reason": f'{{"message": {message}, "done": true, "done_reason": null}}'.encode(),
-            "reason of the wrong type": f'{{"message": {message}, "done": true, "done_reason": ["stop"]}}'.encode(),
-            "unknown reason": f'{{"message": {message}, "done": true, "done_reason": "load"}}'.encode(),
-            "not done": f'{{"message": {message}, "done": false, "done_reason": "stop"}}'.encode(),
-            "done missing": f'{{"message": {message}, "done_reason": "stop"}}'.encode(),
-            "done as a number": f'{{"message": {message}, "done": 1, "done_reason": "stop"}}'.encode(),
-            "done twice": f'{{"message": {message}, "done": false, "done": true, "done_reason": "stop"}}'.encode(),
-            "reason twice": f'{{"message": {message}, "done": true, "done_reason": "length", "done_reason": "stop"}}'.encode(),
-            "message twice": f'{{"message": {{}}, "message": {message}, "done": true, "done_reason": "stop"}}'.encode(),
-            "content twice": f'{{"message": {{"content": "", "content": {json.dumps(content)}}}, "done": true, "done_reason": "stop"}}'.encode(),
-            "two documents": f'{{"message": {message}, "done": true, "done_reason": "stop"}}{{}}'.encode(),
+            "length": f'{{{used}"message": {message}, "done": true, "done_reason": "length"}}'.encode(),
+            "no reason": f'{{{used}"message": {message}, "done": true}}'.encode(),
+            "empty reason": f'{{{used}"message": {message}, "done": true, "done_reason": ""}}'.encode(),
+            "null reason": f'{{{used}"message": {message}, "done": true, "done_reason": null}}'.encode(),
+            "reason of the wrong type": f'{{{used}"message": {message}, "done": true, "done_reason": ["stop"]}}'.encode(),
+            "unknown reason": f'{{{used}"message": {message}, "done": true, "done_reason": "load"}}'.encode(),
+            "not done": f'{{{used}"message": {message}, "done": false, "done_reason": "stop"}}'.encode(),
+            "done missing": f'{{{used}"message": {message}, "done_reason": "stop"}}'.encode(),
+            "done as a number": f'{{{used}"message": {message}, "done": 1, "done_reason": "stop"}}'.encode(),
+            "done twice": f'{{{used}"message": {message}, "done": false, "done": true, "done_reason": "stop"}}'.encode(),
+            "reason twice": f'{{{used}"message": {message}, "done": true, "done_reason": "length", "done_reason": "stop"}}'.encode(),
+            "message twice": f'{{{used}"message": {{}}, "message": {message}, "done": true, "done_reason": "stop"}}'.encode(),
+            "content twice": f'{{{used}"message": {{"content": "", "content": {json.dumps(content)}}}, "done": true, "done_reason": "stop"}}'.encode(),
+            "two documents": f'{{{used}"message": {message}, "done": true, "done_reason": "stop"}}{{}}'.encode(),
             "not json": b'{"message": ' + message.encode(),
             "too deep": b"[" * 200_000,
             "not utf-8": b'{"message": "\xff"}',
             "a list": b"[" + message.encode() + b"]",
-            "message is text": b'{"message": "PRIVAT", "done": true, "done_reason": "stop"}',
-            "content is a list": b'{"message": {"content": ["PRIVAT"]}, "done": true, "done_reason": "stop"}',
+            "message is text": b'{"prompt_eval_count": 1500, "eval_count": 300, "message": "PRIVAT", "done": true, "done_reason": "stop"}',
+            "content is a list": b'{"prompt_eval_count": 1500, "eval_count": 300, "message": {"content": ["PRIVAT"]}, "done": true, "done_reason": "stop"}',
         }
 
     def test_only_an_answer_the_model_finished_becomes_a_proposal(self) -> None:
@@ -876,12 +929,12 @@ class ChatOnThisMachineTests(unittest.TestCase):
         content = json.dumps({
             key: value for key, value in FIXTURES["thought_proposal"].items() if key not in FIXED_BY_KALIV})
         request = ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"]))
-        profile = CognitiveProfile.model_validate(copy.deepcopy(FIXTURES["cognitive_profile"]))
+        profile = CognitiveProfile.model_validate(copy.deepcopy(ROOMY_PROFILE))
 
         def think():
             return compose_runtime(env={"KALIV_CONSCIOUSNESS_CORE_ENABLED": "1"}).think(request, profile)
 
-        finished = json.dumps({"message": {"content": content}, "done": True, "done_reason": "stop"}).encode()
+        finished = json.dumps({**self.FINISHED, "message": {"content": content}}).encode()
         proposal, _, exc = self.with_ollama(think, raw=finished)
         self.assertIsNone(exc)
         self.assertEqual(proposal.request_id, request.request_id)
@@ -891,6 +944,37 @@ class ChatOnThisMachineTests(unittest.TestCase):
                 self.assertEqual(sent[-1][1], "http://127.0.0.1:11434/api/chat", "the answer was asked for")
                 self.assertIsNone(proposal)
                 self.assertIsNotNone(exc)
+
+    def test_the_budget_reaches_ollama_and_holds_for_its_answer(self) -> None:
+        """From the runtime Kaliv composes to the wire (review 6542339124 P2.1)."""
+        content = json.dumps({
+            key: value for key, value in FIXTURES["thought_proposal"].items() if key not in FIXED_BY_KALIV})
+        request = ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"]))
+
+        def think(capacity: int, used: tuple[int, int], refs: int = 0):
+            profile = CognitiveProfile.model_validate({**ROOMY_PROFILE, "context_capacity_tokens": capacity})
+            asked = request.model_copy(update={"relevant_memory_refs": ["m" * 253 + f"{i:03d}" for i in range(refs)]})
+            raw = {**self.FINISHED, "message": {"content": content},
+                   "prompt_eval_count": used[0], "eval_count": used[1]}
+            return self.with_ollama(
+                lambda: compose_runtime(env={"KALIV_CONSCIOUSNESS_CORE_ENABLED": "1"}).think(asked, profile),
+                raw=json.dumps(raw).encode())
+
+        for capacity, refs, total in ((32768, 0, 12288), (32768, 16, 12288), (7000, 0, 7000)):
+            with self.subTest(capacity=capacity, refs=refs):
+                proposal, sent, exc = think(capacity, (total - 1000, 1000), refs)
+                self.assertIsNone(exc)
+                self.assertIsNotNone(proposal)
+                body = sent[-1][2]
+                prompt = sum(len(m["content"].encode()) for m in body["messages"])
+                self.assertEqual(body["options"], {"num_predict": min(4096, total - 256 - prompt)})
+                proposal, _, exc = think(capacity, (total - 999, 1000), refs)
+                self.assertIsNone(proposal)
+                self.assertIn("more than the token budget", str(exc))
+        proposal, sent, exc = think(32768, (13000, 1000), 64)
+        self.assertIsNone(proposal)
+        self.assertIsInstance(exc, ThoughtEngineContractError)
+        self.assertEqual(sent, [], "a prompt over the budget is not sent, and nothing is asked about the model")
 
     def test_a_finished_answer_is_refused_for_its_status_or_its_size_alone(self) -> None:
         """The body is the accepted one here, so only the one check can refuse it (review 6522646029)."""
@@ -918,6 +1002,26 @@ class ChatOnThisMachineTests(unittest.TestCase):
         self.assertEqual(str(exc), "the local Ollama gave no finished answer")
         self.assertIsNone(exc.__context__)
 
+    def test_a_finished_answer_over_the_budget_is_refused(self) -> None:
+        """Ollama's own count decides, also when the caller's estimate was wrong."""
+        def said(**counts):
+            body = {k: v for k, v in {**self.FINISHED, **counts}.items() if v != "left out"}
+            return self.call(raw=json.dumps(body).encode())
+
+        self.assertEqual(said(prompt_eval_count=11288, eval_count=1000)[0], "SVAR")
+        for counts in ({"prompt_eval_count": 11289, "eval_count": 1000},
+                       {"prompt_eval_count": 13000, "eval_count": 1000}):
+            with self.subTest(counts):
+                answer, _, exc = said(**counts)
+                self.assertIsNone(answer)
+                self.assertEqual(str(exc), "the prompt and the answer used more than the token budget")
+        for name in ("prompt_eval_count", "eval_count"):
+            for value in ("left out", None, 0, -1, True, 1.0, "300", [300]):
+                with self.subTest(name=name, value=value):
+                    answer, _, exc = said(**{name: value})
+                    self.assertIsNone(answer)
+                    self.assertEqual(str(exc), "the local Ollama did not say how many tokens it used")
+
     def test_running_out_of_room_is_said_as_such(self) -> None:
         cut = json.dumps({**self.FINISHED, "done_reason": "length"}).encode()
         self.assertEqual(str(self.call(raw=cut)[2]), "the answer did not fit the model's window or its limit")
@@ -926,7 +1030,7 @@ class ChatOnThisMachineTests(unittest.TestCase):
         from app import ollama_client
 
         answer, sent, exc = self.with_ollama(lambda: ollama_client.chat_on_this_machine(
-            [{"role": "user", "content": "PRIVAT"}], "unknown", format={"type": "object"}, num_predict=4096))
+            [{"role": "user", "content": "PRIVAT"}], "unknown", format={"type": "object"}, num_predict=4096, max_tokens=12288))
         self.assertIsNone(answer)
         self.assertIsInstance(exc, ollama_client.ModelNotLocalError)
         self.assertNotIn("PRIVAT", json.dumps(sent))
@@ -951,13 +1055,13 @@ class ChatOnThisMachineTests(unittest.TestCase):
         self.assertIsNone(exc.__context__)
 
     def test_numbers_past_the_parsers_limit_are_a_contract_error(self) -> None:
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             return '{"confidence": ' + "9" * 5000 + "}"
 
         with self.assertRaises(ThoughtEngineContractError) as caught:
             run(OllamaThoughtEngine(chat).think(
                 ThoughtRequest.model_validate(copy.deepcopy(FIXTURES["thought_request"])),
-                CognitiveProfile.model_validate(copy.deepcopy(FIXTURES["cognitive_profile"]))))
+                CognitiveProfile.model_validate(copy.deepcopy(ROOMY_PROFILE))))
         self.assertIsNone(caught.exception.__context__)
 
 
