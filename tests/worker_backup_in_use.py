@@ -548,7 +548,8 @@ for what, about in (("is said to be damaged", {"damaged": "x"}), ("is damaged, a
     check(refused(hurt, force=True) and plans.read_bytes() == b"gammel" and not (rig / "notes" / "n.md").exists(), f"a database that {what} is not put in the place of another")
     if about:
         with redirect_stdout(io.StringIO()):
-            check(backup.main(["verify", hurt]) == 1 and backup.verify(hurt)["ok"], "and verify says that it cannot be restored, although the archive is whole")
+            code = backup.main(["verify", hurt])
+        check(code == 1 and backup.verify(hurt)["ok"], "and verify says that it cannot be restored, although the archive is whole")
     said, heard = io.StringIO(), io.StringIO()
     with redirect_stdout(said), redirect_stderr(heard):
         backup.main(["restore", hurt, "--force", "--skip-damaged"])
