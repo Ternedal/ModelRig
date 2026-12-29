@@ -760,6 +760,146 @@ def test_journal_and_cli(tmp: Path) -> None:
         check(code == 2 and fragment in answer["error"], f"refused on the command line: {fragment}")
 
 
+def test_operator_safety(tmp: Path) -> None:
+    """One probe at a time, a refusal that names the fault, and the gap budget."""
+    root = tmp / "operator"
+    (root / "validation").mkdir(parents=True, exist_ok=True)
+    journal = root / "validation" / "recovery-soak-journal.jsonl"
+
+    # What used to be possible: two probes finish in one order and are written
+    # in the other. One such line and the whole journal is refused.
+    poisoned = root / "validation" / "poisoned.jsonl"
+    collector.append_probe(poisoned, line(at(10, 0, 1)))
+    collector.append_probe(poisoned, line(at(10, 0, 0)))
+    refused(lambda: collector.load_journal(poisoned), "strictly increasing", "a journal written out of order is refused whole")
+
+    real_wait = collector.PROBE_LOCK_WAIT_SECONDS
+    inside, release = threading.Event(), threading.Event()
+    taken: list[str] = []
+
+    def slow() -> dict:
+        taken.append("first")
+        inside.set()
+        release.wait(10)
+        return line(at(10, 0))
+
+    def never() -> dict:
+        taken.append("second")
+        return line(at(9, 59))
+
+    collector.PROBE_LOCK_WAIT_SECONDS = 0.2
+    first = threading.Thread(target=lambda: collector.probe_into(journal, slow))
+    first.start()
+    try:
+        check(inside.wait(10), "the first probe is under way")
+        try:
+            collector.probe_into(journal, never)
+            check(False, "a second collector must not probe while one is under way")
+        except collector.CollectorBusy as exc:
+            check("none was taken here" in str(exc), "a second collector is told that no probe was taken")
+        check(taken == ["first"], "and it really took none: nothing was observed, so nothing is missing")
+        check(isinstance(collector.CollectorBusy("x"), collector.CollectorError), "busy is a collector error")
+        stream, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(errors):
+            code = collector.main(["sample", "--once", "--repository-root", str(root)])
+        check(code == collector.EXIT_BUSY == 3 and stream.getvalue() == "", "sample --once exits 3 when another collector is probing")
+        check("none was taken here" in json.loads(errors.getvalue())["skipped"], "and says so on stderr")
+        stream, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(errors):
+            code = collector.main(["sample", "--repository-root", str(root), "--duration-seconds", "0"])
+        check(code == 0 and "skipped" in errors.getvalue(), "the loop does not die on it: the other probe is the sample")
+        check(not journal.exists() or journal.read_bytes() == b"", "nothing was written while the first probe held the journal")
+    finally:
+        release.set()
+        first.join()
+        collector.PROBE_LOCK_WAIT_SECONDS = real_wait
+
+    # A second collector that only has to wait a moment probes afterwards, so
+    # its line is the later one in time and in the file.
+    order: list[str] = []
+    holding = threading.Event()
+
+    def quick(name: str, stamp: datetime):
+        def take() -> dict:
+            order.append(name)
+            holding.set()
+            time.sleep(0.05)
+            return line(stamp)
+        return take
+
+    a = threading.Thread(target=lambda: collector.probe_into(journal, quick("a", at(10, 10))))
+    a.start()
+    check(holding.wait(10), "the first of two probes holds the journal")
+    collector.probe_into(journal, quick("b", at(10, 10, 5)))
+    a.join()
+    probes, _ = collector.load_journal(journal)
+    check(order == ["a", "b"] and [p.observed_at for p in probes] == [at(10, 0), at(10, 10), at(10, 10, 5)],
+          "a collector that waits takes its probe afterwards, and the journal stays in order")
+
+    def broken() -> dict:
+        raise RuntimeError("probe failed")
+
+    try:
+        collector.probe_into(journal, broken)
+        check(False, "a failing probe must raise")
+    except RuntimeError:
+        pass
+    collector.probe_into(journal, lambda: line(at(10, 20), red="worker_healthy"))
+    probes, _ = collector.load_journal(journal)
+    check(len(probes) == 4 and not probes[-1].healthy, "a probe that fails leaves the journal unlocked and untouched; a red probe is journalled")
+    check(collector.PROBE_LOCK_WAIT_SECONDS == 2.0 and collector.MAX_FAULTS_NAMED == 6, "the limits are the documented ones")
+
+    # The refusal and the record name what the worker reported.
+    def red_line(faults) -> str:
+        record = line(at(11, 0), red="worker_healthy")
+        if faults is not None:
+            record["detail"]["faults"] = faults
+        raw = json.dumps(record).encode()
+        return collector.describe_red(collector._parse_line(7, raw))
+
+    plain = red_line(None)
+    check(plain == f"line 7, began {(at(11, 0) - timedelta(seconds=10)).isoformat()}: worker_healthy false", "without faults the text is as before")
+    check(red_line(["ollama"]) == plain + " (worker reported: ollama)", "a red probe says what the worker reported")
+    check(red_line(["ollama", "disk"]) == plain + " (worker reported: ollama, disk)", "every reported fault is named")
+    check(red_line([]) == plain and red_line("ollama") == plain and red_line([7, None]) == plain, "an empty or malformed list adds nothing")
+    check(red_line(["f%d" % n for n in range(9)]) == plain + " (worker reported: f0, f1, f2, f3, f4, f5)", "at most six faults are named")
+    check(red_line(["x" * 100]) == plain + " (worker reported: " + "x" * 40 + ")", "a long name is cut")
+    slow_record = line(at(11, 0), red="worker_healthy", took=200)
+    slow_record["detail"]["faults"] = ["ollama"]
+    check(collector.describe_red(collector._parse_line(3, json.dumps(slow_record).encode())).endswith(
+        "worker_healthy false (worker reported: ollama) (the probe took 200s, too long to place)"), "the fault comes before the note on a slow probe")
+
+    # The gap budget.
+    probes = [collector._parse_line(n, json.dumps(entry).encode()) for n, entry in enumerate(
+        [line(at(10, 0)), line(at(10, 5)), line(at(10, 10), red="backend_healthy")], start=1)]
+    last = at(10, 5)
+    for seconds, since, left in ((0, 0, 900), (300, 300, 600), (900, 900, 0), (901, 901, -1), (-30, 0, 900)):
+        budget = collector.gap_budget(probes, 900, last + timedelta(seconds=seconds))
+        check(budget == {"seconds_since_last_healthy": since, "gap_seconds_left": left},
+              f"{seconds} s after the newest healthy probe: {since} s gone, {left} s left ({budget})")
+    check(collector.gap_budget(probes, 900, last + timedelta(seconds=300, microseconds=999_999))["gap_seconds_left"] == 600,
+          "whole seconds, as the qualifier counts the gap")
+    check(collector.gap_budget(probes[2:], 900, last) == {"seconds_since_last_healthy": None, "gap_seconds_left": None},
+          "with no healthy probe there is no budget to report")
+
+    def status(*extra: str) -> tuple[int, dict]:
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = collector.main(["status", "--repository-root", str(root), *extra])
+        return code, json.loads(stream.getvalue())
+
+    code, plain_status = status()
+    check(code == 0 and "gap_seconds_left" not in plain_status and "seconds_since_last_healthy" not in plain_status,
+          "status without the limit prints what it printed before")
+    check(plain_status["red"] == [f"line 4, began {(at(10, 20) - timedelta(seconds=10)).isoformat()}: worker_healthy false"], "and lists the red probe")
+    code, with_budget = status("--max-sample-gap-seconds", "900")
+    check(code == 0 and isinstance(with_budget["seconds_since_last_healthy"], int)
+          and with_budget["gap_seconds_left"] == 900 - with_budget["seconds_since_last_healthy"],
+          "status with the limit prints how much of it is left")
+    code, answer = status("--max-sample-gap-seconds", "0")
+    check(code == 2 and "max sample gap" in answer["error"], "a limit of zero is refused")
+
+
 def test_leaves_no_bytecode(tmp: Path) -> None:
     """The collector runs from the candidate checkout, and the freeze gate
     refuses a checkout with stray bytecode. Loading the qualifier must not
@@ -803,6 +943,7 @@ def main() -> None:
         test_url_and_path_rules(tmp)
         test_assemble()
         test_journal_and_cli(tmp)
+        test_operator_safety(tmp)
         test_leaves_no_bytecode(tmp)
     finally:
         (
