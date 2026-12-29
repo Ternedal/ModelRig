@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+from source_code import code_of  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "scripts" / "run-stage-a-scheduler-pilot.ps1"
@@ -260,14 +262,14 @@ def report_cases() -> None:
 
 
 def wiring() -> None:
-    text = PHONE.read_text(encoding="utf-8-sig")
+    text = code_of(PHONE)
     tail = text[text.rindex("\ncatch {"):]
     check(re.fullmatch(r"\ncatch \{\n    \$failure = \$_\n    Stop-TestStack\n"
                        r"    Stop-FailedStart -Consoles \$launched\n    throw \$failure\n\}\s*", tail) is not None,
           "a failed start removes the firewall rule, runs the cleanup and still fails")
     check('"start-stage-a-validation-stack.ps1") @stackArgs -Launched $launched\n' in text,
           "the stack script gets the list to fill")
-    stack = STACK.read_text(encoding="utf-8-sig")
+    stack = code_of(STACK)
     check(len(re.findall(r"^\s*(?:\$\w+ = )?Start-Process\b", stack, re.M)) == 1,
           "the stack opens consoles in one place, which records them")
 
