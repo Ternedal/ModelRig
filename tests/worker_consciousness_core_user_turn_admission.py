@@ -237,7 +237,7 @@ class UserTurnAdmissionTests(unittest.TestCase):
         """A session where only the model call is faked: it answers what it is told to answer."""
         from app.consciousness_core import OllamaThoughtEngine, ThoughtProposal
 
-        async def chat(messages, model):
+        async def chat(messages, model, limits):
             prompts.append(json.loads(messages[1]["content"])["context"])
             target = prompts[-1].get("reply_to")
             answer = {
