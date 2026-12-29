@@ -392,6 +392,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_asr_cold_warm_probe.py`
 - `tests/worker_audit.py`
 - `tests/worker_backup.py`
+- `tests/worker_backup_in_use.py`
 - `tests/worker_body_assets.py`
 - `tests/worker_body_session.py`
 - `tests/worker_browser_host.py`

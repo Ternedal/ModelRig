@@ -27,6 +27,7 @@ _MOUNTED_STATE = "memory4_write_mounted"
 _SUBSTRATE_STATE = "memory4_write_substrate"
 _SERVICE_STATE = "memory4_write_service"
 _LOCK_STATE = "memory4_write_lock"
+_EXPIRY_STATE = "memory4_backup_expiry"
 
 ExtractCandidates = Callable[
     [CompletedMemoryTurn],
@@ -48,6 +49,10 @@ def personal_memory_api_enabled() -> bool:
 
 def close_memory4_write(app: FastAPI) -> None:
     """Close process-owned W04-A storage state; safe to call repeatedly."""
+    expiry = getattr(app.state, _EXPIRY_STATE, None)
+    if expiry is not None:
+        expiry.close()
+    setattr(app.state, _EXPIRY_STATE, None)
     substrate = getattr(app.state, _SUBSTRATE_STATE, None)
     if substrate is not None:
         close = getattr(substrate, "close", None)
@@ -210,6 +215,9 @@ def mount_memory4_write(
                 )
             )
 
+        from .backup_expiry import BackupExpiry
+
+        setattr(app.state, _EXPIRY_STATE, BackupExpiry())
         setattr(app.state, _LOCK_STATE, lock)
         setattr(app.state, _SUBSTRATE_STATE, substrate)
         setattr(app.state, _SERVICE_STATE, service)

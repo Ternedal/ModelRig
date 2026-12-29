@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+from contextlib import closing
 
 _root = tempfile.mkdtemp(prefix="kaliv-backup-test-")
 # One stable root exercises the same defaults used by a real Windows rig. The
@@ -78,11 +79,20 @@ def seed():
                 f.write('{"key":"%s","seeded":true}' % it.key)
 
 
+def _content(path: str) -> str:
+    """Everything a database says. SQLite's own copy of it is another file, byte for byte."""
+    with closing(sqlite3.connect(path)) as con:
+        marks = [con.execute(f"PRAGMA {mark}").fetchone()[0] for mark in ("application_id", "user_version", "journal_mode")]
+        return hashlib.sha256(repr([marks, *con.iterdump()]).encode()).hexdigest()
+
+
 def snapshot() -> dict:
-    """sha256 of every persistent file, for a byte-for-byte before/after."""
+    """What every persistent file holds: the content of a database, and the bytes of the rest."""
     out = {}
     for it in backup.items():
-        if it.kind == "file" and os.path.exists(it.path):
+        if it.kind == "file" and os.path.exists(it.path) and it.path.lower().endswith(".db"):
+            out[it.key] = _content(it.path)
+        elif it.kind == "file" and os.path.exists(it.path):
             with open(it.path, "rb") as f:
                 out[it.key] = hashlib.sha256(f.read()).hexdigest()
         elif it.kind == "dir" and os.path.isdir(it.path):
@@ -182,7 +192,7 @@ restored = backup.restore(archive)
 check(len(restored["restored"]) == len(before), "restore: every file came back")
 
 after = snapshot()
-check(after == before, "restore: byte-for-byte identical to before")
+check(after == before, "restore: every database holds the same, and every other file is byte for byte the same")
 
 # Every restored sqlite store must still be structurally readable.
 for it in backup.items():

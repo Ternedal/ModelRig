@@ -31,8 +31,16 @@ over live data. For a cross-machine migration, stop the appliance first; the
 Windows migration wrapper in scripts/migrate-new-rig-state.ps1 does that and
 fails closed if ModelRig processes remain alive.
 
+A database in use has its newest content in a log beside it, so it is copied through SQLite
+and not as a file: what was stored when the backup began is in it, also while Kaliv runs.
+
+A backup that holds personal memory is deleted after 30 days (U2, Anders 29/12), so what is
+forgotten is gone from the backups by then: when a new one is made, by `prune`, and by the
+worker while personal memory is on, in every folder a backup has been made in.
+
 Usage:
     python -m worker.app.backup create  [--out DIR]
+    python -m worker.app.backup prune   [--out DIR]
     python -m worker.app.backup restore ARCHIVE.tar.gz [--force]
     python -m worker.app.backup verify  ARCHIVE.tar.gz
 """
@@ -43,14 +51,25 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
+import sqlite3
 import sys
 import tarfile
+import tempfile
 import time
+import zlib
+from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 BACKUP_SCHEMA = 2
 SUPPORTED_BACKUP_SCHEMAS = frozenset({1, BACKUP_SCHEMA})
+MEMORY_KEY = "agent3-memory.db"
+PERSONAL_MEMORY_DAYS = 30
+_ARCHIVE = re.compile(r"kaliv-backup-(\d{8}-\d{6})\.tar\.gz(\.tmp)?")
+_WORK = ".kaliv-backup-"
 
 # Resolve paths exactly like the worker. Relative defaults are anchored under
 # the stable Kaliv data root; explicit env overrides continue to win.
@@ -163,9 +182,33 @@ def _walk(path: str) -> list[str]:
     return sorted(out)
 
 
+def _is_sqlite(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(16) == b"SQLite format 3\x00"
+
+
+def _snapshot(source: str, copy: str) -> None:
+    """The database as it is now, whole, with what is still in its log, and nothing that waits there to go."""
+    with closing(sqlite3.connect(f"{Path(source).resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as live:
+        with closing(sqlite3.connect(copy)) as whole:
+            live.backup(whole)
+            [state] = whole.execute("PRAGMA quick_check(1)").fetchone()
+            if state != "ok":
+                raise ValueError(f"{os.path.basename(source)} is damaged: {state}")
+
+
 def create(out_dir: str = ".") -> str:
     """Write a timestamped archive. Returns its path."""
     os.makedirs(out_dir, exist_ok=True)
+    _remember_folder(out_dir)
+    work = tempfile.mkdtemp(prefix=_WORK, dir=out_dir)
+    try:
+        return _create(out_dir, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _create(out_dir: str, work: str) -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
     archive = os.path.join(out_dir, f"kaliv-backup-{stamp}.tar.gz")
 
@@ -179,9 +222,23 @@ def create(out_dir: str = ".") -> str:
             if it.kind == "file":
                 if not os.path.exists(it.path):
                     continue
-                digest = _sha256_file(it.path)
+                source, damaged = it.path, ""
+                if _is_sqlite(it.path):
+                    source = os.path.join(work, it.key)
+                    try:
+                        _snapshot(it.path, source)
+                    except sqlite3.OperationalError:
+                        raise  # in use or out of reach: nothing is known about it
+                    except (ValueError, sqlite3.DatabaseError) as error:
+                        # The rest must still get its backup. This one goes as it is, and it is said.
+                        source, damaged = it.path, str(error) or type(error).__name__
+                digest = _sha256_file(source)
                 manifest["files"][it.key] = {"sha256": digest, "kind": "file"}
-                tar.add(it.path, arcname=f"data/{it.key}")
+                if damaged:
+                    manifest["files"][it.key]["damaged"] = damaged
+                tar.add(source, arcname=f"data/{it.key}")
+                if source != it.path:
+                    os.remove(source)
             else:  # dir
                 if not os.path.isdir(it.path):
                     continue
@@ -200,6 +257,79 @@ def create(out_dir: str = ".") -> str:
 
     os.replace(tmp, archive)
     return archive
+
+
+# ---- What a backup that holds personal memory lasts ----
+
+
+def _folders_file() -> str:
+    return _paths.resolve("./kaliv-backup-folders.json")
+
+
+def folders() -> list[str]:
+    """Every folder a backup has been made in."""
+    try:
+        with open(_folders_file(), encoding="utf-8") as f:
+            known = json.load(f)
+        return [folder for folder in known if isinstance(folder, str)]
+    except (OSError, ValueError):
+        return []
+
+
+def _remember_folder(out_dir: str) -> None:
+    folder, known = os.path.abspath(out_dir), folders()
+    if folder in known:
+        return
+    file = _folders_file()
+    os.makedirs(os.path.dirname(os.path.abspath(file)), exist_ok=True)
+    with open(file + ".tmp", "w", encoding="utf-8") as f:
+        json.dump([*known, folder], f)
+    os.replace(file + ".tmp", file)
+
+
+def holds_personal_memory(archive: str) -> bool:
+    """Read from the store in it, whose header says whose it is. One that cannot be read to the end
+    may hold it, and cannot be restored either."""
+    from .memory.ownership import PERSONAL, mark_in_header
+
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar:
+                if member.name == f"data/{MEMORY_KEY}":
+                    return mark_in_header(tar.extractfile(member).read(100)) == PERSONAL
+        return False
+    except (OSError, EOFError, tarfile.TarError, zlib.error):
+        return True
+
+
+def prune(out_dir: str, *, now: float | None = None, days: int = PERSONAL_MEMORY_DAYS) -> tuple[list[str], list[str]]:
+    """Deletes what holds personal memory and is older than [days]: what went, and what could not.
+
+    The age is the one in the name: a copied file has another time. What a backup that was cut off
+    left behind goes with it.
+    """
+    now = time.time() if now is None else now
+    gone: list[str] = []
+    left: list[str] = []
+    for name in sorted(os.listdir(out_dir)):
+        path, archive = os.path.join(out_dir, name), _ARCHIVE.fullmatch(name)
+        try:
+            if archive:
+                if now - time.mktime(time.strptime(archive[1], "%Y%m%d-%H%M%S")) <= days * 86400:
+                    continue
+                if not (archive[2] or holds_personal_memory(path)):
+                    continue
+                os.remove(path)
+            elif name.startswith(_WORK) and os.path.isdir(path) and now - os.path.getmtime(path) > 86400:
+                shutil.rmtree(path)
+            else:
+                continue
+            gone.append(path)
+        except ValueError:
+            continue  # no such date: not one of ours
+        except OSError:
+            left.append(path)
+    return gone, left
 
 
 def _read_manifest(archive: str) -> dict:
@@ -282,6 +412,11 @@ def restore(archive: str, force: bool = False) -> dict:
             )
 
     restored: list[str] = []
+    # A log left beside a database would be played into the one that is put back.
+    for key in manifest["files"]:
+        for beside in ("-wal", "-shm", "-journal"):
+            if key in targets and targets[key].kind == "file" and os.path.exists(targets[key].path + beside):
+                os.remove(targets[key].path + beside)
     with tarfile.open(archive, "r:gz") as tar:
         for key, meta in manifest["files"].items():
             it = targets.get(key)
@@ -310,10 +445,20 @@ def _extract_to(tar: tarfile.TarFile, member: str, dest: str) -> None:
     os.replace(tmp, dest)  # atomic per file: never a half-written restore
 
 
+def _say_pruned(out_dir: str) -> int:
+    gone, left = prune(out_dir)
+    for path in gone:
+        print(f"deleted {path}: it held personal memory and was more than {PERSONAL_MEMORY_DAYS} days old")
+    for path in left:
+        print(f"COULD NOT DELETE {path}: it holds personal memory and is more than {PERSONAL_MEMORY_DAYS} days old", file=sys.stderr)
+    return 1 if left else 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="kaliv-backup")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create"); c.add_argument("--out", default=".")
+    p = sub.add_parser("prune"); p.add_argument("--out", default=".")
     r = sub.add_parser("restore"); r.add_argument("archive"); r.add_argument("--force", action="store_true")
     v = sub.add_parser("verify"); v.add_argument("archive")
     args = ap.parse_args(argv)
@@ -322,7 +467,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         path = create(args.out)
         res = verify(path)  # never hand back a backup without checking it
         print(f"created {path} ({res['checked']} files, verified)")
-        return 0
+        damaged = sorted(key for key, meta in _read_manifest(path)["files"].items() if meta.get("damaged"))
+        for key in damaged:
+            print(f"DAMAGED {key}: the database itself is damaged, and is in the backup as it is", file=sys.stderr)
+        return max(_say_pruned(args.out), 1 if damaged else 0)
+    if args.cmd == "prune":
+        return _say_pruned(args.out)
     if args.cmd == "verify":
         res = verify(args.archive)
         print(json.dumps(res, indent=2))
@@ -330,6 +480,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.cmd == "restore":
         res = restore(args.archive, force=args.force)
         print(f"restored {len(res['restored'])} files")
+        if holds_personal_memory(args.archive):
+            print("NOTE: memories forgotten since this backup was made are back; forget them again")
         return 0
     return 2
 

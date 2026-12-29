@@ -130,6 +130,28 @@ For a machine migration, prefer `migrate-new-rig-state.ps1` rather than the
 one-click backup because the migration operator establishes a stopped-appliance
 boundary first.
 
+## While Kaliv runs
+
+A database is copied through SQLite, not as a file: what was stored when the backup began is in it, also while
+Kaliv runs. **Backups made before this (up to and including v2.0.23) copied the files.** If Kaliv ran meanwhile, the
+newest content can be missing in them, although `verify` says ok: it checks the archive, not what was left out. Make
+a new backup, and keep an old one only if you know that Kaliv was stopped.
+
+If a database is damaged, the backup says `DAMAGED`, ends with an error, and holds the rest. Stop Kaliv before a
+**restore**. It removes the log that lies beside a database it replaces.
+
+## Personal memory: 30 days
+
+A backup that holds personal memory is deleted when it is more than 30 days old (Anders, 29/12), so what has been
+forgotten is gone from the backups by then. It happens when a new backup is made in the same folder, with
+`python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, in
+every folder a backup has been made in. Backups without personal memory stay.
+
+- **It is also deleted if it is the only one.** Make new ones, for instance with the daily task.
+- An archive you have moved or copied to another folder is not found. Delete it yourself.
+- Memories forgotten since the backup was made come back with a restore. Forget them again.
+- The conversations on the rig are **not** in the backup.
+
 ## Guarantees
 
 - **Complete current inventory.** The CI round-trip seeds every current
