@@ -106,22 +106,34 @@ function Stop-TestStack {
 }
 
 function Stop-FailedStart {
-    param([System.Collections.ArrayList]$Consoles)
+    # Only what this start has made: its processes, by the job they run in, and the
+    # state file and firewall rule, by the launch id. Stop-TestStack is not used
+    # here, since it goes by whatever state file lies there now.
+    param($Launch, [string]$LaunchId)
     try {
-        $left = @(Stop-LaunchedStack -Consoles $Consoles -IsOurs {
-            param($id)
-            (Test-RecordedProcess -ProcessId $id -Kind "backend") -or
-                (Test-RecordedProcess -ProcessId $id -Kind "worker")
-        })
-        foreach ($id in $left) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
+        foreach ($id in @(Stop-LaunchedStack -Launch $Launch)) {
+            Write-Warning "Proces $id fra den mislykkede start kører stadig."
+        }
     }
     catch {
         Write-Warning "Oprydningen efter den mislykkede start stoppede: $($_.Exception.Message)"
     }
+    $owner = $LaunchId
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        try { $owner = [string](Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).launch_id }
+        catch { $owner = "" }
+        if ($owner -eq $LaunchId) { Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue }
+    }
+    if ($owner -eq $LaunchId) {
+        Remove-TestFirewall
+    }
+    else {
+        Write-Warning "En anden kørsel har skrevet telefon-teststatussen. Den og firewall-reglen er ikke rørt."
+    }
     foreach ($port in @(8080, 8099)) {
-        $owner = Get-ListenerPid -Port $port
-        if ($null -ne $owner) {
-            Write-Warning "Port $port er stadig optaget af proces $owner. Se efter, hvad den er, før du kører igen."
+        $listener = Get-ListenerPid -Port $port
+        if ($null -ne $listener) {
+            Write-Warning "Port $port er stadig optaget af proces $listener. Se efter, hvad den er, før du kører igen."
         }
     }
 }
@@ -286,9 +298,10 @@ New-NetFirewallRule `
     -RemoteAddress LocalSubnet `
     -Profile Any | Out-Null
 
-$launched = New-Object System.Collections.ArrayList
+$launch = New-Object Kaliv.StageALaunch
+$launchId = [guid]::NewGuid().ToString("N")
 try {
-    & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs -Launched $launched
+    & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs -Launch $launch
 
     $backendPid = Get-ListenerPid -Port 8080
     $workerPid = Get-ListenerPid -Port 8099
@@ -326,6 +339,7 @@ try {
 
     $state = [ordered]@{
         schema = "kaliv-stage-a-phone-test-state/v2"
+        launch_id = $launchId
         started_at = (Get-Date).ToUniversalTime().ToString("o")
         version = [string]$health.version
         lan_url = $lanUrl
@@ -416,7 +430,6 @@ Ingen produktion er aktiveret.
 }
 catch {
     $failure = $_
-    Stop-TestStack
-    Stop-FailedStart -Consoles $launched
+    Stop-FailedStart -Launch $launch -LaunchId $launchId
     throw $failure
 }

@@ -30,7 +30,6 @@ from source_code import code_of  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "scripts" / "run-stage-a-scheduler-pilot.ps1"
 LAUNCH = ROOT / "scripts" / "StageALaunch.ps1"
-STACK = ROOT / "scripts" / "start-stage-a-validation-stack.ps1"
 PHONE = ROOT / "scripts" / "stage-a-phone-test.ps1"
 
 passed = failed = 0
@@ -135,55 +134,50 @@ def entry_cases() -> None:
 
 # --- the cleanup ------------------------------------------------------------
 
-def proc(pid: int, parent: int, second: int, *, ours: bool = True, **more) -> dict:
-    """A process. ``now_parent``: the parent once the id is held (another owner).
-    ``from_look``: the first look it is in. ``stubborn``: it cannot be stopped."""
-    return {"Id": pid, "Parent": parent, "Second": second, "Ours": ours,
-            "NowParent": more.get("now_parent", parent), "FromLook": more.get("from_look", 1),
-            "Stubborn": more.get("stubborn", False), "Gone": more.get("gone", False)}
+def proc(pid: int, name: str = "python", **more) -> dict:
+    """A process in the job. ``stubborn``: cannot be stopped. ``closed``: cannot be
+    opened. ``gone``: ended between the list and the look. ``passed_on``: its id has
+    gone to a process outside the job."""
+    return {"Id": pid, "Name": name, **{key: bool(more.get(key)) for key in
+                                        ("stubborn", "closed", "gone", "passed_on")}}
 
 
-def cleanup(consoles: list[int], processes: list[dict], *, unreadable: bool = False):
-    """(stopped, left, output) after the real Stop-LaunchedStack."""
+def cleanup(consoles: list[int], processes: list[dict], *, broken: bool = False):
+    """(stopped, left, output) after the real Stop-LaunchedStack over a stand-in job."""
     command = f"""
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. '{LAUNCH}'
-$epoch = [datetime]'2026-12-26T12:00:00'
-$script:look = 0
-$all = @{{}}
+$ast = [Management.Automation.Language.Parser]::ParseFile('{LAUNCH}', [ref]$null, [ref]$null)
+foreach ($name in 'Get-LaunchedPrograms', 'Stop-LaunchedStack') {{
+    $found = @($ast.FindAll({{ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }}, $true))
+    if ($found.Count -ne 1) {{ throw "function $name moved" }}
+    Invoke-Expression $found[0].Extent.Text
+}}
+$script:all = @{{}}
 foreach ($item in ('{json.dumps(processes)}' | ConvertFrom-Json)) {{
-    $p = [pscustomobject]@{{ Id = [int]$item.Id; StartTime = $epoch.AddSeconds($item.Second); HasExited = [bool]$item.Gone; Spec = $item }}
+    $p = [pscustomobject]@{{ Id = [int]$item.Id; Handle = [int]$item.Id; ProcessName = $item.Name; Spec = $item; Ended = $false }}
     $p | Add-Member ScriptMethod Kill {{
-        if ($this.Spec.Stubborn) {{ throw 'access denied' }}
-        $this.HasExited = $true
+        if ($this.Spec.stubborn) {{ throw 'access denied' }}
+        $this.Ended = $true
         [Console]::Out.WriteLine("STOPPED $($this.Id)")
     }}
     $p | Add-Member ScriptMethod WaitForExit {{ param($ms) return $true }}
-    $p | Add-Member ScriptMethod Dispose {{ }}
     $all[$p.Id] = $p
 }}
-function Get-HeldProcess {{ param([int]$ProcessId) if ($all[$ProcessId].HasExited) {{ return $null }}; return $all[$ProcessId] }}
-function Get-CimInstance {{
-    [CmdletBinding()] param([Parameter(Position=0)]$ClassName, $Filter)
-    if ({'$true' if unreadable else '$false'}) {{ throw 'access denied' }}
-    if ($Filter) {{
-        $p = $all[[int]($Filter -replace '[^0-9]', '')]
-        return [pscustomobject]@{{ ProcessId = $p.Id; ParentProcessId = $p.Spec.NowParent }}
-    }}
-    $script:look++
-    foreach ($p in $all.Values) {{
-        if (-not $p.HasExited -and $p.Spec.FromLook -le $script:look) {{
-            [pscustomobject]@{{ ProcessId = $p.Id; ParentProcessId = $p.Spec.Parent }}
-        }}
-    }}
+function Get-HeldProcess {{
+    param([int]$ProcessId)
+    $p = $all[$ProcessId]
+    if ($p.Spec.gone) {{ $p.Ended = $true }}
+    if ($p.Ended -or $p.Spec.closed) {{ return $null }}
+    return $p
 }}
-$consoles = New-Object System.Collections.ArrayList
-foreach ($id in @({",".join(map(str, consoles))})) {{ [void]$consoles.Add($all[$id]) }}
+$job = [pscustomobject]@{{ Consoles = @({",".join(map(str, consoles))}) }}
+$job | Add-Member ScriptMethod Freeze {{ if ({'$true' if broken else '$false'}) {{ throw 'no job' }}; [Console]::Out.WriteLine('FROZEN') }}
+$job | Add-Member ScriptMethod Members {{ [Console]::Out.WriteLine('LISTED'); foreach ($p in $all.Values) {{ if (-not $p.Ended) {{ $p.Id }} }} }}
+$job | Add-Member ScriptMethod IsConsole {{ param($id) return $this.Consoles -contains $id }}
+$job | Add-Member ScriptMethod Contains {{ param($handle) return -not $all[[int]$handle].Spec.passed_on }}
 try {{
-    foreach ($id in @(Stop-LaunchedStack -Consoles $consoles -TimeoutSeconds 4 -IsOurs {{ param($id) [bool]$all[$id].Spec.Ours }})) {{
-        [Console]::Out.WriteLine("LEFT $id")
-    }}
+    foreach ($id in @(Stop-LaunchedStack -Launch $job)) {{ [Console]::Out.WriteLine("LEFT $id") }}
     [Console]::Out.WriteLine('FINISHED')
 }}
 catch {{ [Console]::Out.WriteLine('RAISED ' + $_.Exception.Message) }}
@@ -197,81 +191,78 @@ catch {{ [Console]::Out.WriteLine('RAISED ' + $_.Exception.Message) }}
 
 
 def cleanup_cases() -> None:
-    gone, left, _ = cleanup([10, 20], [
-        proc(10, 1, 5), proc(11, 10, 6), proc(20, 1, 4), proc(21, 20, 5), proc(22, 20, 4, ours=False)])
-    check((gone, left) == ([11, 21], []), f"both programs are stopped, consoles and strangers are not ({gone}, {left})")
+    cmd = [proc(10, "cmd"), proc(20, "cmd"), proc(12, "conhost"), proc(22, "OpenConsole")]
+    gone, left, out = cleanup([10, 20], cmd + [proc(11), proc(21, "modelrig-server-stage-a")])
+    check((gone, left) == ([11, 21], []), f"every program is stopped, the consoles and their windows are not ({gone}, {left})")
+    check(in_order(out, "FROZEN", "LISTED"), "nothing new can start before the programs are listed")
 
-    gone, left, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6), proc(30, 1, 6), proc(31, 30, 7)])
-    check((gone, left) == ([11], []), f"another run started later from the same checkout is left alone ({gone})")
+    gone, left, _ = cleanup([10], [proc(10, "cmd"), proc(11, "cmd"), proc(12, "ping")])
+    check((gone, left) == ([11, 12], []), f"a launcher in between that has not come to its program is stopped ({gone}, {left})")
 
-    chain = [proc(10 + n, 9 + n, 5 + n, ours=n == 5) for n in range(6)]
-    gone, _, _ = cleanup([10], chain)
-    check(gone == [15], f"a program far down is found ({gone})")
+    gone, left, _ = cleanup([10], [proc(10, "cmd"), proc(11, passed_on=True)])
+    check((gone, left) == ([], []), f"an id that passed to a process outside the job is left alone ({gone}, {left})")
 
-    gone, _, _ = cleanup([10], [proc(10, 1, 5, gone=True), proc(11, 10, 6)])
-    check(gone == [11], f"a worker whose console has closed is found ({gone})")
+    gone, left, _ = cleanup([10], [proc(10, "cmd"), proc(11, gone=True), proc(12)])
+    check((gone, left) == ([12], []), f"one that ends by itself is not reported ({gone}, {left})")
 
-    gone, _, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6, now_parent=77)])
-    check(gone == [], f"an id that passed to another process after the look is left alone ({gone})")
+    gone, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True), proc(12, closed=True), proc(13)])
+    check((gone, left) == ([13], [11, 12]) and "Proces 11 kunne ikke stoppes" in out,
+          f"those that will not stop or open are returned, and the rest are stopped ({gone}, {left})")
 
-    gone, _, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, -500)])
-    check(gone == [], f"a process older than its supposed parent is left alone ({gone})")
-
-    gone, _, _ = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6, from_look=3)])
-    check(gone == [11], f"a program that appears after the first look is found ({gone})")
-
-    gone, _, _ = cleanup([10, 20], [proc(10, 1, 5), proc(11, 10, 6), proc(20, 1, 5), proc(21, 20, 7, from_look=4)])
-    check(gone == [11, 21], f"stopping one starts the count again ({gone})")
-
-    gone, left, out = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6, stubborn=True), proc(12, 10, 6)])
-    check((gone, left) == ([12], [11]) and out.count("Proces 11 kunne ikke stoppes") == 1,
-          f"one that will not stop is returned and named once, and the rest are stopped ({gone}, {left})")
-
-    gone, left, _ = cleanup([], [proc(10, 1, 5), proc(11, 10, 6)])
-    check((gone, left) == ([], []), "a start that opened nothing stops nothing")
-
-    gone, _, out = cleanup([10], [proc(10, 1, 5), proc(11, 10, 6)], unreadable=True)
-    check(gone == [] and "RAISED" in out, "an unreadable process table stops nothing and is not silent")
+    gone, _, out = cleanup([10], [proc(10, "cmd"), proc(11)], broken=True)
+    check(gone == [] and "RAISED" in out and "no job" in out, "a job that cannot be frozen is not silent")
 
 
-def failed_start(*, raises: bool, left: str, owner: str) -> str:
-    """The real Stop-FailedStart around a stand-in cleanup and port."""
-    run = pwsh(f"""
+def failed_start(*, raises: bool = False, left: str = "", owner: str = "$null", state: str | None = None):
+    """The real Stop-FailedStart around a stand-in cleanup and port: (output, state left)."""
+    with tempfile.TemporaryDirectory(prefix="pilot-state-") as name:
+        path = Path(name) / "state.json"
+        if state is not None:
+            path.write_text(state, encoding="utf-8")
+        run = pwsh(f"""
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ast = [Management.Automation.Language.Parser]::ParseFile('{PHONE}', [ref]$null, [ref]$null)
 $found = @($ast.FindAll({{ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stop-FailedStart' }}, $true))
 Invoke-Expression $found[0].Extent.Text
-function Stop-LaunchedStack {{ param($Consoles, $IsOurs) {"throw 'no table'" if raises else f"return @({left})"} }}
+$statePath = '{path}'
+function Stop-LaunchedStack {{ param($Launch) {"throw 'no table'" if raises else f"return @({left})"} }}
 function Get-ListenerPid {{ param([int]$Port) if ($Port -eq 8099) {{ return {owner} }}; return $null }}
-Stop-FailedStart -Consoles (New-Object System.Collections.ArrayList) 3>&1 | ForEach-Object {{ [Console]::Out.WriteLine("$_") }}
+function Remove-TestFirewall {{ [Console]::Out.WriteLine('RULE-REMOVED') }}
+function Stop-Process {{ throw 'stopped by id' }}
+Stop-FailedStart -Launch 'job' -LaunchId 'mine' 3>&1 | ForEach-Object {{ [Console]::Out.WriteLine("$_") }}
 [Console]::Out.WriteLine('FINISHED')
 """)
-    return run.stdout + run.stderr
+        return run.stdout + run.stderr, path.exists()
 
 
 def report_cases() -> None:
-    out = failed_start(raises=False, left="", owner="$null")
-    check(out.strip() == "FINISHED", f"a clean result says nothing ({out.strip()[:200]})")
-    out = failed_start(raises=False, left="11", owner="11")
+    out, _ = failed_start()
+    check(out.split() == ["RULE-REMOVED", "FINISHED"], f"a clean result only removes the rule ({out.strip()[:200]})")
+    out, _ = failed_start(left="11", owner="11")
     check("Proces 11" in out and "Port 8099" in out and "FINISHED" in out,
           "a process that is left and a busy port are both named")
-    out = failed_start(raises=True, left="", owner="42")
-    check("no table" in out and "proces 42" in out and "FINISHED" in out,
-          "a cleanup that breaks is reported, and the ports are still looked at")
+    out, _ = failed_start(raises=True, owner="42")
+    check("no table" in out and "proces 42" in out and "RULE-REMOVED" in out,
+          "a cleanup that breaks is reported, and the rest is still done")
+    out, kept = failed_start(state='{"launch_id": "mine", "worker_pid": 11}')
+    check(not kept and "RULE-REMOVED" in out, "this start's own state file is removed")
+    for label, text in (("another run's", '{"launch_id": "other", "worker_pid": 11}'),
+                        ("an older", '{"worker_pid": 11}'), ("an unreadable", "{")):
+        out, kept = failed_start(state=text)
+        check(kept and "RULE-REMOVED" not in out and "En anden" in out and "FINISHED" in out,
+              f"{label} state file is left with its firewall rule, and said so")
 
 
 def wiring() -> None:
     text = code_of(PHONE)
     tail = text[text.rindex("\ncatch {"):]
-    check(re.fullmatch(r"\ncatch \{\n    \$failure = \$_\n    Stop-TestStack\n"
-                       r"    Stop-FailedStart -Consoles \$launched\n    throw \$failure\n\}\s*", tail) is not None,
-          "a failed start removes the firewall rule, runs the cleanup and still fails")
-    check('"start-stage-a-validation-stack.ps1") @stackArgs -Launched $launched\n' in text,
-          "the stack script gets the list to fill")
-    stack = code_of(STACK)
-    check(len(re.findall(r"^\s*(?:\$\w+ = )?Start-Process\b", stack, re.M)) == 1,
-          "the stack opens consoles in one place, which records them")
+    check(re.fullmatch(r"\ncatch \{\n    \$failure = \$_\n"
+                       r"    Stop-FailedStart -Launch \$launch -LaunchId \$launchId\n    throw \$failure\n\}\s*", tail) is not None,
+          "a failed start runs the cleanup of its own start only, and still fails")
+    check('"start-stage-a-validation-stack.ps1") @stackArgs -Launch $launch\n' in text,
+          "the stack script starts its consoles in this start's job")
+    check("        launch_id = $launchId\n" in text, "the state file says which start wrote it")
 
 
 if shutil.which("pwsh") is None:

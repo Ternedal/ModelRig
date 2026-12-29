@@ -28,9 +28,9 @@ param(
 
     [switch]$HeadlessWorker,
 
-    # Filled with the consoles this call opens, so that the caller can clean up
-    # after its own start and no other. See scripts/StageALaunch.ps1.
-    [System.Collections.ArrayList]$Launched,
+    # A Kaliv.StageALaunch: the consoles are started in it, so that the caller can
+    # clean up after this start and no other. See scripts/StageALaunch.ps1.
+    [object]$Launch,
 
     [switch]$WorkerOnly,
     [switch]$EnableTaskUi,
@@ -128,13 +128,11 @@ function Wait-Endpoint {
 
 function Start-Console {
     param([string]$Mode, [string]$Command, [string]$Directory)
-    $console = Start-Process -FilePath "cmd.exe" -ArgumentList $Mode, ('"' + $Command + '"') `
-        -WorkingDirectory $Directory -PassThru
-    if ($null -ne $Launched) {
-        # The open handle keeps Windows from giving the process id to another.
-        $null = $console.Handle
-        [void]$Launched.Add($console)
+    if ($null -ne $Launch) {
+        [void]$Launch.Start(('"{0}" {1} "{2}"' -f $env:ComSpec, $Mode, $Command), $Directory)
+        return
     }
+    Start-Process -FilePath "cmd.exe" -ArgumentList $Mode, ('"' + $Command + '"') -WorkingDirectory $Directory | Out-Null
 }
 
 function Start-WorkerCommand {

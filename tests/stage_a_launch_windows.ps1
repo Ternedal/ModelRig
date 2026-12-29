@@ -62,7 +62,7 @@ function Stop-Leftovers {
     Start-Sleep -Seconds 2
 }
 
-function Invoke-FailedStart([string]$Label) {
+function Invoke-FailedStart([string]$Label, [switch]$ForeignState) {
     $log = Join-Path $root "$Label.log"
     $script = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
     $run = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
@@ -89,13 +89,18 @@ function Invoke-FailedStart([string]$Label) {
             $other = [int](@(Get-Workers | Where-Object { $before -notcontains $_ }) + 0)[0]
         }
     }
+    # Another run's state file, naming a process that is not ours to stop.
+    $state = Join-Path $repo 'validation\stage-a-runtime\phone-test-state.json'
+    if ($ForeignState) {
+        Set-Content -LiteralPath $state -Encoding UTF8 -Value (@{ launch_id = 'other'; backend_pid = 0; worker_pid = $other } | ConvertTo-Json)
+    }
     [void]$run.WaitForExit(300000)
     $text = (Get-Content -Raw -LiteralPath $log) + (Get-Content -Raw -LiteralPath "$log.err")
     Write-Host "----- $Label (exit $($run.ExitCode)) -----"
     Write-Host $text
     return [pscustomobject]@{
         ExitCode = $run.ExitCode; Worker = $worker; Backend = $backend; Other = $other
-        Workers = @(Get-Workers); Port8099 = (Get-Owner 8099); Port8080 = (Get-Owner 8080); Text = $text
+        Workers = @(Get-Workers); Port8099 = (Get-Owner 8099); Port8080 = (Get-Owner 8080); State = (Test-Path -LiteralPath $state); Text = $text
     }
 }
 
@@ -129,20 +134,104 @@ try {
         }
     }
 
+    # --- the job, with what a start can look like when it fails ---
+    $sleeper = 'python -u -c "import time; time.sleep(600)"'
+    function New-Batch([string]$Name, [string[]]$Lines) {
+        $file = Join-Path $root $Name
+        Set-Content -LiteralPath $file -Value (@('@echo off') + $Lines) -Encoding ASCII
+        return $file
+    }
+    function Get-Sleepers {
+        @(Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -eq 'python.exe' -and [string]$_.CommandLine -match 'time\.sleep\(600\)'
+        } | ForEach-Object { [int]$_.ProcessId })
+    }
+    function Wait-Sleepers([int]$Count) {
+        $deadline = (Get-Date).AddSeconds(30)
+        while (@(Get-Sleepers).Count -lt $Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+        return @(Get-Sleepers)
+    }
+    function Start-InJob($Job, [string]$Mode, [string]$File) {
+        return $Job.Start(('"{0}" {1} "{2}"' -f $env:ComSpec, $Mode, $File), $root)
+    }
+    . (Join-Path $repo 'scripts\StageALaunch.ps1')
+
+    $plain = New-Batch 'plain.cmd' @($sleeper)
+    $job = New-Object Kaliv.StageALaunch
+    $console = Start-InJob $job '/k' $plain
+    [void](Wait-Sleepers 1)
+    Start-Process -FilePath $env:ComSpec -ArgumentList '/c', "`"$plain`"" -WindowStyle Hidden
+    $all = @(Wait-Sleepers 2)
+    $left = @(Stop-LaunchedStack -Launch $job)
+    Start-Sleep -Seconds 1
+    $now = @(Get-Sleepers)
+    Check ($all.Count -eq 2 -and $left.Count -eq 0 -and $now.Count -eq 1 -and $null -ne (Get-Process -Id $console -ErrorAction SilentlyContinue)) "one of two with the same command line is stopped, and its console stays ($($all.Count), $($left.Count), $($now.Count))"
+    Stop-Process -Id $now -Force
+
+    # The launcher in between ends before anybody looks: no parent leads to the program.
+    $middle = New-Batch 'middle.cmd' @("start /b $sleeper", 'exit')
+    $outer = New-Batch 'outer.cmd' @("cmd /c `"$middle`"", 'exit')
+    $job = New-Object Kaliv.StageALaunch
+    $console = Start-InJob $job '/c' $outer
+    $all = @(Wait-Sleepers 1)
+    $deadline = (Get-Date).AddSeconds(20)
+    while ($null -ne (Get-Process -Id $console -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    $orphan = $null -eq (Get-Process -Id $console -ErrorAction SilentlyContinue)
+    $left = @(Stop-LaunchedStack -Launch $job)
+    $now = @(Get-Sleepers)
+    Check ($all.Count -eq 1 -and $orphan -and $left.Count -eq 0 -and $now.Count -eq 0) "a program whose launchers have all ended is stopped ($($all.Count), $orphan, $($left.Count), $($now.Count))"
+
+    # The console has not come to its program when the cleanup runs.
+    $late = New-Batch 'late.cmd' @('ping -n 5 127.0.0.1 >nul', $sleeper)
+    $mark = Join-Path $root 'late.txt'
+    $spin = New-Batch 'spin.cmd' @('for /l %%i in (1,1,400000) do rem', "echo reached> `"$mark`"", $sleeper)
+    $job = New-Object Kaliv.StageALaunch
+    [void](Start-InJob $job '/c' $late)
+    [void](Start-InJob $job '/k' $spin)
+    Start-Sleep -Milliseconds 500
+    $early = Test-Path -LiteralPath $mark
+    $left = @(Stop-LaunchedStack -Launch $job)
+    $deadline = (Get-Date).AddSeconds(90)
+    while (-not (Test-Path -LiteralPath $mark) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Seconds 6
+    $reached = Test-Path -LiteralPath $mark
+    $now = @(Get-Sleepers)
+    Check (-not $early -and $reached -and $left.Count -eq 0 -and $now.Count -eq 0) "a console that comes to its program after the cleanup cannot start it ($early, $reached, $($left.Count), $($now.Count))"
+
+    # A start that succeeds: its script ends, and the program runs on.
+    $child = New-Batch 'child.ps1' @()
+    Set-Content -LiteralPath $child -Encoding UTF8 -Value @"
+. '$(Join-Path $repo 'scripts\StageALaunch.ps1')'
+`$job = New-Object Kaliv.StageALaunch
+[void]`$job.Start('"$env:ComSpec" /c "$plain"', '$root')
+Start-Sleep -Seconds 3
+"@
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $child
+    Start-Sleep -Seconds 2
+    $now = @(Get-Sleepers)
+    Check ($now.Count -eq 1) "after a start that succeeds the program outlives the script ($($now.Count))"
+    $now | ForEach-Object { Stop-Process -Id $_ -Force }
+
     # --- a start whose worker never gets healthy ---
-    $with = Invoke-FailedStart 'with-cleanup'
+    $with = Invoke-FailedStart 'with-cleanup' -ForeignState
     Check ($with.ExitCode -ne 0 -and $with.Worker -ne 0 -and $with.Backend -ne 0) 'the start failed after both programs were up'
     Check ($with.Text -match '8099/healthz') 'it failed because the worker was not healthy'
     Check ($with.Workers -notcontains $with.Worker -and $with.Port8099 -eq 0) 'its worker is gone and port 8099 is free'
     Check ($with.Port8080 -eq 0) 'its backend is gone and port 8080 is free'
     Check ($with.Other -ne 0 -and $with.Workers -contains $with.Other) "the other worker with the same command line still runs (process $($with.Other))"
-    Check (-not (Test-Firewall)) 'the firewall rule is removed'
+    Check ($with.State -and (Test-Firewall)) "the other run's state file and the firewall rule are left"
+    Stop-Leftovers
+    Remove-Item -LiteralPath (Join-Path $repo 'validation\stage-a-runtime\phone-test-state.json') -Force -ErrorAction SilentlyContinue
+
+    # --- the same start on its own ---
+    $alone = Invoke-FailedStart 'alone'
+    Check ($alone.ExitCode -ne 0 -and $alone.Port8099 -eq 0 -and $alone.Port8080 -eq 0 -and -not (Test-Firewall)) 'a failed start on its own frees both ports and removes the firewall rule'
     Stop-Leftovers
 
     # --- the same start without the cleanup: this is what the rig day saw ---
     $phone = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
     $text = [IO.File]::ReadAllText($phone)
-    $line = '    Stop-FailedStart -Consoles $launched'
+    $line = '    Stop-FailedStart -Launch $launch -LaunchId $launchId'
     if (($text.Split([string[]]@($line), [StringSplitOptions]::None)).Count -ne 2) { throw 'the cleanup call moved' }
     [IO.File]::WriteAllText($phone, $text.Replace($line, ''), (New-Object Text.UTF8Encoding $true))
     $without = Invoke-FailedStart 'without-cleanup'
@@ -155,5 +244,5 @@ finally {
 }
 
 Write-Output "===== STAGE A LAUNCH ON WINDOWS: $script:passed passed, $script:failed failed ====="
-if ($script:failed -gt 0 -or $script:passed -ne 9) { exit 1 }
+if ($script:failed -gt 0 -or $script:passed -ne 14) { exit 1 }
 exit 0
