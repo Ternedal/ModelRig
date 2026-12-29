@@ -192,7 +192,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         http.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
                 RigRefusal.fromErrorBody(resp.code, boundedErrorText(resp))?.let { refusal -> throw RigRefusedException(refusal) }
-                throw ModelRigException("chat failed (${resp.code})")
+                val status = RigRefusal.chatStatus(resp.code, boundedErrorText(resp))
+                throw ModelRigException("chat failed ($status)")
             }
             return JSONObject(resp.body?.string().orEmpty()).optJSONObject("message")?.optString("content").orEmpty()
         }
@@ -454,7 +455,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         // authority's decisions by status, any other 5xx as uncertain.
                         throw ConversationTurnRefusedException.fromResponse(resp.code, errorBody)
                     }
-                    throw ModelRigException("chat failed (${resp.code})")
+                    val status = RigRefusal.chatStatus(resp.code, errorBody)
+                    throw ModelRigException("chat failed ($status)")
                 }
                 val source = resp.body?.source() ?: throw ModelRigException("empty response body")
                 // One contract for every stream (StreamContract): the body running
@@ -1370,6 +1372,9 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
         clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
         refusal = RigRefusal.fromTurn(o),
+        origin = o.optString("origin").takeIf { it == "local" || it == "cloud" },
+        // Any value counts: a code this app does not know is still not the model's answer.
+        fixedAnswer = !o.isNull("answer_fallback") || !o.isNull("answer_source"),
     )
 
     /**
@@ -1625,6 +1630,10 @@ data class ToolTurn(
      * null on older rigs and on every ordinary turn.
      */
     val refusal: RigRefusal? = null,
+    /** Where the turn's model ran: "local" or "cloud" as the rig says; null on older rigs. */
+    val origin: String? = null,
+    /** The answer is the rig's own fixed text (`answer_fallback` or `answer_source`), not the model's words. */
+    val fixedAnswer: Boolean = false,
 )
 
 /** One refused media tool call: what was asked for and the rig's code for why not. */

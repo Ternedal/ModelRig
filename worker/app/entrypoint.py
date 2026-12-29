@@ -15,6 +15,7 @@ from .control_center_api import build_control_center_router
 from .file_capabilities_mount import mount_file_capabilities
 from .e2e_latency_voice import mount as mount_e2e_latency_voice
 from .hardening import harden
+from .health_warmup import compose_health_warmup_lifespan
 from .main import app as fastapi_app
 from .memory.context_mount import (
     compose_memory4_context_lifespan,
@@ -97,18 +98,21 @@ fastapi_app.include_router(build_body_session_router())
 # /experimental/agent3 prefix and cannot mount or activate a route.
 install_termination_contract(fastapi_app)
 
-# Memory 4 R04 is a separate default-off, loopback-only read surface. It reuses
-# the durable Memory 3 substrate but never calls mount_agent3 and does not inspect
-# KALIV_AGENT3_ENABLED. With its own flag off this call opens no DB/provider and
-# registers no route. Normal /api/v1/chat remains unchanged until R05.
-mount_memory4_context(fastapi_app)
-
 # Memory 4 W04-A is a separate default-off, loopback-only completed-turn write
 # surface over the dormant W03 composition. Its own flag-off path returns before
 # opening a writer/provider and it does not inspect KALIV_AGENT3_ENABLED. This is
 # intentionally not a normal-chat hook; backend streaming integration remains a
 # later separately reviewed slice.
+#
+# Mounted before the reader: a rig that has never remembered anything has no store,
+# and only the writer makes one. The reader refuses to open what is not there.
 mount_memory4_write(fastapi_app)
+
+# Memory 4 R04 is a separate default-off, loopback-only read surface. It reuses
+# the durable Memory 3 substrate but never calls mount_agent3 and does not inspect
+# KALIV_AGENT3_ENABLED. With its own flag off this call opens no DB/provider and
+# registers no route. Normal /api/v1/chat remains unchanged until R05.
+mount_memory4_context(fastapi_app)
 
 # Consciousness Core C21-A is an independent default-off, loopback-only
 # normal-chat admission surface. Mounting it grants no model call or scheduler;
@@ -182,7 +186,8 @@ mount_file_capabilities(fastapi_app)
 # around the existing scheduler lifespan so process shutdown deterministically
 # closes both optional substrates without transferring lifecycle ownership.
 # #2165: the opt-in ASR prewarm starts only after every inner startup succeeded.
-fastapi_app.router.lifespan_context = compose_asr_prewarm_lifespan(compose_autonomous_scheduler_lifespan(
+# The health warm-up is outermost, so it too starts only after that.
+fastapi_app.router.lifespan_context = compose_health_warmup_lifespan(compose_asr_prewarm_lifespan(compose_autonomous_scheduler_lifespan(
     compose_shutdown_self_state_checkpoint_lifespan(
         compose_policy_checkpoint_service_lifespan(
             compose_cognitive_session_lifespan(
@@ -203,5 +208,5 @@ fastapi_app.router.lifespan_context = compose_asr_prewarm_lifespan(compose_auton
             )
         )
     )
-))
+)))
 app = harden(fastapi_app)

@@ -63,7 +63,7 @@ internal fun desktopControlCenterAuditError(raw: String?): String {
     val message = raw.orEmpty()
     return when {
         message.contains("(401)") ->
-            "Ikke godkendt. Parringen mangler eller er udløbet."
+            UNAUTHORIZED_TEXT
         message.contains("(404)") ->
             "Audit-loggen er ikke eksponeret på denne rig."
         message.contains("(502)") || message.contains("(503)") ->

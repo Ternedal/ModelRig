@@ -555,7 +555,7 @@ class ProtectedMemoryBackupManager:
                 conn.close()
 
     def _open_read_only(self, path: Path) -> sqlite3.Connection:
-        uri = f"file:{path.resolve().as_posix()}?mode=ro"
+        uri = path.resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(
             uri,
             uri=True,

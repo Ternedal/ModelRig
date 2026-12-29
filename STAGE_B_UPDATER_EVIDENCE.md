@@ -57,7 +57,12 @@ Strict-wrapperen:
 10. kræver backend og worker tilbage på 2.0.20, alle fire live executables
     til stede og ingen aktiv journal;
 11. kører derefter den normale gode update, reboot, supervisor-restarts og den
-    ugyldige update.
+    ugyldige update. Hvert supervisor-forsøg får først sit stempel, når en
+    prøve med soak-collectorens egen kontrol er grøn, også for Ollama, som
+    først svarer nogle minutter efter boot. Start ikke Ollama i hånden. Er
+    riggen ikke grøn inden ti minutter, eller bliver en proces eller workerens
+    exe skiftet imens, stopper wizard'en uden at registrere forsøget. Den siger også, om soak-journalens største hul er for
+    langt; det er kun et råd og ændrer ikke forsøget.
 
 Fremdriften checkpointes i `validation/stage-b-easy-state.json`. Hvis en god
 update allerede er gennemført uden interruption-beviset, stopper wrapperen og

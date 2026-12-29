@@ -326,6 +326,7 @@ func (s *server) guardChatModel(w http.ResponseWriter, r *http.Request) bool {
 		})
 		return false
 	}
+	raw = chatBodyAtDispatch(r, raw) // U2-M1: memory is attached last, if it still may be
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	r.Header.Del("Content-Length")

@@ -45,7 +45,7 @@ class CloudCurrentMessageOnlyTest {
         server.start()
         try {
             CloudClient("test-only-key", server.url("/").toString())
-                .chatStream("gpt-oss:120b", conversation, imageB64 = "aW1n", onDelta = {})
+                .chatStream("gpt-oss:120b", conversation, imageB64 = "aW1n", onDelta = dk.ternedal.modelrig.logic.CloudWords(false, {}, {}))
             val body = JSONObject(server.takeRequest().body.readUtf8())
             val messages = body.getJSONArray("messages")
             assertEquals(2, messages.length())

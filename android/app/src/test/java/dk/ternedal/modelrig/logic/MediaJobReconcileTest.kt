@@ -165,7 +165,7 @@ class MediaJobReconcileTest {
     fun appUiWiring() {
         val src = File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
         assertEquals("both tools turns send the conversation ref", 2, Regex("""conversationId = convRef,""").findAll(src).count())
-        val open = src.substring(src.indexOf("LaunchedEffect(openConvId)"))
+        val open = src.substring(src.indexOf("LaunchedEffect(openConvId, openAttempt)"))
             .let { it.substring(0, it.indexOf("val onSend: () -> Unit")) }
         assertTrue(open.contains("MediaJobReconcile.restore("))
         assertTrue(open.contains("convId == ownerConv && dk.ternedal.modelrig.logic.MediaJobReconcile.mayRun(busy, toolInFlightFor != null)"))

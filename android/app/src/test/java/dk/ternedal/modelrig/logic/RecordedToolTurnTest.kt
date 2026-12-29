@@ -395,14 +395,14 @@ class RecordedToolTurnTest {
         assertEquals("both cards keep it", 2, Regex("""CardOwner\([^)]*record = toolRecord\)""").findAll(ui).count())
         assertTrue(ui.contains(".toolsConfirm(cid, approve, record = cardOwner.record)"))
         assertTrue(Regex("""replyId = cardOwner\.record\?\.let \{\s*dk\.ternedal\.modelrig\.net\.ConversationClient\.replyMessageId\(it\.clientMessageId\)""").containsMatchIn(ui))
-        assertTrue(ui.contains("db.addMessage(conv, \"assistant\", text, media, clientId = clientId)"))
+        assertTrue(ui.contains("db.saveLine(conv, l.text, l.media, l.replyId)"))
         assertEquals("no unrecorded tools call is left", 0, Regex("""\{ rigClient -> rigClient\s*\.toolsChatStream""").findAll(ui).count())
         // Rev. 1 (P2.1, P2.2): both routes save by the plan; the reply id only from it.
         assertEquals(2, Regex("""RecordedToolSave\.plan\(\s*finalText, parked = proposal != null, recorded = toolRecord != null, complete = err == null,\s*answer = toolAnswer, followUp = toolFollowUp,""").findAll(ui).count())
         assertEquals(2, Regex("""\.also \{ toolAnswer = turn\.answer; toolFollowUp = dk\.ternedal\.modelrig\.ui\.chat\.TurnNotices\.followUp\(turn\) \}""").findAll(ui).count())
         // Rev. 2 (P2.2a): reply and note in one transaction on both routes; no separate writes.
-        assertTrue(ui.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
-        assertTrue(ui.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)"))
+        assertTrue(ui.contains("db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)"))
+        assertTrue(ui.contains("db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)"))
         assertFalse("no separate note write", ui.contains("plan.note?.let"))
         assertFalse("no separate reply write", ui.contains("clientId = plan.replyId, provisional"))
     }

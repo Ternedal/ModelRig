@@ -96,7 +96,7 @@ def compose_runtime(
         # Lazy import is part of the dormant boundary. With the flag off even the
         # provider module is not resolved by this factory.
         from .. import ollama_client
-        from .thought_engine import proposal_content_schema
+        from .thought_engine import CONTEXT_WINDOW_TOKENS, proposal_content_schema
 
         content_schema = proposal_content_schema()
 
@@ -104,6 +104,11 @@ def compose_runtime(
             # Structured output: Ollama constrains the answer to the proposal's
             # content schema. Without it a real model does not know the fields
             # and every proposal fails validation (#2592).
-            return await ollama_client.chat(messages, model, format=content_schema)
+            #
+            # What Kaliv holds in mind goes in the prompt, so the call must stay
+            # on this machine and be read whole.
+            return await ollama_client.chat_on_this_machine(
+                messages, model, format=content_schema, num_ctx=CONTEXT_WINDOW_TOKENS
+            )
 
     return ConsciousnessCoreRuntime(OllamaThoughtEngine(chat_fn))

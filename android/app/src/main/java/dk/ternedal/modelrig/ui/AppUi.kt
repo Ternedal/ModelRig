@@ -68,6 +68,7 @@ import dk.ternedal.modelrig.ui.chat.ChatComposer
 import dk.ternedal.modelrig.ui.chat.ChatContextChip
 import dk.ternedal.modelrig.ui.chat.ChatEmptyState
 import dk.ternedal.modelrig.ui.chat.ChatTopBar
+import dk.ternedal.modelrig.ui.chat.readingColumn
 import dk.ternedal.modelrig.ui.components.ChipRow
 import dk.ternedal.modelrig.ui.theme.KalivType
 import dk.ternedal.modelrig.ui.chat.AssistantMessage
@@ -81,8 +82,6 @@ import dk.ternedal.modelrig.ui.chat.CapabilitiesSheet
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.graphicsLayer
 import dk.ternedal.modelrig.ui.components.kalivScreenInsets
-
-private enum class Screen { Splash, Setup, Chat, Convos, Models, Knowledge, Schedules, Audit, ControlCenter, CloudPicker, VoiceCloudPicker, RigStatus, Devices, QrScan, Onboarding }
 
 @Composable
 fun AppUi(
@@ -109,6 +108,25 @@ fun AppUi(
         // bumped when the cloud model is changed elsewhere (picker), so
         // ChatScreen re-reads store.cloudModel when it comes back into view.
         var cloudModelTick by remember { mutableStateOf(0) }
+
+        // The arrow on a picker does the same two things (see the voice picker below).
+        val leavePicker = {
+            if (screen == Screen.VoiceCloudPicker) store.chatMode = "rig"
+            cloudModelTick++
+            screen = Screen.Chat
+        }
+        // Registered before the screens, so what a screen handles itself comes first.
+        // What is stored is not state, so whoever changes it says so (P2.1 on #2734). Only Setup
+        // asks: reading it decrypts the keys.
+        var accessChanged by remember { mutableStateOf(0) }
+        val access = remember(screen == Screen.Setup, accessChanged) {
+            if (screen == Screen.Setup) SourceAccess(rig = store.hasRig, cloud = store.hasCloud) else SourceAccess()
+        }
+        val back = backFrom(screen, hasSource = access.any)
+        androidx.activity.compose.BackHandler(enabled = back != null) {
+            if (screen == Screen.CloudPicker || screen == Screen.VoiceCloudPicker) leavePicker()
+            else back?.let { screen = it }
+        }
 
         Surface(color = KalivTheme.colors.background, modifier = Modifier.fillMaxSize()) {
             when (screen) {
@@ -142,6 +160,8 @@ fun AppUi(
                 Screen.Setup -> SetupScreen(
                     store,
                     db,
+                    access = access,
+                    onAccessChanged = { accessChanged++ },
                     pairingLink = scannedLink ?: pairingLink,
                     onScanQr = { screen = Screen.QrScan },
                     onDone = { screen = Screen.Chat },
@@ -159,6 +179,7 @@ fun AppUi(
                     onOpenModels = { screen = Screen.Models },
                     onOpenRigStatus = { screen = Screen.RigStatus },
                     onOpenDevices = { screen = Screen.Devices },
+                    onOpenMemories = { screen = Screen.Memories },
                     onOpenKnowledge = { screen = Screen.Knowledge },
                     onOpenAudit = { screen = Screen.Audit },
                     onOpenSchedules = { screen = Screen.Schedules },
@@ -177,6 +198,7 @@ fun AppUi(
                 )
                 Screen.Models -> ModelsScreen(store, onBack = { screen = Screen.Chat })
                 Screen.RigStatus -> RigStatusScreen(store, onBack = { screen = Screen.Chat })
+                Screen.Memories -> PersonalMemoryScreen(store, onBack = { screen = Screen.Chat })
                 Screen.Devices -> DevicesScreen(
                     store,
                     onBack = { screen = Screen.Chat },
@@ -203,12 +225,12 @@ fun AppUi(
                     // -- lands back on rig, not cloud. Without this it sprang to the
                     // cloud chat, which is not where the user came from.
                     onPicked = { store.chatMode = "rig"; cloudModelTick++; screen = Screen.Chat },
-                    onBack = { store.chatMode = "rig"; cloudModelTick++; screen = Screen.Chat },
+                    onBack = leavePicker,
                 )
                 Screen.CloudPicker -> CloudModelPickerScreen(
                     store,
                     onPicked = { cloudModelTick++; screen = Screen.Chat },
-                    onBack = { cloudModelTick++; screen = Screen.Chat },
+                    onBack = leavePicker,
                 )
             }
         }
@@ -220,14 +242,13 @@ fun AppUi(
 private fun SetupScreen(
     store: TokenStore,
     db: ChatDb,
+    access: SourceAccess,
+    onAccessChanged: () -> Unit,
     onDone: () -> Unit,
     onOpenControlCenter: () -> Unit,
     pairingLink: dk.ternedal.modelrig.net.PairingLink? = null,
     onScanQr: (() -> Unit)? = null,
 ) {
-    var refresh by remember { mutableStateOf(0) }
-    val canChat = remember(refresh) { store.hasRig || store.hasCloud }
-
     Column(
         Modifier
             .fillMaxSize()
@@ -240,13 +261,13 @@ private fun SetupScreen(
                 subtitle = "Vælg mindst én kilde for at starte",
                 modifier = Modifier.weight(1f),
             )
-            if (canChat) TextButton(onClick = onDone) { Text("Til chat →", color = KalivTheme.colors.signal) }
+            if (access.any) TextButton(onClick = onDone) { Text("Til chat →", color = KalivTheme.colors.signal) }
         }
         Spacer(Modifier.height(22.dp))
-        RigCard(store, db, onConnected = { refresh++; onDone() }, pairingLink = pairingLink, onScanQr = onScanQr)
+        RigCard(store, db, onConnected = { onAccessChanged(); onDone() }, onAccessChanged = onAccessChanged, pairingLink = pairingLink, onScanQr = onScanQr)
         Spacer(Modifier.height(13.dp))
-        CloudCard(store, db) { refresh++; onDone() }
-        if (store.hasRig) {
+        CloudCard(store, db, onAccessChanged) { onAccessChanged(); onDone() }
+        if (access.rig) {
             Spacer(Modifier.height(13.dp))
             dk.ternedal.modelrig.ui.chat.KalivOutlineActionCard("Åbn Control Center", onOpenControlCenter)
             Text(
@@ -261,7 +282,7 @@ private fun SetupScreen(
 }
 
 @Composable
-private fun CloudCard(store: TokenStore, db: ChatDb, onSaved: () -> Unit) {
+private fun CloudCard(store: TokenStore, db: ChatDb, onAccessChanged: () -> Unit, onSaved: () -> Unit) {
     var key by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(store.cloudModel) }
     var system by remember { mutableStateOf(store.cloudSystem) }
@@ -345,6 +366,7 @@ private fun CloudCard(store: TokenStore, db: ChatDb, onSaved: () -> Unit) {
                     TextButton(
                         onClick = {
                             if (store.clearCloud()) {
+                                onAccessChanged()
                                 configured = false
                                 key = ""
                                 msg = null
@@ -366,6 +388,7 @@ private fun RigCard(
     store: TokenStore,
     db: ChatDb,
     onConnected: () -> Unit,
+    onAccessChanged: () -> Unit,
     pairingLink: dk.ternedal.modelrig.net.PairingLink? = null,
     onScanQr: (() -> Unit)? = null,
 ) {
@@ -472,7 +495,8 @@ private fun RigCard(
                 val hasToken = store.token != null
                 dk.ternedal.modelrig.ui.components.KalivPrimaryButton(
                     text = if (busy) "Forbinder\u2026" else "Forbind",
-                    modifier = Modifier.fillMaxWidth(),
+                    // Not fillMaxWidth: that left "Afbryd" beside it with no width at all.
+                    modifier = Modifier.weight(1f),
                     enabled = !busy && baseUrl.isNotBlank() && (code.isNotBlank() || hasToken),
                     onClick = {
                         busy = true; msg = null
@@ -511,7 +535,10 @@ private fun RigCard(
                                         reachable = true
                                         msg = "Parringen lykkedes, men credential kunne ikke gemmes sikkert. Par igen."
                                     }
-                                }.onFailure { msg = safeErrorText(it, "Kunne ikke forbinde"); busy = false }
+                                }.onFailure {
+                                    val said = safeErrorText(it, "Kunne ikke forbinde")
+                                    msg = dk.ternedal.modelrig.logic.PairingFailureText.of(said) ?: said
+                                    busy = false }
                             }
                         }
                     },
@@ -521,6 +548,7 @@ private fun RigCard(
                     TextButton(
                         onClick = {
                             if (store.clearRig()) {
+                                onAccessChanged()
                                 connected = false
                                 reachable = null
                                 msg = null
@@ -715,9 +743,10 @@ private data class Msg(
     // De udsnit riggen FAKTISK hentede til svaret. Tom på ældre rigge —
     // så viser fladen kun kildechips, som hidtil.
     val context: List<dk.ternedal.modelrig.net.UsedChunk> = emptyList(),
-    val fellBackToCloud: Boolean = false, // rig was unreachable -> answered via cloud
+    // The cloud wrote this answer: the chosen model, or the fallback (rig unreachable). Null: the rig.
+    val cloud: dk.ternedal.modelrig.logic.CloudAnswer? = null,
     // For a spoken turn: which model answered, and whether it was a cloud model.
-    // Deliberately separate from fellBackToCloud -- using cloud for voice is a
+    // Deliberately separate from [cloud] -- using cloud for voice is a
     // deliberate choice, not a fallback, and conflating them would mislead.
     val voiceModel: String? = null,
     // Hvem der svarede (#752): sat fra riggens person-deskriptor, aldrig gaettet.
@@ -801,6 +830,9 @@ private fun friendlyError(err: Throwable): String {
         // U1-S3: the rig would not run a recorded turn; the app's own sentence.
         err is dk.ternedal.modelrig.net.ConversationTurnRefusedException ||
             err is dk.ternedal.modelrig.net.ConversationGoneException -> msg
+        // The call went to the cloud, not the rig: before the branches that name the rig.
+        err is dk.ternedal.modelrig.net.CloudConnectionException ->
+            dk.ternedal.modelrig.logic.CloudFailureText.connection(err.connected)
         err is java.net.UnknownHostException || err is java.net.ConnectException ->
             "Kan ikke oprette forbindelse. Tjek at rig'en kører, og at telefonen er på samme netværk (eller Tailscale)."
         err is java.net.SocketTimeoutException ->
@@ -825,6 +857,8 @@ private fun friendlyError(err: Throwable): String {
  * Modelstyring showed a bare 401 until refreshed).
  */
 private fun friendlyError(msg: String): String {
+    // A direct cloud turn never passed the rig, so nothing below about the rig is its cause.
+    dk.ternedal.modelrig.logic.CloudFailureText.of(msg)?.let { return it }
     return when {
         msg.contains("ingen cloud-nøgle") ->
             "Ingen cloud-nøgle gemt. Tilføj en under Indstillinger."
@@ -862,6 +896,7 @@ private fun ChatScreen(
     onOpenModels: () -> Unit,
     onOpenRigStatus: () -> Unit,
     onOpenDevices: () -> Unit,
+    onOpenMemories: () -> Unit,
     onOpenKnowledge: () -> Unit,
     onOpenAudit: () -> Unit,
     onOpenSchedules: () -> Unit,
@@ -886,12 +921,12 @@ private fun ChatScreen(
     // U1-S3c: the rig reported this conversation deleted; it is kept here, read-only, until
     // the user deletes it (#2541, 17/12). Nothing can be sent in it, to the rig or the cloud.
     var rigDeleted by remember { mutableStateOf(false) }
-    LaunchedEffect(convId) {
-        val id = convId
-        rigDeleted = id != null && withContext(Dispatchers.IO) { db.isRigDeleted(id) }
-    }
     // Navigation generation distinguishes A -> B -> A from an unchanged target.
     var voiceNavigationRevision by remember { mutableStateOf(0) }
+    // The saved conversation being opened; no turn starts before it is on screen.
+    val opening = remember { dk.ternedal.modelrig.logic.ConversationOpen() }
+    // "Prøv igen" on a conversation that could not be read (P2.3a on #2689).
+    var openAttempt by remember { mutableStateOf(0) }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<okhttp3.Call?>(null) }
@@ -980,6 +1015,10 @@ private fun ChatScreen(
      * Returnerer true hvis optagelsen faktisk koerer.
      */
     fun startVoiceCaptureGuarded(): Boolean {
+        if (opening.closed) {
+            voiceError = opening.closedText
+            return false
+        }
         if (rigDeleted) {
             voiceError = dk.ternedal.modelrig.logic.RigDeletedText.PLACEHOLDER
             return false
@@ -1225,6 +1264,8 @@ private fun ChatScreen(
         // A navigation change during ASR/TTS must not retarget persistence.
         val conversationAtVoiceStart = convId
         val navigationRevisionAtVoiceStart = voiceNavigationRevision
+        // Its history is read from the screen (P2.3 on #2689).
+        if (opening.closed) { voiceError = opening.closedText; return }
         val modelAtVoiceStart = currentModel
         // U1-S3c (P1.1 on #2629, rev. 2): what the turn sends is fixed here, on the UI thread,
         // with its owner: the history shown now (not whatever the list holds later on IO),
@@ -1263,7 +1304,8 @@ private fun ChatScreen(
             }
             val replyBuilder = StringBuilder()
             var usedModel: String? = null
-            var usedCloud = false
+            // The words the rig closed the turn with, and the cloud model it says wrote them.
+            var cloudReply: Pair<String, dk.ternedal.modelrig.logic.CloudAnswer>? = null
             var streamError: Pair<Int, String>? = null
 
             // Player: pull decoded WAVs and play each in order via playWav, which
@@ -1388,8 +1430,9 @@ private fun ChatScreen(
                         },
                         onDone = { reply, m, cloud ->
                             if (playbackStop.get()) return@voiceConverseStream
-                            usedModel = m; usedCloud = cloud
+                            usedModel = m
                             val finalText = stripEmojis(reply.trim().ifEmpty { replyBuilder.toString() })
+                            cloudReply = dk.ternedal.modelrig.logic.CloudAnswer.ofVoice(cloud, m, finalText)?.let { finalText to it }
                             updateOwnReply {
                                 it.copy(
                                     text = finalText,
@@ -1432,6 +1475,7 @@ private fun ChatScreen(
                     )) return@launch
                 // Both messages are one durable SQLite transaction, under the turn's ids. Do
                 // not read/write Compose navigation state from an IO dispatcher.
+                dk.ternedal.modelrig.logic.LocalSave.cards.settled() // as a text turn (P2.2 on #2689)
                 val receipt = withContext(Dispatchers.IO) {
                     val saved = if (turnRecorded) {
                         // Rev. 4 (P2.4b/P2.4c): a recorded turn is stored as the rig's journal holds
@@ -1461,10 +1505,14 @@ private fun ChatScreen(
                         )
                         // Kept unless the journal was read to its end and holds neither message.
                         savedTurn = r != dk.ternedal.modelrig.logic.VoiceReceipt.MISSING
+                        // The rig recorded these words for this turn and says the cloud wrote them.
+                        cloudReply?.let { (words, by) ->
+                            db.cloudReplyIsOnRig(turnConv, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(voiceUserId), words, by)
+                        }
                         r
                     } else {
                         // Unrecorded: saved as before, without the turn's ids.
-                        savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply) !=
+                        savedTurn = db.addCompletedVoiceTurn(turnConv, transcriptText, finalReply, cloud = cloudReply?.second) !=
                             ChatDb.VoiceSave.NOT_SAVED
                         null
                     }
@@ -1663,7 +1711,7 @@ private fun ChatScreen(
 
     LaunchedEffect(cloudModelTick) { cloudModel = store.cloudModel }
 
-    LaunchedEffect(openConvId) {
+    LaunchedEffect(openConvId, openAttempt) {
         // The send path creates the conversation lazily and reports its id
         // through onConvChanged -- which lands right here, while the first
         // reply is still streaming. Clearing and reloading on THAT change
@@ -1672,48 +1720,53 @@ private fun ChatScreen(
         // the first send after a fresh pairing, never after a restart, where
         // convId already exists). Only a switch to a DIFFERENT conversation
         // reloads; the id this screen just minted is already on screen.
-        if (openConvId != null && openConvId == convId) return@LaunchedEffect
-        voiceNavigationRevision++
-        pendingToolOwner = null
-        // A voice turn belongs to the conversation it started in.
-        stopVoiceTurn()
-        messages.clear()
-        // A pending confirmation belongs to the conversation that proposed it.
-        // Leaving it on screen across a switch means approving an action in the
-        // wrong context -- the confirmation_id still points at the old thread.
-        // The rig would happily execute it: it parked the arguments, not the UI.
-        pendingTool = null
-        showToolCtl = false
-        convId = openConvId
-        if (openConvId != null) {
-            val loaded = withContext(Dispatchers.IO) {
-                Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))
-            }
-            val (meta, msgs, deletedOnRig) = loaded
+        // P2.3 on #2689: the decision, and no turn until the conversation is on screen: ConversationOpen.
+        val published = opening.open(openConvId, shown = convId, clear = {
+            voiceNavigationRevision++
+            pendingToolOwner = null
+            // A voice turn belongs to the conversation it started in.
+            stopVoiceTurn()
+            messages.clear()
+            // A pending confirmation belongs to the conversation that proposed it.
+            // Leaving it on screen across a switch means approving an action in the
+            // wrong context -- the confirmation_id still points at the old thread.
+            // The rig would happily execute it: it parked the arguments, not the UI.
+            pendingTool = null
+            showToolCtl = false
+            convId = openConvId
+            rigDeleted = false // read with the conversation, below (N5 on #2689)
+        }, ready = { dk.ternedal.modelrig.logic.LocalSave.cards.settled() }, read = { id -> withContext(Dispatchers.IO) {
+            val rows = db.loadMessagesWithMedia(id) to db.isRigDeleted(id)
+            // Last: a conversation deleted while it was read is missing, not empty.
+            db.conversationMeta(id)?.let { Triple(it, rows.first, rows.second) }
+        } }) { (meta, msgs, deletedOnRig) ->
+            // A mark that landed while the rows were read is kept.
+            if (deletedOnRig) rigDeleted = true
             // Strip emojis from OLD assistant replies on load too. The finalize-time
             // strip only cleans new replies; without this, opening a conversation
             // made before the persona/strip landed still shows the old 🌟✨ filler.
             // #2419: stored image-job ids come back as bubbles, which re-poll the rig.
             // U1-S3c-3: saved ids come back, so a retry names the same message; an unanswered
             // last message offers "Prøv igen" (owner decision 19/12). Rev. 1 (N2): one pure step.
-            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->
+            dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, rigDeleted, ::stripEmojis).forEach { r ->
                 messages.add(
                     Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),
                 )
+                r.cloud?.let { by -> messages[messages.lastIndex] = messages.last().copy(cloud = by) }
             }
-            if (meta != null) {
-                // NB: for cloud we deliberately do NOT restore the model from
-                // the conversation's metadata. store.cloudModel (set in the
-                // picker) is the single authority for which cloud model runs;
-                // restoring per-conversation here fought the picker and left
-                // the chip showing a stale model after a switch (Anders, 8/7).
-                if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
-                if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-                if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-            }
+            // NB: for cloud we deliberately do NOT restore the model from
+            // the conversation's metadata. store.cloudModel (set in the
+            // picker) is the single authority for which cloud model runs;
+            // restoring per-conversation here fought the picker and left
+            // the chip showing a stale model after a switch (Anders, 8/7).
+            if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
+            if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+            if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
             cloudModel = store.cloudModel
+        }
+        if (published && openConvId != null) {
             // #2475: jobs the rig recorded for this conversation that no message shows -- the
             // app died between the rig's answer and its own save. Older rigs, no pairing, no
             // network: nothing happens. Ownership (this conversation still open, nothing in
@@ -1751,7 +1804,7 @@ private fun ChatScreen(
         val t = taken.text
         // Allow an image-only turn (vision: "describe this" with no text).
         if ((t.isEmpty() && taken.image == null) || busy) return@onSend
-        if (rigDeleted) return@onSend
+        if (rigDeleted || opening.closed) return@onSend
         // An open confirmation card blocks a new turn (desktop #933).
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
@@ -1788,6 +1841,8 @@ private fun ChatScreen(
             // persist: create conversation lazily, then the user message
             // U1-S3c (P1.1 on #2629, rev. 4): admitted against the database (TurnAdmission):
             // the user message stored in its conversation, or nothing is sent.
+            // A card's line is stored before the next question (P2.2 on #2689).
+            dk.ternedal.modelrig.logic.LocalSave.cards.settled()
             val admission = withContext(Dispatchers.IO) {
                 dk.ternedal.modelrig.logic.TurnAdmission.admit(
                     conversation = convAtSend,
@@ -1882,6 +1937,13 @@ private fun ChatScreen(
                 post = { block -> scope.launch { block() } },
                 update = { next -> messages.getOrNull(idx)?.let { if (it.streaming) messages[idx] = it.copy(status = next(it.status)) } },
             )
+            // U5-V5: the bubble says which cloud model wrote it.
+            var turnCloud: dk.ternedal.modelrig.logic.CloudAnswer? = null // saved with the reply, whatever is on screen
+            val onCloud: (dk.ternedal.modelrig.logic.CloudAnswer) -> Unit = { by ->
+                turnCloud = by
+                scope.launch { val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(cloud = by) }
+            }
+            val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudWords(fallback, onCloud, onDelta) }
             val onPhase = sending::phase
             val sent = sending::sent
             val hook = sending.sent { activeCall = it; turnStop.register(it) }
@@ -1922,7 +1984,7 @@ private fun ChatScreen(
                         // proposal that has executed nothing. Checked before RAG and
                         // cloud because it is the most restrictive mode.
                         useTools -> {
-                            val viaCloud = mode == "cloud"
+                            val viaCloud = useCloud // as sent: a later switch cannot redirect the turn
                             // Tools live behind the rig's gate, so cloud+tools
                             // routes THROUGH the rig -- a tailnet address the
                             // phone can't reach with Tailscale off (on-device
@@ -1984,6 +2046,7 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
+                                dk.ternedal.modelrig.logic.CloudAnswer.ofTool(turn, cModel)?.let(onCloud)
                                 onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
@@ -2004,7 +2067,7 @@ private fun ChatScreen(
                         }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
-                            CloudClient(key).chatStream(cModel, history, registerCall = hook, imageB64 = imageB64, onDelta = onDelta)
+                            CloudClient(key).chatStream(cModel, history, registerCall = hook, imageB64 = imageB64, onDelta = fromCloud(false))
                         }
                         else -> {
                             // Rig chat, local-first with automatic cloud fallback:
@@ -2035,7 +2098,7 @@ private fun ChatScreen(
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = onDelta)
+                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = fromCloud(true))
                                 } },
                             )
                         }
@@ -2072,8 +2135,8 @@ private fun ChatScreen(
             if (shown()) {
                 messages.getOrNull(idx)?.let { cur ->
                     messages[idx] = when {
-                        err == null -> cur.copy(streaming = false, text = finalText, fellBackToCloud = didFallback)
-                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        err == null -> cur.copy(streaming = false, text = finalText)
+                        ending.failed -> cur.copy(streaming = false, error = true, text = dk.ternedal.modelrig.logic.InterruptedReply.failedText(turnStop.stopped, err!!) { friendlyError(it) })
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
@@ -2094,38 +2157,49 @@ private fun ChatScreen(
             )
             val saved = (err == null || cancelled) &&
                 dk.ternedal.modelrig.ui.chat.MediaTurnJobs.worthSaving(plan.replyText, jobs)
-            withContext(Dispatchers.IO) {
+            dk.ternedal.modelrig.logic.LocalSave.finishTurn(
                 // P2.1: a stopped/partial reply is provisional: the rig's complete reply under
                 // the same id replaces it on the next sync. Rev. 2 (P2.2a): reply and note in one
                 // transaction.
-                db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
-            }
-            if (proposal != null && shown()) {
-                // Nothing to show yet -- unless the turn queued media: then its bubble stays.
-                messages.getOrNull(idx)?.let {
-                    if (saved && jobs.isNotEmpty()) messages[idx] = it.copy(mediaJobs = jobs)
-                    else messages.removeAt(idx)
-                }
-            }
-            // O5: a turn the cloud answered did not pass the rig; write it there now, to the
-            // rig only. In the background: the answer is already on screen and saved here.
-            if (err == null && !useTools && !useRag && (useCloud || didFallback)) {
-                val reply = finalText
-                scope.launch(Dispatchers.IO) {
-                    dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
-                        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
-                        convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
-                        boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
-                        stillWritable = { !db.isRigDeleted(cid) },
-                        onGone = {
-                            if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
-                                scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
-                            }
-                        },
-                    )
-                }
-            }
-            busy = false
+                save = if (!saved && plan.note == null) null else ({
+                    db.addReplyAndNote(cid, if (saved) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)
+                }),
+                shown = { notSaved ->
+                    if (proposal != null && shown()) {
+                        // Nothing to show yet -- unless the turn queued media: then its bubble stays.
+                        messages.getOrNull(idx)?.let {
+                            if (saved && jobs.isNotEmpty()) messages[idx] = it.copy(mediaJobs = jobs)
+                            else messages.removeAt(idx)
+                        }
+                    }
+                    // As the desktop: an answer this phone could not store says so under it.
+                    if (notSaved != null && shown()) messages.getOrNull(idx)?.let { messages[idx] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }
+                },
+                record = {
+                    // O5: a turn the cloud answered did not pass the rig; write it there now, to the
+                    // rig only. In the background: the answer is already on screen, saved here or not.
+                    if (err == null && !useTools && !useRag && (useCloud || didFallback)) {
+                        val reply = finalText
+                        scope.launch(Dispatchers.IO) {
+                            dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
+                                dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
+                                convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
+                                boundToThisRig = { rigKey != null && db.bindRig(cid, rigKey) },
+                                stillWritable = { !db.isRigDeleted(cid) },
+                                onReplyStored = {
+                                    turnCloud?.let { db.cloudReplyIsOnRig(cid, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), reply, it) }
+                                },
+                                onGone = {
+                                    if (rigKey != null && db.markRigDeleted(cid, rigKey)) {
+                                        scope.launch(Dispatchers.Main) { if (convId == cid) rigDeleted = true }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                release = { busy = false },
+            )
         }
     }
 
@@ -2134,7 +2208,7 @@ private fun ChatScreen(
     // duplicate DB row. Uses the CURRENT mode/model/RAG settings, which is
     // usually what you want (you just hit retry right after the failure).
     val retry: (Int) -> Unit = retry@{ i ->
-        if (busy || rigDeleted) return@retry
+        if (busy || rigDeleted || opening.closed) return@retry
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
         if (!errMsg.error) return@retry
@@ -2181,6 +2255,7 @@ private fun ChatScreen(
         var toolFollowUp: String? = null
         var retryFellBack = false
         scope.launch {
+            dk.ternedal.modelrig.logic.LocalSave.cards.settled() // as a send (P2.2 on #2689)
             // #2475: same rig-facing conversation id as the original send.
             val convRef = cidNow?.let { id -> withContext(Dispatchers.IO) { db.conversationRef(id) } }
             val owner = dk.ternedal.modelrig.logic.TurnOwner(navAtRetry, cidNow)
@@ -2213,6 +2288,13 @@ private fun ChatScreen(
                 post = { block -> scope.launch { block() } },
                 update = { next -> messages.getOrNull(i)?.let { if (it.streaming) messages[i] = it.copy(status = next(it.status)) } },
             )
+            // U5-V5: the bubble says which cloud model wrote it.
+            var turnCloud: dk.ternedal.modelrig.logic.CloudAnswer? = null // saved with the reply, whatever is on screen
+            val onCloud: (dk.ternedal.modelrig.logic.CloudAnswer) -> Unit = { by ->
+                turnCloud = by
+                scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(cloud = by) }
+            }
+            val fromCloud = { fallback: Boolean -> dk.ternedal.modelrig.logic.CloudWords(fallback, onCloud, onDelta) }
             val onPhase = sending::phase
             val sent = sending::sent
             val hook = sending.sent { activeCall = it; turnStop.register(it) }
@@ -2228,7 +2310,7 @@ private fun ChatScreen(
                     dk.ternedal.modelrig.logic.RigReadOnly.check(db::isRigDeleted, cidNow)
                     when {
                         useTools -> {
-                            val viaCloud = mode == "cloud"
+                            val viaCloud = useCloud // as sent: a later switch cannot redirect the turn
                             val prior = history.dropLast(1).filter { it.first != "system" }
                             val turn = dk.ternedal.modelrig.logic.RecordedRigTurn.tools( // U1-S3f: recorded once (same id)
                                 rigTarget, conversationRef = convRef, userMessageId = userMessageId, userText = t,
@@ -2268,6 +2350,7 @@ private fun ChatScreen(
                             } else {
                                 // The answer and, under it, a refused later model call of the turn
                                 // (#2585). Part of the words, so it is saved with them.
+                                dk.ternedal.modelrig.logic.CloudAnswer.ofTool(turn, cModel)?.let(onCloud)
                                 onDelta(dk.ternedal.modelrig.ui.chat.TurnNotices.answerText(turn).also { toolAnswer = turn.answer; toolFollowUp = dk.ternedal.modelrig.ui.chat.TurnNotices.followUp(turn) })
                             }
                         }
@@ -2284,7 +2367,7 @@ private fun ChatScreen(
                         }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
-                            CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = onDelta)
+                            CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = fromCloud(false))
                         }
                         else -> {
                             // Same local-first cloud fallback as the main send
@@ -2310,7 +2393,7 @@ private fun ChatScreen(
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = onDelta)
+                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = fromCloud(true))
                                 } },
                             )
                         }
@@ -2341,7 +2424,7 @@ private fun ChatScreen(
                 messages.getOrNull(i)?.let { cur ->
                     messages[i] = when {
                         err == null -> cur.copy(streaming = false, text = finalText)
-                        ending.failed -> cur.copy(streaming = false, error = true, text = friendlyError(err!!))
+                        ending.failed -> cur.copy(streaming = false, error = true, text = dk.ternedal.modelrig.logic.InterruptedReply.failedText(turnStop.stopped, err!!) { friendlyError(it) })
                         else -> cur.copy(streaming = false, text = finalText, note = dk.ternedal.modelrig.logic.InterruptedReply.NOTE)
                     }
                 }
@@ -2360,31 +2443,39 @@ private fun ChatScreen(
             if (cidNow != null && savedReply && proposal != null && shown()) {
                 messages.getOrNull(i)?.let { messages[i] = it.copy(mediaJobs = jobs) }
             }
-            if (cidNow != null && (savedReply || plan.note != null)) {
+            dk.ternedal.modelrig.logic.LocalSave.finishTurn(
                 // Rev. 2 (P2.2a): reply and note in one transaction, as the send path.
-                withContext(Dispatchers.IO) {
-                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note)
-                }
-            }
-            // O5: a turn the cloud answered did not pass the rig; write it there now, to the
-            // rig only. In the background: the answer is already on screen and saved here.
-            if (err == null && !useTools && !useRag && (useCloud || retryFellBack)) {
-                val reply = finalText
-                scope.launch(Dispatchers.IO) {
-                    dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
-                        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
-                        convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
-                        boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
-                        stillWritable = { !db.isRigDeleted(cidNow) },
-                        onGone = {
-                            if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
-                                scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
-                            }
-                        },
-                    )
-                }
-            }
-            busy = false
+                save = if (cidNow == null || (!savedReply && plan.note == null)) null else ({
+                    db.addReplyAndNote(cidNow, if (savedReply) plan.replyText else null, jobs, plan.replyId, err != null, plan.note, turnCloud)
+                }),
+                shown = { notSaved ->
+                    if (notSaved != null && shown()) messages.getOrNull(i)?.let { messages[i] = it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, notSaved)) }
+                },
+                record = {
+                    // O5: a turn the cloud answered did not pass the rig; write it there now, to the
+                    // rig only. In the background: the answer is already on screen, saved here or not.
+                    if (err == null && !useTools && !useRag && (useCloud || retryFellBack)) {
+                        val reply = finalText
+                        scope.launch(Dispatchers.IO) {
+                            dk.ternedal.modelrig.logic.ConversationRecording.recordCloudTurn(
+                                dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
+                                convRef, userMessageId, t, reply, title = t, source = "cloud", model = cModel,
+                                boundToThisRig = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
+                                stillWritable = { !db.isRigDeleted(cidNow) },
+                                onReplyStored = {
+                                    if (cidNow != null) turnCloud?.let { db.cloudReplyIsOnRig(cidNow, dk.ternedal.modelrig.net.ConversationClient.replyMessageId(userMessageId), reply, it) }
+                                },
+                                onGone = {
+                                    if (cidNow != null && rigKey != null && db.markRigDeleted(cidNow, rigKey)) {
+                                        scope.launch(Dispatchers.Main) { if (convId == cidNow) rigDeleted = true }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                release = { busy = false },
+            )
         }
     }
 
@@ -2402,6 +2493,7 @@ private fun ChatScreen(
                             // stop it, and bump the revision even when convId is
                             // already null (the switch effect does not run then).
                             overflow = false; voiceNavigationRevision++; stopVoiceTurn()
+                            opening.none(); rigDeleted = false
                             messages.clear(); convId = null; onConvChanged(null)
                         })
                         DropdownMenuItem(text = { Text("Samtaler") }, onClick = { overflow = false; onOpenConversations() })
@@ -2410,6 +2502,13 @@ private fun ChatScreen(
                         DropdownMenuItem(text = { Text("Enheder") }, onClick = { overflow = false; onOpenDevices() })
                         DropdownMenuItem(text = { Text("Viden") }, onClick = { overflow = false; onOpenKnowledge() })
                         DropdownMenuItem(text = { Text("Planer") }, onClick = { overflow = false; onOpenSchedules() })
+                        // On the rig whichever source answers; the screen says it if the rig has it off.
+                        if (store.hasRig) {
+                            DropdownMenuItem(
+                                text = { Text(dk.ternedal.modelrig.logic.PersonalMemoryText.TITLE) },
+                                onClick = { overflow = false; onOpenMemories() },
+                            )
+                        }
                         if (mode == "rig" && store.hasRig) {
                             // Operatør-skærmen for Agent 3-opgaver fandtes kun bag
                             // kaliv://tasks -- ingen vej ind fra UI'et. Den er
@@ -2936,7 +3035,7 @@ private fun ChatScreen(
                     // turn is accepted for its conversation (onSend); a refusal keeps it.
                     // A turn that cannot start now leaves the queue and the draft untouched.
                     // It is sent as itself: the draft is not touched (rev. 5).
-                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted)) {
+                    if (dk.ternedal.modelrig.logic.TurnAdmission.mayStart(busy, pendingTool != null, rigDeleted, opening.closed)) {
                         queueSendItem = item
                         onSend()
                     }
@@ -3058,7 +3157,17 @@ private fun ChatScreen(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
         )
         // messages
-        if (messages.isEmpty()) {
+        if (opening.failed) {
+            // Not an empty conversation: nothing can be sent in it until it has been read.
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(dk.ternedal.modelrig.logic.ConversationOpen.FAILED_TEXT, color = KalivTheme.colors.danger, fontSize = 14.sp)
+                TextButton(onClick = { openAttempt++ }) { Text("Prøv igen", color = KalivTheme.colors.signal) }
+            }
+        } else if (messages.isEmpty()) {
             Column(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.Center,
@@ -3082,11 +3191,10 @@ private fun ChatScreen(
                 )
             }
         } else {
-            LazyColumn(
+            dk.ternedal.modelrig.ui.chat.ReadingList(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .graphicsLayer { alpha = if (rigOffline) 0.45f else 1f },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 itemsIndexed(messages) { i, saved ->
                     // Drawn with its line under it; the message itself keeps the two apart.
@@ -3098,7 +3206,7 @@ private fun ChatScreen(
                             if (m.voiceModel != null) {
                                 add((if (m.voiceViaCloud) "\u2601 " else "\u25c8 ") + "\ud83c\udf99 ${m.voiceModel}")
                             }
-                            if (m.fellBackToCloud) add("\u2601 via cloud (rig utilg\u00e6ngelig)")
+                            dk.ternedal.modelrig.logic.CloudAnswer.shown(m.cloud, m.error, m.text)?.let { add(it) }
                             // Hvem der svarede (#752) -- kun naar riggen sagde det.
                             if (m.personLabel != null) add("\u25c8 ${m.personLabel}")
                         }
@@ -3189,6 +3297,7 @@ private fun ChatScreen(
             Column(
                 Modifier.fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .readingColumn()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 // Pending image chip: shows an image is attached to the next
@@ -3392,32 +3501,31 @@ private fun ChatScreen(
                                         inFlight = toolInFlightFor == prop.confirmationId,
                                     )
                                 ) {
+                                    // P2.2 on #2689: the line belongs to the card's owner.
+                                    val expiredConv = pendingToolOwner?.conversation
                                     pendingTool = null
                                     // Saved like any other answer: after a restart the conversation
                                     // should still say that nothing was done. (A card carries no media
                                     // references any more; they were saved when they arrived.)
-                                    val expired = dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT
-                                    messages.add(Msg("assistant", expired, mediaJobs = prop.mediaJobs))
-                                    convId?.let { id ->
-                                        withContext(Dispatchers.IO) { db.addMessage(id, "assistant", expired, prop.mediaJobs) }
+                                    val line = Msg("assistant", dk.ternedal.modelrig.logic.ToolConfirmationPolicy.LOCAL_EXPIRY_TEXT, mediaJobs = prop.mediaJobs)
+                                    if (expiredConv == convId) messages.add(line)
+                                    if (expiredConv != null) {
+                                        // Queued in this very step: neither the card's effect ending nor
+                                        // leaving the screen stops it, and the next turn waits for it.
+                                        val stored = dk.ternedal.modelrig.logic.LocalSave.cards.add { db.saveLine(expiredConv, line.text, line.mediaJobs) }
+                                        scope.launch { stored.await()?.let { why -> dk.ternedal.modelrig.logic.LocalSave.mark(messages, line) { it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, why)) } } }
                                     }
                                 }
                             }
-                            if (remaining > 0) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Udløber om $remaining s — sker der intet, bliver handlingen afvist.",
-                                    color = KalivTheme.colors.textMuted, fontSize = 12.sp,
-                                )
-                            } else {
-                                // A decision was sent and its answer is unknown: only the rig
-                                // can say what happened, so the card stays for a retry.
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Tiden er gået på telefonen — tryk igen for at få riggens svar.",
-                                    color = KalivTheme.colors.textMuted, fontSize = 12.sp,
-                                )
-                            }
+                            // After a decision only the rig can say what happened, so the card
+                            // stays for a retry and no longer promises a refusal.
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                dk.ternedal.modelrig.logic.ToolConfirmationPolicy.clockText(
+                                    remaining, prop.confirmationId, decidedFor = toolDecisionSentFor, workingOn = toolInFlightFor,
+                                ),
+                                color = KalivTheme.colors.textMuted, fontSize = 12.sp,
+                            )
                             toolCardError?.let {
                                 Spacer(Modifier.height(6.dp))
                                 Text(it, color = KalivTheme.colors.danger, fontSize = 12.sp)
@@ -3477,7 +3585,8 @@ private fun ChatScreen(
                                                 .across(prop.mediaJobs, next?.mediaJobs.orEmpty())
                                             // All screen changes re-check the current conversation and card
                                             // and happen before the only suspension (persistence); see
-                                            // ToolConfirmationPolicy.apply.
+                                            // ToolConfirmationPolicy.apply. After it, only a line it could not
+                                            // store is marked, on that very message.
                                             dk.ternedal.modelrig.logic.ToolConfirmationPolicy.apply(
                                                 cid = cid, ownerConv = ownerConv, next = next,
                                                 error = r.exceptionOrNull(), carried = carried,
@@ -3491,10 +3600,12 @@ private fun ChatScreen(
                                                     dk.ternedal.modelrig.net.ConversationClient.replyMessageId(it.clientMessageId)
                                                 },
                                                 host = object : dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Host {
+                                                    // What this decision put on screen, so a line it could not store is marked there.
+                                                    private val put = mutableListOf<Msg>()
                                                     override fun currentConv() = convId
                                                     override fun currentCardId() = pendingTool?.confirmationId
                                                     override fun show(text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                                                        messages.add(Msg("assistant", text, mediaJobs = media))
+                                                        messages.add(Msg("assistant", text, mediaJobs = media).also { put += it })
                                                     }
                                                     // A chained card keeps the owner and rig of the card it follows.
                                                     override fun setCard(card: dk.ternedal.modelrig.net.ToolTurn?) {
@@ -3505,11 +3616,13 @@ private fun ChatScreen(
                                                     // Persist it. What you approved, and what Kaliv did about it,
                                                     // belongs in the conversation that proposed it -- not only in
                                                     // RAM until the next app restart.
-                                                    override suspend fun persist(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>) {
-                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media) }
-                                                    }
-                                                    override suspend fun persistReply(conv: Long, text: String, media: List<dk.ternedal.modelrig.net.MediaJobRef>, clientId: String) {
-                                                        withContext(Dispatchers.IO) { db.addMessage(conv, "assistant", text, media, clientId = clientId) }
+                                                    override suspend fun persist(conv: Long, lines: List<dk.ternedal.modelrig.logic.ToolConfirmationPolicy.Line>) {
+                                                        val bubbles = lines.map { l -> put.firstOrNull { it.text == l.text }?.also { put.remove(it) } }
+                                                        // All queued in this step; the screen may be left from here on.
+                                                        val stored = dk.ternedal.modelrig.logic.LocalSave.cards.addAll(lines.map { l -> { db.saveLine(conv, l.text, l.media, l.replyId) } })
+                                                        stored.forEachIndexed { n, line ->
+                                                            line.await()?.let { why -> dk.ternedal.modelrig.logic.LocalSave.mark(messages, bubbles[n]) { it.copy(note = dk.ternedal.modelrig.logic.LocalSave.note(it.note, why)) } }
+                                                        }
                                                     }
                                                 },
                                             )
@@ -3646,7 +3759,7 @@ private fun ChatScreen(
                             onSend()
                         }
                     },
-                    sendEnabled = canSendNow && !busy &&
+                    sendEnabled = canSendNow && !busy && !opening.closed &&
                         dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
                     onStop = { activeStop?.stop(); activeCall?.cancel() },
@@ -3685,8 +3798,23 @@ private fun ChatScreen(
 }
 
 // ---- conversations list ----
+/** The history search's own reading: a message is searched as the list shows it. */
+private fun ChatDb.searchHistory(words: String, stop: () -> Boolean): Map<Long, String> = searchMessages(stop) { text ->
+    dk.ternedal.modelrig.logic.ConversationSearch.line(text, words) { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it) }
+}
+
+/** U1-S3b: takes what the rig has into [local], page by page. Nothing without a paired rig. */
+private fun pullFromRig(store: TokenStore, local: dk.ternedal.modelrig.logic.ConversationSync.Local) {
+    val rigToken = store.token
+    val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return
+    val rigBase = store.baseUrl ?: return
+    dk.ternedal.modelrig.logic.ConversationSync.pull(
+        dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken), local, rigKey, normalize = ::stripEmojis,
+    )
+}
+
 @Composable
-private fun ConversationsScreen(
+internal fun ConversationsScreen( // internal: its test drives the real screen
     db: ChatDb,
     store: TokenStore,
     activeConvId: Long?,
@@ -3694,33 +3822,40 @@ private fun ConversationsScreen(
     onNew: () -> Unit,
     onActiveDeleted: () -> Unit,
     onBack: () -> Unit,
+    searchMessages: (words: String, stop: () -> Boolean) -> Map<Long, String> = { words, stop -> db.searchHistory(words, stop) },
+    pull: (dk.ternedal.modelrig.logic.ConversationSync.Local) -> Unit = { local -> pullFromRig(store, local) },
+    readList: () -> List<ChatDb.ConvMeta> = { db.listConversations() },
 ) {
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
-    var convos by remember { mutableStateOf(db.listConversations()) }
-    var ioStatus by remember { mutableStateOf<String?>(null) }
-    // U1-S3b: conversations written on the rig by another device appear here. Only while
-    // the rig keeps conversations (O6); a failure leaves the list as it is.
-    LaunchedEffect(Unit) {
-        val rigToken = store.token
-        val rigKey = dk.ternedal.modelrig.logic.ConversationSync.rigKey(rigToken) ?: return@LaunchedEffect
-        val rigBase = store.baseUrl ?: return@LaunchedEffect
-        val pulled = withContext(Dispatchers.IO) {
-            runCatching {
-                dk.ternedal.modelrig.logic.ConversationSync.pull(
-                    dk.ternedal.modelrig.net.ConversationClient(rigBase, rigToken),
-                    db.syncLocal(),
-                    rigKey,
-                    normalize = ::stripEmojis,
-                )
-            }.getOrNull()
-        }
-        if (pulled != null && (pulled.conversationsCreated > 0 || pulled.messagesAdded > 0 ||
-                pulled.messagesReplaced > 0 || pulled.markedDeleted > 0)) {
-            convos = db.listConversations()
-        }
+    // Counted before the first reading, so a write that lands beside it is read again.
+    val history = remember {
+        val since = ChatDb.historyChanges.value
+        dk.ternedal.modelrig.ui.chat.ConversationHistory(runCatching { readList() }.getOrNull(), ChatDb.historyChanges, since)
     }
-    var query by remember { mutableStateOf("") }
+    var ioStatus by remember { mutableStateOf<String?>(null) }
+    // Every stored change, whoever made it: a pull, an import, a turn, a delete or a rename; also one
+    // that an earlier, closed screen began, and one before a failure halfway.
+    // Followed apart from the reading: a list that cannot be read never holds a change back.
+    LaunchedEffect(Unit) { history.watch() }
+    LaunchedEffect(history.seen) {
+        if (!history.current) history.refresh { withContext(Dispatchers.IO) { readList() } }
+    }
+    // U1-S3b: conversations written on the rig by another device appear here. Only while
+    // the rig keeps conversations (O6); a failure keeps the pages that were stored.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { pull(db.syncLocal()) }
+        }
+        // What the rig said is deleted goes here too, also when it said so earlier or is off now.
+        runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->
+            if (gone.isNotEmpty()) {
+                if (activeConvId in gone) onActiveDeleted()
+                gone.forEach(history::remove)
+                ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.removed(gone.size)
+            }
+        }.onFailure { ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.NOT_REMOVED }
+    }
 
     // Full backup of all conversations as JSON via SAF -- the user picks where
     // (Downloads, Drive, ...). This is what makes a future keystore rotation or
@@ -3804,7 +3939,6 @@ private fun ConversationsScreen(
                 }
             }
             res.onSuccess { (imp, skip) ->
-                convos = db.listConversations()
                 ioStatus = "✓ $imp importeret" + (if (skip > 0) " · $skip dubletter sprunget over" else "")
             }.onFailure { ioStatus = "import fejlede: ${safeErrorText(it, "ukendt fejl")}" }
         }
@@ -3813,14 +3947,16 @@ private fun ConversationsScreen(
     var renamingId by remember { mutableStateOf<Long?>(null) }
     var renameText by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("d/M HH:mm", Locale.getDefault()) }
-    val visible = remember(convos, query) {
-        if (query.isBlank()) convos else convos.filter { it.title.contains(query, ignoreCase = true) }
+    // U5-V6c: titles match at once, the messages a moment after the typing stops.
+    LaunchedEffect(history.generation) {
+        history.search { words -> withContext(Dispatchers.IO) { searchMessages(words) { !isActive } } }
     }
+    val visible = history.visible()
 
     // -- Skaerm 7-hjaelpere: preview pr. samtale + tidsmaerker + grupper -----
     var previews by remember { mutableStateOf(mapOf<Long, String>()) }
-    LaunchedEffect(convos) {
-        val snap = convos
+    LaunchedEffect(history.revision) {
+        val snap = history.convos
         val loaded = withContext(Dispatchers.IO) {
             snap.associate { meta ->
                 val last = runCatching { db.loadMessages(meta.id).lastOrNull()?.second }.getOrNull()
@@ -3847,12 +3983,14 @@ private fun ConversationsScreen(
             id = c.id,
             title = c.title,
             preview = previews[c.id] ?: "",
+            match = history.match(c.id),
             timeLabel = timeLabel(c.updatedAt),
-            cloud = c.source == "cloud",
+            cloud = c.source == "cloud" || c.cloudAnswered,
+            cloudAnswered = c.cloudAnswered,
             active = c.id == activeConvId,
             rigDeleted = c.rigDeletedAt != null,
         )
-    val startOfTodayMs = remember(convos) {
+    val startOfTodayMs = remember(history.revision) {
         val cal = java.util.Calendar.getInstance()
         cal.set(java.util.Calendar.HOUR_OF_DAY, 0); cal.set(java.util.Calendar.MINUTE, 0)
         cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
@@ -3860,6 +3998,38 @@ private fun ConversationsScreen(
     }
     var topMenu by remember { mutableStateOf(false) }
     var rowMenuFor by remember { mutableStateOf<Long?>(null) }
+    // U5-V6b: the conversation "Slet" was chosen for; nothing is deleted before the answer.
+    var deleting by remember {
+        mutableStateOf<Pair<Long, String>?>(null)
+    }
+    deleting?.let { (id, body) ->
+        dk.ternedal.modelrig.ui.chat.DeleteConversationDialog(
+            body = body,
+            onKeep = { deleting = null },
+            onDelete = {
+                deleting = null
+                runCatching { db.deleteConversation(id) }
+                    .onSuccess { removed ->
+                        if (id == activeConvId) onActiveDeleted()
+                        history.remove(id)
+                        // At once if the rig answers; otherwise the next sync does it.
+                        if (removed != null) ioScope.launch {
+                            val gone = withContext(Dispatchers.IO) {
+                                val token = store.token
+                                dk.ternedal.modelrig.logic.ConversationSync.deletedNow(
+                                    store.baseUrl?.let { dk.ternedal.modelrig.net.ConversationClient(it, token) }, removed,
+                                    dk.ternedal.modelrig.logic.ConversationSync.rigKey(token),
+                                )
+                            }
+                            if (!gone) {
+                                ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.RIG_LATER
+                            }
+                        }
+                    }
+                    .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
+            },
+        )
+    }
 
     Column(Modifier.fillMaxSize().background(KalivTheme.colors.background)) {
         Column(
@@ -3889,8 +4059,8 @@ private fun ConversationsScreen(
                 },
             )
             dk.ternedal.modelrig.ui.chat.ConversationsSearchField(
-                query = query,
-                onQuery = { query = it },
+                query = history.typed,
+                onQuery = history::type,
                 modifier = Modifier.padding(horizontal = 7.dp),
             )
             ioStatus?.let {
@@ -3921,19 +4091,22 @@ private fun ConversationsScreen(
                     TextButton(
                         enabled = renameText.isNotBlank(),
                         onClick = {
-                            db.renameConversation(rid, renameText.trim())
-                            convos = db.listConversations()
-                            renamingId = null
+                            runCatching { db.renameConversation(rid, renameText.trim()) }
+                                .onSuccess { history.rename(rid, renameText.trim().take(80)); renamingId = null }
+                                .onFailure { ioStatus = dk.ternedal.modelrig.ui.chat.ConversationHistory.RENAME_FAILED }
                         },
                     ) { Text("Gem", color = if (renameText.isNotBlank()) KalivTheme.colors.signal else KalivTheme.colors.textMuted) }
                     TextButton(onClick = { renamingId = null }) { Text("\u2715", color = KalivTheme.colors.textMuted) }
                 }
             }
         }
+        history.notice?.let {
+            Text(it, color = KalivTheme.colors.danger, fontSize = 12.sp, modifier = Modifier.padding(start = 17.dp, top = 6.dp))
+        }
         if (visible.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (convos.isEmpty()) "Ingen samtaler endnu" else "Ingen match p\u00e5 \"$query\"",
+                    history.emptyText,
                     color = KalivTheme.colors.textMuted, fontSize = 14.sp,
                 )
             }
@@ -3950,7 +4123,7 @@ private fun ConversationsScreen(
                             text = { Text("\u270e Omd\u00f8b", fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                val c = history.convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
                                 renamingId = id; renameText = c.title
                             },
                         )
@@ -3958,7 +4131,7 @@ private fun ConversationsScreen(
                             text = { Text("Del", fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                val c = convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                val c = history.convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
                                 val md = buildString {
                                     appendLine("# ${c.title.ifBlank { "Kaliv-samtale" }}")
                                     appendLine()
@@ -3980,9 +4153,16 @@ private fun ConversationsScreen(
                             text = { Text("Slet", color = KalivTheme.colors.danger, fontSize = 13.sp) },
                             onClick = {
                                 rowMenuFor = null
-                                db.deleteConversation(id)
-                                if (id == activeConvId) onActiveDeleted()
-                                convos = db.listConversations()
+                                val c = history.convos.firstOrNull { it.id == id } ?: return@DropdownMenuItem
+                                runCatching { dk.ternedal.modelrig.logic.DeleteConversationText.body(c.title, db.bindingOf(id)) }
+                                    .onSuccess { body ->
+                                        if (body != null) deleting = id to body
+                                        else {
+                                            history.remove(id)
+                                            ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.ALREADY_GONE
+                                        }
+                                    }
+                                    .onFailure { ioStatus = dk.ternedal.modelrig.logic.DeleteConversationText.FAILED }
                             },
                         )
                     }

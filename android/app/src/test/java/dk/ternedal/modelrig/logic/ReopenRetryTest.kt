@@ -25,7 +25,7 @@ class ReopenRetryTest {
     @Test
     fun theChatScreenRestoresIdsAndOffersTheRetry() {
         val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
-        val load = ui.indexOf("dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, deletedOnRig, ::stripEmojis).forEach { r ->")
+        val load = ui.indexOf("dk.ternedal.modelrig.logic.ReopenRetry.restore(msgs, busy, rigDeleted, ::stripEmojis).forEach { r ->")
         assertTrue(load > 0)
         assertTrue(ui.substring(load, load + 300)
             .contains("Msg(r.role, r.text, at = null, mediaJobs = r.mediaJobs, clientMessageId = r.clientMessageId, error = r.error, note = r.note),"))
@@ -33,7 +33,8 @@ class ReopenRetryTest {
         assertEquals("no second offer", 0, Regex("""ReopenRetry\.offers\(""").findAll(ui).count())
         // The bubble is an error bubble: it offers retry, and retry sends under the saved id.
         assertTrue(ui.contains("onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,"))
-        assertTrue(ui.contains("Triple(db.conversationMeta(openConvId), db.loadMessagesWithMedia(openConvId), db.isRigDeleted(openConvId))"))
+        val rows = ui.indexOf("val rows = db.loadMessagesWithMedia(id) to db.isRigDeleted(id)")
+        assertTrue("the metadata is read last", rows > 0 && ui.indexOf("db.conversationMeta(id)?.let { Triple(it, rows.first, rows.second) }") > rows)
     }
 
     /**

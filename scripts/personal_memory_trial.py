@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Start ModelRig for the trial of personal memory, apart from everything that is real (U2-M1d).
+
+    python -I scripts/personal_memory_trial.py --sha <full SHA> --model <a model from "ollama list">
+
+What runs is taken out of that commit, not from the files that happen to lie in the folder, and is
+built without the window's Git and Go settings. Everything it stores goes into a new, empty folder, on
+ports of its own, and nothing is taken from the window's KALIV_*, MODELRIG_* or other settings. It
+refuses to begin if the checkout is not exactly that SHA, if somebody listens on its ports, or if
+Ollama does not have the model. This script says nothing to the backend or the worker before the
+system's own list of listeners says that the process it started is the only one on that port. The list
+is looked at again a few times a second from the moment the worker is there, and if it changes, or can
+no longer be read, both processes are stopped. What the backend itself says to the worker in between is
+not checked, and Ollama is the rig's own. It stops only what it started, and deletes only the folder it
+made, and not while a process it started there lives. It switches nothing on for the rig itself. The plan
+is docs/RIGDAG_HUKOMMELSE.md.
+
+-I is not optional: without it Python looks for its own modules in this folder first, and a file here
+that Git does not mention would run before anything is checked.
+
+It protects against mistakes and other programs' settings, not against a compromised machine.
+
+tests/backend_personal_memory_journey.py starts the two processes through this file as well.
+"""
+import sys
+
+if __name__ == "__main__" and not sys.flags.isolated:  # before any import that a file here could answer
+    sys.exit("STOPPET: Start med: python -I scripts/personal_memory_trial.py --sha <SHA> --model <model>")
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import types
+import unicodedata
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+PREFIX, MARKER = "kaliv-hukommelse-", "KUN-TIL-HUKOMMELSESPROEVEN.txt"
+OLLAMA = "http://127.0.0.1:11434"
+PORT = 8180
+NOT_OURS = {8080, 8099, 11434}  # the rig's own backend and worker, and Ollama
+APPS = ("android", "desktop", "vr", "renderers")  # not taken out of the commit: the rig does not run them
+MEMORY_SWITCHES = ("KALIV_MEMORY4_CHAT_ENABLED", "KALIV_MEMORY4_CHAT_WRITE_ENABLED", "KALIV_MEMORY4_CONTEXT_ENABLED",
+                   "KALIV_MEMORY4_WRITE_ENABLED", "KALIV_PERSONAL_MEMORY_API", "KALIV_CONVERSATIONS_API")
+# What a process needs of its surroundings to run at all. No setting of ours is among them.
+KEPT = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+        "HOMEDRIVE", "HOMEPATH", "APPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "USERNAME",
+        "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "LANG", "LC_ALL", "VIRTUAL_ENV", "LD_LIBRARY_PATH"}
+
+
+class Refused(Exception):
+    """Said to the person at the rig as it is."""
+
+
+def surroundings(**more):
+    return {**{k: v for k, v in os.environ.items() if k.upper() in KEPT}, **more}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args):
+        return None  # the redirect is then the answer, as an HTTPError
+
+
+# For Ollama, and for the first question to each process: straight to this machine, whatever proxy the window or Windows has.
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
+
+
+def new_folder(base=None):
+    folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=base)).resolve()
+    (folder / MARKER).write_text(str(folder), encoding="utf-8")
+    return folder
+
+
+_living = {}  # every process that was started and not yet seen to end, and the folders it needs
+
+
+def end(process):
+    """Raises if it could not be seen to end. Then it is still in [_living]."""
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(15)
+    _living.pop(process, None)
+
+
+def delete_folder(folder):
+    """Only one that [new_folder] made, that is still where it was made, and that nothing we started still uses."""
+    folder = Path(folder)
+    marker = folder / MARKER
+    if (folder.is_symlink() or not folder.name.startswith(PREFIX) or not marker.is_file()
+            or marker.read_text(encoding="utf-8") != str(folder.resolve())):
+        raise Refused(f"{folder} er ikke lavet af denne prøve og bliver ikke slettet.")
+    for process, used in list(_living.items()):
+        if any(path.is_relative_to(folder.resolve()) for path in used):
+            raise Refused(f"Proces {process.pid} lever stadig i {folder}. Den bliver ikke slettet.")
+    shutil.rmtree(folder)
+
+
+def clean_up(*folders):
+    """Whether all is gone. What is not is named, with its process, so that it can be ended by hand."""
+    gone = True
+    for process in list(_living):  # once more, if ending it failed before
+        try:
+            end(process)
+        except Exception as why:
+            gone = False
+            print(f"ADVARSEL: Proces {process.pid} kunne ikke stoppes ({why}).", file=sys.stderr)
+    for folder in folders:
+        try:
+            delete_folder(folder)
+        except (Refused, OSError) as why:
+            gone = False
+            print(f"ADVARSEL: Mappen {folder} er ikke slettet: {why}", file=sys.stderr)
+    return gone
+
+
+def free_port(besides=()):
+    """One that nobody has now, and that is none of the rig's: Windows can be set up to hand those out too."""
+    for _ in range(200):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in {*NOT_OURS, PORT, *besides}:
+            return port
+    raise Refused("Der er ingen ledig port til prøven.")
+
+
+def windows_table(source):
+    """The table that the egress lock's admission reads too, IPv4 and IPv6. Read once, from the source
+    that is tried, and kept: what happens to a file later does not change who is asked."""
+    path = Path(source) / "worker" / "app" / "ollama_egress_probe_windows.py"
+    table = types.ModuleType("_listeners")
+    exec(compile(path.read_bytes(), str(path), "exec"), table.__dict__)
+    return table
+
+
+def _linux_listeners(port):
+    found = []
+    for table in ("tcp", "tcp6"):
+        try:
+            rows = Path("/proc/net", table).read_text().splitlines()[1:]
+        except FileNotFoundError:  # no IPv6 here
+            continue
+        found += [row.split()[9] for row in rows if row.split()[3] == "0A" and int(row.split()[1].rsplit(":", 1)[1], 16) == port]
+    return found
+
+
+def _linux_sockets(pid):
+    links = []
+    for fd in Path("/proc", str(pid), "fd").iterdir():
+        try:
+            links.append(os.readlink(fd))
+        except OSError:  # closed meanwhile
+            pass
+    return {m[1] for m in map(re.compile(r"socket:\[(\d+)\]").fullmatch, links) if m}
+
+
+class Trial:
+    LOGS = ("worker.log", "backend.log")
+
+    def __init__(self, folder, backend, *, model, admin_key, source=REPO, ollama=OLLAMA, host="127.0.0.1", port=PORT, worker_port=None, memory=True):
+        self.folder, self.backend, self.port, self.worker_port = Path(folder), backend, port, free_port({port}) if worker_port is None else worker_port
+        if (not all(type(p) is int and 0 < p < 65536 for p in (self.port, self.worker_port))
+                or self.port in NOT_OURS or self.worker_port in {*NOT_OURS, PORT, self.port}):
+            raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
+        self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
+        self._uses = [Path(path).resolve() for path in (folder, source, backend)]
+        # All that were started and not yet seen to end, and those of them that have been found alone on their port.
+        self.processes, self._approved = [], []
+        # [_life] is held for the whole of a start and the whole of an ending, so a stop is over only when a
+        # start it met is too. [_changing] is for the list of processes, which the watch may end as well.
+        self._life, self._changing, self._ending, self._watcher = threading.Lock(), threading.RLock(), threading.Event(), None
+        inside = lambda name: str(self.folder / name)  # noqa: E731
+        self.env = surroundings(**{
+            # Every file of the worker without a name of its own lands in the data root.
+            "KALIV_DATA_DIR": inside("data"), "LOCALAPPDATA": inside("local"), "XDG_DATA_HOME": inside("local"),
+            "MODELRIG_DB": inside("rag.db"), "KALIV_AGENT3_MEMORY_DB": inside("memory.db"), "KALIV_AGENT3_MEMORY_STORE": "legacy",
+            "MODELRIG_DATA": inside("devices.json"), "MODELRIG_CONVERSATIONS_DIR": inside("conversations"),
+            "MODELRIG_HOST": host, "MODELRIG_PORT": str(port), "MODELRIG_WORKER_URL": f"http://127.0.0.1:{self.worker_port}",
+            "MODELRIG_OLLAMA_URL": ollama, "MODELRIG_GEN_MODEL": model, "MODELRIG_ADMIN_KEY": admin_key,
+            "KALIV_PERSONAL_MEMORY_GRANT_ADMIN": "1", "KALIV_CONVERSATIONS_GRANT_ADMIN": "1",
+            "NO_PROXY": "*",  # without it, Python asks Windows for a proxy, also to reach this machine
+            "PYTHONPATH": str(Path(source) / "worker"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1",
+        })
+        if memory:
+            self.env.update(dict.fromkeys(MEMORY_SWITCHES, "1"))
+
+    def commands(self):
+        python, more = sys.executable, {}
+        if os.name == "nt" and sys._base_executable != sys.executable:
+            # A venv's python.exe only starts the real one, which would then be a process we did not
+            # start. As multiprocessing does it: the real one, told which venv it is in.
+            python, more = sys._base_executable, {"__PYVENV_LAUNCHER__": sys.executable}
+        return (([python, "-m", "uvicorn", "app.entrypoint:app", "--host", "127.0.0.1", "--port", str(self.worker_port)],
+                 self.worker_port, {**self.env, **more}),
+                ([str(self.backend)], self.port, self.env))
+
+    def who_listens(self, port, pid=None):
+        """"nobody", "ours" when [pid] is the only one, or "others", by the system's list and not by any answer."""
+        if os.name == "nt":
+            found, own = [owner for owner, _address in self._table.listeners(port)], {pid}
+        elif sys.platform == "linux":
+            found = _linux_listeners(port)
+            try:
+                own = _linux_sockets(pid) if found and pid else set()
+            except OSError:  # it has ended
+                own = set()
+        else:
+            raise Refused("Prøven kan kun køre på Windows og Linux.")
+        return "nobody" if not found else "ours" if all(one in own for one in found) else "others"
+
+    def start(self):
+        if not self._life.acquire(blocking=False):
+            raise Refused("Prøven er ved at starte eller stoppe.")
+        try:
+            if self.processes or self._watcher:
+                raise Refused("Prøven er allerede startet.")
+            self.lost, self._approved, self._ending = None, [], threading.Event()
+            try:
+                self._begin()
+            except BaseException:
+                self._finish()
+                raise
+        finally:
+            self._life.release()
+        return self
+
+    def _begin(self):
+        for port in (self.worker_port, self.port):
+            if self.who_listens(port) != "nobody":
+                raise Refused(f"Noget lytter allerede på port {port}. Intet er startet.")
+        apart = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        # The trial's folder is also where they stand, for whatever has a path of its own idea.
+        # A log each: on Windows two processes with one file write over each other's lines.
+        for (command, port, env), name in zip(self.commands(), self.LOGS):
+            with self._changing, open(self.folder / name, "a", encoding="utf-8") as log:
+                self._must_go_on()  # the worker, still, when it is the backend's turn
+                process = subprocess.Popen(command, cwd=self.folder, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=subprocess.STDOUT, **apart)
+                _living[process] = self._uses
+                self.processes.append((process, port))
+            self._wait_for(process, port, name)
+            self._approved.append((process, port))
+            if not self._watcher:
+                watcher = threading.Thread(target=self._watch, args=(self._ending,), daemon=True)
+                watcher.start()
+                self._watcher = watcher
+        self.may_be_asked()
+
+    def _wrong(self):
+        for process, port in list(self._approved):
+            alone = self.who_listens(port, process.pid) == "ours"
+            if process.poll() is not None:  # after the look: until here its number cannot have been given to another
+                return "En af prøvens egne processer er stoppet."
+            if not alone:
+                return f"Port {port} hører ikke længere kun til prøvens egen proces."
+        return None
+
+    def _must_go_on(self):
+        wrong = (self.lost or ("Prøven er stoppet." if self._ending.is_set() else None)
+                 or ("Overvågningen er stoppet." if self._watcher and not self._watcher.is_alive() else None) or self._wrong())
+        if wrong:
+            raise Refused(wrong)
+
+    def may_be_asked(self):
+        """Before anything at all is sent to the backend, by whoever sends it."""
+        self._must_go_on()
+        if len(self._approved) != 2 or not self._watcher:
+            raise Refused("Prøven kører ikke.")
+
+    def _wait_for(self, process, port, log):
+        until = time.monotonic() + 90
+        while time.monotonic() < until:
+            self._must_go_on()  # and those that were approved before
+            if process.poll() is not None:
+                raise Refused("Prøvens egen proces stoppede:\n" + self.written(log)[-3000:])
+            who = self.who_listens(port, process.pid)
+            if who == "others":
+                raise Refused(f"En anden proces lytter på port {port}. Den er ikke spurgt om noget.")
+            if who == "ours":  # and not before
+                try:
+                    with _open(f"http://127.0.0.1:{port}/healthz", timeout=2):
+                        return
+                except OSError:
+                    pass
+            time.sleep(0.1)
+        raise Refused("Den svarer ikke:\n" + self.written(log)[-3000:])
+
+    def _watch(self, ending):
+        """The backend must not go on when its worker has gone, when someone shares a port, or when
+        nobody can see whether that is so: whatever ends this, but an ending, ends both processes."""
+        try:
+            wrong = None
+            while not wrong:
+                if ending.wait(0.25):
+                    return
+                wrong = self._wrong()
+        except BaseException as why:
+            wrong = f"Det kan ikke længere ses, hvem der lytter ({type(why).__name__}: {why})."
+        if ending.is_set():
+            return
+        self.lost = wrong + " Prøven er slut."
+        try:
+            self._end()
+            print(f"\nSTOPPET: {self.lost} Begge processer er stoppet. Skriv: stop", file=sys.stderr, flush=True)
+        except Refused as why:
+            print(f"\nADVARSEL: {self.lost} {why} Skriv: stop", file=sys.stderr, flush=True)
+
+    def _end(self):
+        """Ends all that were started, the backend first. One that cannot be ended is still ours, and does not save the others."""
+        left = []
+        with self._changing:
+            for entry in reversed(list(self.processes)):
+                try:
+                    end(entry[0])
+                    self.processes.remove(entry)
+                except Exception as why:
+                    left.append(f"Proces {entry[0].pid} kunne ikke stoppes ({why}).")
+        if left:
+            raise Refused(" ".join(left))
+
+    def _finish(self):
+        self._ending.set()
+        try:
+            self._end()
+        finally:
+            if self._watcher:
+                self._watcher.join()  # it never waits for [_life], and [_changing] is free
+                self._watcher = None
+
+    def stop(self):
+        """When this returns, nothing that was started lives, nor will anything of a start that was under way."""
+        self._ending.set()
+        with self._life:
+            self._finish()
+
+    __enter__ = start
+
+    def __exit__(self, *_exc):
+        self.stop()
+
+    def written(self, *names):
+        files = [self.folder / name for name in names or self.LOGS]
+        return "".join(f.read_text(encoding="utf-8", errors="replace") for f in files if f.exists())
+
+    def ask(self, method, path, body=None, token=None, headers=None):
+        self.may_be_asked()
+        # Not by urllib, which asks the backend to hang up at once: what it has then not read of a refused
+        # question makes Windows throw the answer away, now and then. This has no proxy and no redirects.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        try:
+            connection.request(method, path, None if body is None else json.dumps(body).encode(),
+                               {**(headers or {}), **({"Authorization": f"Bearer {token}"} if token else {})})
+            answer = connection.getresponse()
+            return answer.status, answer.read().decode()
+        finally:
+            connection.close()
+
+    def pairing_code(self):
+        status, body = self.ask("POST", "/api/v1/pair/start", headers=self.admin)
+        if status != 200:
+            raise Refused(f"Ingen parringskode ({status}).")
+        return json.loads(body)["code"]
+
+    def grant(self, device, give=True, what="personal-memory"):
+        return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
+
+    def devices(self):
+        file = Path(self.env["MODELRIG_DATA"])
+        return {d["id"]: d["name"] for d in json.loads(file.read_text(encoding="utf-8")).get("devices") or []} if file.exists() else {}
+
+
+def _git(repo, *args, send=None):
+    # No GIT_* of the window, no settings of the machine or the user, and no replaced objects.
+    env = surroundings(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    done = subprocess.run(["git", "-c", f"safe.directory={Path(repo).as_posix()}", "-c", "core.fsmonitor=false", "-C", str(repo), *args],
+                          env=env, input=send, capture_output=True)
+    if done.returncode:
+        raise Refused(f"git {args[0]}: {done.stderr.decode('utf-8', 'replace').strip()}")
+    return done.stdout
+
+
+def _word(repo, *args):
+    return _git(repo, *args).decode("utf-8").strip()
+
+
+def _objects(repo, kind, names):
+    """The content of each, if it is what its name says: a name is the hash of kind, length and content."""
+    names = list(dict.fromkeys(names))
+    out, at, found = _git(repo, "cat-file", "--batch", send="".join(name + "\n" for name in names).encode()), 0, {}
+    for name in names:
+        head, _, _ = out[at:at + 200].partition(b"\n")
+        said = head.decode("ascii", "replace").split()
+        if len(said) != 3 or said[:2] != [name, kind] or not said[2].isdigit():
+            raise Refused(f"Git har ikke {kind} {name}.")
+        begin = at + len(head) + 1
+        content, at = out[begin:begin + int(said[2])], begin + int(said[2]) + 1
+        if hashlib.sha1(f"{kind} {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest() != name:
+            raise Refused(f"Indholdet af {kind} {name} er ikke det, navnet siger.")
+        found[name] = content
+    return found
+
+
+def _entries(tree):
+    at = 0
+    while at < len(tree):
+        space, zero = tree.index(b" ", at), tree.index(b"\0", at)
+        yield tree[at:space], tree[space + 1:zero].decode("utf-8"), tree[zero + 1:zero + 21].hex()
+        at = zero + 21
+
+
+# Names that Windows does not keep as they are, or that mean something else there.
+_ODD = re.compile(r'[<>:"/\\|?*\x00-\x1f]|[. ]$|~\d|^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)', re.IGNORECASE)
+
+
+def files_of(sha, repo):
+    """Path to blob, for all but the apps, from the commit down: commit and folders are checked against
+    their names too, so nothing but what the SHA stands for can say which files there are."""
+    [commit] = _objects(repo, "commit", [sha]).values()
+    first = commit.split(b"\n", 1)[0].decode("ascii", "replace").split()
+    if len(first) != 2 or first[0] != "tree":
+        raise Refused(f"{sha} er ikke en commit.")
+    files, spelled, folders = {}, {}, [("", first[1])]
+    while folders:
+        trees, deeper = _objects(repo, "tree", [name for _, name in folders]), []
+        for folder, tree in folders:
+            for mode, part, name in _entries(trees[tree]):
+                path = folder + part
+                if path in APPS:
+                    continue
+                if not part or part == ".." or _ODD.search(part) or mode not in (b"40000", b"100644", b"100755"):
+                    raise Refused(f"{path} i den SHA er ikke en almindelig fil eller mappe.")
+                if spelled.setdefault(unicodedata.normalize("NFC", path).casefold(), path) != path or path in files:
+                    raise Refused(f"{path} i den SHA er den samme som en anden på Windows.")
+                if mode == b"40000":
+                    deeper.append((path + "/", name))
+                else:
+                    files[path] = name
+        folders = deeper
+    return files
+
+
+def check_checkout(sha, repo=REPO):
+    if not os.path.samefile(_word(repo, "rev-parse", "--show-toplevel"), repo):
+        raise Refused(f"{repo} er ikke roden af et checkout.")
+    head = _word(repo, "rev-parse", "HEAD")
+    if len(sha) != 40 or head != sha.lower():
+        raise Refused(f"Mappen står på {head}, ikke på {sha}.")
+    if _word(repo, "status", "--porcelain"):
+        raise Refused("Mappen har ændringer, der ikke er i den SHA. Brug et rent checkout.")
+    this = f"scripts/{Path(__file__).name}"
+    blob = files_of(head, repo).get(this)
+    if not blob or _objects(repo, "blob", [blob])[blob] != (Path(repo) / this).read_bytes().replace(b"\r\n", b"\n"):
+        raise Refused("Dette script er ikke det, der er i den SHA.")
+
+
+def take_out(sha, folder, repo=REPO):
+    """Writes all but the apps as the commit has it. So no ignored, hidden or changed file comes along, none
+    is missing, and no attribute or filter of the checkout has a say, as it has with git archive."""
+    source, files = Path(folder) / "source", files_of(sha.lower(), repo)
+    content = _objects(repo, "blob", files.values())
+    for path, name in files.items():
+        file = source / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with open(file, "xb") as new:
+            new.write(content[name])
+    if {f.relative_to(source).as_posix() for f in source.rglob("*") if not f.is_dir()} != set(files):
+        raise Refused("Det, der blev skrevet, er ikke det, der er i den SHA.")
+    return source
+
+
+def build(source, folder):
+    """The backend has no dependencies to fetch, so this needs no network, and no setting of the window's."""
+    backend = Path(folder) / ("modelrig-server.exe" if os.name == "nt" else "modelrig-server")
+    env = surroundings(GOENV="off", GOWORK="off", GOFLAGS="-mod=readonly", GOPROXY="off", GOTOOLCHAIN="local",
+                       GOCACHE=str(Path(folder) / "go-cache"), GOPATH=str(Path(folder) / "go"))
+    try:
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-o", str(backend), "./cmd/modelrig-server"],
+                       cwd=Path(source) / "backend", env=env, check=True)
+    except (OSError, subprocess.CalledProcessError) as why:
+        raise Refused(f"Backenden kunne ikke bygges: {why}") from None
+    return backend
+
+
+def check_model(model, ollama=OLLAMA):
+    try:
+        with _open(ollama + "/api/tags", timeout=5) as answer:
+            names = [m["name"] for m in json.load(answer)["models"]]
+    except (OSError, ValueError, KeyError):
+        raise Refused(f"Ollama svarer ikke på {ollama}.") from None
+    if model not in names:
+        raise Refused(f"Ollama har ikke {model}. Den har: {', '.join(names) or 'ingen'}.")
+
+
+HELP = """
+  par              ny parringskode (én til hver enhed)
+  enheder          hvem der er parret
+  adgang <navn>    giv enheden adgang til hukommelsen
+  fratag <navn>    tag adgangen tilbage
+  genstart         stop og start backend og worker
+  husket           hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
+  stop             stop det hele og ryd op
+"""
+
+
+def at_the_rig(trial, say=print, read=input):
+    say(HELP)
+    while True:
+        try:
+            word, _, name = read("prøve> ").strip().partition(" ")
+        except (EOFError, KeyboardInterrupt):
+            return
+        if trial.lost:
+            raise Refused(trial.lost)
+        elif word == "stop":
+            return
+        elif word == "par":
+            say(f"  Kode: {trial.pairing_code()}")
+        elif word == "enheder":
+            say("\n".join(f"  {name}" for name in trial.devices().values()) or "  Ingen endnu.")
+        elif word in ("adgang", "fratag"):
+            found = [i for i, n in trial.devices().items() if n.casefold() == name.strip().casefold()]
+            if len(found) != 1:
+                say(f"  {len(found)} enheder hedder {name!r}. Skriv: enheder")
+                continue
+            status = trial.grant(found[0], give=word == "adgang")
+            say("  Gjort." if status == 200 else f"  Ikke bekræftet ({status}). Prøv igen.")
+        elif word == "genstart":
+            trial.stop()
+            trial.start()
+            say("  Startet igen.")
+        elif word == "husket":
+            say("\n".join("  " + line for line in trial.written().splitlines() if "audit=personal_memory_turn" in line) or "  Intet endnu.")
+        elif word:
+            say(HELP)
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="Prøve af personlig hukommelse, adskilt fra riggens rigtige data.")
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--model", required=True)
+    options = parser.parse_args(argv)
+    trial, folder, status = None, None, 1
+    try:
+        check_checkout(options.sha)
+        check_model(options.model)
+        folder = new_folder()
+        print("Bygger backenden (et par minutter første gang) ...", flush=True)
+        source = take_out(options.sha, folder)
+        trial = Trial(folder, build(source, folder), model=options.model, admin_key=secrets.token_hex(16), source=source, host="0.0.0.0")
+        trial.start()
+        print(f"Kører {options.sha} med {options.model} på port {trial.port}. Alt ligger i {folder}")
+        at_the_rig(trial)
+        status = 0
+    except (Refused, OSError) as why:
+        print(f"STOPPET: {why}", file=sys.stderr)
+    finally:  # and only then is it known how it went
+        try:
+            if trial:
+                trial.stop()
+                status = status or bool(trial.lost)
+        except Refused as why:
+            status = 1
+            print(f"ADVARSEL: {why}", file=sys.stderr)
+        if folder:
+            if clean_up(folder):
+                print("Prøvens egne processer er stoppet, og dens mappe er slettet.")
+            else:
+                status = 1
+    return int(status)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

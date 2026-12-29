@@ -620,6 +620,17 @@ with tempfile.TemporaryDirectory(prefix="kaliv-t033-protected-api-") as tmp:
         and deleted_row["protection_state"] == "redacted",
         "delete removes both protected envelopes from storage",
     )
+    own = capture(
+        client.get(
+            f"/experimental/agent3/memory/{corrected_id}/history",
+            headers=headers("req-history-after-delete"),
+        )
+    )
+    check(
+        own.status_code == 200
+        and [item["id"] for item in own.json()["memories"]] == [corrected_id],
+        "a forgotten memory answers its history with itself only",
+    )
 
     check(
         scan_surface(

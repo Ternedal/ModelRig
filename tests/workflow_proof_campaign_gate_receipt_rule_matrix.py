@@ -146,6 +146,8 @@ with tempfile.TemporaryDirectory(prefix="modelrig-proof-receipt-matrix-") as td:
             "schema": "kaliv-physical-validation-candidate-final/v1",
             "candidate": {"git_sha": sha},
             "gate": {"passed": True, "production_activation": False},
+            "evidence_from": fixed_now.isoformat(),
+            "generated_at": fixed_now.isoformat().replace("+00:00", "Z"),
         },
         # Deliberately not 14 workflows. This proves the validator consumes the
         # producer's explicit cardinality instead of a repository constant.
@@ -583,6 +585,21 @@ with tempfile.TemporaryDirectory(prefix="modelrig-proof-receipt-matrix-") as td:
         set_value(("candidate", "git_sha"), "f" * 40),
         "t023 source candidate mismatch",
     )
+
+    print("\nStage A freshness:")
+    for case, moment, expected in (
+        ("missing generated_at", None, "Stage A source generated_at is invalid"),
+        ("future generated_at", fixed_now + timedelta(hours=1), "Stage A source generated_at is in the future"),
+        ("stale generated_at", fixed_now - timedelta(hours=M.STAGE_A_MAX_AGE_HOURS + 1), "Stage A physical evidence is"),
+    ):
+        source_case("stage_a", case, set_value(("generated_at",), moment and moment.isoformat().replace("+00:00", "Z")), expected)
+
+    for case, moment, expected in (
+        ("a report from before evidence_from", None, "do not all say when they were observed"),
+        ("evidence from the future", fixed_now + timedelta(hours=1), "are from the future"),
+        ("old evidence in a new report", fixed_now - timedelta(hours=M.STAGE_A_MAX_AGE_HOURS + 1), "observations are 169.0h old"),
+    ):
+        source_case("stage_a", case, set_value(("evidence_from",), moment and moment.isoformat()), expected)
 
     print("\nT-033 source verdict and freshness:")
     source_case(

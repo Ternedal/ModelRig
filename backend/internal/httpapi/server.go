@@ -126,6 +126,9 @@ func (s *server) routes() {
 	// Unified U1 conversation authority: default off, see conversations.go.
 	s.registerConversationRoutes()
 
+	// Unified U2 personal memory: default off, see personal_memory_admin.go.
+	s.registerPersonalMemoryRoutes()
+
 	if githubConnectorPilotEnabled() {
 		s.mux.Handle("GET /api/v1/github-connector/grants", s.authMW(http.HandlerFunc(s.handleGitHubConnectorGrants)))
 		s.mux.Handle("POST /api/v1/github-connector/grants/preview", s.authMW(http.HandlerFunc(s.handleGitHubConnectorGrantPreview)))

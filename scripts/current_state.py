@@ -75,6 +75,32 @@ def _tools() -> list[tuple[str, list[str]]]:
     return rows
 
 
+_CONSTANT = re.compile(r'^(\w+)\s*(?::\s*\w+\s*)?=\s*\(?\s*"(KALIV_[A-Z0-9_]+)"', re.MULTILINE)
+
+# What decides safety and is not on or off. Written here, and held to the code by
+# tests/workflow_current_state.py, which asks the code itself what each is when nothing is set.
+_MODES = (
+    ("KALIV_AGENT3_MEMORY_STORE", "`legacy`, `protected`", "`legacy`", "anything else is refused, also a space: what needs the store does not start"),
+    ("KALIV_CONVERSATIONS_SCOPE", "`installation`", "device grant",
+     "`installation` lets every paired device in; anything else is the grant"),
+    ("KALIV_OLLAMA_EGRESS_LOCK", "`off`, `required`", "`off` or `required`",
+     "`required` when the lock's mark is on the machine or cannot be read, also if this says `off`; anything else is invalid. Capitals and spaces around it do not count, and an empty value is as nothing set"),
+    ("KALIV_TOOL_ACTOR_MODE", "`legacy`, `bound`", "`legacy`", "anything else is refused, or taken for `bound`"),
+    ("KALIV_TOOL_ISOLATION", "`process`, `1`, `true`", "in the worker's own process",
+     "only for tools that say they can be isolated; file capabilities need `process`. Capitals and spaces around it do not "
+     "count, and anything else is as nothing set"),
+)
+
+
+def _said_the_same_everywhere(files) -> dict[str, str]:
+    """Constants that mean one thing wherever they are, so that a file can use one it has imported."""
+    meant: dict[str, set[str]] = {}
+    for constants in files:
+        for name, env in constants.items():
+            meant.setdefault(name, set()).add(env)
+    return {name: envs.pop() for name, envs in meant.items() if len(envs) == 1}
+
+
 def _switches() -> list[tuple[str, str]]:
     """Every env switch this SYSTEM reads, with its default.
 
@@ -96,25 +122,61 @@ def _switches() -> list[tuple[str, str]]:
             r'\s*(?:,\s*"([^"]*)")?'
         ),
     )
-    for py in sorted((ROOT / "worker").rglob("*.py")):
-        text = py.read_text(encoding="utf-8", errors="replace")
+    # The same switch read by a name for it: FLAG = "KALIV_X", then getenv(FLAG) == "1", or handed to a
+    # helper that says it is one: _flag("KALIV_X"). Only what is compared with "1" counts; a path or a
+    # model that is named that way is a setting.
+    by_name: set[str] = set()
+    named_python = re.compile(
+        r'\b(?:getenv|(?:env|environ|src|source)\.get)\(\s*(\w+)\s*(?:,\s*"[^"]*")?\s*\)+(?:\.(?:strip|lower)\(\))*'
+        r'\s*(?:[!=]=\s*"1"|in\s*[({]\s*"1")'
+    )
+    helper = re.compile(r'\b\w*(?:flag|bool|enabled)\w*\(\s*"(KALIV_[A-Z0-9_]+)"', re.IGNORECASE)
+    python = {py: py.read_text(encoding="utf-8", errors="replace") for py in sorted((ROOT / "worker").rglob("*.py"))}
+    constants = {py: dict(_CONSTANT.findall(text)) for py, text in python.items()}
+    anywhere = _said_the_same_everywhere(constants.values())
+    for py, text in python.items():
         for pattern in python_patterns:
             for m in pattern.finditer(text):
                 found.setdefault(
                     m.group(1),
                     m.group(2) if m.group(2) is not None else "(unset)",
                 )
+        names = anywhere | constants[py]
+        by_name.update(names[m.group(1)] for m in named_python.finditer(text) if m.group(1) in names)
+        by_name.update(helper.findall(text))
     # os.Getenv("X") == "1" is unambiguous: off unless someone sets it to 1.
     # Only that pattern is listed -- a key or a path read from the Go
     # environment is a setting, and padding a switch table with settings is how
     # a table stops being read.
     go = re.compile(r'os\.Getenv\(\s*"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"\s*\)\s*==\s*"1"')
+    named_go = re.compile(r'os\.Getenv\(\s*([A-Za-z_]\w*)\s*\)\s*[!=]=\s*"1"')
+    packages: dict[Path, list[str]] = {}
     for src in sorted((ROOT / "backend").rglob("*.go")):
-        if src.name.endswith("_test.go"):
-            continue
-        for m in go.finditer(src.read_text(encoding="utf-8", errors="replace")):
+        if not src.name.endswith("_test.go"):
+            packages.setdefault(src.parent, []).append(src.read_text(encoding="utf-8", errors="replace"))
+    for texts in packages.values():  # a constant in Go is known to its whole package
+        text = "\n".join(texts)
+        for m in go.finditer(text):
             found.setdefault(m.group(1), "0")
-    return sorted(found.items())
+        names = dict(re.findall(r'^\s*(?:const\s+)?(\w+)\s*=\s*"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"', text, re.MULTILINE))
+        by_name.update(names[m.group(1)] for m in named_go.finditer(text) if m.group(1) in names)
+    for name in by_name:
+        found.setdefault(name, "0")
+    return sorted((name, default) for name, default in found.items() if name not in {mode[0] for mode in _MODES})
+
+
+def _other_names() -> list[str]:
+    """Every other name in the code. What the patterns above do not know as a switch is here: a list that
+    cannot say what it has missed is how five of them stayed hidden."""
+    named: set[str] = set()
+    for folder, ending in (("worker", "*.py"), ("backend", "*.go")):
+        for file in (ROOT / folder).rglob(ending):
+            if not file.name.endswith("_test.go"):
+                text = file.read_text(encoding="utf-8", errors="replace")
+                named.update(re.findall(r'"((?:KALIV|MODELRIG)_[A-Z0-9_]+)"', text))
+                if "from .env_compat import env\n" in text:  # env("X") there reads KALIV_X
+                    named.update("KALIV_" + name for name in re.findall(r'\benv\(\s*"([A-Z0-9_]+)"', text))
+    return sorted(named - {name for name, _ in _switches()} - {mode[0] for mode in _MODES})
 
 
 def _desktop_credentials() -> list[tuple[str, str]]:
@@ -230,12 +292,34 @@ def render() -> str:
             f"{'yes' if replay == '1' else 'no'} |"
         )
     L.append("")
-    L.append("## Switches (default = what a rig does today)")
+    L.append("## Switches (default = what the code does when nothing is set)")
+    L.append("")
+    L.append("This is read from the code. It does not know what any rig is set to.")
     L.append("")
     L.append("| Env | Default |")
     L.append("|---|---|")
     for k, v in _switches():
         L.append(f"| `{k}` | `{v}` |")
+    L.append("")
+    L.append("## Modes that decide safety")
+    L.append("")
+    L.append("They are not on or off. What a rig is really in can only be asked on the rig. This table is written in the")
+    L.append("generator, and the test asks the code whether it is still so.")
+    L.append("")
+    L.append("| Env | Values | When nothing is set | Also |")
+    L.append("|---|---|---|---|")
+    for name, values, unset, also in _MODES:
+        L.append(f"| `{name}` | {values} | {unset} | {also} |")
+    L.append("")
+    L.append("## Every other name in the worker and the backend")
+    L.append("")
+    L.append("Settings: paths, addresses, limits, models, and where secrets are found. Only the names. A switch that the")
+    L.append("generator does not know as one stands here too. Not here are names that are put together while running: a")
+    L.append("read connector's `KALIV_<CONNECTOR>_ACCOUNT_REF`, `_TOKEN_FILE`, `_WORKSPACE_REF` and `_EXPIRES_AT`,")
+    L.append("and the old `ALVA_` names, which the voice still reads when the `KALIV_` one is not set.")
+    L.append("")
+    for name in _other_names():
+        L.append(f"- `{name}`")
     L.append("")
     L.append("## Desktop credential storage")
     L.append("")

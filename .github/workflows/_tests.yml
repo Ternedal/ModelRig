@@ -704,9 +704,24 @@ jobs:
         with:
           go-version: "1.23"
 
+      # Which process a supervisor trial is about is asked through PowerShell, which the
+      # Linux run of this contract replaces. Start it as the operator's wizard does.
+      - name: Stage B supervisor evidence contract on real Windows
+        shell: powershell
+        run: |
+          $env:PYTHONUTF8 = "1"
+          python tests/workflow_stage_b_waits_for_ollama.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Appliance Go tests on real Windows
         working-directory: backend
         run: go test ./cmd/modelrig-updater/ ./cmd/modelrig-supervisor/ ./internal/heartbeat/ ./internal/conversations/
+
+      - name: Stage wizards started from PowerShell 7
+        shell: pwsh
+        run: |
+          python tests/workflow_stage_wizards_from_powershell7.py
+          if ($LASTEXITCODE -ne 0) { throw "a stage wizard cannot be started from PowerShell 7" }
 
       # The repository-authority wrapper is run by the operator in PowerShell on
       # Windows. Run its contract there too, against a fake gh.

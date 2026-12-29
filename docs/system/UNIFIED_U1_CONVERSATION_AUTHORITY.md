@@ -319,7 +319,7 @@ Evidence: `TestALateSettlementNeverOverfillsTheChains`, `TestAFailedBindTakesBac
 
 ## 16. Slice 3c-1: a conversation deleted on the rig (Android)
 
-**Owner decision.** Anders, 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked as deleted and kept locally**. It stays readable on the phone and cannot be written to; the user deletes it here when they no longer need it.
+**Owner decision.** _Since 24/12 the copy is also removed; see section 26. What marks a conversation, and that it is read-only until then, still stands._ Anders, 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked as deleted and kept locally**. It stays readable on the phone and cannot be written to; the user deletes it here when they no longer need it.
 
 **When the phone marks it.** Only the rig's own `410 Gone` for that conversation, from the rig the conversation is bound to (`conversation.rig_key`), marks it; the time is stored in `conversation.rig_deleted_at` (added in place, no version bump; never cleared). The 410 can arrive in three ways:
 - during a pull, reading the messages of a listed conversation;
@@ -381,7 +381,7 @@ Evidence: `TurnAdmissionDraftTest` (queue send keeps draft A and its picture on 
 
 ## 17. Slice 3c-2: the Windows desktop, deletions from the rig
 
-The desktop follows the rules section 16 sets for Android (#2629, after its review rounds 6405718969 to 6411038416), as Anders chose 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked, kept locally, read-only**.
+The desktop follows the rules section 16 sets for Android (#2629, after its review rounds 6405718969 to 6411038416), as Anders chose 17/12 (#2541 comment 7812736026): a conversation deleted on the rig is **marked, kept locally, read-only** (since 24/12 until the list is opened; see section 26).
 
 **What marks it.** Only the rig's conversation authority's own word: a 410 that was the first answer (no redirect is followed; one that was is not the authority's) with the body exactly `{"error":"conversation deleted"}` (`ConversationClient.isAuthorityGone`), confirmed by the authority's read of that conversation (`confirmGone`: `GET /api/v1/conversations/{id}`; 404, an error or no answer is false). Any other 410 is not a deletion: a create, append or read fails as before, a recorded turn is refused (`conversation_refused`), never treated as deleted. Three paths mark:
 - **A sync walked to the end.** The list is read strictly (an object; a `conversations` array of objects; a lowercase-UUID `id`, named once per page; boolean `has_more`; a string `next_cursor`, always present, non-empty exactly when there is more, `""` on the last page; an available item's integer `last_seq` >= 0; `unavailable` a boolean and the text fields strings, each of them absent or of its type, never `null`). This matches what the rig sends (`next_cursor` always, `unavailable` always). Anything else ends the pull. Only a walk that reached the last page, with no repeated cursor, under the guard, and with no conversation named again on a later page, asks for the conversations bound to this rig that the list no longer names (an unavailable one is still named). Each is marked only on `confirmGone`.
@@ -919,6 +919,15 @@ not shared, not history.
   unrecorded (O6 compatibility).
 - **N1 (follow-up, RAG and tools).** A failed read of the mark is reported as a deletion here,
   as on the document route. `STORE_UNAVAILABLE` would be truer; both routes change together.
+  **Closed after #2683:** a failed read also locked the conversation on screen. The document and
+  tool routes and the card's decision now refuse with `ConversationUnreadableException`: nothing is
+  sent, the text says that this pc could not read the conversation, a retry or the card stays, and
+  nothing is locked. `STORE_UNAVAILABLE` speaks of the rig's store, so it was not used.
+  "Nothing is sent" means neither the turn nor a card's decision; the preflight may already have
+  asked the rig and created the conversation there when a late read fails (N3 on #2685).
+  P2.1 on #2685: a read that fails after an unrecorded tool turn was marked takes the mark back
+  (`undoNotRepeatable`): it was the first send and nothing left this pc. If that fails too, the
+  mark stays and the text asks for the message to be written again.
 - Mutants: 14 of 14 caught. They include the review's: the card's record always null, and the
   refusal line not passed on.
 
@@ -1057,3 +1066,143 @@ Rev. 1 (ChatGPT review on `1e0ec6a0` of #2679, NO ACCEPT: P2.1, P2.2):
   to the rig, under its own binding and read-only rules.
 - **P2.2:** every save asks the conversation why it was refused (`takesMessages`), so a failed write
   is never called a deleted conversation. There is no default.
+
+### Android: a reply the phone did not store says so (parity with N13, #2663 P2.2 and #2679)
+
+- **The gap.** The phone ignored what `addReplyAndNote` and `addMessage` answered. A refused save
+  (read-only or gone conversation, failed insert) was silent: the answer was on screen and gone
+  after a reopen. A database exception was not caught where the turn ends: `busy` stayed set and
+  O5 was skipped.
+- **Now.** `logic.LocalSave` runs every save of an assistant line: send, retry, a card's answer and
+  notes, a card's expiry. A failure is a line under the bubble, `[ikke gemt på telefonen: ...]`,
+  after any `[afbrudt]`. As a `note` it is never history. The turn goes on, so O5 still runs.
+  The reason comes from the write itself (rev. 1).
+- **After a switch** only the very message is marked, never an equal row in the reloaded list.
+- **A card's expiry line** was saved in the card's own effect, which ends when the card goes. It is
+  now saved in the screen's scope.
+- **Not covered.** The screen wiring is checked in the source, not through a running window. The
+  user message (`TurnAdmission`) and spoken turns (`VoiceSave`) have their own checks already.
+- Mutants: 8 of 8 caught.
+
+Rev. 1 (ChatGPT review 6484514634 on `bde012d0`, NO ACCEPT: P2.1, P2.2):
+
+- **P2.1: the reason is the write's own.** `addReplyAndNote` and `saveLine` answer `LocalSave.Outcome`
+  (stored, read-only, failed), decided inside the locked write. Nothing is read afterwards, so a
+  deletion that lands after a failed write cannot rename the failure. `takesMessages` is gone.
+- **P2.2: a card's lines have an order and an owner.** `LocalSave.cards` is a queue that lives with
+  the app: an expiry line, a card's answer and its notes are added in the step that shows them, so
+  leaving the screen does not stop them. Send, retry, a spoken turn's save and a reopen wait until it
+  is empty, so the line is never stored after the next question. (The same gap existed for a card's
+  answer: the card went before the answer was stored.) The expiry line is saved to
+  the card's owner, not to the conversation shown.
+- **N1:** send and retry end through one function, `LocalSave.finishTurn`: save, line, O5, release
+  in `finally`. It is tested with a failing database.
+- **N2:** the comments on O5 and on screen changes after a suspension say what happens now.
+- **Not covered.** The queue is in memory: if the process dies before a queued line is written, the
+  line is lost. A card whose screen is left before its time is up still leaves no line, as before.
+- Mutants: 10 of 10 caught, after the leaving test was tightened (a save that starts only when asked
+  for had survived it).
+
+Rev. 2 (ChatGPT review 6485527610 on `26b07632`, NO ACCEPT: P2.2a, P2.3; P2.1 closed):
+
+- **P2.2a: a card's answer and note are one step.** `ToolConfirmationPolicy.Host.persist` gets every
+  line at once, and the screen puts them all in the queue (`Queue.addAll`) before its first
+  suspension. Tested with a UI thread that never gives the card's coroutine a second turn: whoever
+  waits for the queue still sees both lines.
+- **P2.3: no turn starts from a conversation that is not on screen yet.** `ConversationOpen` closes
+  send, retry, the offline queue and voice from the moment the list is cleared until its messages and
+  metadata are published in one step. An opening that was left publishes nothing and does not open
+  the gate for its successor; a failed read does not close it for good.
+- **N3, known:** the queue waits for every conversation's lines, without a time limit. A line that
+  fails lets the next one through; a storage thread that never returns would hold send and reopen,
+  as it would hold every other read and write of the same database.
+- **O5 when the screen is left** during a turn's end is not guaranteed, as before.
+- Mutants: 10 of 10 caught (one by `ToolConfirmationPolicyTest`, the rest by `LocalSaveTest`).
+
+Rev. 3 (ChatGPT review 6486866136 on `035d6818`, NO ACCEPT: P2.3a; P2.2a closed):
+
+- **P2.3a: a conversation that could not be read is not an empty one.** `ConversationOpen` has three
+  states: ready, loading, failed. A failed read is not thrown into the screen's effect any more; the
+  chat stays closed for turns, says "Samtalen kunne ikke hentes på telefonen." and offers "Prøv igen",
+  which reads it again. This replaces rev. 2's rule that a failed read opened the gate.
+- **A -> B -> A:** only the last opening decides, whether the others end with rows, a failure or a
+  cancellation. Tested with held reads in each combination.
+- **N5:** read-only is published with the messages, not by a read of its own. A mark that lands while
+  the rows are read is kept.
+- Mutants: 8 of 8 caught, one only after a test for a cancelled opening was added.
+
+Rev. 4 (ChatGPT review 6487350047 on `9e5ea7a1`, NO ACCEPT: P2.3a missing metadata, P2.3b):
+
+- **P2.3a: a conversation that is not here is a failure.** The read gives null when there is no
+  metadata, and `ConversationOpen` ends as failed. An existing conversation without messages opens
+  as before. The metadata is read last, so one deleted during the read is missing, not empty.
+- **P2.3b: only a READY conversation is left as it is.** "Prøv igen" twice cancelled the first read,
+  and the second was skipped because the id was the same: closed, with nothing under way. The whole
+  step (skip or not, clear, wait, read, publish) is now `ConversationOpen.open`, which the screen's
+  effect only calls; it is tested by cancelling and restarting it on the same id.
+- **N5:** the retry offer uses the read-only state on screen, so a mark that landed during the read
+  removes it too.
+- Mutants: 6 of 6 caught.
+
+## 25. Slice 5: "Slet" on the phone also deletes on the rig
+
+Owner decision (Anders 24/12, #2541): "Slet" also deletes on the rig. His decision of 17/12 stands beside
+it: another device that already has the conversation keeps its own copy, marked as deleted.
+
+- **One rule.** A conversation removed on the phone is remembered by its rig id (`removed_conversation`), in
+  the same transaction as the removal and for good. A sync never takes it again, and when the rig's list
+  holds it, the sync deletes it there. So a rig that was off, an error, a lost grant or a new pairing needs
+  no queue: the next time the conversations are opened settles it.
+- **At once when it can.** After the answer in the dialog, the phone also asks the rig right away if the
+  conversation is bound to one. Without its confirmation the screen says just that, and that the phone looks
+  again at the next sync: the rig may have deleted it and the answer been lost.
+  That includes a conversation bound to another rig than the one the phone is on: that this one never had it
+  says nothing about the other.
+- **A sync that fails** on one conversation still deletes the removed ones it can find on the rig's list.
+  The caller gets the sync's own failure; one more on the way out goes along with it.
+- **The limits.** The rig marks it deleted at once and removes its file then or at its next start. If the
+  app's data is cleared before the rig has answered, the pending deletion is forgotten with it.
+- **What counts as deleted.** Only the authority's own answers: 200 with `deleted: true`, or its 404 for an
+  id it never had. Anything else is tried again.
+- **Both or neither.** If the removal cannot be remembered, nothing is removed.
+- **The dialog** says the same for a bound and an unbound conversation, since a sync may bind it while the
+  dialog is open: deleted from the phone; if the rig has it, deleted there when it can be reached; a copy on
+  another device stays; and it cannot be undone.
+- **Not here:** whether other devices should drop their copy too (open
+  owner question). Only the id is kept on the phone, no title or text.
+- **Evidence.** `ConversationSyncPersistenceTest`, `ConversationSyncTest`, `ConversationClientTest` and
+  `ConversationsScreenDeleteTest` (the real screen, database and client against a fake rig).
+  Mutants: 15 of 16 caught; the last (the check for a redirect) is equivalent, since the client never
+  follows one.
+- **The Windows desktop** follows the same rule (`DesktopChatDb.deleteConversation`, `ConversationSync.pull`,
+  `ConversationClient.delete`), and its dialog says the same with "computeren". For a conversation already
+  deleted on the rig, it says that. Evidence: `DesktopConversationSyncDbTest`, `ConversationRigDeletionTest`;
+  the panel's wiring is held by a source check, not driven. Mutants: 15 of 15 caught.
+
+Changed after ChatGPT review 6498626783 on `40e8739c` (NO ACCEPT: P2.1, P2.2, both about the words). And 6499141664 on
+`80906718` (NO ACCEPT: P2.1, the first failure could be replaced; mended on both).
+
+## 26. Slice 5b: "Slet" also removes the copy on the other devices
+
+Owner decision (Anders 24/12, #2541 comment 8042764103): "Slet" also removes the copy on his other devices.
+Accepted: a conversation deleted by mistake cannot be saved from another device. This replaces the decision of
+17/12 that another device keeps a read-only copy.
+
+- **What removes it.** The mark from sections 16 and 17, which only the rig's own confirmed 410 makes. Nothing
+  else: a conversation missing from the list, a 404 or an error removes nothing.
+- **When.** When the conversations are opened, after the sync, also if the rig is off and the mark was made
+  earlier. Until then the conversation is read-only, as before, so nothing disappears under a turn or while it
+  is read. The desktop waits for the next opening if a turn is running.
+- **How.** All of them in one transaction, remembered as removed, so no sync brings them back. If one of them
+  was on screen, the view is cleared. The list says how many went.
+- **If it fails,** nothing is removed, the list says so, and the next opening tries again.
+- **The dialog** says that the other devices remove their copy when they hear it from the rig, and that a copy may
+  stay on a device with an older app or one that has been paired anew.
+- **The limits.** An app from before this keeps its copy. So does a device that has been paired anew since it
+  took the conversation: the rig is only believed about conversations bound to the present pairing.
+- **Evidence.** `whatTheRigDeletedIsRemovedHereToo` (both databases), `openingTheListRemovesWhatWasDeletedElsewhere`
+  (the real Android screen), `onlyAConfirmedDeletionEndsInARemoval` (the real client and database), `aRemovalThatFailsIsSaidAndTriedAgain`
+  (both), `openingThePanelRemovesWhatTheRigDeleted` (a source check of the desktop panel), and
+  `workflow_android_delete_asks_first.py`, which holds the one place that may remove without asking. Mutants: 11 of 11 caught.
+
+Changed after ChatGPT review 6500206683 on `37b1f05d` (NO ACCEPT: P2.1 the words, P2.2 a removal that failed was not said).

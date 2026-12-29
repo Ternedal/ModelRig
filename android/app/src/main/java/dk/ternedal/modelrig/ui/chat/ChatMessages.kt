@@ -66,7 +66,7 @@ data class ChatMessageUi(
 
 private val TimeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
-/** Brugerboble: 78 % maxbredde, userBubble-flade m. kant, radius 17/17/6/17. */
+/** Brugerboble: 78 % maxbredde (af læsekolonnen på en bred skærm), userBubble-flade m. kant, radius 17/17/6/17. */
 @Composable
 fun UserMessage(text: String, modifier: Modifier = Modifier) {
     Row(
@@ -86,7 +86,7 @@ fun UserMessage(text: String, modifier: Modifier = Modifier) {
                 bottomEnd = 6.dp,
             ),
             modifier = Modifier.widthIn(
-                max = (LocalConfiguration.current.screenWidthDp * 0.78f).dp,
+                max = ReadingColumn.bubble(LocalConfiguration.current.screenWidthDp),
             ),
         ) {
             Text(
@@ -114,7 +114,7 @@ fun AssistantMessage(
     val clipboard = LocalClipboardManager.current
     Column(
         modifier = modifier
-            .widthIn(max = (LocalConfiguration.current.screenWidthDp * 0.93f).dp)
+            .widthIn(max = ReadingColumn.answer(LocalConfiguration.current.screenWidthDp))
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.Start,
     ) {

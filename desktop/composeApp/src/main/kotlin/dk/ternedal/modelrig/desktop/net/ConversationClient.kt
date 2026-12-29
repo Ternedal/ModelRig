@@ -129,6 +129,29 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         }
     }
 
+    enum class Deletion { DELETED, NOT_THERE, FAILED }
+
+    /**
+     * Deletes [id] on the rig, for every device. Asking again is harmless. Only the authority's
+     * own answers count: 200 with `deleted: true`, or its own 404 for an id it never had. Anything
+     * else (off, no grant, unreachable, another system's answer) is a failure to try again later.
+     * Never throws.
+     */
+    fun delete(id: String): Deletion {
+        if (!isUuid(id)) return Deletion.FAILED
+        return try {
+            val resp = send(request("$PATH/$id").DELETE().build())
+            val body = parse(resp.body())
+            when {
+                resp.statusCode() == 200 && (body["deleted"] as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } == true -> Deletion.DELETED
+                resp.statusCode() == 404 && body.str("error") == AUTHORITY_UNKNOWN_ERROR -> Deletion.NOT_THERE
+                else -> Deletion.FAILED
+            }
+        } catch (_: Exception) {
+            Deletion.FAILED
+        }
+    }
+
     /** Appends one message (O5). Idempotent by [clientMessageId]. */
     fun append(id: String, clientMessageId: String, role: String, content: String) {
         require(isUuid(id) && isUuid(clientMessageId)) { "ids must be lowercase UUIDs" }
@@ -250,6 +273,9 @@ class ConversationClient(baseUrl: String, private val token: String?) {
         /** The error body of the rig's conversation authority for a deleted conversation. */
         const val AUTHORITY_GONE_ERROR = "conversation deleted"
 
+        /** What it answers for an id it never had; a rig without the routes answers no JSON. */
+        const val AUTHORITY_UNKNOWN_ERROR = "unknown conversation"
+
         /**
          * U1-S3c-2: whether a 410 is the rig's conversation authority saying the conversation
          * is deleted, and not some other system's 410: it was the first answer (no redirect
@@ -340,6 +366,9 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
         const val LIMIT = "conversation_limit"
         const val INVALID = "conversation_invalid"
         const val REFUSED = "conversation_refused"
+        /** The rig does not have the chosen model, or could not check it (403 before the model, #2545). */
+        const val MODEL_MISSING = RigRefusal.MODEL_NOT_INSTALLED
+        const val MODEL_UNCHECKED = RigRefusal.MODEL_UNVERIFIED
         const val UNCERTAIN = "conversation_uncertain"
         const val OTHER_RIG = "conversation_other_rig"
         /** U1-S3d: the rig answered a recorded document turn without recording it (a rig without #2628). */
@@ -371,6 +400,8 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             CARD_BOUND_TO_TURN -> "Kortet hører til en tur, rig'en gemmer, og blev ikke sendt."
             CARD_UNAVAILABLE -> "Rig'en kan ikke afgøre kortet lige nu. Intet blev sendt – prøv igen om lidt."
             STORE_UNAVAILABLE -> "Samtalerne på rig'en er ikke tilgængelige lige nu, så beskeden blev ikke sendt."
+            MODEL_MISSING -> "Den valgte model findes ikke på rig'en, så beskeden blev ikke sendt. Vælg en anden model."
+            MODEL_UNCHECKED -> "Rig'en kunne ikke kontrollere modellen, så beskeden blev ikke sendt. Tjek, at Ollama kører på rig'en."
             else -> "Rig'en tog ikke imod beskeden, så den blev ikke sendt."
         }
 
@@ -387,6 +418,7 @@ class ConversationTurnRefusedException(val reason: String) : RuntimeException(te
             val code = when (status) {
                 409 -> if (reason == ALREADY_RECORDED || reason == IN_PROGRESS || reason == CONFIRMING) reason else CONFLICT
                 400 -> if (reason == UNRECORDABLE) UNRECORDABLE else INVALID
+                403 -> if (reason == MODEL_MISSING || reason == MODEL_UNCHECKED) reason else REFUSED
                 413 -> INVALID
                 404, 503 -> STORE_UNAVAILABLE
                 507 -> LIMIT
