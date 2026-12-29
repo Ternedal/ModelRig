@@ -2,6 +2,8 @@ package dk.ternedal.modelrig.desktop.net
 
 import com.sun.net.httpserver.HttpServer
 import dk.ternedal.modelrig.desktop.ClientErrorCopy
+import dk.ternedal.modelrig.desktop.ForbiddenText
+import dk.ternedal.modelrig.desktop.apiErrorHint
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -189,6 +191,31 @@ class ChatRouterRefusalTest {
         assertEquals(ConversationTurnRefusedException.REFUSED, ConversationTurnRefusedException.fromResponse(403, disabled).reason)
         assertEquals(403, RigRefusal.chatStatus(403, disabled))
         assertEquals(403, RigRefusal.chatStatus(403, null))
+    }
+
+    // Review 6552313104 on #2778: these servers are not the rig, and the user must not read that it refused.
+    @Test
+    fun aRefusalFromAnotherServerIsNotSaidToBeTheRigs() = Fake(403, "{\"error\":\"forbidden\"}").use { refusing ->
+        Fake(503, "{}").use { down ->
+            val direct = OllamaClient(refusing.base, "/api/chat")
+            fun direct(first: Fake, fallback: Boolean) = ChatRouter(
+                local = OllamaClient(first.base, "/api/chat"), localModel = "qwen3:14b",
+                cloud = OllamaClient(refusing.base, "/api/chat", "cloud-key"), cloudModel = "cloud-model",
+                preferLocal = true, autoFallback = fallback,
+            )
+            val calls = mapOf<String, () -> Unit>(
+                "pull" to { direct.pullModel("m") { _, _, _ -> } },
+                "direct Ollama" to { direct(refusing, false).chatStream(turn) { _, _ -> } },
+                "the cloud after a local failure" to { direct(down, true).chatStream(turn) { _, _ -> } },
+                "the cloud, not streamed" to { direct(down, true).chat(turn) },
+            )
+            for ((name, call) in calls) {
+                val said = apiErrorHint(assertFailsWith<OllamaException>(name) { call() }.message)
+                assertEquals(ForbiddenText.REFUSED, said, name)
+                assertFalse(said.startsWith("Rig'en"), name)
+            }
+            assertEquals(2, down.hits.get(), "the local server was asked first")
+        }
     }
 
     // #2684 P2.1: the same client talks to a direct Ollama and to the cloud. Only the rig's own

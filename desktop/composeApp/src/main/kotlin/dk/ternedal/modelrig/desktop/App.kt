@@ -1841,7 +1841,7 @@ internal fun apiErrorHint(raw: String?): String {
     if (known != null && known.endsWith(" unavailable")) {
         return "Kunne ikke få forbindelse. Kontrollér serveradressen i Indstillinger, og prøv igen."
     }
-    RigForbiddenText.of(msg)?.let { return it }
+    ForbiddenText.of(msg)?.let { return it }
     return when {
         // The address can be the rig or an Ollama of its own, so the text does not say which refused.
         msg.contains("(401)") ->

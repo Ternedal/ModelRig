@@ -10,7 +10,9 @@ package dk.ternedal.modelrig.logic
  */
 object RigForbiddenText {
     private val FORBIDDEN = Regex("""([a-zA-Z /]+) failed \(403\)""")
-    private val TOOLS = setOf("tools chat", "tools list", "tools toggle", "confirm")
+    // Turns that use a tool. Listing, auditing and switching tools answer whatever the layer's
+    // state is, and someone who is switching it off is not helped by "switch it on".
+    private val TOOLS = setOf("tools chat", "confirm")
 
     const val TOOL_LAYER_OFF = "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
 
