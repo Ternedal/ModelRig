@@ -11,10 +11,14 @@ Three commands:
 ``sample``
     Probe the appliance and append one line per probe to an append-only
     journal. ``--once`` takes a single probe (for a scheduled task that
-    survives a reboot); without it the command loops.
+    survives a reboot); without it the command loops. One probe is taken at
+    a time: a collector that finds another one probing takes none (exit 3
+    with ``--once``), because two probes that finish together could be
+    written in the wrong order, and such a journal is refused whole.
 ``status``
     Summarise the journal: how long the window is, the largest gap, the red
-    probes.
+    probes. With ``--max-sample-gap-seconds`` also how long ago the newest
+    healthy probe was and how much of that limit is left.
 ``assemble``
     Build the observations file from the journal and the Stage-B report, and
     hand it to the qualifier before anything is written.
@@ -98,6 +102,11 @@ _PROBE_KEYS = {"schema", "probe_started_at", "observed_at", *HEALTH_FIELDS, "det
 # A probe with the default timeouts takes about forty seconds at worst. A red
 # probe that took longer than this is never excused: it cannot be placed.
 MAX_PROBE_SECONDS = 120
+# A second collector that finds a probe under way waits this long for the
+# journal and then takes no probe of its own.
+PROBE_LOCK_WAIT_SECONDS = 2.0
+EXIT_BUSY = 3
+MAX_FAULTS_NAMED = 6
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _MAX_BODY = 1024 * 1024
 _MAX_JOURNAL_BYTES = 64 * 1024 * 1024
@@ -110,6 +119,10 @@ _DEFAULT_RECORD = "validation/recovery-soak-assembly.json"
 
 class CollectorError(RuntimeError):
     pass
+
+
+class CollectorBusy(CollectorError):
+    """Another collector holds the journal for a probe; none was taken here."""
 
 
 # --------------------------------------------------------------------------
@@ -372,29 +385,67 @@ def _unlock_journal(descriptor: int) -> None:
         pass  # closing the descriptor releases the lock in any case
 
 
+def _open_journal(journal: Path) -> int:
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    return os.open(str(journal), flags, 0o644)
+
+
+def _write_line(descriptor: int, record: Mapping[str, Any]) -> None:
+    """One whole line, forced to disk. The caller holds the journal lock."""
+    line = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    # os.write may write less than it was given. Under the lock the rest
+    # follows before any other collector can append.
+    remaining = memoryview(line)
+    while remaining:
+        written = os.write(descriptor, remaining)
+        if written <= 0:
+            raise CollectorError("journal write made no progress")
+        remaining = remaining[written:]
+    os.fsync(descriptor)
+
+
 def append_probe(journal: Path, record: Mapping[str, Any]) -> None:
     """Append one whole line and force it to disk. The journal is never
     rewritten."""
-    line = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    journal.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(str(journal), flags, 0o644)
+    descriptor = _open_journal(journal)
     try:
         _lock_journal(descriptor)
         try:
-            # os.write may write less than it was given. Under the lock the
-            # rest follows before any other collector can append.
-            remaining = memoryview(line)
-            while remaining:
-                written = os.write(descriptor, remaining)
-                if written <= 0:
-                    raise CollectorError("journal write made no progress")
-                remaining = remaining[written:]
-            os.fsync(descriptor)
+            _write_line(descriptor, record)
         finally:
             _unlock_journal(descriptor)
     finally:
         os.close(descriptor)
+
+
+def probe_into(journal: Path, take: Callable[[], Mapping[str, Any]]) -> Mapping[str, Any]:
+    """Take one probe and journal it, with the journal locked the whole time.
+
+    A probe stamps its time when its answers are known and is written after
+    that. Two collectors that probe at once (the scheduled task and a probe by
+    hand) can therefore finish in one order and write in the other, and a
+    journal whose timestamps do not increase is refused whole: one unlucky
+    moment would cost the soak. Holding the lock from before the probe starts
+    until its line is on disk makes that impossible.
+
+    A collector that finds the journal locked takes no probe at all. Nothing
+    was observed, so nothing is missing from the journal, red or green.
+    """
+    descriptor = _open_journal(journal)
+    try:
+        try:
+            _lock_journal(descriptor, wait_seconds=PROBE_LOCK_WAIT_SECONDS)
+        except CollectorError as exc:
+            raise CollectorBusy("another collector is taking a probe; none was taken here") from exc
+        try:
+            record = take()
+            _write_line(descriptor, record)
+        finally:
+            _unlock_journal(descriptor)
+    finally:
+        os.close(descriptor)
+    return record
 
 
 # --------------------------------------------------------------------------
@@ -506,8 +557,18 @@ def describe_red(item: Probe) -> str:
         f"line {item.line}, began {item.started_at.isoformat()}: "
         + ", ".join(failed)
         + " false"
+        + _reported_faults(item)
         + slow
     )
+
+
+def _reported_faults(item: Probe) -> str:
+    """What the worker's /health/full named, when the probe journalled it."""
+    faults = item.detail.get("faults")
+    if not isinstance(faults, list) or not faults:
+        return ""
+    names = [str(name)[:40] for name in faults[:MAX_FAULTS_NAMED] if isinstance(name, str)]
+    return f" (worker reported: {', '.join(names)})" if names else ""
 
 
 def _neighbours(probes: Sequence[Probe], index: int) -> tuple[datetime | None, datetime | None]:
@@ -829,17 +890,26 @@ def _cmd_sample(args: argparse.Namespace) -> int:
     started = time.monotonic()
     while True:
         tick = time.monotonic()
-        record = probe(
-            backend_url=backend,
-            worker_url=worker,
-            heartbeat=heartbeat,
-            timeout=args.timeout,
-            heartbeat_settle_seconds=args.heartbeat_settle_seconds,
-        )
-        append_probe(journal, record)
-        _print_probe(record)
-        if args.once:
-            return 0
+        try:
+            record = probe_into(
+                journal,
+                lambda: probe(
+                    backend_url=backend,
+                    worker_url=worker,
+                    heartbeat=heartbeat,
+                    timeout=args.timeout,
+                    heartbeat_settle_seconds=args.heartbeat_settle_seconds,
+                ),
+            )
+        except CollectorBusy as exc:
+            # The other collector's probe is the sample for this moment.
+            print(json.dumps({"skipped": str(exc)}, sort_keys=True), file=sys.stderr)
+            if args.once:
+                return EXIT_BUSY
+        else:
+            _print_probe(record)
+            if args.once:
+                return 0
         if args.duration_seconds is not None and (
             time.monotonic() - started >= args.duration_seconds
         ):
@@ -859,8 +929,24 @@ def _cmd_status(args: argparse.Namespace) -> int:
         summary["seconds_remaining"] = max(
             0, args.required_duration_seconds - summary["window_seconds"]
         )
+    if args.max_sample_gap_seconds is not None:
+        _positive_int(args.max_sample_gap_seconds, "max sample gap")
+        summary.update(gap_budget(probes, args.max_sample_gap_seconds, datetime.now(timezone.utc)))
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
+
+
+def gap_budget(probes: Sequence[Probe], max_gap_seconds: int, now: datetime) -> dict[str, Any]:
+    """How long the newest healthy probe has stood alone, and what is left.
+
+    The gap between two healthy probes may not exceed the policy's limit, and
+    Stage B's downtime is not exempt. Whole seconds, as the qualifier counts.
+    """
+    stamps = [item.observed_at for item in probes if item.healthy and item.observed_at is not None]
+    if not stamps:
+        return {"seconds_since_last_healthy": None, "gap_seconds_left": None}
+    since = max(0, int((now - stamps[-1]).total_seconds()))
+    return {"seconds_since_last_healthy": since, "gap_seconds_left": max_gap_seconds - since}
 
 
 def _cmd_assemble(args: argparse.Namespace) -> int:
@@ -909,6 +995,11 @@ def build_parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="summarise the journal")
     common(status)
     status.add_argument("--required-duration-seconds", type=int)
+    status.add_argument(
+        "--max-sample-gap-seconds",
+        type=int,
+        help="also print how long ago the newest healthy probe was and what is left of this limit",
+    )
     status.set_defaults(handler=_cmd_status)
 
     build = commands.add_parser("assemble", help="build the observations file")

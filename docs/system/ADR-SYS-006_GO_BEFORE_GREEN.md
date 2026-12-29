@@ -1,0 +1,106 @@
+# ADR-SYS-006: Klartegn til landing må gives, før kørslen er grøn
+
+**Status:** UDKAST, 24-12-2026, udvidet 25-12-2026 med D8 til D12 og værktøjet `scripts/landing_go.py`. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til klartegn før grøn, bundet til SHA, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag.
+**Serie:** ADR-SYS (systemniveau). **Ejer:** Anders. **Berører:** alle agenter, der lander på `main`.
+**Stopreglen (A4-005) gælder:** dokumentet lander først. Reglen træder i kraft, når det er landet, og ikke før.
+
+---
+
+## 1. Kontekst
+
+Landing på `main` sker i dag kun på Anders' ord `Kør merge <fuld sha>`, givet når PR'en er grøn (HANDOFF §3 og §4.3). Fra grøn til merge gik der i perioden 1/11 til 22/12 i median 0,8 timer og i 90-percentilen 17 timer (206 landinger). De lange ventetider er nætter og arbejdsdage, hvor en PR bliver grøn, mens Anders er væk.
+
+Mens en PR er grøn og venter, må ingen andre lande (landingsvinduer, ADR-SYS-003 afsnit 9, valg B). Ventetiden holder derfor også de andre spor tilbage.
+
+Klartegnet er allerede bundet til en fuld SHA. Det, der afgør, om landingen er forsvarlig, er tilstanden på mergetidspunktet, ikke på det tidspunkt, ordet blev skrevet.
+
+## 2. Beslutninger
+
+**D1. Ordet må gives før grøn.** Anders kan skrive `Kør merge <fuld sha> når grøn` på en PR, hvis kørsel ikke er færdig, eller hvis ACCEPT endnu ikke foreligger. Det gamle ord `Kør merge <fuld sha>` gælder uændret for en PR, der allerede er grøn.
+
+**D2. Klartegnet gælder præcis den SHA.** Flytter PR'ens head sig af en hvilken som helst grund (ny commit, rebase, synk med `main`), er klartegnet bortfaldet, og der skal et nyt til. Der er ingen undtagelse for en "ren" synk i denne udgave.
+
+**D3. Lead'en lander, når alle betingelser holder på samme SHA.** Den lead, der ejer landingen, slår hver betingelse op via API umiddelbart før merge, aldrig fra hukommelsen:
+
+1. PR'ens head er klartegnets SHA.
+2. ChatGPT har givet ACCEPT på den fulde SHA, og der er ikke kommet et senere NO ACCEPT på den.
+3. Alle required checks er `success` på den SHA. `skipped` tæller kun, hvor workflowet selv definerer det (docs-only).
+4. PR'en er mergeable og indeholder `main`s tip (strict).
+5. Der er ikke freeze, og `main` er ikke erklæret stillestående for en releasekandidat.
+6. Klartegnet er ikke trukket tilbage og er højst 24 timer gammelt.
+
+Holder én betingelse ikke, sker der ingenting. Lead'en gætter ikke og lander ikke "næsten".
+
+**D4. Rækkefølgen mellem klartegn og ACCEPT er fri.** Begge skal foreligge på samme SHA på mergetidspunktet. Fører reviewet til en ændring, flytter headet sig, og klartegnet bortfalder efter D2.
+
+**D5. Tilbagekaldelse.** `Stop merge #N` fra Anders ophæver klartegnet med det samme.
+
+**D6. Landingsrapporten er den samme som i dag** og nævner derudover, at klartegnet blev givet før grøn: PR, fuld SHA, ACCEPT-id, antal checks (success, skipped, failed), og tidspunkt for klartegn og merge.
+
+**D7. Det her ændrer ikke:** tag, release og fysisk validering kræver stadig hver deres klartegn. Et landingstog får klartegn på togets egen SHA. `Kør` uden `merge` og SHA er stadig ikke et klartegn til landing.
+
+**D8. Det, der står skrevet på PR'en, er det, der gælder.** Tre linjer, hver på sin egen linje og skrevet fra repo-ejerens konto:
+
+| Linje | Hvor | Betydning |
+|---|---|---|
+| `LANDING-GO <fuld sha>` | Kommentar på PR'en, skrevet af den lead, der fik Anders' ord | Klartegnet. GitHubs tidsstempel på kommentaren er klartegnets tidspunkt |
+| `LANDING-STOP` | Senere kommentar på PR'en | Ophæver ethvert klartegn givet før den (D5) |
+| `LANDING-VERDICT ACCEPT <fuld sha>` eller `LANDING-VERDICT NO-ACCEPT <fuld sha>` | I ChatGPT's review, afgivet på netop den commit | Dommen. Den nyeste på den commit gælder; står begge ord på samme tidspunkt, gælder NO-ACCEPT |
+
+Linjer fra andre konti tæller ikke, hverken for eller imod: repoet er offentligt, og enhver kan kommentere. En dom i prosa uden linjen tæller heller ikke.
+
+**D9. ChatGPT's accept af indholdet er nok; resten slås op.** I dag giver ChatGPT først accept af indholdet og derefter en samlet ACCEPT, når CI er grøn. Det sidste skridt kan ikke ske om natten, for ChatGPT kører kun, når Anders beder om det. `LANDING-VERDICT ACCEPT <sha>` betyder derfor: indholdet er accepteret til landing på præcis denne commit, forudsat at alle checks er grønne på den. At de er det, slår værktøjet op.
+
+**D10. Lead'en bruger `scripts/landing_go.py`.** Værktøjet slår de seks betingelser i D3 op og svarer LAND, WAIT eller VOID. Lead'en lander kun på LAND. Værktøjet læser kun: det merger ikke, kommenterer ikke og ændrer intet. Dets rapport er landingsrapporten i D6.
+
+**D11. Stage B skal have kørt på commit'en.** Kørt betyder admission-jobbet og hver af de otte shards, ved navn og netop én gang, alle grønne i den nyeste kvalifikationskørsel på commit'en. Mangler én, er der én for meget, eller kommer en af dem fra en anden kørsel, er Stage B ikke kørt. `stage-b-verdict` er også grøn, når Stage B er sprunget over for en kladde eller en ren dokumentændring. En sådan PR er uden for denne ADR og lander efter den almindelige regel. Ét tilfælde tæller som kørt, når ADR-SYS-005 trin 3 er landet og slået til: admission-jobbet er grønt, shards er sprunget over, og `stage-b-verdict` bærer netop én notits med titlen `stage-b-chain-verdict-reused`, der navngiver den `main`-kørsel, hvis verdikt stod inde for kæden. Uden notitsen svarer værktøjet WAIT. Før trin 3 kan formen ikke opstå: shards har ingen betingelse for sig.
+
+**D12. En stillestående `main` skal kunne ses.** Den markeres med labelen `main-standstill` på koordinationsissuet (#2275), sat af den, der erklærer releasekandidaten, og fjernet, når `main` åbner igen. Værktøjet svarer WAIT, når labelen sidder der, og kræver derudover lead'ens egen bekræftelse (`--no-standstill`). Grunden: `KALIV_FREEZE` sættes ikke under en stillestående `main` i dag (`freeze-guard` var grøn på #2719 25/12, mens `main` stod stille for 2.0.23), og agenterne kan ikke læse variablen.
+
+## 3. Fravalgte alternativer
+
+| Alternativ | Hvorfor ikke |
+|---|---|
+| Klartegn, der overlever en ren synk med `main` | Den største gevinst, fordi strict gør synk til det almindelige. Men så er klartegnet ikke længere bundet til én SHA, og "ren" skal bevises mekanisk (uændret PR-diff, uændrede blobs, ACCEPT på det nye head). Kan komme som en senere udgave med et værktøj, der fører beviset |
+| Auto-merge i GitHub | Binder ikke til ChatGPT's ACCEPT og kender ikke freeze eller en stillestående `main` |
+| Stående klartegn pr. spor eller pr. agent | Fjerner ejerens beslutning pr. ændring. Det er ikke det, Anders har sagt ja til |
+| Merge-kø | Afvist af GitHub for bruger-ejede repoer 19/11 (ADR-SYS-003 afsnit 9). Løser et andet problem: synk, ikke ventetid på klartegn |
+
+## 4. Konsekvenser
+
+- **Positivt:** en PR, der bliver grøn kl. 02, lander kl. 02 og ikke næste formiddag. Landingsvinduet, hvor andre venter, bliver tilsvarende kortere.
+- **Positivt:** lidt ny mekanik: tre linjer og ét værktøj, der kun læser. Samme ord, samme binding, og de samme opslag, som lead'en laver i dag, nu gjort ens hver gang.
+- **Risiko:** Anders godkender, før han har set den færdige kørsel og ACCEPT. Værnet er D2 og D3: intet lander, medmindre netop den SHA er accepteret og grøn. Ordningen er frivillig pr. PR.
+- **Risiko:** en lead lander på et forældet klartegn. Værnet er opslaget i D3 og grænsen på 24 timer.
+- **Ikke løst:** hvem der skrev en linje. Alle agenter og ChatGPT's reviews går gennem ejerens konto. Reglen om ejerens konto holder fremmede ude, men kan ikke skelne ChatGPT fra en agent. Det er som i dag.
+- **Ikke løst:** rekvalifikation efter synk. Det er Stage B-genbruget (ADR-SYS-005) og valget i ADR-SYS-003 afsnit 9.
+
+## 5. Ændring i HANDOFF
+
+§3, punktet om `kør`, får tilføjet efter sætningen om `Kør merge <fuld sha>`:
+
+> Ordet må også gives, før kørslen er grøn: "`Kør merge <fuld sha> når grøn`". Lead'en lander da, når betingelserne i ADR-SYS-006 D3 holder på præcis den sha, og ellers ikke. Flytter headet sig, er klartegnet bortfaldet.
+
+## 6. Valg, Anders skal træffe
+
+| # | Valg | Anbefaling |
+|---|---|---|
+| Q1 | Gyldighed: 24 timer, kortere eller længere? | 24 timer. Dækker en nat, men ikke en weekend |
+| Q2 | Må klartegnet gives før ACCEPT (D4), eller først efter? | Før er tilladt. Betingelsen er, at begge findes på samme SHA ved merge |
+| Q3 | Skal ordningen også gælde landingstog? | Ja, på togets egen SHA |
+| Q4 | Skal udgaven, der overlever en ren synk, undersøges efter en prøveperiode? | Ja, efter fire uger med denne udgave og med et værktøj, der fører beviset |
+| Q5 | Er de tre linjer i D8 den rigtige form? | Ja. De gør opslaget ens hver gang og kan læses af enhver |
+| Q6 | Er ChatGPT's accept af indholdet nok, når checks slås op mekanisk (D9)? | Ja. Ellers venter landingen stadig på, at Anders beder ChatGPT om den samlede ACCEPT |
+| Q7 | Hvordan markeres en stillestående `main`: label på #2275 (D12) eller `KALIV_FREEZE=1`? | Label. `KALIV_FREEZE=1` gør alle kladder røde og kan ikke læses af agenterne |
+| Q8 | Hvem lander om natten? | Den lead, der ejer landingen, ved sit eget planlagte opslag. En workflow, der selv merger, er et senere og større skridt |
+
+## 7. Grundlag
+
+- **Verificeret:** landingsreglens ordlyd i `HANDOFF.md` §3 og §4.3 på `main` @ `123d5ba543d571c9dc8e2aeae80218347f04b4fa`. Tallene i afsnit 1 er målt via GitHub REST 22/12 (analysen på #2275, kommentar 7970146833).
+- **Målt 25/12 for 16/12 til 24/12** (38 landinger): median 25 minutter fra grøn til landing. På 8 af 9 morgener havde en grøn landing ventet 2,8 til 8,0 timer, i alt 43 timer.
+- **Efter review 6542977857, 29/12:** to huller i værktøjet er lukket. Det godtog et Stage B med admission og blot én shard, og det så aldrig på, hvordan en workflow-kørsel selv endte, kun på dens check-runs. Nu kræves de ni job ved navn fra kvalifikationskørslen (D11), den nyeste kørsel af hver workflow skal være endt grøn eller med alle job sprunget over, og et krævet check tæller kun fra den app, branch protection nævner for det. Værktøjet er kørt mod en rigtig klar PR (#2753 på `8b02d4a2`): 14 krævede checks grønne, Stage B kørt med 9 job.
+- **Efter gen-reviewet 29/12 (ChatGPT's bemærkning, før dommen):** teksten sagde "endt grøn eller med alle job sprunget over", men værktøjet tog kørslens eget ord `skipped` for gode varer. Nu spørges kørslens job: mindst ét check-run fra kørslens egen check suite skal være listet, og hvert af dem skal være sprunget over. En kørsel, der kalder sig sprunget over, mens et af dens job kørte, eller uden at et eneste af dens job kan ses, er ikke grøn. Min egen test holdt hullet fast: den kaldte en kørsel uden et eneste listet job "alle job sprunget over" og forventede LAND. Prøvet læsende mod en rigtig commit (`8b02d4a2`, otte kørsler endt `skipped`): alle otte bekræftes af deres egne job.
+- **Verificeret 25/12:** de krævede checks kan læses fra `GET /branches/main` (14 navne). `stage-b-verdict` og `freeze-guard` er ikke blandt dem, så Stage B håndhæves i dag kun af lead'ens eget opslag. Lukningen af en PR kører alle workflows igen med alle job sprunget over, og en kladde, der gøres klar, kvalificeres igen; værktøjet dømmer derfor kun den nyeste kørsel af hver workflow.
+- **Værktøjet:** `tests/workflow_landing_go.py`, 182 tjek mod en falsk GitHub (137 før genbrugsreglen i D11). Mutationssweep: 289 mutanter, 278 fanget; de 11 andre ændrer kun formatering eller er ækvivalente. Over genbrugsreglens linjer 25/12: 103 mutanter og 10 håndvalgte, alle fanget. Kørt læsende mod #2692 og #2719. Annotationernes form (`annotation_level`, `title`, `message`) er læst fra GitHub på `123d5ba5`; at en notits skrevet med `::notice title=...::` får den titel, er ikke prøvet.
+- **Udledt:** at de lange ventetider skyldes fravær og ikke tøven. Fordelingen passer med nætter, men årsagen er ikke målt.
+- **Ikke verificeret:** hvor stor en del af ventetiden der forsvinder. Det afhænger af, hvor ofte klartegnet faktisk gives på forhånd.
