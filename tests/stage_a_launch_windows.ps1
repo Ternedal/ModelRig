@@ -184,14 +184,17 @@ try {
     # The console has not come to its program when the cleanup runs.
     $late = New-Batch 'late.cmd' @('ping -n 5 127.0.0.1 >nul', $sleeper)
     $mark = Join-Path $root 'late.txt'
-    $spin = New-Batch 'spin.cmd' @('for /l %%i in (1,1,400000) do rem', "echo reached> `"$mark`"", $sleeper)
+    $go = Join-Path $root 'go.txt'
+    # It waits in cmd itself, with no process of its own for the cleanup to stop.
+    $spin = New-Batch 'spin.cmd' @(':wait', "if not exist `"$go`" goto wait", "echo reached> `"$mark`"", $sleeper)
     $job = New-Object Kaliv.StageALaunch
     [void](Start-InJob $job '/c' $late)
     [void](Start-InJob $job '/k' $spin)
-    Start-Sleep -Milliseconds 500
+    Start-Sleep -Seconds 2
     $early = Test-Path -LiteralPath $mark
     $left = @(Stop-LaunchedStack -Launch $job)
-    $deadline = (Get-Date).AddSeconds(90)
+    Set-Content -LiteralPath $go -Value 'go' -Encoding ASCII
+    $deadline = (Get-Date).AddSeconds(30)
     while (-not (Test-Path -LiteralPath $mark) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     Start-Sleep -Seconds 6
     $reached = Test-Path -LiteralPath $mark
