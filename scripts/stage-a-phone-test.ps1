@@ -105,18 +105,43 @@ function Stop-TestStack {
     Write-Host "Telefon-teststacken er stoppet. Isoleret pairing- og schedulerevidens er bevaret." -ForegroundColor Green
 }
 
+function Enter-PhoneTestTurn {
+    # One start or stop at a time on this machine. The ports, the firewall rule and
+    # the state file are shared, so another one in between could take or lose them.
+    # Windows lets go of it when the process ends, however it ends.
+    $turn = New-Object Threading.Mutex($false, "Global\ModelRigStageAPhoneTest")
+    try {
+        $mine = $turn.WaitOne(0)
+    }
+    catch {
+        # The previous owner ended without letting go. The turn is ours.
+        if ($_.Exception.GetBaseException() -isnot [Threading.AbandonedMutexException]) { throw }
+        $mine = $true
+    }
+    if (-not $mine) {
+        $turn.Dispose()
+        throw "Telefon-teststacken er ved at starte eller stoppe i et andet vindue. Vent, til det er færdigt, eller luk det, og kør igen."
+    }
+    return $turn
+}
+
+function Exit-PhoneTestTurn {
+    param($Turn)
+    $Turn.ReleaseMutex()
+    $Turn.Dispose()
+}
+
 function Stop-FailedStart {
     # Only what this start has made: its processes, by the job they run in, and the
     # state file and firewall rule, by the launch id. Stop-TestStack is not used
     # here, since it goes by whatever state file lies there now.
     param($Launch, [string]$LaunchId)
     try {
-        foreach ($id in @(Stop-LaunchedStack -Launch $Launch)) {
-            Write-Warning "Proces $id fra den mislykkede start kører stadig."
-        }
+        # $null: the start failed before it could start anything.
+        if ($null -ne $Launch) { Stop-LaunchedStack -Launch $Launch }
     }
     catch {
-        Write-Warning "Oprydningen efter den mislykkede start stoppede: $($_.Exception.Message)"
+        Write-Warning "Processer fra den mislykkede start kan stadig køre: $($_.Exception.Message)"
     }
     $owner = $LaunchId
     if (Test-Path -LiteralPath $statePath -PathType Leaf) {
@@ -242,8 +267,9 @@ function New-SchedulerApprovalSecret {
 Assert-WindowsAdministrator
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 
+$turn = Enter-PhoneTestTurn
 if ($Stop) {
-    Stop-TestStack
+    try { Stop-TestStack } finally { Exit-PhoneTestTurn -Turn $turn }
     return
 }
 
@@ -288,19 +314,20 @@ if ($EnableSchedulerPilot) {
     $stackArgs["HeadlessWorker"] = $true
 }
 
-Remove-TestFirewall
-New-NetFirewallRule `
-    -DisplayName $firewallRule `
-    -Direction Inbound `
-    -Action Allow `
-    -Protocol TCP `
-    -LocalPort 8080 `
-    -RemoteAddress LocalSubnet `
-    -Profile Any | Out-Null
-
-$launch = New-Object Kaliv.StageALaunch
+$launch = $null
 $launchId = [guid]::NewGuid().ToString("N")
 try {
+    $launch = New-Object Kaliv.StageALaunch
+    Remove-TestFirewall
+    New-NetFirewallRule `
+        -DisplayName $firewallRule `
+        -Direction Inbound `
+        -Action Allow `
+        -Protocol TCP `
+        -LocalPort 8080 `
+        -RemoteAddress LocalSubnet `
+        -Profile Any | Out-Null
+
     & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs -Launch $launch
 
     $backendPid = Get-ListenerPid -Port 8080
@@ -432,4 +459,8 @@ catch {
     $failure = $_
     Stop-FailedStart -Launch $launch -LaunchId $launchId
     throw $failure
+}
+finally {
+    if ($null -ne $launch) { $launch.Dispose() }
+    Exit-PhoneTestTurn -Turn $turn
 }

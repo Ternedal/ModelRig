@@ -20,7 +20,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Kaliv {
-    public sealed class StageALaunch {
+    public sealed class StageALaunch : IDisposable {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct StartupInfo {
             public int cb; public string reserved, desktop, title;
@@ -54,11 +54,14 @@ namespace Kaliv {
         static extern uint ResumeThread(IntPtr thread);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool TerminateProcess(IntPtr process, uint code);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool TerminateJobObject(IntPtr job, uint code);
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr handle);
 
+        const int MoreData = 234;
         const uint Suspended = 0x4, NewConsole = 0x10, ActiveProcessLimit = 0x8;
-        readonly IntPtr job;
+        IntPtr job;
         // The open handles keep Windows from giving a console's id to another process.
         readonly Dictionary<int, IntPtr> consoles = new Dictionary<int, IntPtr>();
 
@@ -79,9 +82,11 @@ namespace Kaliv {
                 if (!AssignProcessToJobObject(job, created.process) ||
                     ResumeThread(created.thread) == 0xFFFFFFFF) {
                     Win32Exception error = Error();
-                    TerminateProcess(created.process, 1);
+                    bool ended = TerminateProcess(created.process, 1);
                     CloseHandle(created.process);
-                    throw error;
+                    if (ended) throw error;
+                    throw new InvalidOperationException("Console " + created.processId +
+                        " could not be started in the job, and not be ended: " + error.Message, error);
                 }
             }
             finally { CloseHandle(created.thread); }
@@ -106,17 +111,35 @@ namespace Kaliv {
         }
 
         public int[] Members() {
-            const int room = 1024;
-            int size = 8 + room * IntPtr.Size;
-            IntPtr buffer = Marshal.AllocHGlobal(size);
-            try {
-                if (!QueryInformationJobObject(job, 3, buffer, size, IntPtr.Zero)) throw Error();
-                int[] ids = new int[Marshal.ReadInt32(buffer, 4)];
-                for (int i = 0; i < ids.Length; i++)
-                    ids[i] = (int)Marshal.ReadIntPtr(buffer, 8 + i * IntPtr.Size).ToInt64();
-                return ids;
+            for (int room = 16; ; room *= 2) {
+                int size = 8 + room * IntPtr.Size;
+                IntPtr buffer = Marshal.AllocHGlobal(size);
+                try {
+                    if (!QueryInformationJobObject(job, 3, buffer, size, IntPtr.Zero)) {
+                        Win32Exception error = Error();
+                        if (error.NativeErrorCode == MoreData && room < 1 << 20) continue;
+                        throw error;
+                    }
+                    int[] ids = new int[Marshal.ReadInt32(buffer, 4)];
+                    for (int i = 0; i < ids.Length; i++)
+                        ids[i] = (int)Marshal.ReadIntPtr(buffer, 8 + i * IntPtr.Size).ToInt64();
+                    return ids;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
             }
-            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        // Ends all in the job, the consoles too, without having to know the members.
+        public void Terminate() {
+            if (!TerminateJobObject(job, 1)) throw Error();
+        }
+
+        // Lets go of the handles. The processes run on.
+        public void Dispose() {
+            foreach (IntPtr console in consoles.Values) CloseHandle(console);
+            consoles.Clear();
+            if (job != IntPtr.Zero) CloseHandle(job);
+            job = IntPtr.Zero;
         }
     }
 }
@@ -137,40 +160,62 @@ function Get-HeldProcess {
     }
 }
 
-function Get-LaunchedPrograms {
-    # What runs in the job besides the consoles and their window hosts.
-    param($Launch)
-    foreach ($id in @($Launch.Members())) {
-        if ($Launch.IsConsole($id)) { continue }
-        $process = Get-HeldProcess -ProcessId $id
-        if ($null -eq $process) {
-            # Gone, or not to be opened. The second kind is still in the job.
-            if (@($Launch.Members()) -contains $id) { [pscustomobject]@{ Id = $id; Process = $null } }
-            continue
-        }
+function Stop-LaunchedProgram {
+    # Stops one member of the job. $true when nothing is left to do about it.
+    param($Launch, [int]$Id)
+    if ($Launch.IsConsole($Id)) { return $true }
+    $process = Get-HeldProcess -ProcessId $Id
+    # Gone, or not to be opened. The second kind is still in the job.
+    if ($null -eq $process) { return @($Launch.Members()) -notcontains $Id }
+    try {
         # The id may have passed on between the list and the handle.
-        if (-not $Launch.Contains($process.Handle)) { continue }
-        if (@('conhost', 'OpenConsole') -contains $process.ProcessName) { continue }
-        [pscustomobject]@{ Id = $id; Process = $process }
+        if (-not $Launch.Contains($process.Handle)) { return $true }
+        if (@('conhost', 'OpenConsole') -contains $process.ProcessName) { return $true }
+        Write-Host "  Stopper proces $Id fra den mislykkede start." -ForegroundColor Yellow
+        $process.Kill()
+        return $process.WaitForExit(5000)
+    }
+    finally {
+        $process.Dispose()
     }
 }
 
 function Stop-LaunchedStack {
-    # Stops every program this start has running, and returns the ids of those that
-    # would not stop. The consoles stay: the backend's shows why the start failed.
-    # A console that had not come to its program yet can no longer start it.
+    # Stops every program this start has running. The consoles stay, since the
+    # backend's shows why the start failed, and one that had not come to its program
+    # yet can no longer start it. When a step fails, the rest is still done, and in
+    # the end the whole job is ended, consoles and all: nothing may be left behind
+    # because the cleanup could not see it. Throws when even that cannot be done.
     param($Launch)
-    $Launch.Freeze()
-    foreach ($program in @(Get-LaunchedPrograms -Launch $Launch)) {
-        if ($null -eq $program.Process) { continue }
-        Write-Host "  Stopper proces $($program.Id) fra den mislykkede start." -ForegroundColor Yellow
-        try {
-            $program.Process.Kill()
-            [void]$program.Process.WaitForExit(5000)
-        }
-        catch {
-            Write-Warning "Proces $($program.Id) kunne ikke stoppes: $($_.Exception.Message)"
+    $whole = $false
+    try {
+        $Launch.Freeze()
+    }
+    catch {
+        Write-Warning "Starten kunne ikke låses for nye processer: $($_.Exception.Message)"
+        $whole = $true
+    }
+    try {
+        foreach ($id in @($Launch.Members())) {
+            $done = $false
+            try {
+                $done = Stop-LaunchedProgram -Launch $Launch -Id $id
+            }
+            catch {
+                Write-Warning "Proces $id kunne ikke stoppes: $($_.Exception.Message)"
+            }
+            if (-not $done) { $whole = $true }
         }
     }
-    return @(Get-LaunchedPrograms -Launch $Launch | ForEach-Object { $_.Id })
+    catch {
+        Write-Warning "Startens processer kunne ikke læses: $($_.Exception.Message)"
+        $whole = $true
+    }
+    if (-not $whole) { return }
+
+    Write-Warning "Hele starten lukkes, også dens vinduer."
+    $Launch.Terminate()
+    $deadline = (Get-Date).AddSeconds(10)
+    while (@($Launch.Members()).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    foreach ($id in @($Launch.Members())) { Write-Warning "Proces $id fra den mislykkede start kører stadig." }
 }

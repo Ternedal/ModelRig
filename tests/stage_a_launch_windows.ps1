@@ -30,7 +30,21 @@ New-Item -ItemType Directory -Path $root | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'clone failed' }
 
 Set-Content -LiteralPath (Join-Path $repo 'uvicorn.py') -Encoding ASCII -Value @'
-import socket, time
+import json, os, socket, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+if os.path.exists("healthy.txt"):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"status": "ok", "configured": True, "running": True,
+                               "resources_open": True, "last_error": None}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    HTTPServer(("127.0.0.1", 8099), Handler).serve_forever()
+
 s = socket.socket()
 try:
     s.bind(("127.0.0.1", 8099)); s.listen(5)
@@ -38,6 +52,8 @@ except OSError:
     pass
 time.sleep(1200)
 '@
+
+function Test-Firewall { $null -ne (Get-NetFirewallRule -DisplayName 'ModelRig Stage A phone test 8080' -ErrorAction SilentlyContinue) }
 
 function Get-Owner([int]$Port) {
     $found = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -89,6 +105,13 @@ function Invoke-FailedStart([string]$Label, [switch]$ForeignState) {
             $other = [int](@(Get-Workers | Where-Object { $before -notcontains $_ }) + 0)[0]
         }
     }
+    # Somebody asks for a stop, or starts another, while this start is under way.
+    $refused = $false
+    if ($ForeignState) {
+        $said = (& cmd.exe /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""$script"" -Stop 2>&1") -join "`n"
+        $refused = $LASTEXITCODE -ne 0 -and $said -match 'andet vindue' -and (Get-Owner 8099) -eq $worker -and (Test-Firewall)
+    }
+
     # Another run's state file, naming a process that is not ours to stop.
     $state = Join-Path $repo 'validation\stage-a-runtime\phone-test-state.json'
     if ($ForeignState) {
@@ -100,11 +123,9 @@ function Invoke-FailedStart([string]$Label, [switch]$ForeignState) {
     Write-Host $text
     return [pscustomobject]@{
         ExitCode = $run.ExitCode; Worker = $worker; Backend = $backend; Other = $other
-        Workers = @(Get-Workers); Port8099 = (Get-Owner 8099); Port8080 = (Get-Owner 8080); State = (Test-Path -LiteralPath $state); Text = $text
+        Workers = @(Get-Workers); Port8099 = (Get-Owner 8099); Port8080 = (Get-Owner 8080); Refused = $refused; State = (Test-Path -LiteralPath $state); Text = $text
     }
 }
-
-function Test-Firewall { $null -ne (Get-NetFirewallRule -DisplayName 'ModelRig Stage A phone test 8080' -ErrorAction SilentlyContinue) }
 
 try {
     Write-Output "PowerShell $($PSVersionTable.PSVersion)"
@@ -162,7 +183,7 @@ try {
     [void](Wait-Sleepers 1)
     Start-Process -FilePath $env:ComSpec -ArgumentList '/c', "`"$plain`"" -WindowStyle Hidden
     $all = @(Wait-Sleepers 2)
-    $left = @(Stop-LaunchedStack -Launch $job)
+    $left = @(Stop-LaunchedStack -Launch $job 3>&1)
     Start-Sleep -Seconds 1
     $now = @(Get-Sleepers)
     Check ($all.Count -eq 2 -and $left.Count -eq 0 -and $now.Count -eq 1 -and $null -ne (Get-Process -Id $console -ErrorAction SilentlyContinue)) "one of two with the same command line is stopped, and its console stays ($($all.Count), $($left.Count), $($now.Count))"
@@ -177,7 +198,7 @@ try {
     $deadline = (Get-Date).AddSeconds(20)
     while ($null -ne (Get-Process -Id $console -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     $orphan = $null -eq (Get-Process -Id $console -ErrorAction SilentlyContinue)
-    $left = @(Stop-LaunchedStack -Launch $job)
+    $left = @(Stop-LaunchedStack -Launch $job 3>&1)
     $now = @(Get-Sleepers)
     Check ($all.Count -eq 1 -and $orphan -and $left.Count -eq 0 -and $now.Count -eq 0) "a program whose launchers have all ended is stopped ($($all.Count), $orphan, $($left.Count), $($now.Count))"
 
@@ -192,7 +213,7 @@ try {
     [void](Start-InJob $job '/k' $spin)
     Start-Sleep -Seconds 2
     $early = Test-Path -LiteralPath $mark
-    $left = @(Stop-LaunchedStack -Launch $job)
+    $left = @(Stop-LaunchedStack -Launch $job 3>&1)
     Set-Content -LiteralPath $go -Value 'go' -Encoding ASCII
     $deadline = (Get-Date).AddSeconds(30)
     while (-not (Test-Path -LiteralPath $mark) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
@@ -200,6 +221,25 @@ try {
     $reached = Test-Path -LiteralPath $mark
     $now = @(Get-Sleepers)
     Check (-not $early -and $reached -and $left.Count -eq 0 -and $now.Count -eq 0) "a console that comes to its program after the cleanup cannot start it ($early, $reached, $($left.Count), $($now.Count))"
+
+    # More processes than the first question to the job has room for.
+    $many = New-Batch 'many.cmd' (@(1..24 | ForEach-Object { "start /b $sleeper" }))
+    $job = New-Object Kaliv.StageALaunch
+    [void](Start-InJob $job '/k' $many)
+    $all = @(Wait-Sleepers 24)
+    $left = @(Stop-LaunchedStack -Launch $job 3>&1)
+    $now = @(Get-Sleepers)
+    Check ($all.Count -eq 24 -and $left.Count -eq 0 -and $now.Count -eq 0) "24 programs are all found and stopped ($($all.Count), $($left.Count), $($now.Count))"
+
+    # The last resort, for a cleanup that cannot see what it has to stop.
+    $job = New-Object Kaliv.StageALaunch
+    $console = Start-InJob $job '/k' $plain
+    [void](Wait-Sleepers 1)
+    $job.Terminate()
+    Start-Sleep -Seconds 2
+    $now = @(Get-Sleepers)
+    Check ($now.Count -eq 0 -and $job.Members().Count -eq 0) "ending the job ends its program and console ($($now.Count))"
+    $job.Dispose()
 
     # A start that succeeds: its script ends, and the program runs on.
     $child = New-Batch 'child.ps1' @()
@@ -218,6 +258,7 @@ Start-Sleep -Seconds 3
     # --- a start whose worker never gets healthy ---
     $with = Invoke-FailedStart 'with-cleanup' -ForeignState
     Check ($with.ExitCode -ne 0 -and $with.Worker -ne 0 -and $with.Backend -ne 0) 'the start failed after both programs were up'
+    Check $with.Refused 'a stop from another window is refused meanwhile, and changes nothing'
     Check ($with.Text -match '8099/healthz') 'it failed because the worker was not healthy'
     Check ($with.Workers -notcontains $with.Worker -and $with.Port8099 -eq 0) 'its worker is gone and port 8099 is free'
     Check ($with.Port8080 -eq 0) 'its backend is gone and port 8080 is free'
@@ -230,6 +271,34 @@ Start-Sleep -Seconds 3
     $alone = Invoke-FailedStart 'alone'
     Check ($alone.ExitCode -ne 0 -and $alone.Port8099 -eq 0 -and $alone.Port8080 -eq 0 -and -not (Test-Firewall)) 'a failed start on its own frees both ports and removes the firewall rule'
     Stop-Leftovers
+
+    # --- a start that succeeds, with the backend and a worker that answers ---
+    Set-Content -LiteralPath (Join-Path $repo 'healthy.txt') -Value 'yes' -Encoding ASCII
+    $script = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
+    $good = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root 'good.log') `
+        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-PlannerModel', 'none', '-EnableSchedulerPilot'
+    $null = $good.Handle
+    [void]$good.WaitForExit(300000)
+    Write-Host (Get-Content -Raw -LiteralPath (Join-Path $root 'good.log'))
+    Start-Sleep -Seconds 3
+    $backendOk = (Invoke-RestMethod -Uri 'http://127.0.0.1:8080/healthz' -TimeoutSec 10).status
+    $workerOk = (Invoke-RestMethod -Uri 'http://127.0.0.1:8099/healthz' -TimeoutSec 10).status
+    Check ($good.HasExited -and $good.ExitCode -eq 0 -and $backendOk -eq 'ok' -and $workerOk -eq 'ok' -and (Test-Firewall)) "after a whole start that succeeds, backend and worker still answer ($($good.ExitCode), $backendOk, $workerOk)"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Stop | Out-Null
+    Start-Sleep -Seconds 1
+    Check ((Get-Owner 8080) -eq 0 -and (Get-Owner 8099) -eq 0 -and -not (Test-Firewall)) 'and the ordinary stop still ends them'
+    Remove-Item -LiteralPath (Join-Path $repo 'healthy.txt') -Force
+    Stop-Leftovers
+
+    # --- a start that cannot get its job ---
+    $phone = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
+    $original = [IO.File]::ReadAllText($phone)
+    $line = '$launch = New-Object Kaliv.StageALaunch'
+    if (($original.Split([string[]]@($line), [StringSplitOptions]::None)).Count -ne 2) { throw 'the job moved' }
+    [IO.File]::WriteAllText($phone, $original.Replace($line, "throw 'no job here'"), (New-Object Text.UTF8Encoding $true))
+    $said = (& cmd.exe /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""$phone"" -PlannerModel none 2>&1") -join "`n"
+    Check ($LASTEXITCODE -ne 0 -and $said -match 'no job here' -and -not (Test-Firewall) -and (Get-Owner 8080) -eq 0) 'a start that cannot get its job leaves no firewall rule and starts nothing'
+    [IO.File]::WriteAllText($phone, $original, (New-Object Text.UTF8Encoding $true))
 
     # --- the same start without the cleanup: this is what the rig day saw ---
     $phone = Join-Path $repo 'scripts\stage-a-phone-test.ps1'
@@ -247,5 +316,5 @@ finally {
 }
 
 Write-Output "===== STAGE A LAUNCH ON WINDOWS: $script:passed passed, $script:failed failed ====="
-if ($script:failed -gt 0 -or $script:passed -ne 14) { exit 1 }
+if ($script:failed -gt 0 -or $script:passed -ne 20) { exit 1 }
 exit 0
