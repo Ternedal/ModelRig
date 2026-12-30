@@ -215,16 +215,35 @@ def _walk(path: str) -> tuple[list[str], list[str]]:
     return sorted(files), sorted(links)
 
 
+def _unfolded(path: str) -> str:
+    """From the root. What `..` leads back from can be a link, and then only the disk knows where that is. Windows
+    takes it out of the name before it looks."""
+    return os.path.abspath(path) if os.name == "nt" else os.path.join(os.getcwd(), path)
+
+
+def _dead_end(item: Item) -> str:
+    """The first link on the way that leads to nothing, or none. A database may itself be a link to one that is not made yet."""
+    path, seen = _unfolded(item.path), set()
+    while path not in seen:
+        seen.add(path)
+        for step in (*reversed(Path(path).parents), Path(path)):
+            if os.path.lexists(step) and not os.path.exists(step):
+                if item.kind == "dir" or step != Path(path):
+                    return str(step)
+                path = os.path.join(os.path.dirname(path), os.readlink(step))
+                break
+    return ""
+
+
 def _is_there(item: Item) -> bool:
     """False if there is nothing yet. What is out of reach, or set to a place that cannot be, is not nothing, and raises."""
     try:
         os.stat(item.path)
         return True
     except FileNotFoundError:
-        path = Path(os.path.abspath(item.path))
-        for step in (*reversed(path.parents), *([path] if item.kind == "dir" else [])):  # a database may be a link to one not made yet
-            if os.path.lexists(step) and not os.path.exists(step):
-                raise FileNotFoundError(f"{item.path} is set for {item.key}, and {step} is a link to nothing") from None
+        dead = _dead_end(item)
+        if dead:
+            raise FileNotFoundError(f"{item.path} is set for {item.key}, and {dead} is a link to nothing") from None
         above = next((str(folder) for folder in Path(os.path.realpath(item.path)).parents if os.path.lexists(folder)), "")
         if above and not os.path.isdir(above):
             raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
@@ -264,20 +283,27 @@ def _families(path: str) -> set[str]:
     return {name.casefold() for name in _spelled(path)}
 
 
-def _spelled(path: str) -> set[str]:
+def _spelled(path: str) -> dict[str, str]:
+    """What a file belongs with, and in which letters. SQLite's own endings are in small ones: a log with another is
+    one only where case does not count, and is no log of the database where it does."""
     name = os.path.basename(path)
-    return {name, *(name[:-len(end)] for end in _LOG_NAMES if name.casefold().endswith(end))}
+    return {name: name, **{name[:-len(end)]: name[:-len(end)] if name.endswith(end) else name for end in _LOG_NAMES if name.casefold().endswith(end)}}
 
 
 def _as_its_database(path: str) -> str:
     """What a log is called in the backup. Where case does not count it can be in other letters than its database,
-    and would be lost to it where case does. It gets the database's, so that in a backup only the same letters belong together."""
+    and would be lost to it where case does. It gets the name SQLite looks for, so that in a backup only the same letters
+    belong together. They are one if the disk finds it by that name and has none that is called so: two names of the
+    same file, by a link, are two notes."""
     folder, name = os.path.split(path)
-    for end in _LOG_NAMES:
-        if name.casefold().endswith(end):
-            for other in os.listdir(folder):
-                its_log = os.path.join(folder, other + end)
-                if other != name[:-len(end)] and other.casefold() == name[:-len(end)].casefold() and os.path.lexists(its_log) and os.path.samefile(its_log, path) and _of_sqlite(path):
+    if not name.casefold().endswith(_LOG_NAMES):
+        return path
+    names = os.listdir(folder)
+    for database in names:
+        for end in _LOG_NAMES:
+            its_log, whole = os.path.join(folder, database + end), os.path.join(folder, database)
+            if (database + end).casefold() == name.casefold() and database + end not in names and os.path.lexists(its_log) and os.path.samefile(its_log, path):
+                if _of_sqlite(path) or (os.path.isfile(whole) and _of_sqlite(whole)):
                     return its_log
     return path
 
@@ -289,9 +315,11 @@ def _mixed(put: list[tuple[str, str, bool]]) -> list[str]:
     of_sqlite: set[tuple[str, str]] = set()
     goes: dict[tuple[str, str], list[str]] = {}
     for member, dest, sqlite in put:
-        for family in _spelled(member):
+        for family, letters in _spelled(member).items():
+            if letters != family and os.path.normcase(letters) == letters:
+                continue  # its ending is not SQLite's, and case counts here
             here = (os.path.normcase(os.path.dirname(dest)), os.path.normcase(family))
-            from_where.setdefault(here, set()).add((os.path.dirname(member), family))
+            from_where.setdefault(here, set()).add((os.path.dirname(member), letters))
             goes.setdefault(here, []).append(member.removeprefix("data/"))
             if sqlite:
                 of_sqlite.add(here)
@@ -450,6 +478,8 @@ def _create(out_dir: str, work: str) -> str:
                     # A note is copied as the file it is, whatever is in it, and so is what lies beside it. Copied
                     # first, so that what is written down about it is about the same bytes, also if it is in use.
                     rel, note = os.path.relpath(_as_its_database(f), it.path).replace(os.sep, "/"), os.path.join(work, _WORK_NOTE)
+                    if rel in filed:
+                        raise FileExistsError(f"two notes would have the same name in the backup: {rel}")
                     shutil.copyfile(f, note)
                     filed[rel] = _sha256_file(note)
                     tar.add(note, arcname=f"data/{it.key}/{rel}")
@@ -991,13 +1021,13 @@ def _way_to(path: str) -> set[str]:
     """Every name on the way to a file that is a link, and the file it ends with: if one of them became
     something else, the path would no longer lead there. A name is given by the real folder it is in."""
     on_the_way: set[str] = set()
-    todo = [os.path.abspath(path)]
+    todo = [_unfolded(path)]
     while todo:
         name = todo.pop()
         part = Path(name)
         for step in (*reversed(part.parents), part):
             here = os.path.join(os.path.realpath(step.parent), step.name)
-            if step.name and os.path.lexists(step) and _leads_elsewhere(str(step)) and here not in on_the_way:
+            if step.name not in ("", "..") and os.path.lexists(step) and _leads_elsewhere(str(step)) and here not in on_the_way:
                 on_the_way.add(here)
                 todo.append(os.path.join(os.path.dirname(here), os.readlink(step)))
     return {*on_the_way, os.path.realpath(path)}

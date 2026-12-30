@@ -166,7 +166,8 @@ names that are there belong together is judged as if case did not count, and whi
 A text that is only called as the log of a text is a note like others.
 
 In a backup a log belongs to the database in the same folder and the same letters. If the two are one on the disk but in
-other letters, as they can be on Windows, the log gets its database's letters in the backup. If a restore would make one
+other letters, as they can be on Windows, the log gets the name SQLite looks for in the backup, its ending too. Two
+names of the same file, by a link, are two notes. If a restore would make one
 of two that are not, because two folders are one by a link or because case does not count, it is refused before anything
 is replaced. A backup from v2.0.23 or before, made on Windows with a database and its log in other letters, is refused
 there too: rename the log in a copy that is unpacked by hand.

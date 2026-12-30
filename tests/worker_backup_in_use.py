@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Backups of a rig that runs, and how long one with personal memory lasts (U2-M1i, activation stop 3)."""
+import contextlib
 import io
 import itertools
 import ntpath
@@ -785,6 +786,62 @@ if os.name == "nt":
 else:
     backup.restore(strangers, force=True)
     check(says_now(note) == [("A",)] and (rig / "notes" / "TO.db-wal").read_bytes() == b_wal, "two that are not one here either are put back as they were")
+no_notes()
+
+# The ending can be in other letters too, and the log can be empty. What it gets is the name SQLite looks for.
+def insensitive(real):
+    """Finds a file as Windows does. The folder still says what it is called."""
+    def looks(path, *more):
+        path = str(path)
+        folder = os.path.dirname(path)
+        if folder == str(rig / "notes"):
+            path = next((os.path.join(folder, name) for name in os.listdir(folder) if name.casefold() == os.path.basename(path).casefold()), path)
+        return real(path, *more)
+    return looks
+
+
+for its_name, end, content in (("to.db-WAL", "-wal", a_wal), ("TO.db-Wal", "-wal", a_wal), ("to.db-WAL", "-wal", b""), ("to.db-JOURNAL", "-journal", b"")):
+    note.write_bytes(a_first)
+    (rig / "notes" / its_name).write_bytes(content)
+    as_there = mock.patch.multiple(os.path, lexists=insensitive(os.path.lexists), samefile=insensitive(os.path.samefile)) if os.name != "nt" else contextlib.nullcontext()
+    with as_there:
+        moved = backup.create(str(Path(base.name) / "endings"))
+    named = sorted(backup._read_manifest(moved)["files"]["notes"]["files"])
+    check(named == ["to.db", "to.db" + end], f"{its_name} with {len(content)} bytes is called as SQLite calls it, where they are one", named)
+    shutil.rmtree(rig / "notes")
+    (rig / "notes").mkdir()
+    counts = os.name != "nt" or subprocess.run(["fsutil", "file", "setCaseSensitiveInfo", str(rig / "notes"), "enable"], capture_output=True).returncode == 0
+    backup.restore(moved, force=True)
+    check(says_now(note) == [("A i loggen" if content else "A",)], f"and what is in it is there after a move to a folder {'where case counts' if counts else 'like the first (WITHOUT case)'}")
+    shutil.rmtree(rig / "notes")
+    (rig / "notes").mkdir()
+apart = [("data/notes/to.db", str(note), True), ("data/notes/to.db-WAL", str(rig / "notes" / "to.db-WAL"), True)]
+check(bool(backup._mixed(apart)) is (os.name == "nt"), "an ending in other letters, that was not one where it was made, is a stranger only where case does not count")
+with mock.patch.object(os.path, "normcase", str.lower):
+    check(backup._mixed(apart) == ["notes/to.db", "notes/to.db-WAL"], "and is named there")
+
+# Two names are two notes, though they are one file on the disk.
+if os.name != "nt":
+    for how in (os.link, os.symlink):
+        note.write_bytes(a_first)
+        (rig / "notes" / "to.db-wal").write_bytes(a_wal)
+        for other in ("TO.db-wal", "to.db-WAL"):
+            how(rig / "notes" / "to.db-wal" if how is os.link else "to.db-wal", rig / "notes" / other)
+        three = backup.create(str(Path(base.name) / "names"))
+        named = sorted(backup._read_manifest(three)["files"]["notes"]["files"])
+        check(named == ["TO.db-wal", "to.db", "to.db-WAL", "to.db-wal"] and backup.verify(three)["restorable"], f"names made with {how.__name__} are notes of their own", named)
+        no_notes()
+        backup.restore(three, force=True)
+        check(says_now(note) == [("A i loggen",)] and (rig / "notes" / "TO.db-wal").read_bytes() == a_wal, "and all are put back")
+        no_notes()
+(rig / "notes" / "en.md").write_bytes(b"1")
+(rig / "notes" / "to.md").write_bytes(b"2")
+said = io.StringIO()
+with mock.patch.object(backup, "_as_its_database", lambda _path: str(rig / "notes" / "en.md")), redirect_stderr(said):
+    code = backup.main(["create", "--out", str(Path(base.name) / "same-name")])
+check(code == 1 and "NOT MADE" in said.getvalue() and not [*(Path(base.name) / "same-name").glob("*.tar.gz")], "two notes with the same name in the backup end it before it is there", said.getvalue())
+no_notes()
+
 two_spellings = [("data/notes/to.db", str(note), True), ("data/notes/TO.db-wal", str(rig / "notes" / "TO.db-wal"), True)]
 with mock.patch.object(os.path, "normcase", str.lower):
     check(backup._mixed(two_spellings) == ["notes/TO.db-wal", "notes/to.db"], "where case does not count they are named")
@@ -888,6 +945,24 @@ for what, place in places.items():
         with redirect_stderr(said), redirect_stdout(io.StringIO()):
             code = backup.main(["create", "--out", str(Path(base.name) / "no-folder")])
         check(code == 1 and "NOT MADE" in said.getvalue(), f"nor one that {what}", said.getvalue())
+if os.name != "nt":
+    # What `..` leads back from is for the disk to say, and a link can lead to a place under one that leads nowhere.
+    (rig / "fysisk" / "under").mkdir(parents=True)
+    (rig / "genvej").symlink_to(rig / "fysisk" / "under")
+    (rig / "fremtid").symlink_to(rig / "findes-ikke")
+    (rig / "kommer.db").symlink_to(rig / "fysisk" / "kommer.db")
+    (rig / "forbi.db").symlink_to(rig / "til-ingenting" / "kommer.db")
+    for setting, place, fine in (
+        ("KALIV_TOOLS_DIR", f"{rig}/til-ingenting/../noter", False), ("KALIV_TOOLS_DIR", f"{rig}/genvej/../fremtid/noter", True),
+        ("KALIV_AUDIT_DB", f"{rig}/kommer.db", True), ("KALIV_AUDIT_DB", f"{rig}/forbi.db", False),
+    ):
+        said = io.StringIO()
+        with mock.patch.dict(os.environ, {setting: place}), redirect_stderr(said), redirect_stdout(io.StringIO()):
+            code = backup.main(["create", "--out", str(Path(base.name) / "the-way")])
+        check(("NOT MADE" not in said.getvalue()) if fine else (code == 1 and "is a link to nothing" in said.getvalue()), f"{setting} as {place.removeprefix(str(rig))} is {'fine' if fine else 'said'}", said.getvalue())
+    for made in ("genvej", "fremtid", "kommer.db", "forbi.db"):
+        (rig / made).unlink()
+    shutil.rmtree(rig / "fysisk")
 with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(rig / "ikke" / "lavet" / "endnu")}):
     check(backup.verify(backup.create(str(Path(base.name) / "not-yet")))["ok"], "one that is not made yet is nothing to stop for")
 far_notes = Path(base.name) / "far-notes"
