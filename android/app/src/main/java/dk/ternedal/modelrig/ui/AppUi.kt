@@ -3164,28 +3164,33 @@ private fun ChatScreen(
                 TextButton(onClick = { openAttempt++ }) { Text("Prøv igen", color = KalivTheme.colors.signal) }
             }
         } else if (messages.isEmpty()) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
-                // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
-                ChatEmptyState(
-                    source = dk.ternedal.modelrig.logic.AnswerSource.text(
-                        mode = mode,
-                        hasCloudKey = store.cloudKey != null,
-                        voiceUsesCloud = voiceUsesCloud,
-                        autoCloudFallback = autoFallback,
-                    ),
-                    suggestions = listOf(
-                        "Opsummér et dokument",
-                        "Forklar en fejl i min kode",
-                        "Udkast til en e-mail",
-                    ),
-                    onSuggestion = { input = it },
-                )
+            // U5-V4b: read again after every stored change, so a conversation that was deleted or
+            // renamed meanwhile is not offered as it was. One that cannot be read is not offered.
+            val stored by ChatDb.historyChanges.collectAsState()
+            val last by produceState<ChatDb.Continue?>(null, stored, convId) {
+                value = withContext(Dispatchers.IO) { runCatching { db.toContinue(except = convId) }.getOrNull() }
             }
+            // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
+            // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
+            ChatEmptyState(
+                source = dk.ternedal.modelrig.logic.AnswerSource.text(
+                    mode = mode,
+                    hasCloudKey = store.cloudKey != null,
+                    voiceUsesCloud = voiceUsesCloud,
+                    autoCloudFallback = autoFallback,
+                ),
+                suggestions = listOf(
+                    "Opsummér et dokument",
+                    "Forklar en fejl i min kode",
+                    "Udkast til en e-mail",
+                ),
+                onSuggestion = { input = it },
+                modifier = Modifier.weight(1f),
+                // Not while another one is being opened, nor in the middle of a spoken turn.
+                continueTitle = last?.title?.takeIf { !opening.closed && !busy && !recording && !voiceBusy },
+                // The same way in as from the list of conversations.
+                onContinue = { last?.let { onConvChanged(it.id) } },
+            )
         } else {
             dk.ternedal.modelrig.ui.chat.ReadingList(
                 state = listState,

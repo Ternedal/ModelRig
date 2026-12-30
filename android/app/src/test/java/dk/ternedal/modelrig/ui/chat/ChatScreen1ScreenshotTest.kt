@@ -1,13 +1,11 @@
 package dk.ternedal.modelrig.ui.chat
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -45,21 +43,16 @@ class ChatScreen1ScreenshotTest {
             Spacer(Modifier.height(12.dp)) // statusbar-zone (systemets i drift)
             ChatTopBar(dark = KalivTheme.colors.isDark, onToggleDark = {}, onOverflow = {})
             ChatChipRow(modelLabel = "qwen3:14b", onModel = {}, onRag = {}, onTools = {})
-            Column(
-                modifier = Modifier.fillMaxSize().weight(1f),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ChatEmptyState(
-                    source = dk.ternedal.modelrig.logic.AnswerSource.LOCAL,
-                    suggestions = listOf(
-                        "Opsumm\u00e9r et dokument",
-                        "Forklar en fejl i min kode",
-                        "Udkast til en e-mail",
-                    ),
-                    onSuggestion = {},
-                )
-            }
+            ChatEmptyState(
+                source = dk.ternedal.modelrig.logic.AnswerSource.LOCAL,
+                suggestions = listOf(
+                    "Opsumm\u00e9r et dokument",
+                    "Forklar en fejl i min kode",
+                    "Udkast til en e-mail",
+                ),
+                onSuggestion = {},
+                modifier = Modifier.weight(1f),
+            )
             ChatComposer(
                 text = "",
                 placeholder = "Skriv til Kaliv \u2026",
