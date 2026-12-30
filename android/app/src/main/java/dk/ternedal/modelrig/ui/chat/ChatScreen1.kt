@@ -29,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dk.ternedal.modelrig.R
+import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.ui.components.ChipRow
 import dk.ternedal.modelrig.ui.theme.KalivTheme
 import dk.ternedal.modelrig.ui.theme.KalivTokens
@@ -233,12 +235,13 @@ fun ChatEmptyState(
     suggestions: List<String>,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier,
-    /** The last conversation's title, or null when there is none to go on with. */
-    continueTitle: String? = null,
-    onContinue: () -> Unit = {},
+    /** The conversation to go on with, or null when there is none. */
+    last: ChatDb.Continue? = null,
+    /** Gets the conversation that the pressed card showed, whatever [last] has become since. */
+    onContinue: (ChatDb.Continue) -> Unit = {},
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val low = maxHeight < if (continueTitle == null) LOW_START else LOW_START + CONTINUE_ROOM
+        val low = maxHeight < if (last == null) LOW_START else LOW_START + CONTINUE_ROOM
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -280,8 +283,11 @@ fun ChatEmptyState(
                 modifier = Modifier.widthIn(max = 308.dp).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                if (continueTitle != null) {
-                    StartCard(continueTitle.ifBlank { "(uden titel)" }, onContinue, label = "Forts\u00e6t")
+                if (last != null) {
+                    // One card per conversation: a press begun on one never ends on another.
+                    key(last.id) {
+                        StartCard(last.title.ifBlank { "(uden titel)" }, { onContinue(last) }, label = "Forts\u00e6t")
+                    }
                 }
                 suggestions.forEach { s -> StartCard(s, { onSuggestion(s) }) }
             }

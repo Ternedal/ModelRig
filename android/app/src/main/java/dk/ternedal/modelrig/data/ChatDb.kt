@@ -778,6 +778,14 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             arrayOf((except ?: -1L).toString()),
         ).use { c -> if (c.moveToFirst()) Continue(c.getLong(0), c.getString(1)) else null }
 
+    /** Whether [offer] still is what the card said: here, under that name, and possible to go on with. */
+    fun canContinue(offer: Continue): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM conversation c WHERE id=? AND title=? AND rig_deleted_at IS NULL " +
+                "AND EXISTS (SELECT 1 FROM message m WHERE m.conv_id=c.id)",
+            arrayOf(offer.id.toString(), offer.title),
+        ).use { it.moveToFirst() }
+
     /** U5-V6a: the conversations (or just [only]) with a mark that a reopened message would show too. */
     private fun cloudAnswered(only: Long?): Set<Long> {
         val found = HashSet<Long>()

@@ -4,8 +4,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +23,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
+import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.logic.AnswerSource
 import dk.ternedal.modelrig.ui.theme.ModelRigTheme
 import org.junit.Assert.assertEquals
@@ -47,7 +52,7 @@ class StartScreenSpaceTest {
                 Column(Modifier.fillMaxWidth().height(height)) {
                     ChatEmptyState(
                         AnswerSource.LOCAL, cards, { pressed += it }, Modifier.weight(1f),
-                        continueTitle = last, onContinue = { pressed += "last" },
+                        last = last?.let { ChatDb.Continue(1, it) }, onContinue = { pressed += "last" },
                     )
                 }
             }
@@ -90,6 +95,27 @@ class StartScreenSpaceTest {
     fun nothingToGoOnWithIsNotOffered() {
         show(640.dp, last = null)
         assertEquals(0, compose.onAllNodesWithText("Fortsæt", substring = true).fetchSemanticsNodes().size)
+    }
+
+    /** P2.1 on #2788: the offer changes, and the old card is pressed before it is drawn again. */
+    @Test
+    fun aPressIsForTheConversationTheCardShowed() {
+        var offer by mutableStateOf(ChatDb.Continue(1, "Ferie"))
+        val got = mutableListOf<ChatDb.Continue>()
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                ChatEmptyState(AnswerSource.LOCAL, cards, {}, last = offer, onContinue = { got += it })
+            }
+        }
+        val press = compose.onNodeWithText("Ferie").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnUiThread {
+            offer = ChatDb.Continue(2, "Skat")
+            press()
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(ChatDb.Continue(1, "Ferie")), got)
+        compose.onNodeWithText("Skat").performClick()
+        assertEquals(2L, got.last().id)
     }
 
     @Test

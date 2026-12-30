@@ -52,7 +52,7 @@ class ChatScreen1ScreenshotTest {
                 ),
                 onSuggestion = {},
                 modifier = Modifier.weight(1f),
-                continueTitle = last,
+                last = last?.let { dk.ternedal.modelrig.data.ChatDb.Continue(1, it) },
             )
             ChatComposer(
                 text = "",
