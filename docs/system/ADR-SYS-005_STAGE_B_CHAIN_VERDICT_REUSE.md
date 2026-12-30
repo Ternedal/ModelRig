@@ -415,7 +415,7 @@ Hver gang havde commit'en altså en grøn `exact-head-qualification` på `main` 
 
 - Posten ligger i `actions/cache`. Er den smidt ud, eller har runneren fået en ny Python-patch siden kørslen på `main`, kører release-buildet kæden fuldt. Det koster tid, ikke sikkerhed.
 - En post under en commit hentes kun af et tag-build, så den lever højst 7 dage. Sættes tagget senere end det, kører buildet kæden fuldt. På de fire seneste releases gik der mellem 44 minutter og 27 timer.
-- En genkørsel på `main`, der henter per-SHA-cachen, gemmer ingen post, hverken grøn eller rød. Det er samme begrænsning som D10 i kvalifikations-workflowet; døgnkørslen er sikkerhedsnettet.
+- En genkørsel på `main`, der henter per-SHA-cachen, gemmer ingen grøn post: kæden kørte ikke selv i den. Bliver dens shards røde, gemmes den røde post (rettet 30/12, afsnit 12a: før gemte den ingenting, og et release-build kunne stå på en tidligere grøn kørsel af samme commit, selv om en senere var rød).
 - Et release-build, der genbruger, har ingen Stage B-shards i sin egen kørsel. Beviset er kørslen på `main`, som notitsen nævner, og den skal læses dér.
 
 **Fravalgt:** at spørge GitHubs API, om commit'ens `exact-head-qualification` har de ni kædejobs grønne. Det ville ikke afhænge af cachen, men det kræver `actions: read` i release-workflowet, og miljøet ville ikke indgå.

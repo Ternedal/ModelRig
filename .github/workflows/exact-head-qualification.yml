@@ -410,7 +410,8 @@ jobs:
           (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&
           needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&
           needs.stage-b-slices.outputs.chain_ran == 'success') ||
-          (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'success'))
+          (needs.stage-b-slices.result == 'failure' &&
+          (needs.stage-b-slices.outputs.admission_prefix == 'success' || needs.stage-b-slices.outputs.admission_cache_hit == 'true')))
         continue-on-error: true
         timeout-minutes: 2
         shell: bash
