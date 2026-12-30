@@ -1838,6 +1838,11 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
     old = aged(backup.create(str(out)), 45)
     with worker("0", "0"):
         check(looking() == 0, "with memory off nobody looks")
+    for api in ("0", "true", "1"):  # only what the backend takes as on
+        with mock.patch.dict(os.environ, {"KALIV_CONVERSATIONS_API": api}), worker("0", "0"):
+            check(looking() == (api == "1"), f"with memory off, and conversations set to {api}, {'one looks' if api == '1' else 'nobody does'}")
+    old.unlink(missing_ok=True)
+    old = aged(backup.create(str(out)), 45)
     with worker("0", "1"):
         check(looking() == 1 and until(lambda: not old.exists()), "with memory that is only read, the worker deletes old backups too")
     check(looking() == 0, "and has stopped when it is closed")
