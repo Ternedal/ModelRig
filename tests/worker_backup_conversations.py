@@ -421,7 +421,7 @@ else:
         its = None if 503 in answers else sorted(ident for ident, status in zip((A, B), answers) if status == 410)
         check(mine == its or (mine is None and what in strict), f"the list '{what}' is read here as the backend reads it", (mine, its, answers))
     # The other way round: a backend with another device list that starts on the same folder while a restore is at it.
-    (DATA / "another").mkdir()
+    (DATA / "another").mkdir(exist_ok=True)
     shutil.copyfile(DATA / "devices.json", DATA / "another" / "devices.json")
     shutil.rmtree(HERE)
     met = []
