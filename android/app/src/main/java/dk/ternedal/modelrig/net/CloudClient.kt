@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.net
 
+import dk.ternedal.modelrig.logic.KalivPersona
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,10 +18,11 @@ import java.util.concurrent.TimeUnit
  * message may reach Ollama Cloud; earlier turns stay on the device and the rig.
  * Enforced at the one place the app talks to the cloud directly, so every call
  * site (chat, retry, rig-down fallback) gets it, including future ones.
- * Instructions are kept: they are not conversation.
+ * Instructions are kept: they are not conversation. They no longer say that the answer comes from
+ * the rig (KalivPersona.forCloud).
  */
 internal fun cloudTurnMessages(messages: List<Pair<String, String>>): List<Pair<String, String>> {
-    val instructions = messages.takeWhile { it.first == "system" }
+    val instructions = messages.takeWhile { it.first == "system" }.map { (role, text) -> role to KalivPersona.forCloud(text) }
     val current = messages.lastOrNull { it.first == "user" }
     return instructions + listOfNotNull(current)
 }

@@ -32,6 +32,7 @@ from typing import Awaitable, Callable
 
 from . import body_session
 from . import ollama_client as oc
+from . import person_runtime
 from . import voice_asr
 from . import voice_tts
 
@@ -233,6 +234,7 @@ async def converse(
     on_chunk: "Callable[[dict], Awaitable[None]] | None" = None,
     on_transcript: "Callable[[str], Awaitable[None]] | None" = None,
     history: list[dict[str, str]] | None = None,
+    system: str | None = None,
 ) -> dict:
     """Run one full spoken turn from an audio file.
 
@@ -241,6 +243,12 @@ async def converse(
     by a large cloud model while ASR and TTS stay local on the rig. ASR/TTS
     cannot move: the models live here. The key is used for this call only and is
     never persisted.
+
+    system is the client's own instructions, the text a typed turn carries. The
+    selected person's personality takes precedence over it, exactly as in
+    /tools/chat (#752). Without either the model is told nothing, and what
+    answers aloud is not Kaliv but the bare model. A cloud turn carries neither:
+    the transcript is all that leaves the rig for a spoken question.
 
     on_transcript, if given, is awaited with the ASR text the moment it's ready
     (before any LLM/TTS), so a streaming caller can show the transcript first.
@@ -284,8 +292,13 @@ async def converse(
     # soon as it completes, so first audio is ready ASAP.
     # Never accept arbitrary roles or unbounded client-supplied context.
     # Cloud voice consent is scoped to this transcript, not prior local turns.
+    cloud = bool(llm_base_url or llm_api_key)
     prior = _bounded_voice_history(None if (llm_base_url or llm_api_key) else history)
-    messages = prior + [{"role": "user", "content": transcript}]
+    # Read once the words are there, so a person chosen meanwhile is the one that answers.
+    own = system.strip() if isinstance(system, str) else ""
+    system_text = None if cloud else person_runtime.resolve_system_prompt(own or None)[0]
+    messages = ([{"role": "system", "content": system_text}] if system_text else []) + prior
+    messages.append({"role": "user", "content": transcript})
     buffer = ""
     reply_parts: list[str] = []
     chunks: list[dict] = []

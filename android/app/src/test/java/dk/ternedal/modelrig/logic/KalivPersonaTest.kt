@@ -1,0 +1,62 @@
+package dk.ternedal.modelrig.logic
+
+import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.net.cloudTurnMessages
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** U4: the default may say "Anders' egen maskine" to the rig, and to nobody else. */
+class KalivPersonaTest {
+    private val claims = listOf("Anders' egen maskine", "lokal assistent", "riggens status")
+
+    @Test
+    fun theDefaultMakesItsClaimsOnTheRig() {
+        assertEquals(KalivPersona.DEFAULT, TokenStore.DEFAULT_SYSTEM)
+        for (claim in claims) assertTrue(claim, claim in KalivPersona.DEFAULT)
+    }
+
+    @Test
+    fun aCloudModelIsToldWhereItRunsAndIsStillKaliv() {
+        val cloud = KalivPersona.forCloud(KalivPersona.DEFAULT)
+        for (claim in claims) assertFalse(claim, claim in cloud)
+        assertTrue(cloud.startsWith(KalivPersona.CLOUD_IDENTITY))
+        for (kept in listOf("Du er Kaliv", "INGEN emojis", "Svar KORT", "Find ikke på")) assertTrue(kept, kept in cloud)
+        assertEquals("run twice", cloud, KalivPersona.forCloud(cloud))
+    }
+
+    @Test
+    fun theUsersOwnWordsAreLeftAsTheyAre() {
+        val own = "Svar som en pirat på min lokal assistent-maskine."
+        assertEquals(KalivPersona.CLOUD_IDENTITY + "\n\n" + own, KalivPersona.forCloud("  $own\n"))
+        assertEquals(KalivPersona.CLOUD_IDENTITY, KalivPersona.forCloud(" "))
+    }
+
+    /** Every direct call to the cloud goes through here: chat, retry and the fallback with the rig's instructions. */
+    @Test
+    fun aDirectCloudCallCarriesTheCloudsVersion() {
+        val sent = cloudTurnMessages(listOf("system" to KalivPersona.DEFAULT, "user" to "a", "assistant" to "b", "user" to "c"))
+        assertEquals(listOf("system" to KalivPersona.forCloud(KalivPersona.DEFAULT), "user" to "c"), sent)
+    }
+
+    /** The two tool routes (send and retry) go to the cloud through the rig, and say so themselves. */
+    @Test
+    fun theToolRoutesAndTheSpokenTurnPickByRoute() {
+        val rel = "src/main/java/dk/ternedal/modelrig/ui/AppUi.kt"
+        val src = listOf(File(rel), File("app/$rel")).first { it.isFile }.readText()
+        assertEquals(2, Regex("""system = if \(viaCloud\) dk\.ternedal\.modelrig\.logic\.KalivPersona\.forCloud\(sys\) else sys,""").findAll(src).count())
+        assertEquals("no other way", 0, Regex("""system = sys\b""").findAll(src).count())
+        assertEquals(1, Regex("""system = voiceSystemAtStart,""").findAll(src).count())
+        assertEquals(1, Regex("""val voiceSystemAtStart = if \(voiceKeyAtStart == null\) store\.rigSystem\.trim\(\) else null""").findAll(src).count())
+    }
+
+    /** The desktop has the same rule in its own copy; the lines it tells a cloud model are the same. */
+    @Test
+    fun theDesktopTellsTheCloudTheSame() {
+        val rel = "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/net/ChatRouter.kt"
+        val src = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, rel) }.first { it.isFile }.readText()
+        for (line in KalivPersona.CLOUD_IDENTITY.split(". ").map { it.trimEnd('.') }) assertTrue(line, line in src)
+    }
+}

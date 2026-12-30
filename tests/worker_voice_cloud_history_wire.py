@@ -170,6 +170,12 @@ def run():
                 check(set(req["body"]) == {"model", "messages", "stream"},
                       "cloud body carries no other context fields")
 
+            # U4: nor the instructions, however they are sent; a spoken cloud turn is the words alone.
+            sent.clear()
+            _post(client, route, llm_base_url=CLOUD, llm_api_key="test-only-key", system="PERSONA 4410")
+            check([r["body"].get("messages") for r in sent] == [[{"role": "user", "content": TRANSCRIPT}]],
+                  "cloud receives no instructions with a spoken turn")
+
             # A cloud URL without a key is still a cloud request: same rule.
             sent.clear()
             _post(client, route, llm_base_url=CLOUD)
