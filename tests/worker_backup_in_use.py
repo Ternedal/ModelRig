@@ -544,7 +544,9 @@ for what, files, says in (
     ("a log alone", {"loes.db-wal": log}, True), ("a log under another name", {"kopi.bin": log}, True),
     ("a journal alone", {"j.db-journal": b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"\0" * 600}, True), ("a journal that is used up", {"j.db-journal": used_up}, True),
     ("a log beside a database whose beginning is damaged", {"d.db": b"\xee" * 100 + another["another.db"][100:], "d.db-wal": another["another.db-wal"]}, True),
-    ("another program's database with its log", another, False), ("texts that are called as logs", {"a-wal": b"min note", "b.db-journal": b"dagbog"}, False),
+    ("a log beside another program's database of the same name", {"loes.db": another["another.db"], "loes.db-wal": log}, True),
+    ("a log beside its own database, of which only the first bytes are left", {"d.db": b"SQLite format 3\0" + b"\xee" * 8000, "d.db-wal": log}, True),
+    ("a log in capitals", {"LOES.DB-WAL": log}, True), ("another program's database without a log", {"another.db": another["another.db"]}, False), ("texts that are called as logs", {"a-wal": b"min note", "b.db-journal": b"dagbog"}, False),
 ):
     for name, content in files.items():
         (rig / "notes" / name).write_bytes(content)
@@ -650,18 +652,51 @@ note.write_bytes(store)
 Path(str(note) + "-wal").write_bytes(its_log)
 before = everything()
 check(refused(damaged_one, FileExistsError, force=True) and everything() == before, "nor is a damaged database put beside a log that could mend it into something else")
+no_notes()
 Path(str(note) + "-wal").write_bytes(b"en almindelig note")
 backup.restore(damaged_one, force=True)
 check(note.read_bytes()[:16] == b"\xee" * 16 and Path(str(note) + "-wal").read_bytes() == b"en almindelig note", "beside a text that is only called so it is put, and the text stays")
 no_notes()
-note.write_bytes(store)
+
+# A text in the backup, called as the log of a database that is there and has a real one, or none.
 Path(str(note) + "-wal").write_bytes(b"en almindelig note")
-Path(str(note) + "-wal").rename(rig / "notes" / "tekst-wal")
+text_log = backup.create(str(Path(base.name) / "text-log"))
+no_notes()
+for what, log_there in (("with what is only in its log", its_log), ("without a log", None)):
+    no_notes()
+    note.write_bytes(store)
+    if log_there:
+        Path(str(note) + "-wal").write_bytes(log_there)
+    before = everything()
+    check(refused(text_log, FileExistsError, force=True) and everything() == before, f"a text does not take the place of the log of a database that is there, {what}")
+check(says_now(note) == [("der",)], "and that one says what it said")
+no_notes()
+note.write_bytes(store)
+Path(str(note) + "-wal").write_bytes(its_log)
+check(refused(text_log, FileExistsError, force=True) and says_now(note) == [("i loggen",)], "nothing that was committed is lost")
+no_notes()
+(rig / "notes" / "tekst-wal").write_bytes(b"en almindelig note")
 texts = backup.create(str(Path(base.name) / "texts"))
 (rig / "notes" / "tekst").write_bytes(b"findes, og er ikke i backuppen")
 backup.restore(texts, force=True)
-check((rig / "notes" / "tekst").read_bytes() == b"findes, og er ikke i backuppen" and says_now(note) == [("der",)], "and a text that is called as a log is put beside anything")
+check((rig / "notes" / "tekst").read_bytes() == b"findes, og er ikke i backuppen", "a text that is called as the log of a text is a note like others")
 no_notes()
+
+# Names that are one where case does not count: on Windows SQLite finds the log.
+for archived, there in (({"to.db-WAL": its_log}, {"to.db": store}), ({"TO.DB": store}, {"to.db-wal": its_log}), ({"To.db": store, "to.db-wal": its_log}, {"to.db": store}), ({"x-wal.db-wal": its_log}, {"X-WAL.DB": store})):
+    for name, content in archived.items():
+        (rig / "notes" / name).write_bytes(content)
+    mixed_case = backup.create(str(Path(base.name) / "case"))
+    no_notes()
+    for name, content in there.items():
+        (rig / "notes" / name).write_bytes(content)
+    before = everything()
+    if os.name == "nt" and len(archived) == 2:
+        backup.restore(mixed_case, force=True)
+        check(says_now(note) == [("i loggen",)], "where case does not count, a database in other letters is replaced with its log")
+    else:
+        check(refused(mixed_case, FileExistsError, force=True) and everything() == before, f"{sorted(archived)} is not put beside {sorted(there)}")
+    no_notes()
 for name, content in (("to.db", store), ("to.db-wal", its_log)):
     (rig / "notes" / name).write_bytes(content)
 pair = backup.create(str(Path(base.name) / "pair"))
@@ -712,6 +747,11 @@ def out_of_reach(path, *a, **k):
 with mock.patch.object(backup.os, "stat", side_effect=out_of_reach):
     tries("and so does the folder of notes itself: out of reach is not the same as not there")
 shutil.rmtree(closed)
+with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(rig / "notes" / "synlig.md")}):
+    said = io.StringIO()
+    with redirect_stderr(said), redirect_stdout(io.StringIO()):
+        code = backup.main(["create", "--out", str(Path(base.name) / "a-file")])
+    check(code == 1 and "NOT MADE" in said.getvalue() and "is a file" in said.getvalue(), "a folder of notes that is a file is not passed over", said.getvalue())
 far_notes = Path(base.name) / "far-notes"
 far_notes.mkdir()
 (far_notes / "langt-vaek.md").write_text("x")
@@ -968,6 +1008,14 @@ with mock.patch.object(backup, "_parts", return_value=[]), redirect_stdout(io.St
     code = backup.main(["create", "--out", str(Path(base.name) / "misplaced")])
     (rig / "notes" / "n.md").unlink()
 check(code == 1 and "NOT VERIFIED" in said.getvalue(), "a backup that could not be put back is not called verified", said.getvalue())
+for left_out in (7, "notes/x", [7], {"a": 1}, None):
+    wrong = archive_of("wrong.tar.gz", {"data/notes/n.md": b"ny"}, {}, whole={"schema": 3, "made_by": backup._MADE_BY, "created": "20260101-000000", "files": whole_list, "left_out": left_out})
+    (rig / "notes" / "n.md").write_bytes(b"gammel")
+    said = io.StringIO()
+    with redirect_stderr(said), redirect_stdout(io.StringIO()):
+        codes = [backup.main(["verify", wrong]), backup.main(["restore", wrong, "--force"])]
+    check(codes == [1, 1] and "left out" in said.getvalue() and (rig / "notes" / "n.md").read_bytes() == b"gammel", f"left_out as {left_out!r} is refused by both, before anything is replaced", (codes, said.getvalue()))
+    (rig / "notes" / "n.md").unlink()
 for what, manifest in (("no files", {"schema": 3}), ("an item without a kind", {"schema": 3, "files": {"audit.db": {}}}), ("no list", [])):
     formed = archive_of("formed.tar.gz", {}, {}, whole=manifest or [1])
     said = io.StringIO()

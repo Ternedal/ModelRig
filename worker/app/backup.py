@@ -232,18 +232,38 @@ _LOG_NAMES = ("-wal", "-journal")
 def _is_log(name: str, begins: bytes) -> bool:
     """A log of a SQLite database: by how it begins, or by its name if it is no text, since one that has been
     used up can have lost its beginning and still hold pages. A text that is only called so is a note."""
-    return begins.startswith(_SQLITE_LOGS) or (name.endswith(_LOG_NAMES) and b"\0" in begins[:4096])
+    return begins.startswith(_SQLITE_LOGS) or (name.casefold().endswith(_LOG_NAMES) and b"\0" in begins[:4096])
 
 
-def _is_log_at(path: str) -> bool:
-    if not os.path.isfile(path):
-        return False
+def _of_sqlite(path: str) -> bool:
+    """Whether a file that is there is a database or a log of one."""
     with open(path, "rb") as f:
-        return _is_log(path, f.read(4096))
+        begins = f.read(4096)
+    return begins.startswith(_SQLITE) or _is_log(path, begins)
 
 
-def _its_database(log: str) -> str:
-    return next((log[:-len(end)] for end in _LOG_NAMES if log.endswith(end)), "")
+def _families(path: str) -> set[str]:
+    """The names a file can belong with: a database has its own, and a log also that of its database. Whether
+    case counts depends on the disk, so it does not here."""
+    name = os.path.basename(path).casefold()
+    return {name, *(name[:-len(end)] for end in _LOG_NAMES if name.endswith(end))}
+
+
+def _torn_apart(put: dict[str, bool]) -> list[str]:
+    """[put]: where notes go, and whether each is of SQLite. SQLite plays a log into the database it lies beside,
+    so what is there of a database and its logs must all be replaced, or none of it. Here is what would be left."""
+    replaced = {os.path.normcase(dest) for dest in put}
+    there: dict[str, list[str]] = {}
+    for folder in {os.path.dirname(dest) for dest in put}:
+        there[folder] = [entry.path for entry in os.scandir(folder) if not entry.is_dir()] if os.path.isdir(folder) else []
+    left: set[str] = set()
+    for dest, of_sqlite in put.items():
+        for family in _families(dest):
+            kin = [path for path in there[os.path.dirname(dest)] if family in _families(path)]
+            stay = [path for path in kin if os.path.normcase(path) not in replaced]
+            if stay and (of_sqlite or any(_of_sqlite(path) for path in kin if os.path.isfile(path))):
+                left |= set(stay)
+    return sorted(left)
 
 
 def _owner(store: bytes) -> str:
@@ -353,8 +373,10 @@ def _create(out_dir: str, work: str) -> str:
                 if source != it.path:
                     os.remove(source)
             else:  # dir
-                if not _is_there(it.path) or not os.path.isdir(it.path):
+                if not _is_there(it.path):
                     continue
+                if not os.path.isdir(it.path):
+                    raise NotADirectoryError(f"{it.path} is set as the folder of {it.key}, and is a file")
                 filed: dict = {}
                 files, links = _walk(it.path)
                 manifest["left_out"] = [f"{it.key}/{os.path.relpath(link, it.path)}".replace(os.sep, "/") for link in links]
@@ -714,6 +736,9 @@ def _files_of(manifest: dict) -> dict:
         one = isinstance(meta, dict) and meta.get("kind") == "file" and isinstance(meta.get("sha256"), str)
         if not one and not (isinstance(meta, dict) and meta.get("kind") == "dir" and isinstance(meta.get("files"), dict)):
             raise ValueError("the list in the archive is not one that Kaliv writes")
+    left_out = manifest.get("left_out", [])
+    if not isinstance(left_out, list) or not all(isinstance(folder, str) for folder in left_out):
+        raise ValueError("the archive does not say in a way that can be read what was left out of it")
     return files
 
 
@@ -777,14 +802,12 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
                 parts = place.split("/")
                 if any("/".join(parts[:n]) in places for n in range(1, len(parts))):
                     seen.misplaced.append(f"{key}/{place} would need a folder where there is a file")
-    for store in list(seen.memories):
-        for log in {store + end for end in _LOG_NAMES} & filled:
-            # What is in it is not in the store yet, or was taken out of it. That goes for a damaged one too.
-            seen.memories.setdefault(log, _NOT_KNOWN)
-    for log in seen.logs:
-        # It has pages, and nothing in them need say of what. Only its database can say that it is another's.
-        if _its_database(log) not in seen.databases:
-            seen.memories.setdefault(log, _NOT_KNOWN)
+    stores = {store.casefold() for store in seen.memories}
+    for name in filled:
+        # A log need not say of what it is, and that it lies beside another database proves nothing. Beside a store
+        # of memories it counts also if it is damaged: what is in it is not in the store yet, or was taken out of it.
+        if name in seen.logs or any(name.casefold() == store + end for store in stores for end in _LOG_NAMES):
+            seen.memories.setdefault(name, _NOT_KNOWN)
     try:
         _read_to_the_end(archive)
     except (EOFError, gzip.BadGzipFile, zlib.error) as error:
@@ -955,8 +978,7 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
     put: list[tuple[str, str, str]] = []  # the file in the archive, where it goes, its hash
     clashes: list[str] = []
     cut_off: list[str] = []
-    old_logs: list[str] = []
-    others: list[str] = []
+    notes: dict[str, bool] = {}
     folders_there: list[str] = []
     databases: set[str] = set()
     places = _reserved(targets)
@@ -992,20 +1014,15 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
                 member = _member(names, key, rel)
                 dest = _inside(it.path, member)
                 take(dest, f"{key}/{rel}")
-                # A log is played into the database it lies beside. So the two must be of the same backup, whichever
-                # of them is there already, and also if the database is damaged: SQLite can mend it from the log.
-                old_logs += [dest + end for end in _LOG_NAMES if member + end not in names and os.path.lexists(dest + end) and (member in seen.databases or _is_log_at(dest + end))]
-                if member in seen.logs and _its_database(member) and _its_database(member) not in names and os.path.lexists(_its_database(dest)):
-                    others += [_its_database(dest)]
+                notes[dest] = member in seen.databases or member in seen.logs
                 put.append((member, dest, digest))
             # A folder with nothing in it is what a restore that was refused or cut off can leave.
             clashes += [it.path] if os.path.lexists(it.path) and not (os.path.isdir(it.path) and not any(_walk(it.path))) else []
-    if others:
-        raise FileExistsError("the backup has only the log of a database among the notes, and it would be played into the one that is there. Move that away: " + ", ".join(others))
     if folders_there:
         raise IsADirectoryError("a folder lies where the log of a database would be. Move it away: " + ", ".join(folders_there))
-    if old_logs:
-        raise FileExistsError("beside a database among the notes there is a log that is not in the backup. Move it away, or delete it: " + ", ".join(old_logs))
+    left = _torn_apart(notes)
+    if left:
+        raise FileExistsError("a database among the notes and its log belong together, and only one of them is in the backup. Move away what is there: " + ", ".join(left))
     if cut_off:
         raise FileExistsError(
             "a restore was cut off, and what lay beside the database before it is still here. Move it away, or delete it if the "
@@ -1014,6 +1031,13 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
     if clashes and not force:
         raise FileExistsError("these already exist (use --force to overwrite): " + ", ".join(clashes))
 
+    from .memory.ownership import AGENT3, NEW
+
+    put_back = {member for member, _dest, _digest in put}
+    done = {  # worked out before anything is replaced: after that nothing may go wrong for the sake of what is said
+        "restored": [dest for _from, dest, _digest in put], "skipped": skipped, "left_out": manifest.get("left_out", []),
+        "memories": any(member in put_back and whose not in (AGENT3, NEW) for member, whose in seen.memories.items()),
+    }
     ready: list[tuple[str, str]] = []
     try:
         for key in manifest["files"]:
@@ -1037,13 +1061,7 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
         for new, _dest in ready:
             if os.path.exists(new):
                 os.remove(new)
-    from .memory.ownership import AGENT3, NEW
-
-    put_back = {member for member, _dest, _digest in put}
-    return {
-        "restored": [dest for _new, dest in ready], "skipped": skipped, "left_out": manifest.get("left_out", []),
-        "memories": any(member in put_back and whose not in (AGENT3, NEW) for member, whose in seen.memories.items()),
-    }
+    return done
 
 
 def _beside(tar: tarfile.TarFile, member: str, dest: str, digest: str) -> str:
