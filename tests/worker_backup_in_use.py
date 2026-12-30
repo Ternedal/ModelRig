@@ -7,6 +7,7 @@ import ntpath
 import gzip
 import json
 import os
+import random
 import shutil
 import signal
 import sqlite3
@@ -815,6 +816,66 @@ for its_name, end, content in (("to.db-WAL", "-wal", a_wal), ("TO.db-Wal", "-wal
     check(says_now(note) == [("A i loggen" if content else "A",)], f"and what is in it is there after a move to a folder {'where case counts' if counts else 'like the first (WITHOUT case)'}")
     shutil.rmtree(rig / "notes")
     (rig / "notes").mkdir()
+# A backup can be put back on the rig it is from, whatever its notes are called, also logs without a database.
+def there(place):
+    """What is in the notes, by names as the disk takes them."""
+    return {str(path.relative_to(place)).casefold() if os.name == "nt" else str(path.relative_to(place)): path.read_bytes() for path in place.rglob("*") if path.is_file()}
+
+
+with closing(sqlite3.connect(Path(base.name) / "to-c.db")) as conn:
+    conn.execute("CREATE TABLE t(a)")
+    conn.executemany("INSERT INTO t VALUES(?)", [("x" * 500,)] * 200)
+    conn.commit()
+    conn.execute("PRAGMA cache_size=1")
+    conn.execute("UPDATE t SET a='y'")
+    real_journal = (Path(base.name) / "to-c.db-journal").read_bytes()
+    conn.rollback()
+check(backup._is_log("x", real_journal), "the fixture is a real journal")
+notes_are = rig / "notes"
+
+
+def like_windows():
+    """The names of the notes as Windows takes them. What is replaced is asked of the disk, and that is another test."""
+    if os.name == "nt":
+        return contextlib.nullcontext()
+    return mock.patch.multiple(os.path, lexists=insensitive(os.path.lexists), samefile=insensitive(os.path.samefile), normcase=str.lower)
+
+
+for journal in (b"", real_journal):
+    for loose in ({"loose-WAL": a_wal, "loose-journal": journal}, {"Loose-wal": a_wal, "loose-JOURNAL": journal}, {"x": b"tekst", "x-WAL": a_wal, "X-Journal": journal}, {"x-WAL": a_first, "x-wal-wal": a_wal, "X-WAL-journal": journal}):
+        for name, content in (loose | {"readme.txt": b"min"}).items():
+            (notes_are / name).write_bytes(content)
+        had_notes = there(notes_are)
+        with like_windows():
+            own = backup.create(str(Path(base.name) / "own"))
+            if os.name == "nt":
+                backup.restore(own, force=True)
+        now = {name: there(notes_are).get(name) for name in had_notes}
+        no_notes()
+        with like_windows():
+            backup.restore(own, force=True)
+        check(now == had_notes and sorted(there(notes_are).values()) == sorted(had_notes.values()), f"{sorted(loose)} with a journal of {len(journal)} bytes go back where they are from, and to an empty rig", sorted(there(notes_are)))
+        no_notes()
+
+# The same for names nobody thought of: all that belong together get the same letters, and no two the same name.
+chance = random.Random(11)
+wrong = []
+for _ in range(400 if os.name == "nt" else 4000):
+    some = {}
+    for _ in range(chance.randint(1, 6)):
+        name = chance.choice("ab") + "".join(chance.choice(("-wal", "-journal")) for _ in range(chance.randint(0, 3)))
+        some.setdefault(name, "".join(chance.choice((sign, sign.upper())) for sign in name))
+    for name in some.values():
+        (notes_are / name).write_bytes(a_wal)
+    with like_windows():
+        called = [os.path.basename(backup._as_its_database(str(notes_are / name))) for name in some.values()]
+        if [name.casefold() for name in called] != [name.casefold() for name in some.values()] or backup._mixed([(f"data/notes/{name}", str(notes_are / name), True) for name in called]):
+            wrong.append((sorted(some.values()), called))
+    if os.name != "nt" and [str(notes_are / name) for name in some.values()] != [backup._as_its_database(str(notes_are / name)) for name in some.values()]:
+        wrong.append(sorted(some.values()))
+    no_notes()
+check(not wrong, "so it is for names made by chance, and where case counts none is changed", wrong[:3])
+
 apart = [("data/notes/to.db", str(note), True), ("data/notes/to.db-WAL", str(rig / "notes" / "to.db-WAL"), True)]
 check(bool(backup._mixed(apart)) is (os.name == "nt"), "an ending in other letters, that was not one where it was made, is a stranger only where case does not count")
 with mock.patch.object(os.path, "normcase", str.lower):
@@ -1447,7 +1508,11 @@ if links:
     (far / "in").symlink_to(rig / "notes" / "sub")
     (rig / "notes" / "sub").mkdir()
     (rig / "notes" / "to-far").symlink_to(rig / "notes" / "sub")
-    for what, store, note in (("the link that the store is set to", "notes/m.db", "m.db"), ("the second link on the way", "notes/one.db", "m.db"), ("a linked folder on the way", "notes/to-far/x.db", "to-far")):
+    (rig / "notes" / "back.db").symlink_to("to-far/../m.db")
+    ways = [("the link that the store is set to", "notes/m.db", "m.db"), ("the second link on the way", "notes/one.db", "m.db"), ("a linked folder on the way", "notes/to-far/x.db", "to-far")]
+    if os.name != "nt":  # Windows takes .. out of the name before it looks, so there it is no way
+        ways += [("a linked folder that is gone back from", "notes/to-far/../m.db", "to-far"), ("one that a link goes back from", "notes/back.db", "to-far")]
+    for what, store, note in ways:
         with mock.patch.dict(os.environ, {"KALIV_AGENT3_MEMORY_DB": str(rig / store)}):
             for archive in (with_store(note), only_note(note)):
                 was = os.readlink(rig / "notes" / note)

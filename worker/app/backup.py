@@ -292,19 +292,26 @@ def _spelled(path: str) -> dict[str, str]:
 
 def _as_its_database(path: str) -> str:
     """What a log is called in the backup. Where case does not count it can be in other letters than its database,
-    and would be lost to it where case does. It gets the name SQLite looks for, so that in a backup only the same letters
-    belong together. They are one if the disk finds it by that name and has none that is called so: two names of the
+    and would be lost to it where case does. All that belong together there get the same letters, and SQLite's own
+    endings, so that in a backup only the same letters belong together. If the database is not there, its logs agree
+    among themselves. They are one if the disk finds it by that name and has none that is called so: two names of the
     same file, by a link, are two notes."""
     folder, name = os.path.split(path)
-    if not name.casefold().endswith(_LOG_NAMES):
-        return path
-    names = os.listdir(folder)
-    for database in names:
-        for end in _LOG_NAMES:
-            its_log, whole = os.path.join(folder, database + end), os.path.join(folder, database)
-            if (database + end).casefold() == name.casefold() and database + end not in names and os.path.lexists(its_log) and os.path.samefile(its_log, path):
-                if _of_sqlite(path) or (os.path.isfile(whole) and _of_sqlite(whole)):
-                    return its_log
+    for end in _LOG_NAMES:
+        if not name.casefold().endswith(end):
+            continue
+        its = name[:-len(end)]
+        names = sorted(os.listdir(folder))
+        databases = [other for other in names if other.casefold() == its.casefold()]
+        logs = [other[:-len(ending)] for other in names for ending in _LOG_NAMES if other.casefold() == its.casefold() + ending]
+        for stem in [its] if its in databases else databases or sorted(logs):
+            if stem in databases:  # that can be a log too, of another, and be called otherwise in the backup
+                stem = os.path.basename(_as_its_database(os.path.join(folder, stem)))
+            its_log = os.path.join(folder, stem + end)
+            if its_log == path:
+                return path
+            if stem + end not in names and os.path.lexists(its_log) and os.path.samefile(its_log, path):
+                return its_log
     return path
 
 
