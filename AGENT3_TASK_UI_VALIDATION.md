@@ -133,7 +133,9 @@ python scripts\agent3_task_ui_validation.py `
 ```
 
 Live-proben kører én almindelig read-only task via de samme readiness-, preview-,
-start- og statusruter som klienterne. Ved en mislykket probe forsøger harnessen
+start- og statusruter som klienterne. Uden `--message` sender den teksten fra
+pilotens opgave 01, som kun beder om `rig_status`. En løsere tekst kan få planneren
+til at foreslå et trin, som fladen afviser med HTTP 409. Ved en mislykket probe forsøger harnessen
 best-effort at annullere det task-scoped run.
 
 Exit codes:
