@@ -1,5 +1,6 @@
 package dk.ternedal.modelrig.ui.chat
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -222,25 +223,29 @@ fun AssistantMessage(
             }
         }
         if (!m.streaming && !m.error && m.text.isNotEmpty()) {
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            // Full touch targets side by side. The first starts at the edge of the screen and not
+            // beyond it, so its icon sits left of its middle to line up with the text.
+            val edge = ReadingColumn.EDGE
+            val icon = Modifier.offset(x = edge - (KalivTokens.Layout.minTouch - 18.dp) / 2).size(18.dp)
+            Row(Modifier.offset(x = -edge)) {
                 IconButton(
                     onClick = { clipboard.setText(AnnotatedString(m.text)) },
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(KalivTokens.Layout.minTouch),
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_kaliv_copy),
                         contentDescription = "Kopi\u00e9r svar",
                         tint = KalivTheme.colors.faint,
-                        modifier = Modifier.size(18.dp),
+                        modifier = icon,
                     )
                 }
                 if (onRetry != null) {
-                    IconButton(onClick = onRetry, modifier = Modifier.size(24.dp)) {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(KalivTokens.Layout.minTouch)) {
                         Icon(
                             painterResource(R.drawable.ic_kaliv_retry),
                             contentDescription = "Genk\u00f8r",
                             tint = KalivTheme.colors.faint,
-                            modifier = Modifier.size(18.dp),
+                            modifier = icon,
                         )
                     }
                 }

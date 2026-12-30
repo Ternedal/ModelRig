@@ -1,5 +1,9 @@
 package dk.ternedal.modelrig.ui.chat
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -334,7 +338,7 @@ fun ChatComposer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onAttach != null) {
-                IconButton(onClick = onAttach, modifier = Modifier.size(37.dp)) {
+                IconButton(onClick = onAttach, modifier = Modifier.size(KalivTokens.Layout.minTouch)) {
                     Icon(
                         painterResource(R.drawable.ic_kaliv_attach),
                         contentDescription = "Vedh\u00e6ft",
@@ -348,14 +352,7 @@ fun ChatComposer(
                 micSlot()
                 Spacer(Modifier.width(7.dp))
             } else if (onMic != null) {
-                IconButton(onClick = onMic, modifier = Modifier.size(37.dp)) {
-                    Icon(
-                        painterResource(R.drawable.ic_kaliv_mic),
-                        contentDescription = "Stemme",
-                        tint = KalivTheme.colors.textMuted,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                ComposerMic(enabled = true, recording = false, busy = false, onClick = onMic)
                 Spacer(Modifier.width(7.dp))
             }
             Surface(
@@ -374,7 +371,8 @@ fun ChatComposer(
                         Box(
                             Modifier
                                 .size(15.dp)
-                                .background(KalivTheme.colors.onSignal, RoundedCornerShape(3.dp)),
+                                .background(KalivTheme.colors.onSignal, RoundedCornerShape(3.dp))
+                                .semantics { contentDescription = "Stop svaret" },
                         )
                     } else {
                         Icon(
@@ -385,6 +383,37 @@ fun ChatComposer(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The composer's microphone. It opens the voice screen in every state, so it is always named
+ * "Stemme"; only an idle one also starts a recording.
+ */
+@Composable
+fun ComposerMic(enabled: Boolean, recording: Boolean, busy: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(KalivTokens.Layout.minTouch)
+            .clickable(
+                enabled = enabled,
+                onClickLabel = if (recording || busy) "Åbn stemme" else "Optag tale",
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "Stemme" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) {
+            Box(Modifier.size(14.dp).background(KalivTheme.colors.danger, RoundedCornerShape(3.dp)))
+        } else {
+            Icon(
+                painterResource(R.drawable.ic_kaliv_mic),
+                contentDescription = null,
+                tint = if (recording) KalivTheme.colors.accent else KalivTheme.colors.textMuted,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
