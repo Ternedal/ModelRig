@@ -15,6 +15,7 @@ $instructionPath = Join-Path $runtimeDir "PHONE_TEST.txt"
 $pairingDataPath = Join-Path $runtimeDir "phone-test-modelrig-data.json"
 $backendExe = Join-Path $runtimeDir "modelrig-server-stage-a.exe"
 $firewallRule = "ModelRig Stage A phone test 8080"
+. (Join-Path $PSScriptRoot "StageALaunch.ps1")
 
 function Assert-WindowsAdministrator {
     if ($env:OS -ne "Windows_NT") {
@@ -102,6 +103,64 @@ function Stop-TestStack {
     }
     Remove-TestFirewall
     Write-Host "Telefon-teststacken er stoppet. Isoleret pairing- og schedulerevidens er bevaret." -ForegroundColor Green
+}
+
+function Enter-PhoneTestTurn {
+    # One start or stop at a time on this machine. The ports, the firewall rule and
+    # the state file are shared, so another one in between could take or lose them.
+    # Windows lets go of it when the process ends, however it ends.
+    $turn = New-Object Threading.Mutex($false, "Global\ModelRigStageAPhoneTest")
+    try {
+        $mine = $turn.WaitOne(0)
+    }
+    catch {
+        # The previous owner ended without letting go. The turn is ours.
+        if ($_.Exception.GetBaseException() -isnot [Threading.AbandonedMutexException]) { throw }
+        $mine = $true
+    }
+    if (-not $mine) {
+        $turn.Dispose()
+        throw "Telefon-teststacken er ved at starte eller stoppe i et andet vindue. Vent, til det er færdigt, eller luk det, og kør igen."
+    }
+    return $turn
+}
+
+function Exit-PhoneTestTurn {
+    param($Turn)
+    $Turn.ReleaseMutex()
+    $Turn.Dispose()
+}
+
+function Stop-FailedStart {
+    # Only what this start has made: its processes, by the job they run in, and the
+    # state file and firewall rule, by the launch id. Stop-TestStack is not used
+    # here, since it goes by whatever state file lies there now.
+    param($Launch, [string]$LaunchId)
+    try {
+        # $null: the start failed before it could start anything.
+        if ($null -ne $Launch) { Stop-LaunchedStack -Launch $Launch }
+    }
+    catch {
+        Write-Warning "Processer fra den mislykkede start kan stadig køre: $($_.Exception.Message)"
+    }
+    $owner = $LaunchId
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        try { $owner = [string](Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).launch_id }
+        catch { $owner = "" }
+        if ($owner -eq $LaunchId) { Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue }
+    }
+    if ($owner -eq $LaunchId) {
+        Remove-TestFirewall
+    }
+    else {
+        Write-Warning "En anden kørsel har skrevet telefon-teststatussen. Den og firewall-reglen er ikke rørt."
+    }
+    foreach ($port in @(8080, 8099)) {
+        $listener = Get-ListenerPid -Port $port
+        if ($null -ne $listener) {
+            Write-Warning "Port $port er stadig optaget af proces $listener. Se efter, hvad den er, før du kører igen."
+        }
+    }
 }
 
 function Assert-PortFree {
@@ -208,125 +267,133 @@ function New-SchedulerApprovalSecret {
 Assert-WindowsAdministrator
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 
-if ($Stop) {
-    Stop-TestStack
-    return
-}
-
-# A previous run may have left only recorded test processes behind. Stop exactly
-# those first; unrelated listeners are never killed by this launcher.
-if (Test-Path -LiteralPath $statePath -PathType Leaf) {
-    Stop-TestStack
-}
-Assert-PortFree -Port 8080 -Label "Backend"
-Assert-PortFree -Port 8099 -Label "Worker"
-
-$model = Resolve-PlannerModel
-$lanAddress = Resolve-LanAddress
-$lanUrl = "http://${lanAddress}:8080"
-$schedulerDataDir = $null
-$schedulerLogPath = $null
-$schedulerSecretPath = $null
-$schedulerSecret = $null
-
-$stackArgs = @{
-    PlannerModel = $model
-    ValidationReport = (Join-Path $repoRoot "validation\agent3-rig-validation-latest.json")
-    BackendHost = "0.0.0.0"
-    PairingData = $pairingDataPath
-}
-
-if ($EnableSchedulerPilot) {
-    $runId = Get-Date -Format "yyyyMMdd-HHmmss"
-    $schedulerDataDir = Join-Path $runtimeDir "scheduler-pilot-$runId"
-    $schedulerLogPath = Join-Path $schedulerDataDir "worker.log"
-    $schedulerSecretPath = Join-Path $schedulerDataDir "approval-secret.txt"
-    New-Item -ItemType Directory -Path $schedulerDataDir -Force | Out-Null
-    $schedulerSecret = New-SchedulerApprovalSecret
-    [IO.File]::WriteAllText($schedulerSecretPath, $schedulerSecret, [Text.Encoding]::ASCII)
-
-    $stackArgs["EnableSchedulerApi"] = $true
-    $stackArgs["EnableScheduler"] = $true
-    $stackArgs["SchedulerDataDir"] = $schedulerDataDir
-    $stackArgs["SchedulerApprovalSecret"] = $schedulerSecret
-    $stackArgs["SchedulerPollSeconds"] = 5
-    $stackArgs["WorkerLog"] = $schedulerLogPath
-    $stackArgs["HeadlessWorker"] = $true
-}
-
-Remove-TestFirewall
-New-NetFirewallRule `
-    -DisplayName $firewallRule `
-    -Direction Inbound `
-    -Action Allow `
-    -Protocol TCP `
-    -LocalPort 8080 `
-    -RemoteAddress LocalSubnet `
-    -Profile Any | Out-Null
-
+# From here to the end, whatever happens: a turn that is not given back would shut
+# out the next start or stop for as long as this PowerShell stays open.
+$turn = Enter-PhoneTestTurn
 try {
-    & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs
-
-    $backendPid = Get-ListenerPid -Port 8080
-    $workerPid = Get-ListenerPid -Port 8099
-    if ($null -eq $backendPid -or $null -eq $workerPid) {
-        throw "Telefon-teststacken startede ikke begge processer."
-    }
-    if (-not (Test-RecordedProcess -ProcessId $backendPid -Kind "backend")) {
-        throw "Port 8080 ejes ikke af den forventede Stage A-backend."
-    }
-    if (-not (Test-RecordedProcess -ProcessId $workerPid -Kind "worker")) {
-        throw "Port 8099 ejes ikke af den forventede Stage A-worker."
+    if ($Stop) {
+        Stop-TestStack
+        return
     }
 
-    $health = Invoke-RestMethod -Uri "$lanUrl/healthz" -TimeoutSec 10
-    if ($health.status -ne "ok") { throw "LAN-healthcheck returnerede ikke status=ok." }
+    # A previous run may have left only recorded test processes behind. Stop exactly
+    # those first; unrelated listeners are never killed by this launcher.
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        Stop-TestStack
+    }
+    Assert-PortFree -Port 8080 -Label "Backend"
+    Assert-PortFree -Port 8099 -Label "Worker"
 
-    $schedulerStatus = $null
+    $model = Resolve-PlannerModel
+    $lanAddress = Resolve-LanAddress
+    $lanUrl = "http://${lanAddress}:8080"
+    $schedulerDataDir = $null
+    $schedulerLogPath = $null
+    $schedulerSecretPath = $null
+    $schedulerSecret = $null
+
+    $stackArgs = @{
+        PlannerModel = $model
+        ValidationReport = (Join-Path $repoRoot "validation\agent3-rig-validation-latest.json")
+        BackendHost = "0.0.0.0"
+        PairingData = $pairingDataPath
+    }
+
     if ($EnableSchedulerPilot) {
-        $schedulerStatus = Invoke-RestMethod -Uri "http://127.0.0.1:8099/schedules/status" -TimeoutSec 10
-        if (-not $schedulerStatus.configured -or
-            -not $schedulerStatus.running -or
-            -not $schedulerStatus.resources_open -or
-            -not [string]::IsNullOrWhiteSpace([string]$schedulerStatus.last_error)) {
-            throw "Scheduler-stacken blev ikke klar: $($schedulerStatus | ConvertTo-Json -Compress)"
+        $runId = Get-Date -Format "yyyyMMdd-HHmmss"
+        $schedulerDataDir = Join-Path $runtimeDir "scheduler-pilot-$runId"
+        $schedulerLogPath = Join-Path $schedulerDataDir "worker.log"
+        $schedulerSecretPath = Join-Path $schedulerDataDir "approval-secret.txt"
+        New-Item -ItemType Directory -Path $schedulerDataDir -Force | Out-Null
+        $schedulerSecret = New-SchedulerApprovalSecret
+        [IO.File]::WriteAllText($schedulerSecretPath, $schedulerSecret, [Text.Encoding]::ASCII)
+
+        $stackArgs["EnableSchedulerApi"] = $true
+        $stackArgs["EnableScheduler"] = $true
+        $stackArgs["SchedulerDataDir"] = $schedulerDataDir
+        $stackArgs["SchedulerApprovalSecret"] = $schedulerSecret
+        $stackArgs["SchedulerPollSeconds"] = 5
+        $stackArgs["WorkerLog"] = $schedulerLogPath
+        $stackArgs["HeadlessWorker"] = $true
+    }
+
+    $launch = $null
+    $launchId = [guid]::NewGuid().ToString("N")
+    try {
+        $launch = New-Object Kaliv.StageALaunch
+        Remove-TestFirewall
+        New-NetFirewallRule `
+            -DisplayName $firewallRule `
+            -Direction Inbound `
+            -Action Allow `
+            -Protocol TCP `
+            -LocalPort 8080 `
+            -RemoteAddress LocalSubnet `
+            -Profile Any | Out-Null
+
+        & (Join-Path $PSScriptRoot "start-stage-a-validation-stack.ps1") @stackArgs -Launch $launch
+
+        $backendPid = Get-ListenerPid -Port 8080
+        $workerPid = Get-ListenerPid -Port 8099
+        if ($null -eq $backendPid -or $null -eq $workerPid) {
+            throw "Telefon-teststacken startede ikke begge processer."
         }
-    }
-
-    $pairing = Invoke-RestMethod `
-        -Method Post `
-        -Uri "http://127.0.0.1:8080/api/v1/pair/start" `
-        -TimeoutSec 10
-    if ([string]::IsNullOrWhiteSpace([string]$pairing.code)) {
-        throw "Backenden returnerede ingen parringskode."
-    }
-
-    $state = [ordered]@{
-        schema = "kaliv-stage-a-phone-test-state/v2"
-        started_at = (Get-Date).ToUniversalTime().ToString("o")
-        version = [string]$health.version
-        lan_url = $lanUrl
-        pairing_code = [string]$pairing.code
-        pairing_expires_at = [string]$pairing.expires_at
-        backend_pid = $backendPid
-        worker_pid = $workerPid
-        pairing_data = $pairingDataPath
-        firewall_rule = $firewallRule
-        scheduler = [ordered]@{
-            enabled = [bool]$EnableSchedulerPilot
-            configured = if ($schedulerStatus) { [bool]$schedulerStatus.configured } else { $false }
-            running = if ($schedulerStatus) { [bool]$schedulerStatus.running } else { $false }
-            resources_open = if ($schedulerStatus) { [bool]$schedulerStatus.resources_open } else { $false }
-            data_dir = $schedulerDataDir
-            worker_log = $schedulerLogPath
-            approval_secret_file = $schedulerSecretPath
+        if (-not (Test-RecordedProcess -ProcessId $backendPid -Kind "backend")) {
+            throw "Port 8080 ejes ikke af den forventede Stage A-backend."
         }
-        production_activation = $false
-    }
-    $state | ConvertTo-Json -Depth 8 |
-        Set-Content -LiteralPath $statePath -Encoding UTF8
+        if (-not (Test-RecordedProcess -ProcessId $workerPid -Kind "worker")) {
+            throw "Port 8099 ejes ikke af den forventede Stage A-worker."
+        }
 
-    $schedulerInstructions = if ($EnableSchedulerPilot) {
+        $health = Invoke-RestMethod -Uri "$lanUrl/healthz" -TimeoutSec 10
+        if ($health.status -ne "ok") { throw "LAN-healthcheck returnerede ikke status=ok." }
+
+        $schedulerStatus = $null
+        if ($EnableSchedulerPilot) {
+            $schedulerStatus = Invoke-RestMethod -Uri "http://127.0.0.1:8099/schedules/status" -TimeoutSec 10
+            if (-not $schedulerStatus.configured -or
+                -not $schedulerStatus.running -or
+                -not $schedulerStatus.resources_open -or
+                -not [string]::IsNullOrWhiteSpace([string]$schedulerStatus.last_error)) {
+                throw "Scheduler-stacken blev ikke klar: $($schedulerStatus | ConvertTo-Json -Compress)"
+            }
+        }
+
+        $pairing = Invoke-RestMethod `
+            -Method Post `
+            -Uri "http://127.0.0.1:8080/api/v1/pair/start" `
+            -TimeoutSec 10
+        if ([string]::IsNullOrWhiteSpace([string]$pairing.code)) {
+            throw "Backenden returnerede ingen parringskode."
+        }
+
+        $state = [ordered]@{
+            schema = "kaliv-stage-a-phone-test-state/v2"
+            launch_id = $launchId
+            started_at = (Get-Date).ToUniversalTime().ToString("o")
+            version = [string]$health.version
+            lan_url = $lanUrl
+            pairing_code = [string]$pairing.code
+            pairing_expires_at = [string]$pairing.expires_at
+            backend_pid = $backendPid
+            worker_pid = $workerPid
+            pairing_data = $pairingDataPath
+            firewall_rule = $firewallRule
+            scheduler = [ordered]@{
+                enabled = [bool]$EnableSchedulerPilot
+                configured = if ($schedulerStatus) { [bool]$schedulerStatus.configured } else { $false }
+                running = if ($schedulerStatus) { [bool]$schedulerStatus.running } else { $false }
+                resources_open = if ($schedulerStatus) { [bool]$schedulerStatus.resources_open } else { $false }
+                data_dir = $schedulerDataDir
+                worker_log = $schedulerLogPath
+                approval_secret_file = $schedulerSecretPath
+            }
+            production_activation = $false
+        }
+        $state | ConvertTo-Json -Depth 8 |
+            Set-Content -LiteralPath $statePath -Encoding UTF8
+
+        $schedulerInstructions = if ($EnableSchedulerPilot) {
 @"
 
 Scheduler-pilotstack: KLAR
@@ -336,16 +403,16 @@ Worker-log:           $schedulerLogPath
 Scheduleren og scheduler-API'et er kun aktiveret i denne isolerede teststack.
 Selve pilotbeviset er endnu ikke gennemført.
 "@
-    }
-    else {
+        }
+        else {
 @"
 
 Scheduler-pilotstack: FRA
 Den almindelige telefon/voice-test starter ingen scheduler.
 "@
-    }
+        }
 
-    $instructions = @"
+        $instructions = @"
 KALIV STAGE A - TELEFONFORBINDELSE
 
 Server-URL:    $lanUrl
@@ -365,33 +432,41 @@ $schedulerInstructions
 Når testen er færdig, dobbeltklik STOP_STAGE_A_PHONE_TEST.cmd.
 Ingen produktion er aktiveret.
 "@
-    Set-Content -LiteralPath $instructionPath -Value $instructions -Encoding UTF8
+        Set-Content -LiteralPath $instructionPath -Value $instructions -Encoding UTF8
 
-    Write-Host ""
-    Write-Host "===============================================================" -ForegroundColor Green
-    Write-Host "  KALIV TELEFON-TEST ER KLAR" -ForegroundColor Green
-    Write-Host "===============================================================" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "  Server-URL:   $lanUrl" -ForegroundColor Cyan
-    Write-Host "  Parringskode: $($pairing.code)" -ForegroundColor Yellow
-    Write-Host "  Version:      $($health.version)"
-    if ($EnableSchedulerPilot) {
-        Write-Host "  Scheduler:    klar i isoleret testmappe" -ForegroundColor Green
-        Write-Host "  Worker-log:   $schedulerLogPath"
+        Write-Host ""
+        Write-Host "===============================================================" -ForegroundColor Green
+        Write-Host "  KALIV TELEFON-TEST ER KLAR" -ForegroundColor Green
+        Write-Host "===============================================================" -ForegroundColor Green
+        Write-Host ""
+        Write-Host "  Server-URL:   $lanUrl" -ForegroundColor Cyan
+        Write-Host "  Parringskode: $($pairing.code)" -ForegroundColor Yellow
+        Write-Host "  Version:      $($health.version)"
+        if ($EnableSchedulerPilot) {
+            Write-Host "  Scheduler:    klar i isoleret testmappe" -ForegroundColor Green
+            Write-Host "  Worker-log:   $schedulerLogPath"
+        }
+        else {
+            Write-Host "  Scheduler:    fra" -ForegroundColor DarkGray
+        }
+        Write-Host ""
+        Write-Host "  Indtast koden i appen, også selv om den allerede siger 'parret'."
+        Write-Host "  Derefter skal Forbind virke uden manuel tokenkopiering."
+        Write-Host ""
+        Write-Host "  Stop senere med: STOP_STAGE_A_PHONE_TEST.cmd"
+        Write-Host "  Instruktion: $instructionPath"
+        Write-Host ""
+        Write-Host "  production_activation=false" -ForegroundColor DarkGray
     }
-    else {
-        Write-Host "  Scheduler:    fra" -ForegroundColor DarkGray
+    catch {
+        $failure = $_
+        Stop-FailedStart -Launch $launch -LaunchId $launchId
+        throw $failure
     }
-    Write-Host ""
-    Write-Host "  Indtast koden i appen, også selv om den allerede siger 'parret'."
-    Write-Host "  Derefter skal Forbind virke uden manuel tokenkopiering."
-    Write-Host ""
-    Write-Host "  Stop senere med: STOP_STAGE_A_PHONE_TEST.cmd"
-    Write-Host "  Instruktion: $instructionPath"
-    Write-Host ""
-    Write-Host "  production_activation=false" -ForegroundColor DarkGray
+    finally {
+        if ($null -ne $launch) { $launch.Dispose() }
+    }
 }
-catch {
-    Stop-TestStack
-    throw
+finally {
+    Exit-PhoneTestTurn -Turn $turn
 }

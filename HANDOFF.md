@@ -331,7 +331,10 @@ matchede nogen fil).
 - **"kør" / "kør videre"** = fuld autonom eksekvering uden check-ins, med
   fuld commit-autoritet **på grene og PR'er — ikke landing.** Landing på
   `main` sker kun på Anders' eksplicitte ord: **"`Kør merge <fuld sha>`"**
-  på PR'ens aktuelle head. Sessionen slår altid headet op via API, før den
+  på PR'ens aktuelle head. Ordet må også gives, før kørslen er grøn:
+  "`Kør merge <fuld sha> når grøn`". Lead'en lander da, når betingelserne i
+  ADR-SYS-006 D3 holder på præcis den sha, og ellers ikke. Flytter headet
+  sig, er klartegnet bortfaldet. Sessionen slår altid headet op via API, før den
   skriver en sha — aldrig fra hukommelsen (19/11: en sha skrevet fra
   hukommelsen var forkert). Når/hvis repoet får en merge-kø (ADR-SYS-003,
   kræver organisationsejerskab — se §9 19/11), bliver ordet "sæt i kø #N".

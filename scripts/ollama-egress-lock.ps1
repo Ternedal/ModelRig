@@ -153,6 +153,33 @@ public static extern System.IntPtr OpenProcess(uint access, bool inherit, uint p
 public static extern bool GetProcessTimes(System.IntPtr h, out long created, out long exited, out long kernel, out long user);
 [DllImport("kernel32.dll", SetLastError = true)]
 public static extern bool CloseHandle(System.IntPtr h);
+[DllImport("ntdll.dll")]
+public static extern int NtQueryInformationProcess(System.IntPtr h, int kind, byte[] data, int size, out int returned);
+// PROCESS_TELEMETRY_ID_INFORMATION (kind 64): two numbers that Windows only counts up until a
+// restart: the process's sequence number, and the interrupt time at which it was made, which does
+// not follow the wall clock. null unless both are given and every part of the answer agrees: long
+// enough, about this process, and the start key carries the same number.
+// Same reading as read_generation in worker/app/ollama_egress_probe_windows.py.
+public static long[] ReadGeneration(byte[] data, int returned, uint pid) {
+    const int head = 64;
+    if (returned < head || returned > data.Length) return null;
+    uint headerSize = System.BitConverter.ToUInt32(data, 0);
+    if (headerSize < head || headerSize > returned || System.BitConverter.ToUInt32(data, 4) != pid) return null;
+    long number = System.BitConverter.ToInt64(data, 40), made = System.BitConverter.ToInt64(data, 24);
+    if (number <= 0 || number >= (1L << 48) || made <= 0) return null;
+    if ((System.BitConverter.ToInt64(data, 8) & 0xFFFFFFFFFFFFL) != number) return null;
+    return new long[] { number, made };
+}
+public static long[] Generation(uint pid) {
+    System.IntPtr h = OpenProcess(0x1000, false, pid);
+    if (h == System.IntPtr.Zero) return null;
+    try {
+        byte[] data = new byte[1 << 17];
+        int returned;
+        if (NtQueryInformationProcess(h, 64, data, data.Length, out returned) != 0) return null;
+        return ReadGeneration(data, returned, pid);
+    } finally { CloseHandle(h); }
+}
 '@
 # The process creation FILETIME (what Kaliv's admission compares), or $null.
 function Get-ProcessCreated([int]$processId) {
@@ -212,8 +239,111 @@ function Get-InstallDirProblem {
     $null
 }
 
-# The executables that must be locked: what is installed, plus what actually runs.
+# The processes in $roots and their descendants by parent number, as @{ pid = $true }.
+# Windows keeps ParentProcessId after the parent has ended, and gives the number out again: a
+# daemon that got a dead parent's number would inherit that parent's whole tree (seen in CI
+# 24/12: lsass.exe and svchost.exe). $generation (@{ pid = @(number, made) }) holds two numbers
+# per process that Windows only counts up until a restart. Whatever the daemon started, directly
+# or through others that have ended, was made after it. So a process that BOTH numbers put
+# before the daemon itself (every one in $roots) is no descendant of it. That is the only ground
+# for leaving one out: no wall clock, no path, no name, and no guess about who held a number in
+# between. Same rule as daemon_family in worker/app/ollama_egress_lock.py.
+function Get-DaemonFamily($procs, [int[]]$roots, [hashtable]$generation) {
+    $older = @{}
+    foreach ($id in $generation.Keys) {
+        $before = @($roots | Where-Object {
+            $generation.ContainsKey($_) -and $generation[$id][0] -lt $generation[$_][0] -and $generation[$id][1] -lt $generation[$_][1] })
+        if ($before.Count -gt 0 -and $before.Count -eq @($roots).Count) { $older[$id] = $true }
+    }
+    $family = @{}
+    foreach ($id in $roots) { $family[$id] = $true }
+    do {
+        $added = $false
+        foreach ($p in $procs) {
+            $id = [int]$p.ProcessId
+            if ($family.ContainsKey([int]$p.ParentProcessId) -and -not $family.ContainsKey($id) -and -not $older.ContainsKey($id)) {
+                $family[$id] = $true; $added = $true
+            }
+        }
+    } while ($added)
+    $family
+}
+
+# The generations that hold for a process list taken between two readings: a number whose
+# generation is the same before and after belonged to one process all along.
+function Get-KnownGenerations([hashtable]$before, [hashtable]$after) {
+    $known = @{}
+    foreach ($id in $before.Keys) {
+        $a = $before[$id]; $b = $after[$id]
+        if ($a -and $b -and $a[0] -eq $b[0] -and $a[1] -eq $b[1]) { $known[$id] = $a }
+    }
+    $known
+}
+
+function Get-Generations($procs) {
+    $all = @{}
+    foreach ($p in $procs) { $all[[int]$p.ProcessId] = Get-Generation ([int]$p.ProcessId) }
+    $all
+}
+function Get-Generation([int]$id) { , [Kaliv.Path]::Generation([uint32]$id) }
+function Get-InstalledExecutables { Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' } }
+
+function Get-Listening { @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port }) }
+function Get-ListeningKey($listen) { @($listen | ForEach-Object { "$([int]$_.OwningProcess)@$($_.LocalAddress)" } | Sort-Object -Unique) -join ',' }
+
+# The executables that must be locked: what is installed, plus what actually runs. By the
+# parent numbers alone first. If that finds a process from outside the installation, look
+# again: a new process list and new listeners, between two readings of the generations. The new
+# answer is used only if the same processes, shown to be the same all along, hold the port on the
+# same addresses. It carries what it rests on (.second), and whoever attests from it must ask
+# Get-SecondLookProblems last, when everything else has been read.
 function Get-Inventory {
+    $procs = @(Get-CimInstance Win32_Process)
+    $listen = @(Get-Listening)
+    $first = Get-InventoryFrom $procs $listen @{}
+    $root = ((Get-LongPath $OllamaDir) + '').TrimEnd('\') + '\'
+    $foreign = @($first.paths.Values | Where-Object { -not $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    if ($foreign.Count -eq 0 -and @($first.unknown).Count -eq 0) { return $first }
+    $before = Get-Generations $procs
+    $procs = @(Get-CimInstance Win32_Process)
+    $listenAgain = @(Get-Listening)
+    $known = Get-KnownGenerations $before (Get-Generations $procs)
+    $key = Get-ListeningKey $listen
+    if (-not $key -or (Get-ListeningKey $listenAgain) -ne $key) { return $first }
+    foreach ($c in $listenAgain) { if (-not $known.ContainsKey([int]$c.OwningProcess)) { return $first } }
+    $again = Get-InventoryFrom $procs $listenAgain $known
+    $again.second = @{ key = $key; known = $known }
+    $again
+}
+
+# The last word on an inventory from a second look, asked after everything else that the answer
+# is made of: the port is still held by the same processes on the same addresses, each is still
+# the process whose numbers the second look used, the attested daemon is one of them with the
+# creation time that was read, and no program has been added to the installation. Anything else
+# is a problem, so the refusal that led to the second look stands.
+function Get-SecondLookProblems($inv, $daemon) {
+    if (-not $inv.second) { return @() }
+    $problems = @()
+    foreach ($f in @(Get-InstalledExecutables)) {
+        $long = Get-LongPath $f.FullName
+        if (-not $long -or -not $inv.paths.ContainsKey($long.ToLowerInvariant())) { $problems += "a program was added to the installation: $($f.FullName)" }
+    }
+    $listen = @(Get-Listening)
+    if ((Get-ListeningKey $listen) -ne $inv.second.key) { $problems += "the port changed hands or addresses" }
+    $held = @($listen | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
+    if ($daemon) {
+        if ($held -notcontains [int]$daemon.pid) { $problems += "the attested daemon (pid $($daemon.pid)) no longer holds the port" }
+        elseif ((Get-ProcessCreated $daemon.pid) -ne $daemon.created) { $problems += "the attested daemon (pid $($daemon.pid)) has been replaced" }
+    }
+    foreach ($id in $held) {
+        $was = $inv.second.known[$id]; $now = Get-Generation $id
+        if (-not $was -or -not $now -or $was[0] -ne $now[0] -or $was[1] -ne $now[1]) { $problems += "pid $id on the port is not shown to be the same process" }
+    }
+    @($problems | ForEach-Object { "during the second look at the processes: $_" })
+}
+
+# One inventory from one process list and its listeners.
+function Get-InventoryFrom($procs, $listen, [hashtable]$generation) {
     $paths = @{}
     $script:inventoryUnknown = @()
     $add = {
@@ -224,10 +354,8 @@ function Get-Inventory {
         if ($hit) { $script:inventoryUnknown += "$label (reparse point: $hit)"; return }
         $paths[$long.ToLowerInvariant()] = $long
     }
-    Get-ChildItem -LiteralPath $OllamaDir -Recurse -File -Force -Filter '*.exe' | Where-Object { $_.Name -like '*.exe' } |
-        ForEach-Object { & $add $_.FullName $_.FullName }
+    Get-InstalledExecutables | ForEach-Object { & $add $_.FullName $_.FullName }
 
-    $procs = @(Get-CimInstance Win32_Process)
     $byId = @{}
     foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
     # What must be covered: every ollama* process, and the process on the port with ALL
@@ -238,21 +366,13 @@ function Get-Inventory {
     # not a network client either. Same rule as worker/app/ollama_egress_lock.py.
     $wanted = @{}
     foreach ($p in $procs) { if ($p.Name -like 'ollama*') { $wanted[[int]$p.ProcessId] = $true } }
-    $listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $script:Port })
-    $family = @{}
+    $roots = @()
     foreach ($c in $listen) {
         $id = [int]$c.OwningProcess
         if (-not $byId.ContainsKey($id)) { $script:inventoryUnknown += "listener pid $id (not in the process snapshot)" }
-        elseif ($id -gt 4) { $wanted[$id] = $true; $family[$id] = $true }
+        elseif ($id -gt 4) { $wanted[$id] = $true; $roots += $id }
     }
-    do {
-        $added = $false
-        foreach ($p in $procs) {
-            if (-not $family.ContainsKey([int]$p.ProcessId) -and $family.ContainsKey([int]$p.ParentProcessId)) {
-                $family[[int]$p.ProcessId] = $true; $added = $true
-            }
-        }
-    } while ($added)
+    $family = Get-DaemonFamily $procs $roots $generation
     $consoleHost = (Join-Path ([Environment]::SystemDirectory) 'conhost.exe').ToLowerInvariant()
     foreach ($id in @($family.Keys)) {
         $p = $byId[$id]
@@ -264,7 +384,7 @@ function Get-Inventory {
         if ($p.ExecutablePath) { & $add $p.ExecutablePath "pid $id ($($p.Name))" }
         else { $script:inventoryUnknown += "pid $id ($($p.Name)) (path not readable)" }
     }
-    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId; pids = @($wanted.Keys) }
+    @{ paths = $paths; unknown = $script:inventoryUnknown; listen = $listen; byId = $byId; pids = @($wanted.Keys); second = $null }
 }
 
 # Runtime: exactly the expected daemon listens on the port, on loopback only.
@@ -377,11 +497,15 @@ function Get-Status([string]$Generation, [switch]$InstallationOnly) {
     $runtime = @(if (-not $InstallationOnly) { Get-RuntimeProblems $inv })
     $installation = $null
     try { $installation = Get-InstallationFingerprint $OllamaDir } catch { $runtime += "installation fingerprint unreadable: $_" }
+    # Last: nothing that the answer rests on may be read after this.
+    $changed = @(Get-SecondLookProblems $inv $script:daemonIdentity)
+    if ($changed.Count -gt 0) { $installOk = $false; $runtime += $changed }
     @{
         daemon = $script:daemonIdentity; installation = $installation
         ok = $installOk -and ($runtime.Count -eq 0)
         scope = $(if ($InstallationOnly) { 'installation only (offline; not a release-gate result)' } else { 'installation and running daemon' })
         installation_locked = $installOk; runtime_problems = [object[]]$runtime
+        second_look_problems = [object[]]$changed
         executables = $inv.paths.Count; inventory = [object[]]@($inv.paths.Values | Sort-Object)
         uncovered = $uncovered; restricted_rules = $gaps
         unknown_processes = $inv.unknown; port = $script:Port; pids = $inv.pids
@@ -424,10 +548,12 @@ function Invoke-Apply {
         return @{ result = @{ ok = $false; error = "creating rules failed; existing rules kept: $_"; kept_rules = $old.Count }; code = 1 }
     }
     $new = Get-Status -Generation $generation -InstallationOnly
-    $missing = @($targets | Where-Object { @($new.uncovered) -contains $_ })
+    # Anything uncovered INSIDE the installation, also a program that came after $targets was read:
+    # an old rule may be the only one that covers it. Outside it, see above.
+    $missing = @(@($new.uncovered) | Where-Object { $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
     $newOk = ($missing.Count -eq 0) -and (@($new.restricted_rules).Count -eq 0) -and (@($new.profile_problems).Count -eq 0) -and
              ($new.firewall_service -eq 'Running') -and (@($new.override_block_rules).Count -eq 0) -and (-not $new.override_check_error) -and
-             (@($new.unknown_processes).Count -eq 0)
+             (@($new.unknown_processes).Count -eq 0) -and (@($new.second_look_problems).Count -eq 0)
     if (-not $newOk) {
         $new['error'] = 'new rules do not give a verified lock; old and new rules both kept'
         return @{ result = $new; code = 1 }

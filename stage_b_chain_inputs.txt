@@ -1,0 +1,46 @@
+# Stage B chain inputs (ADR-SYS-005 D2, draft).
+#
+# One glob per line, in the dialect of scripts/release_fingerprint.py:
+# `**` spans directories, `*` and `?` stay inside one path segment, and every
+# pattern is anchored at the repository root. `#` starts a comment.
+#
+# This is the complete set of tracked files the Stage B *chain* (ADR-DC-023
+# and onward, including the exact-task chain) may read. The chain jobs run in
+# a tree that contains these files and nothing else, so a dependency that is
+# missing here is a red run, not a silent hole. The Stage B *prefix* (the
+# pilot contracts up to and including the product-integration inventory) is
+# not covered: it reads product code and runs on every head.
+#
+# A change to any file matched here changes the chain fingerprint and forces a
+# full chain run. That includes this list, the tool that reads it and the
+# workflows that start the chain.
+
+# The DevControl authority chain itself.
+devcontrol/**
+docs/devcontrol/**
+
+# Its contracts and drivers, and the one shared helper they import.
+tests/support/rsi_*
+tests/support/source_code.py
+
+# The dispatcher the chain jobs start through.
+tests/workflow_stage_b_physical_gate.py
+
+# The four product sources ADR-DC-084 (staging runtime build identity) reads
+# as text.
+backend/internal/httpapi/build_identity.go
+backend/internal/httpapi/system_status.go
+worker/app/build_identity.py
+scripts/stamp_build_identity.py
+
+# The machinery that decides whether a verdict may be reused.
+stage_b_chain_inputs.txt
+scripts/stage_b_chain.py
+scripts/release_fingerprint.py
+scripts/stage_b_cache_manifest.py
+.github/workflows/_stage_b_slices.yml
+.github/workflows/exact-head-qualification.yml
+
+# What the chain jobs install. The chain imports only `cryptography`; this line
+# can go when the jobs install from the pin in devcontrol/pyproject.toml.
+worker/requirements.txt
