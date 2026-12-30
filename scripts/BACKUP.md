@@ -161,8 +161,12 @@ where something of Kaliv's is: a store, its log or lock, or a link on the way to
 nothing in the folder is opened as a database or written to. If a program changes it in that moment, the copy can be of
 two moments. `verify` and `restore` do not say whether it is damaged. SQLite plays a
 log into the database it lies beside, so a restore replaces all that is there of a database and its logs, or it is
-refused before it replaces anything. Nothing of it is moved or deleted for you. Whether names are the same is judged as
-if case did not count, as on Windows. A text that is only called as the log of a text is a note like others.
+refused before it replaces anything. Nothing of it is moved or deleted for you. A folder with a log's name is in the way too. Whether
+names belong together is judged as if case did not count, and which file is replaced is asked of the disk. A text that is only called as the log of a text is a note like others.
+
+**What is only in a log.** If one of Kaliv's databases is missing or empty, and there is a log of it with something in
+it, that can be all there is left of it. The backup is made without the two, says `NOT IN THE BACKUP` and ends with an
+error, and a restore of it does not touch them. After a restore that was cut off no backup is made until it is seen to.
 
 **A folder that cannot be read ends the backup**, with `NOT MADE` and which one: without it, notes would be missing and
 nobody would know. A folder among the notes that is a link is not gone into. The backup is made, says
@@ -193,9 +197,10 @@ every folder a backup has been made in. Backups without personal memory stay.
   need not say whose it is, and the database it lies beside need not be its own. One inside another archive, or in text, is not found.
 - **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing, is
   twice or is not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
-  rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
-  neither damaged nor marked as personal: there was no personal memory then. That goes by the schema number in the
-  archive, which is a rule and not a proof: nothing in a backup is signed.
+  rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read, their store is
+  neither damaged nor marked as personal, and there is no log or store of memories among the notes:
+  there was no personal memory then. That goes by the schema number in the archive, which is a rule and not a proof:
+  nothing in a backup is signed.
 - **That goes for Kaliv's backups, not for files that are only called so.** An archive must have a manifest like ours,
   also if there is a store of personal memory in it or it lies where one of ours did. That goes for gzip archives
   that can be read to their end, and for what is recognised as ZIP; another kind of file that has been written into the very file one of ours was in, with its old time kept,

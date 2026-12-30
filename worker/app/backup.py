@@ -215,13 +215,27 @@ def _walk(path: str) -> tuple[list[str], list[str]]:
     return sorted(files), sorted(links)
 
 
-def _is_there(path: str) -> bool:
-    """False if there is nothing. One that is out of reach is not nothing, and raises."""
+def _is_there(item: Item) -> bool:
+    """False if there is nothing yet. What is out of reach, or set to a place that cannot be, is not nothing, and raises."""
     try:
-        os.stat(path)
+        os.stat(item.path)
         return True
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
+        if item.kind == "dir" and os.path.lexists(item.path):
+            raise FileNotFoundError(f"{item.path} is set as the folder of {item.key}, and is a link to nothing") from None
+        above = next((str(folder) for folder in Path(os.path.realpath(item.path)).parents if os.path.lexists(folder)), "")
+        if above and not os.path.isdir(above):
+            raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
         return False
+
+
+def _only_in_a_log(item: Item) -> bool:
+    """The database is missing or empty, and there is something in a log of it. SQLite would throw that away, or
+    not see it, and it can be all there is left."""
+    path = os.path.realpath(item.path)
+    if not item.database or (os.path.exists(path) and os.path.getsize(path)):
+        return False
+    return any(os.path.isfile(path + end) and os.path.getsize(path + end) for end in _LOG_NAMES)
 
 
 _SQLITE = b"SQLite format 3\0"
@@ -252,15 +266,24 @@ def _families(path: str) -> set[str]:
 def _torn_apart(put: dict[str, bool]) -> list[str]:
     """[put]: where notes go, and whether each is of SQLite. SQLite plays a log into the database it lies beside,
     so what is there of a database and its logs must all be replaced, or none of it. Here is what would be left."""
-    replaced = {os.path.normcase(dest) for dest in put}
     there: dict[str, list[str]] = {}
     for folder in {os.path.dirname(dest) for dest in put}:
-        there[folder] = [entry.path for entry in os.scandir(folder) if not entry.is_dir()] if os.path.isdir(folder) else []
+        there[folder] = [os.path.join(folder, name) for name in os.listdir(folder)] if os.path.isdir(folder) else []
+    replaced: set[str] = set()
     left: set[str] = set()
+    for dest in put:
+        # Which file that is there is replaced is for the disk to say: case can count in one folder and not in the next.
+        entries = there[os.path.dirname(dest)]
+        if dest in entries:
+            replaced.add(dest)
+        elif os.path.lexists(dest):
+            alike = [path for path in entries if path.casefold() == dest.casefold()]
+            replaced |= set(alike[:1])
+            left |= set(alike[1:]) if alike else {dest}  # it is there by a name that is not its own, as Windows' short ones
     for dest, of_sqlite in put.items():
         for family in _families(dest):
             kin = [path for path in there[os.path.dirname(dest)] if family in _families(path)]
-            stay = [path for path in kin if os.path.normcase(path) not in replaced]
+            stay = [path for path in kin if path not in replaced]
             if stay and (of_sqlite or any(_of_sqlite(path) for path in kin if os.path.isfile(path))):
                 left |= set(stay)
     return sorted(left)
@@ -342,8 +365,12 @@ def _take_name(out_dir: str, stamp: str) -> str:
 def _create(out_dir: str, work: str) -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
 
-    manifest: dict = {"schema": BACKUP_SCHEMA, "made_by": _MADE_BY, "created": stamp, "files": {}}
+    manifest: dict = {"schema": BACKUP_SCHEMA, "made_by": _MADE_BY, "left_out": [], "created": stamp, "files": {}}
 
+    cut_off = [path for it in items() if it.database for path in (os.path.realpath(it.path) + beside + _AWAY for beside in _BESIDE) if os.path.lexists(path)]
+    if cut_off:
+        raise FileExistsError("a restore was cut off, so what is here is of two times. Run it again, or see to what it moved aside: " + ", ".join(cut_off))
+    left_out: list[str] = manifest["left_out"]
     # Build the archive in the work folder, then atomically rename: a reader must
     # never see a half-written backup and mistake it for a whole one. A link is
     # followed: what it leads to is what is backed up.
@@ -351,7 +378,11 @@ def _create(out_dir: str, work: str) -> str:
     with tarfile.open(tmp, "w:gz", dereference=True) as tar:
         for it in items():
             if it.kind == "file":
-                if not _is_there(it.path):
+                there = _is_there(it)
+                if _only_in_a_log(it):
+                    left_out.append(it.key)  # not the empty one either: put back, it would take the place of the log
+                    continue
+                if not there:
                     continue
                 source, damaged = it.path, ""
                 if it.database and os.path.getsize(it.path):  # what it is to be, not what it looks like: that can be what is damaged
@@ -373,13 +404,13 @@ def _create(out_dir: str, work: str) -> str:
                 if source != it.path:
                     os.remove(source)
             else:  # dir
-                if not _is_there(it.path):
+                if not _is_there(it):
                     continue
                 if not os.path.isdir(it.path):
                     raise NotADirectoryError(f"{it.path} is set as the folder of {it.key}, and is a file")
                 filed: dict = {}
                 files, links = _walk(it.path)
-                manifest["left_out"] = [f"{it.key}/{os.path.relpath(link, it.path)}".replace(os.sep, "/") for link in links]
+                left_out += [f"{it.key}/{os.path.relpath(link, it.path)}".replace(os.sep, "/") for link in links]
                 for f in files:
                     # A note is copied as the file it is, whatever is in it, and so is what lies beside it. Copied
                     # first, so that what is written down about it is about the same bytes, also if it is in use.
@@ -534,7 +565,7 @@ def _another_kind(archive: BinaryIO) -> bool:
 
 
 def _may_hold(archive: BinaryIO) -> bool | str:
-    from .memory.ownership import AGENT3, NEW, PERSONAL
+    from .memory.ownership import AGENT3, NEW
 
     try:
         with _tar(archive) as tar:
@@ -561,15 +592,15 @@ def _may_hold(archive: BinaryIO) -> bool | str:
         seen = _check(archive)
     except _UNREADABLE:
         return True
-    owners = set(seen.memories.values())
-    if PERSONAL in owners:
-        return True
-    about, owner = manifest["files"].get(MEMORY_KEY), seen.memories.get(f"data/{MEMORY_KEY}")
+    main = f"data/{MEMORY_KEY}"
+    if any(whose not in (AGENT3, NEW) for member, whose in seen.memories.items() if member != main):
+        return True  # among the notes, also in the old format: a log need not say whose it is
+    about, owner = manifest["files"].get(MEMORY_KEY), seen.memories.get(main)
     if about is not None and (about.get("damaged") or owner not in (AGENT3, NEW, _nobodys())):
         return True
     if manifest["schema"] < _WITH_OWNER:
-        return False  # from before there was personal memory
-    return bool(seen.problems) or not owners <= {AGENT3, NEW} or (about is not None and about.get("owner") != owner)
+        return False  # the store itself has nobody's mark, or Agent 3's: from before there was personal memory
+    return bool(seen.problems) or owner == _nobodys() or (about is not None and about.get("owner") != owner)
 
 
 def _nobodys() -> str:
@@ -727,6 +758,20 @@ def verify(archive: str) -> dict:
     }
 
 
+def _can_be_left_out(what: str) -> bool:
+    """One of our databases, or something in a folder of ours."""
+    key, folder, _rest = what.partition("/")
+    if folder:
+        return any(it.key == key and it.kind == "dir" for it in items()) and bool(_parts(f"data/{what}", windows=False))
+    return any(it.key == key and it.database for it in items())
+
+
+def _why_left_out(what: str) -> str:
+    if "/" in what:
+        return "it is a link to another folder, which is not gone into"
+    return "the database is missing or empty, and there is a log of it with something in it. That can be all there is left: copy both before you do anything else"
+
+
 def _files_of(manifest: dict) -> dict:
     """Raises unless the manifest is formed as ours are."""
     if manifest.get("schema") not in SUPPORTED_BACKUP_SCHEMAS:
@@ -737,7 +782,7 @@ def _files_of(manifest: dict) -> dict:
         if not one and not (isinstance(meta, dict) and meta.get("kind") == "dir" and isinstance(meta.get("files"), dict)):
             raise ValueError("the list in the archive is not one that Kaliv writes")
     left_out = manifest.get("left_out", [])
-    if not isinstance(left_out, list) or not all(isinstance(folder, str) for folder in left_out):
+    if not isinstance(left_out, list) or not all(isinstance(what, str) and _can_be_left_out(what) for what in left_out):
         raise ValueError("the archive does not say in a way that can be read what was left out of it")
     return files
 
@@ -1145,7 +1190,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         for key in damaged:
             print(f"DAMAGED {key}: the database itself is damaged, and is in the backup as it is", file=sys.stderr)
         for folder in res["left_out"]:
-            print(f"NOT IN THE BACKUP {folder}: it is a link to another folder, and is not gone into", file=sys.stderr)
+            print(f"NOT IN THE BACKUP {folder}: {_why_left_out(folder)}", file=sys.stderr)
         return max(_say_pruned(args.out), 1 if damaged or res["left_out"] else 0)
     if args.cmd == "prune":
         return _say_pruned(args.out)
@@ -1167,7 +1212,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         for key in res["skipped"]:
             print(f"NOT RESTORED {key}: it is damaged in the backup", file=sys.stderr)
         for folder in res["left_out"]:
-            print(f"NOT IN THE BACKUP {folder}: it was a link to another folder", file=sys.stderr)
+            print(f"NOT IN THE BACKUP {folder}: when it was made, {_why_left_out(folder)}", file=sys.stderr)
         if res["memories"]:
             print("NOTE: memories forgotten since this backup was made are back; forget them again")
         return 0

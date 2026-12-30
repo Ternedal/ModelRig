@@ -560,6 +560,16 @@ for what, files, says in (
     made.unlink(missing_ok=True)
     no_notes()
 
+for schema in (1, 2):
+    (rig / "notes" / "loes.db-wal").write_bytes(log)
+    goes(f"schema {schema}: a log among the notes counts in the old formats too", backdated(backup.create(str(out)), schema))
+    no_notes()
+    (rig / "notes" / "a-wal").write_bytes(b"min note")
+    text_only = aged(backdated(backup.create(str(out)), schema), 50)
+    check(backup.holds_personal_memory(str(text_only)) is False, f"schema {schema}: and a text does not")
+    text_only.unlink()
+    no_notes()
+
 mine_too = {"ordinary.db-wal": b"USER_NOTE 1", "ordinary.db-shm": b"USER_NOTE 2", "ordinary.db-journal": b"USER_NOTE 3"}
 with closing(sqlite3.connect(rig / "notes" / "ordinary.db")) as conn:
     conn.execute("CREATE TABLE t(a)")
@@ -706,6 +716,47 @@ backup.restore(pair, force=True)
 check(says_now(note) == [("i loggen",)], "a database and its log of the same backup are put over both that are there")
 no_notes()
 
+for end in ("-wal", "-journal"):
+    note.write_bytes(store)
+    (rig / "notes" / "anden.md").write_bytes(b"fra backup")
+    two_notes = backup.create(str(Path(base.name) / "two-notes"))
+    no_notes()
+    (rig / "notes" / "anden.md").write_bytes(b"nu")
+    in_its_place = Path(str(note) + end)
+    in_its_place.mkdir()
+    before = everything()
+    check(refused(two_notes, FileExistsError, force=True) and everything() == before and in_its_place.is_dir() and not note.exists(), f"a folder where the {end[1:]} of a note would be is seen before anything is replaced")
+    in_its_place.rmdir()
+    no_notes()
+
+# Case can count in one folder and not in the next, also on Windows. Here is what the two mean for the same names.
+sensitive = os.name != "nt"
+if os.name == "nt":
+    shutil.rmtree(rig / "notes")
+    (rig / "notes").mkdir()
+    sensitive = subprocess.run(["fsutil", "file", "setCaseSensitiveInfo", str(rig / "notes"), "enable"], capture_output=True).returncode == 0
+print(f"  ({'with' if sensitive else 'WITHOUT'} a folder where case counts)")
+if sensitive:
+    note.write_bytes(store)
+    (rig / "notes" / "To.db-wal").write_bytes(b"en tekst")
+    odd = backup.create(str(Path(base.name) / "odd"))
+    no_notes()
+    other = rig / "notes" / "To.db"
+    other.write_bytes(store)
+    Path(str(other) + "-wal").write_bytes(its_log)
+    before = everything()
+    check(refused(odd, FileExistsError, force=True) and everything() == before and says_now(other) == [("i loggen",)], "a database in other letters is not taken for the one in the backup, and keeps its log")
+    no_notes()
+if os.name == "nt":
+    shutil.rmtree(rig / "notes")
+    (rig / "notes").mkdir()
+    long_name = rig / "notes" / "et meget langt navn.md"
+    long_name.write_bytes(b"min")
+    short = subprocess.run(["cmd", "/c", "for", "%I", "in", f"({long_name})", "do", "@echo", "%~snxI"], capture_output=True, text=True).stdout.strip()
+    if "~" in short:
+        check(refused(notes(short), FileExistsError, force=True) and long_name.read_bytes() == b"min", "a short name that is another file's is not taken for its own", short)
+    no_notes()
+
 print("what cannot be read, and what is not gone into")
 (rig / "notes" / "synlig.md").write_text("synlig")
 closed = rig / "notes" / "lukket"
@@ -752,6 +803,18 @@ with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(rig / "notes" / "synlig
     with redirect_stderr(said), redirect_stdout(io.StringIO()):
         code = backup.main(["create", "--out", str(Path(base.name) / "a-file")])
     check(code == 1 and "NOT MADE" in said.getvalue() and "is a file" in said.getvalue(), "a folder of notes that is a file is not passed over", said.getvalue())
+places = {"goes through a file": rig / "notes" / "synlig.md" / "under"}
+if links:
+    (rig / "til-ingenting").symlink_to(rig / "findes-ikke")
+    places["is a link to nothing"] = rig / "til-ingenting"
+for what, place in places.items():
+    with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(place)}):
+        said = io.StringIO()
+        with redirect_stderr(said), redirect_stdout(io.StringIO()):
+            code = backup.main(["create", "--out", str(Path(base.name) / "no-folder")])
+        check(code == 1 and "NOT MADE" in said.getvalue(), f"nor one that {what}", said.getvalue())
+with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(rig / "ikke" / "lavet" / "endnu")}):
+    check(backup.verify(backup.create(str(Path(base.name) / "not-yet")))["ok"], "one that is not made yet is nothing to stop for")
 far_notes = Path(base.name) / "far-notes"
 far_notes.mkdir()
 (far_notes / "langt-vaek.md").write_text("x")
@@ -768,6 +831,41 @@ with redirect_stderr(heard), redirect_stdout(io.StringIO()):
     code = backup.main(["restore", str(led), "--force"])
 check(code == 0 and "NOT IN THE BACKUP notes/genvej" in heard.getvalue() and (far_notes / "langt-vaek.md").exists(), "and said again when it is restored")
 no_notes()
+
+print("what is only in a log")
+[main_store] = [Path(item.path) for item in backup.items() if item.key == backup.MEMORY_KEY]
+main_log, had = Path(str(main_store) + "-wal"), main_store.read_bytes() if main_store.exists() else None
+main_store.unlink(missing_ok=True)
+for what, content in (("missing", None), ("empty", b"")):
+    if content is not None:
+        main_store.write_bytes(content)
+    main_log.write_bytes(log)
+    said, heard = io.StringIO(), io.StringIO()
+    there = Path(base.name) / f"log-only-{what}"
+    with redirect_stdout(said), redirect_stderr(heard):
+        code = backup.main(["create", "--out", str(there)])
+    [half] = there.glob("*.tar.gz")
+    seen = backup.verify(str(half))
+    check(code == 1 and f"NOT IN THE BACKUP {backup.MEMORY_KEY}" in heard.getvalue() and "NOT everything" in said.getvalue() and seen["left_out"] == [backup.MEMORY_KEY] and seen["restorable"], f"with the database {what} and something in its log, the backup says that it is not in it", (code, said.getvalue(), heard.getvalue()))
+    with redirect_stdout(io.StringIO()):
+        backup.main(["create", "--out", str(Path(base.name) / f"log-only-{what}-2")])
+    [half] = (Path(base.name) / f"log-only-{what}-2").glob("*.tar.gz")
+    backup.restore(str(half), force=True)
+    check(main_log.read_bytes() == log and main_store.exists() is (content is not None), "and a restore of it leaves the log where it is")
+main_log.write_bytes(b"")
+with redirect_stdout(io.StringIO()):
+    check(backup.verify(backup.create(str(Path(base.name) / "empty-log")))["left_out"] == [], "an empty log is nothing")
+main_log.unlink()
+aside = Path(str(main_store) + "-wal.before-restore")
+aside.write_bytes(b"flyttet")
+said = io.StringIO()
+with redirect_stderr(said):
+    code = backup.main(["create", "--out", str(Path(base.name) / "of-two-times")])
+check(code == 1 and "a restore was cut off" in said.getvalue(), "after a restore that was cut off no backup is made of what it left", said.getvalue())
+aside.unlink()
+main_store.unlink()
+if had is not None:
+    main_store.write_bytes(had)
 
 # The same name can also be one of Kaliv's stores.
 memories = rig / "notes" / "b.db-wal"
@@ -1008,7 +1106,7 @@ with mock.patch.object(backup, "_parts", return_value=[]), redirect_stdout(io.St
     code = backup.main(["create", "--out", str(Path(base.name) / "misplaced")])
     (rig / "notes" / "n.md").unlink()
 check(code == 1 and "NOT VERIFIED" in said.getvalue(), "a backup that could not be put back is not called verified", said.getvalue())
-for left_out in (7, "notes/x", [7], {"a": 1}, None):
+for left_out in (7, "notes/x", [7], {"a": 1}, None, ["../ud"], [""], ["notes/"], ["notes/../ud"], ["ukendt.db"], ["data.json"], ["notes"]):
     wrong = archive_of("wrong.tar.gz", {"data/notes/n.md": b"ny"}, {}, whole={"schema": 3, "made_by": backup._MADE_BY, "created": "20260101-000000", "files": whole_list, "left_out": left_out})
     (rig / "notes" / "n.md").write_bytes(b"gammel")
     said = io.StringIO()
