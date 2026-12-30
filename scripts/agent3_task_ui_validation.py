@@ -56,6 +56,12 @@ REQUIRED_CLIENT_CHECKS = (
 )
 
 
+# The prompt of task 01 in eval/agent3_readonly_pilot_tasks.json. It names the one
+# tool, because a looser request lets the planner propose a step that the task
+# surface refuses: the 2.0.23 rig run was blocked with 409 on the old default.
+DEFAULT_MESSAGE = "Vis mig riggens aktuelle status. Brug præcis rig_status og intet andet."
+
+
 class TaskUiValidationError(RuntimeError):
     """The physical task-UI report cannot be trusted."""
 
@@ -659,7 +665,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
     parser.add_argument("--manual-observations", type=Path, default=DEFAULT_OBSERVATIONS)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
-    parser.add_argument("--message", default="Læs riggens status og opsummér forbindelsen.")
+    parser.add_argument("--message", default=DEFAULT_MESSAGE)
     parser.add_argument("--timeout-seconds", type=float, default=120.0)
     parser.add_argument("--poll-interval-seconds", type=float, default=0.5)
     parser.add_argument("--max-observation-age-hours", type=float, default=24.0)

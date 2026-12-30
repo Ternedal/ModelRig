@@ -1841,11 +1841,8 @@ internal fun apiErrorHint(raw: String?): String {
     if (known != null && known.endsWith(" unavailable")) {
         return "Kunne ikke få forbindelse. Kontrollér serveradressen i Indstillinger, og prøv igen."
     }
+    ForbiddenText.of(msg)?.let { return it }
     return when {
-        // Ported from Android's friendlyError (v1.34.9): name the REAL cause.
-        // "Tool layer disabled" masquerading as a timeout cost a whole hunt.
-        msg.contains("tool layer is disabled") || msg.contains("(403)") ->
-            "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
         // The address can be the rig or an Ollama of its own, so the text does not say which refused.
         msg.contains("(401)") ->
             "Ikke godkendt (401). Serveren afviste adgangen. Er det riggen, så brug \"Par med rig\" under Indstillinger."

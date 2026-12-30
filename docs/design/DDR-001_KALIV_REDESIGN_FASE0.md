@@ -22,6 +22,19 @@ Resten af paletten står uændret: guld fyld #B08A3E, guld accent mørk #D4AB52,
 - Lyst tema-hierarki: sekundær tekst beholdes på nuværende **#6F665C** (består 4,54:1 på elevated #EDE5D8; handoffens #776D62 måler 4,08:1 dér). Svag/caps i lyst tema = **#776D62** (4,64:1 på canvas); handoffens #9A9084 (2,85:1) udgår.
 - Guld-fyld mod lys canvas måler 2,92:1 (grænse 3,0 for non-text). Accepteret som dokumenteret `KNOWN_BELOW_AA`-post: knappen identificeres af sin tekst (5,15:1), ikke af fladens kant.
 
+**Tillæg U5-V2 (23/12-2026, foreslået; besluttet, når Anders merger PR'en):** B1 målte svag, caps og statusfarverne på én flade hver, men de bruges også på kort, badges og ark. Syv værdier flyttes det mindste stykke, der giver 4,5:1 på **alle** temaets flader. Kulør og mætning er uændret (lys svag/caps bliver lig med `light.muted`).
+
+| Rolle | Før | Efter | Laveste kontrast før → efter |
+| --- | --- | --- | --- |
+| Svag tekst, mørk | #8A8073 | **#8D8477** | 4,32 → 4,55 |
+| Caps-label, mørk | #857A6C | **#8E8374** | 3,99 → 4,51 |
+| OK, mørk | #77836D | **#7C8972** | 4,19 → 4,53 |
+| Svag/caps, lys | #776D62 | **#6F665C** | 4,05 → 4,50 |
+| Advarsel, lys | #957620 | **#7E641B** | 3,44 → 4,51 |
+| Fejl, lys | #A8503F | **#A34E3D** | 4,33 → 4,52 |
+
+Prisen er, at svag og sekundær tekst ikke længere kan skelnes på farven i lyst tema, kun på størrelse og placering.
+
 ## B2 — px→dp-skala
 
 Mockuppen er tegnet i 322px-bredde ≈ 393dp-reference. Regel: **uniform ×393/322 (≈1,2205)**. Tekst afrundes til nærmeste 0,5sp, mål til nærmeste hele dp. **1px-hairlines skaleres ikke** (forbliver 1dp). Nøgletabellen står i `kaliv-ui-tokens.json` under `conversion`; al geometri i Compose går via navngivne konstanter, aldrig inline.

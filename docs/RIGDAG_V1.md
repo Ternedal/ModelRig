@@ -4,23 +4,39 @@ Kommandoerne til de syv V1-gates (ADR-SYS-001), gate for gate og i den
 rækkefølge der virker. Hvert trin peger på sin autoritative vejledning; står
 der noget andet dér, gælder den. Udskiftede værdier står som `<…>`.
 
-> **Status:** samlet 19/11-2026, gate 3's webcam-vej tilføjet samme aften fra vejledningerne nedenfor. **Ikke kørt som
-> helhed.** Stak-kommandolinjerne til gate 2, 3 og 8 og workerens opstart med
-> dem er kørt i rig-simulatoren på windows-latest (#2437, #2438). Ingen gate er
-> kørt på 2.0.23. Evidens fra 2.0.21 og 2.0.22 gælder ikke her: hver ref binder
-> til sin egen ModelRig-pin. Dagens samlede trin står på riglisten i #2390.
+> **Status:** kørt som helhed på 2.0.23, 25.–27/12-2026. Alle syv gates bestod, og
+> manifestet er `QUALIFIED` (#2275, 8117607579). Intet er aktiveret. Gate 9 krævede tre
+> forsøg. Rækkefølgen, afsnit 5 og "Lært på 2.0.23" er rettet efter det, der skete.
+> Evidensen gælder kun den ModelRig-pin, den er taget på: en ny version tager det hele om.
+
+> **`RIGDAG_SIMPEL.md` er ikke nok til V1.** Den er den korte indgang til Stage A og B, er
+> skrevet før v2.0.23 blev udgivet, og fører selv til de stop, der er beskrevet her. Følg
+> denne vejledning, og brug kun SIMPEL til selve blokkene, med disse rettelser:
+>
+> | SIMPEL | Gør i stedet |
+> |---|---|
+> | Blok 0 nævner ikke `GH_TOKEN` | sæt den først, se afsnit 0 |
+> | Stage A er første trin | kør Agent 3-piloten før: `START_AGENT3_READONLY_PILOT.cmd` |
+> | Fra Stage A direkte til soaken | tag `task_ui` på Pixel og Windows imellem: [AGENT3_TASK_UI_VALIDATION.md](../AGENT3_TASK_UI_VALIDATION.md), afsluttet med `scripts\agent3_task_ui_validation.py` |
+> | Dobbeltklik på `START_STAGE_B_TEST.cmd` | start den fra et administrator-vindue med `GH_TOKEN` og `KALIV_STAGE_B_BAD_REPO`, også efter genstarten: [STAGE_B_UPDATER_EVIDENCE.md](../STAGE_B_UPDATER_EVIDENCE.md) |
 
 ## Rækkefølgen og hvorfor
 
-1. **Gate 2, 3, 8 først, på valideringsstakken.** Stakken bruger samme porte
-   som appliancen (8080/8099; `Wait-PortFree` i stakken), og gate 2 genstarter
-   workeren med vilje. Kørt under soaken ville det give røde prøver. Tages de
-   efter Stage B i stedet, så først når soaken er slut.
-2. **Gate 5 (VoiceRig)** kan køres når som helst før manifestet.
-3. **Gate 9 (soak) omkring Stage B.** Prøverne skal starte **før** Stage B's
+Sådan blev den kørt på 2.0.23, og sådan virker den:
+
+0. **Blok 0 → Agent 3-piloten → Stage A → `task_ui`.** Gate 9 godtager kun en Stage B
+   med alle ni beviser, og `task_ui` er et af dem. `task_ui` kræver en pilot med 20 af 20
+   og nul retries på kandidaten (`START_AGENT3_READONLY_PILOT.cmd`), så piloten kommer
+   først. Bliver den ikke 20 af 20, kan gate 9 ikke bestå i den kørsel.
+1. **Gate 9 (soak) omkring Stage B.** Prøverne skal starte **før** Stage B's
    første forsøg og løbe mindst 6 timer; Stage B's genstarter skal ligge inde i
    vinduet ([KALIV_RECOVERY_SOAK_QUALIFICATION.md](KALIV_RECOVERY_SOAK_QUALIFICATION.md)).
-   Gate 9 kræver altså en Stage B på 2.0.23-kandidaten.
+   Start den om aftenen, og saml den næste morgen.
+2. **Gate 2, 3 og 8 på valideringsstakken, når soaken er slut.** Stakken bruger samme
+   porte som appliancen (8080/8099; `Wait-PortFree` i stakken), og gate 2 genstarter
+   workeren med vilje. Kørt under soaken ville det give røde prøver.
+3. **Gate 5 (VoiceRig)** når som helst før manifestet, men ikke under soaken: dens
+   fallback-prøve stopper VoiceRig.
 4. **Gate 10 tidligt, så snart hver pin står.** En verdict kan kun tages,
    mens det repos `main` stadig står på pinnen; `verify-repository-authority.ps1`
    afviser enhver anden SHA. **ModelRig-pinnen er RC-SHA'en**: meld
@@ -36,6 +52,10 @@ der noget andet dér, gælder den. Udskiftede værdier står som `<…>`.
 ## 0. Før alt
 
 - Nyt PowerShell-vindue. Stakken advarer om `KALIV_*` arvet fra vinduet (#2439).
+- `$env:GH_TOKEN = gh auth token`. Freeze-kontrollen i blok 0 kræver den.
+- Ingen gamle `__pycache__`-mapper i checkouten; de stopper freeze-kontrollen.
+- Sæt en blok med flere linjer ind som én `& { … }`. Ellers stopper `throw` kun sin egen
+  linje, og resten kører videre.
 - `gh auth status` som en konto med admin på de fire repos (gate 10).
 - De fire pins: `<modelrig-sha> <bodyrig-sha> <visionrig-sha> <voicerig-sha>`.
 - Kandidat-checkout af ModelRig, ren, på `<modelrig-sha>`.
@@ -126,7 +146,9 @@ ModelRig-workeren med admission:
   -ValidationReport <absolut sti> -WorkerOnly -EnableVisionRigAdmission
 ```
 
-Gate 3 og 8 kan køre på samme worker: giv begge switches.
+Gate 3 og 8 kan teknisk køre på samme worker med begge switches. Brug hellere en ny worker
+til gate 8: på 2.0.23 lå gate 3's kamerahændelser i køen ved det første mislykkede forsøg.
+Det er ikke bevist, at de var årsagen.
 
 VisionRig-kernen skal køre på loopback med ModelRig-broen slået til
 (VisionRig `docs/PHYSICAL_QUALIFICATION.md`, "Prerequisites"):
@@ -164,7 +186,11 @@ Ref'en (`visionrig-physical-perception:<visionrig-sha>:<sha256>`) står som
 |---|---|
 | `-QualifySourceId` afviser ugyldige og gentagne id'er før noget kører (CI, Windows PowerShell 5.1) | bevist i CI |
 | Wrapperen kører under Windows PowerShell 5.1 (`-StatusOnly`) | bevist i CI |
-| Fysisk webcam-kvalifikation: rigtigt kamera → frames → ModelRig-admission → PASS | **ikke kørt** |
+| Fysisk webcam-kvalifikation: rigtigt kamera → frames → ModelRig-admission → PASS | bestået på riggen 27/12-2026, VisionRig `1ea8c50ed0aa1e1cc3a6b249432c8549dea97c56` (#2275, 8116748328) |
+
+**Opsætningen, der bestod:** `VISIONRIG_LANDMARKS=1` og MediaPipe 0.10.21 på Python 3.11,
+med hver sit miljø til kerne og producer. Wrapperen kræver en ren checkout, men skriver selv
+sin rapport i den. Indtil VisionRig ignorerer filerne, skal de stå i `.git/info/exclude` før kørslen.
 
 Grøn CI er ikke gate 3. Gate 3 er kun bestået, når wrapperen er endt uden
 fejl og rapporten har en `release_evidence_ref` på den valgte VisionRig-SHA.
@@ -216,6 +242,37 @@ python scripts\kaliv_recovery_soak_qualification.py `
   --report validation\kaliv-recovery-soak-latest.json
 ```
 
+**Sådan bestod gate 9 på 2.0.23, i tredje runde (26–27/12):**
+
+| Runde | Udfald |
+|---|---|
+| 1 (8098788630) | én rød prøve efter Stage B's sidste stempel. Det første `/health/full` efter workerens genstart tog 5,5 s, og prøven giver 5 s |
+| 2 (8100693490) | Stage B glemte sit checkpoint, og der var 903 s mellem to grønne prøver. Grænsen er 900 s; kvalifikatoren afviser først **over** den |
+| 3 (8101138727, 8116412646) | bestod: 172 prøver over 50.340 s, største hul 411 s |
+
+Runde 3 blev kørt sådan, og det blev skrevet ned på #2275, **før** den gik i gang:
+
+- Efter **hver** start af workeren, også efter opdateringen, ét almindeligt `/health/full`-kald
+  og derefter **én ekstra almindelig prøve**, som kom i journalen. Kaldene tog 5,5–5,9 s.
+- Stage B's tilstandsfil startede som `{"candidate_git_sha": "<sha>"}` og intet andet.
+- Prøven, dens 5 s, de seks timer og de 900 s var uændrede.
+- To røde prøver lå inden for Stage B-perioden og blev udeladt af `assemble`. De står i
+  samlingens rapport, og en reviewer skal kunne se dem i journalen.
+
+**Siden 2.0.23** varmer workeren selv op ved start (#2749), og Stage B binder en tom
+tilstandsfil til kandidaten (#2750). **Ingen af delene er prøvet på riggen.** Brug derfor
+fremgangsmåden fra runde 3, indtil de er.
+
+**Ellers:**
+
+- Fjern en gammel planlagt opgave `KalivSoakProbe`, før soaken starter. Den skriver ellers
+  videre i journalen.
+- Slet røgprøvens fil, før Stage B starter. Ellers er checkouten ikke ren.
+- Stage B skal startes fra et **administrator-vindue** med `GH_TOKEN` og
+  `KALIV_STAGE_B_BAD_REPO` sat (`STAGE_B_UPDATER_EVIDENCE.md`), også efter genstarten. Et
+  dobbeltklik har ingen af delene. Den nye versions updater skal ligge i `C:\Rig\ModelRig`.
+- Ollama var først klar knap tre minutter efter genstarten. Vent, til `/health/full` siger ok.
+
 ## 6. Gate 1 — `software_exact_green`
 
 Vejledning: [KALIV_SOFTWARE_EXACT_GREEN_QUALIFICATION.md](KALIV_SOFTWARE_EXACT_GREEN_QUALIFICATION.md).
@@ -256,19 +313,38 @@ siden af manifestet. Den endelige gate genberegner hver ref ud fra filen
 (#2111); mangler en fil, eller passer den ikke, bliver verdicten
 `STRUCTURAL_ONLY` eller `BLOCKED`, aldrig `QUALIFIED`.
 
-## Åbne punkter før rigdagen
+## Lært på 2.0.23
 
-- Gate 3's fysiske webcam-kvalifikation er ikke kørt (se evidens-tabellen i
-  afsnit 3).
+Alt herunder står i #2275 med dato og rå resultater.
+
+| Det skete | Status |
+|---|---|
+| Stage A stoppede ved `Get-FileHash`, når den blev startet fra PowerShell 7 | rettet i #2741, ikke prøvet på riggen |
+| Fem stemmeforsøg fra 15/11 talte med i en ny Stage A | rettet i #2751: forsøgene er bundet til kandidaten og har egen alder, ikke prøvet på riggen |
+| Stoptider blev tastet i sekunder i et felt til millisekunder | rettet i #2751: der spørges i sekunder, ikke prøvet på riggen. På 2.0.23 omregnede operatøren 2 og 3 s til ms, og det står i forsøgenes noter |
+| `voice-change-observations.json` gjorde checkouten uren | rettet i `.gitignore`, ikke prøvet på riggen |
+| Stage B glemte sit første checkpoint, når tilstandsfilen manglede | rettet i #2750, ikke prøvet på riggen |
+| Den første langsomme `/health/full` gjorde gate 9 rød | rettet i #2749, ikke prøvet på riggen |
+| Piloten fandt ikke parringsfilen, når kandidatens backend allerede kørte | sæt `MODELRIG_DATA=C:\Rig\ModelRig\modelrig-data.json` |
+| `task_ui`-proben blev afvist (409) med sin standardbesked | rettet i #2773: uden `--message` sendes teksten fra pilotens opgave 01. Ikke prøvet på riggen med den nye standard |
+| Læsetrin var for hurtige til, at man kunne nå at trykke Stop i `task_ui` | Ollama blev sat på pause efter Start; skriv det i operatørnoten |
+| `RUN_STAGE_A_SCHEDULER_PILOT.cmd` lukkede sit vindue sammen med fejlen, og workeren blev stående på 8099 | rettet i #2770: vinduet venter på Enter, og en mislykket start stopper den backend og worker, den selv satte i gang. Konsolvinduerne bliver stående, så fejlen kan læses, og det, der ikke kunne stoppes, nævnes. Ikke prøvet på riggen |
+
+**Gate 8 måler kun tid.** På 2.0.23 gav ét af fire forsøg, der nåede modellen, et svar, og Anders
+vurderede det som volapyk. Årsagen blev fundet bagefter: brugerens ord nåede aldrig modellen (8119038307). En bestået gate 8 siger ikke, at tankeruten kan bruges.
+
+## Åbne punkter før næste rigdag
+
 - Gate 5 punkt 9 ("ModelRig backend rapporterer VoiceRig") er **afklaret**:
   VoiceRig bruger den backend, `MODELRIG_BASE_URL` peger på (standard
   `127.0.0.1:8080`, autentificeret), og gate 5's ref binder kun VoiceRig-SHA'en.
   Appliancen og valideringsstakken er begge gyldige; `MODELRIG_VOICES_DIR` skal
   være den samme for VoiceRig og ModelRig-workeren (VoiceRig
   `docs/MODELRIG_INTEGRATION.md`).
-- Gate 9 betyder en fuld Stage B på 2.0.23 med soak omkring. **Kilden er den
+- Gate 9 betød en fuld Stage B på 2.0.23 med soak omkring. **Kilden var den
   signerede 2.0.20**, som riggen svarede som den 20/12 (#2275, 7887490859); Anders valgte 19/11 at
   flytte Stage B-kilden fra 2.0.12 til 2.0.20 frem for at rulle appliancen
   tilbage. `stage_b_one_click_v2.py` kræver backend og worker på præcis 2.0.20
   (`EXPECTED_SOURCE_VERSION`), og `STAGE_B_UPDATER_EVIDENCE.md` kræver
   overgangen 2.0.20 → 2.0.23.
+  Næste version vælger sin egen kilde.

@@ -27,7 +27,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import android.content.Intent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -860,14 +859,10 @@ private fun friendlyError(err: Throwable): String {
 private fun friendlyError(msg: String): String {
     // A direct cloud turn never passed the rig, so nothing below about the rig is its cause.
     dk.ternedal.modelrig.logic.CloudFailureText.of(msg)?.let { return it }
+    dk.ternedal.modelrig.logic.RigForbiddenText.of(msg)?.let { return it }
     return when {
         msg.contains("ingen cloud-nøgle") ->
             "Ingen cloud-nøgle gemt. Tilføj en under Indstillinger."
-        // Tool layer off on the rig (KALIV_TOOLS_ENABLED not set). This was
-        // surfacing as a misleading "modellen svarede ikke i tide" -- name the
-        // real cause so nobody chases a timeout that never existed.
-        msg.contains("tool layer is disabled") || msg.contains("(403)") ->
-            "Tool-laget er slået fra på rig'en. Start workeren med KALIV_TOOLS_ENABLED=1."
         // Device tokens do not expire: the rig answers 401 "invalid token" only when
         // the token is no longer in its store (revoked, rotated or re-paired; store.go
         // TouchByTokenHash). "Udløbet" sent people looking for a timeout (rig run 20/12, F4).
@@ -3722,47 +3717,30 @@ private fun ChatScreen(
                     }) else null,
                     onMic = null,
                     micSlot = if (mode == "rig") ({
-                        Box(
-                            Modifier.size(37.dp).clickable(
-                                // Stemme kraever riggen: ASR koerer rig-side, ogsaa
-                                // naar svaret gaar via cloud (voiceConverseStream
-                                // rammer altid store.baseUrl).
-                                enabled = (!busy || voiceBusy) && !rigOffline && !rigDeleted,
-                                onClickLabel = if (recording) "Stop optagelse" else "Optag tale",
-                                role = Role.Button,
-                                onClick = {
-                                    // Al stemmeinteraktion bor i skaerm 6-overlayet;
-                                    // mic-tap aabner det (og starter optagelsen naar
-                                    // mikrofonen er givet). Under en igangvaerende
-                                    // tur aabnes overlayet i Taenker/Taler-tilstand.
-                                    voiceError = null
-                                    showVoice = true
-                                    if (!voiceBusy && !recording) {
-                                        if (hasMicPermission) {
-                                            wasInterrupted = false
-                                            startVoiceCaptureGuarded()
-                                        } else {
-                                            micPermLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                                        }
+                        dk.ternedal.modelrig.ui.chat.ComposerMic(
+                            // Stemme kraever riggen: ASR koerer rig-side, ogsaa
+                            // naar svaret gaar via cloud (voiceConverseStream
+                            // rammer altid store.baseUrl).
+                            enabled = (!busy || voiceBusy) && !rigOffline && !rigDeleted,
+                            recording = recording,
+                            busy = voiceBusy,
+                            onClick = {
+                                // Al stemmeinteraktion bor i skaerm 6-overlayet;
+                                // mic-tap aabner det (og starter optagelsen naar
+                                // mikrofonen er givet). Under en igangvaerende
+                                // tur aabnes overlayet i Taenker/Taler-tilstand.
+                                voiceError = null
+                                showVoice = true
+                                if (!voiceBusy && !recording) {
+                                    if (hasMicPermission) {
+                                        wasInterrupted = false
+                                        startVoiceCaptureGuarded()
+                                    } else {
+                                        micPermLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
                                     }
-                                },
-                            ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (voiceBusy) {
-                                Box(
-                                    Modifier.size(14.dp)
-                                        .background(KalivTheme.colors.danger, RoundedCornerShape(3.dp)),
-                                )
-                            } else {
-                                Icon(
-                                    painterResource(R.drawable.ic_kaliv_mic),
-                                    contentDescription = null,
-                                    tint = if (recording) KalivTheme.colors.accent else KalivTheme.colors.textMuted,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                                }
+                            },
+                        )
                     }) else null,
                     onSend = {
                         if (rigDeleted) {
