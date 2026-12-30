@@ -3299,45 +3299,34 @@ private fun ChatScreen(
                 // Pending image chip: shows an image is attached to the next
                 // message, with an ✕ to remove it before sending.
                 pendingImageB64?.let {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("🖼 Billede vedhæftet", color = KalivTheme.colors.signal, fontSize = 12.sp)
-                        Spacer(Modifier.weight(1f))
+                    dk.ternedal.modelrig.ui.chat.PendingPicture(
                         // Save the photo into the RAG index instead of (or as well
                         // as) sending it to chat: a vision model on the rig reads
                         // it and it becomes searchable knowledge. Needs a paired
                         // backend + KALIV_VISION_MODEL -- the worker says so with a
                         // clear 501 if it's off, surfaced here.
-                        TextButton(
-                            enabled = imageIngestStatus != "gemmer" && store.token != null,
-                            onClick = {
-                                val b64 = pendingImageB64 ?: return@TextButton
-                                imageIngestStatus = "gemmer"
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
-                                            ModelRigClient(store.baseUrl ?: "", store.token)
-                                                .ingestImage("foto ${java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale("da")).format(java.util.Date())}", bytes)
-                                        }
-                                    }
-                                    res.onSuccess {
-                                        imageIngestStatus = "✓ gemt i Viden (${it.chunksAdded} chunks)"
-                                        pendingImageB64 = null
-                                    }.onFailure {
-                                        imageIngestStatus = friendlyError(it)
+                        saveEnabled = imageIngestStatus != "gemmer" && store.token != null,
+                        onSave = save@{
+                            val b64 = pendingImageB64 ?: return@save
+                            imageIngestStatus = "gemmer"
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+                                        ModelRigClient(store.baseUrl ?: "", store.token)
+                                            .ingestImage("foto ${java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale("da")).format(java.util.Date())}", bytes)
                                     }
                                 }
-                            },
-                        ) {
-                            Text("＋ Gem i Viden", color = KalivTheme.colors.signal, fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { pendingImageB64 = null; imageIngestStatus = null }) {
-                            Text("✕ Fjern", color = KalivTheme.colors.textMuted, fontSize = 12.sp)
-                        }
-                    }
+                                res.onSuccess {
+                                    imageIngestStatus = "✓ gemt i Viden (${it.chunksAdded} chunks)"
+                                    pendingImageB64 = null
+                                }.onFailure {
+                                    imageIngestStatus = friendlyError(it)
+                                }
+                            }
+                        },
+                        onRemove = { pendingImageB64 = null; imageIngestStatus = null },
+                    )
                 }
                 imageIngestStatus?.let {
                     Text(it,
