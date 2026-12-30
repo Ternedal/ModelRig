@@ -30,67 +30,13 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
 
-# Stage A's beviser og de receipts, der hoerer til, spoerger omvendt: ALT i repoet taeller, undtagen
-# det der staar i _UDEN_BETYDNING. Fem reviews i traek fandt noget, en liste over det der taeller
-# havde glemt: rag.py, Media3, den pakkede workers port, startfilerne og kampagnens adaptere
-# (#2751, #2755 og #2757). En glemt undtagelse koster en omkoersel; et glemt modul gav et falsk ja.
-# Ejeren valgte den brede udgave 28/12.
-#
-# workflows, t023 og t033 har stadig lister. De bygger paa hele kaeden herunder. go.sum findes
-# ikke i dag; den taeller fra den dag, der kommer et modul.
-_HELE_KAEDEN = (
-    "backend/go.mod",
-    "backend/go.sum",
-    "backend/internal",
-    "backend/cmd",
-    "worker",
-    "bodyrig",
-)
-
-# Appen, som et menneske proevede den: kilden OG det der bygger den. Afhaengighederne staar i
-# build.gradle.kts, bl.a. Media3 der afspiller og stopper lyden (#2751, review 6528728471).
-# Rene versionslinjer i den fil taeller ikke; se _BUMPLINJER.
-_ANDROID_APP = (
-    "android/app/src",
-    "android/app/build.gradle.kts",
-    "android/build.gradle.kts",
-    "android/settings.gradle.kts",
-    "android/gradle.properties",
-    "android/gradle",
-)
+# Alle beviser spoerger omvendt: ALT i repoet taeller, undtagen det der staar i _UNDTAGET. Fem
+# reviews i traek fandt noget, en liste over det der taeller havde glemt: rag.py, Media3, den
+# pakkede workers port, startfilerne og kampagnens adaptere (#2751, #2755 og #2757). En glemt
+# undtagelse koster en omkoersel; et glemt modul gav et falsk ja. Ejeren valgte den brede udgave
+# 28/12. De sidste tre lister havde ogsaa huller: workflows talte ikke det program, der koerer og
+# dommer (workflow_runner.py, workflow_eval.py), og t023 ikke den desktop-app, der proeves.
 _ALT = (".",)
-
-#: Bevisnavn -> hvor i repoet der spoerges. Undtagelserne staar i _UNDTAGET.
-PROOF_SCOPES: dict[str, tuple[str, ...]] = {
-    "preflight": _ALT,
-    "agent3": _ALT,
-    "model_eval": _ALT,
-    "voice": _ALT,
-    "rag": _ALT,
-    "scheduler_pilot": _ALT,
-
-    # run-proof-campaign.ps1 gate-reuse.  Disse fem navne er de navne receipt-
-    # adapteren bruger; ukendt navn giver None og maa aldrig tolkes som reuse.
-    "stage_a": _ALT,
-    "forced_recovery": _ALT,
-    "workflows": _HELE_KAEDEN + (
-        "eval",
-        "scripts/workflow_baseline_one_click.py",
-        "scripts/run-proof-campaign.ps1",
-    ),
-    "t023": _HELE_KAEDEN + (
-        *_ANDROID_APP,
-        "scripts/proof_t023_current.py",
-        "scripts/agent3_termination_ui_physical_one_click.py",
-        "scripts/agent3_termination_ui_physical_report.py",
-        "scripts/agent3_termination_ui_physical_gate.py",
-    ),
-    "t033": _HELE_KAEDEN + (
-        "scripts/proof_t033_current.py",
-        "scripts/agent3_memory_protected_backup_physical.py",
-        "scripts/agent3_memory_protected_backup_physical_gate.py",
-    ),
-}
 
 # Det der ikke kan aendre en maaling. "mappe/" er alt i mappen, "./" kun repoets rod; ellers et
 # moenster for hele stien. En .md i worker eller scripts taeller; den kan vaere en prompt.
@@ -98,7 +44,7 @@ PROOF_SCOPES: dict[str, tuple[str, ...]] = {
 # bruges til at maale og alligevel staar her.
 _UDEN_BETYDNING = (
     "./*.md", "docs/", "tests/", ".github/", "brand/", "experiments/",
-    "desktop/", "devcontrol/", "renderers/", "vr/",
+    "devcontrol/", "renderers/", "vr/",
     # Andre beviser med deres egne regler.
     "scripts/stage_b_*", "START_STAGE_B_TEST.cmd", "VERIFY_STAGE_B_EVIDENCE.cmd",
     "scripts/agent4_*", "scripts/rig_simulator_*",
@@ -106,8 +52,9 @@ _UDEN_BETYDNING = (
 #: Taeller trods .github/: opskrifterne paa det, en rig og en telefon kan vaere maalt med. Den
 #: foerste bygger den udgivne worker og app, den anden kandidatens app (install-dev-apk.ps1).
 _OPSKRIFTER = (".github/workflows/build-and-release.yml", ".github/workflows/candidate-apk.yml")
-# Maales uden telefon.
+# Maales uden telefon, og uden desktop-appen.
 _APPEN = ("android/",)
+_DESKTOP = ("desktop/",)
 # Kampagnen spoerger dommerne igen, hver gang en rapport baeres videre, og en strammere regel
 # rammer ogsaa den gamle. Et receipt spoerger dem IKKE igen, og for det taeller de derfor med.
 _DOMMERNE = (
@@ -118,15 +65,22 @@ _DOMMERNE = (
     "scripts/proof_scope.py", "scripts/proof_campaign_gate_receipt.py",
 )
 _UNDTAGET: dict[str, tuple[str, ...]] = {
-    "preflight": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
-    "agent3": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
-    "model_eval": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
-    "rag": _UDEN_BETYDNING + _APPEN + _DOMMERNE,
-    "voice": _UDEN_BETYDNING + _DOMMERNE,
-    "scheduler_pilot": _UDEN_BETYDNING + _DOMMERNE,
-    "forced_recovery": _UDEN_BETYDNING + _APPEN,
-    "stage_a": _UDEN_BETYDNING,
+    "preflight": _UDEN_BETYDNING + _DESKTOP + _APPEN + _DOMMERNE,
+    "agent3": _UDEN_BETYDNING + _DESKTOP + _APPEN + _DOMMERNE,
+    "model_eval": _UDEN_BETYDNING + _DESKTOP + _APPEN + _DOMMERNE,
+    "rag": _UDEN_BETYDNING + _DESKTOP + _APPEN + _DOMMERNE,
+    "voice": _UDEN_BETYDNING + _DESKTOP + _DOMMERNE,
+    "scheduler_pilot": _UDEN_BETYDNING + _DESKTOP + _DOMMERNE,
+    # Receipts: et Stage A-receipt daekker de seks ovenfor, resten er gates for sig.
+    "stage_a": _UDEN_BETYDNING + _DESKTOP,
+    "forced_recovery": _UDEN_BETYDNING + _DESKTOP + _APPEN,
+    "workflows": _UDEN_BETYDNING + _DESKTOP + _APPEN,
+    "t033": _UDEN_BETYDNING + _DESKTOP + _APPEN,
+    # Proeves i begge apps; desktop-appen bygges fra checkouten.
+    "t023": _UDEN_BETYDNING,
 }
+#: Bevisnavn -> hvor i repoet der spoerges.
+PROOF_SCOPES: dict[str, tuple[str, ...]] = {name: _ALT for name in _UNDTAGET}
 #: Baeres aldrig over et versionsbump. Et Stage A-receipt gaelder een kandidat. Rapporterne fra de
 #: fem andre har kandidatens version eller et fingeraftryk, som versionen er en del af, og deres
 #: dommere afviser dem alligevel. Tilbage er stemmen, som et menneske har proevet, og de gates

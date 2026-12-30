@@ -120,7 +120,10 @@ SITES = tuple(P._BUMPLINJER)
 FILES = {"docs/x.md": "a", "VERSION": f"{OLD}\n", **{name: real(name) for name in SITES}}
 AUTOMATIC = {"preflight", "agent3", "model_eval", "rag"}  # measured without a phone
 CAMPAIGN = AUTOMATIC | {"voice", "scheduler_pilot"}  # the campaign judges these again when they are carried
-CHAIN = CAMPAIGN | {"forced_recovery", "stage_a"}  # and these two receipts are judged by nobody
+RECEIPTS = {"forced_recovery", "stage_a", "workflows", "t023", "t033"}  # and these are judged by nobody
+CHAIN = CAMPAIGN | RECEIPTS
+PHONE = {"voice", "scheduler_pilot", "stage_a", "t023"}  # made with the phone, and Stage A, which holds two of them
+check(set(P.PROOF_SCOPES) == set(P._UNDTAGET) == CHAIN, "every proof is asked about here")
 
 
 LINK = "symlink to: "
@@ -170,14 +173,17 @@ print("\neverything counts for every proof, unless it is named:")
 for changed in ("worker/app/rag.py", "worker/app/new_module.py", "worker/requirements.txt", "worker/app/prompt.md", "bodyrig/runtime.py",
                 "backend/internal/x.go", "backend/go.sum", "contracts/x.json", "scripts/a_new_adapter.py", "eval/tasks.json",
                 "START_SOMETHING.cmd", "a_new_folder/x.py", ".github/workflows/build-and-release.yml",
-                ".github/workflows/candidate-apk.yml", "scripts/install-dev-apk.ps1", "scripts/physical_validation_new_measurer.py"):
+                ".github/workflows/candidate-apk.yml", "scripts/install-dev-apk.ps1", "scripts/physical_validation_new_measurer.py",
+                "scripts/workflow_runner.py", "scripts/workflow_eval.py", "eval/workflows_v1.json", "scripts/agent3_termination_ui_physical_report.py"):
     check(felled({changed: "b"}) == CHAIN, f"{changed}: all {len(CHAIN)} fall")
-for changed in ("docs/x.md", "docs/prøve.md", "HANDOFF.md", "tests/workflow_x.py", ".github/workflows/ci.yml", "desktop/x.kt", "scripts/stage_b_one_click.py"):
+for changed in ("docs/x.md", "docs/prøve.md", "HANDOFF.md", "tests/workflow_x.py", ".github/workflows/ci.yml", "scripts/stage_b_one_click.py"):
     check(felled({changed: "b"}) == set(), f"{changed}: all are carried")
 for changed in ("android/app/src/main/Voice.kt", "android/gradle.properties"):
-    check(felled({changed: "b"}) == {"voice", "scheduler_pilot", "stage_a"}, f"{changed}: the proofs made with the phone, and Stage A")
+    check(felled({changed: "b"}) == PHONE, f"{changed}: the proofs made with the phone, and Stage A")
+for changed in ("desktop/composeApp/src/main/kotlin/App.kt", "desktop/gradlew.bat"):
+    check(felled({changed: "b"}) == {"t023"}, f"{changed}: t023, which is tried in the desktop app too")
 for changed in ("scripts/physical_validation_campaign_core.py", "scripts/evidence_age.py", "scripts/proof_scope.py"):
-    check(felled({changed: "b"}) == {"stage_a", "forced_recovery"}, f"{changed}, a judge: only the receipts, which nobody judges again")
+    check(felled({changed: "b"}) == RECEIPTS, f"{changed}, a judge: only the receipts, which nobody judges again")
 moved = "scripts/measures.py"
 check(felled({moved: None, "tests/measures.py": "the same text\n" * 9}, {moved: "the same text\n" * 9}) == CHAIN,
       "a script moved to a folder that does not count: all fall")
@@ -194,11 +200,11 @@ for label, name, old, new in (
 ):
     check(one(name, old, new) == CHAIN, f"{label}: all fall")
 gradle = "android/app/build.gradle.kts"
-check(felled(changed_line(gradle, "minSdk = 26", "minSdk = 27")) == {"voice", "scheduler_pilot", "stage_a"},
+check(felled(changed_line(gradle, "minSdk = 26", "minSdk = 27")) == PHONE,
       "the app's lowest Android version (6537371588): the scheduler pilot too")
 
 print("\na version bump, and what only looks like one:")
-OVER_A_BUMP = {"voice", "forced_recovery"}  # the others' own judges ask for the candidate's version or fingerprint
+OVER_A_BUMP = {"voice", "forced_recovery", "workflows", "t023", "t033"}  # the others' own judges ask for the candidate's version or fingerprint
 bump = {name: real(name).replace(OLD, NEW) for name in SITES}
 code = re.search(r"versionCode = (\d+)", real(gradle))
 assert code
@@ -208,8 +214,8 @@ for number, carried_too in ((int(code[1]) + 1, True), (2_100_000_000, True), (2_
                             (int(code[1]) - 1, False), (0, False), (f"0{int(code[1]) + 1}", False),
                             ("30\u0663", False), ("30\u0664", False)):  # digits to Python, not to Kotlin (6541722044)
     lines = changed_line(gradle, code[0], f"versionCode = {number}")
-    check(felled(lines) == {"scheduler_pilot", "stage_a"} | (set() if carried_too else {"voice"}),
-          f"the app's build number {code[1]} to {number}: voice is {'carried' if carried_too else 'not carried'} (6541112625, P2.1d)")
+    check(felled(lines) == {"scheduler_pilot", "stage_a"} | (set() if carried_too else {"voice", "t023"}),
+          f"the app's build number {code[1]} to {number}: voice and t023 are {'carried' if carried_too else 'not carried'} (6541112625, P2.1d)")
     whole = {**bump, "VERSION": f"{NEW}\n", gradle: bump[gradle].replace(f"versionCode = {int(code[1]) + 1}", f"versionCode = {number}")}
     check(felled(whole) == (CHAIN - OVER_A_BUMP if carried_too else CHAIN), f"the same number in a whole bump: {'a bump' if carried_too else 'all fall'}")
 check(felled({**bump, "VERSION": f"{NEW}\n", gradle: real(gradle).replace(OLD, NEW)}) == CHAIN, "a bump that forgot the build number: all fall")
@@ -270,7 +276,7 @@ with patch.object(P, "_git", lambda root, *args: f"120000 blob x\t{wizard}" if a
 P._uden_version.cache_clear()
 check(P._kun_versionsbogholderi(ROOT, wizard, head, "HEAD") is True, "and unchanged in every way: nothing but bookkeeping")
 
-# Follow the files from everywhere a person starts Stage A. No script, task file or folder that is
+# Follow the files from everywhere a person starts Stage A or one of the gates after it. No script, task file or folder that is
 # used on the way may stand among what does not count, but for these, with the reason why.
 JUDGE = "judge; asked again for each carried report, and counted for the receipts"
 EXCUSED = {
@@ -286,7 +292,7 @@ EXCUSED = {
 STARTS = ["START_PROOF_CAMPAIGN.cmd", "START_STAGE_A_TEST.cmd", "START_STAGE_A_VOICE_TEST.cmd", "START_STAGE_A_PHONE_TEST.cmd",
           "START_REMAINING_PHYSICAL_TESTS.cmd", "START_SCHEDULER_PILOT.cmd", "RUN_STAGE_A_SCHEDULER_PILOT.cmd", "START_STAGE_A_SCHEDULER_TEST.cmd",
           "PREPARE_STAGE_A_SCHEDULER_READ.cmd", "RUN_STAGE_A_SCHEDULER_REVOCATION.cmd", "RUN_STAGE_A_SCHEDULER_CRASH_RECOVERY.cmd",
-          "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd", "START_FORCED_RECOVERY.cmd",
+          "FINALIZE_STAGE_A_SCHEDULER_PILOT.cmd", "START_FORCED_RECOVERY.cmd", "START_AGENT3_MEMORY_BACKUP_PHYSICAL.cmd",
           "scripts/install-dev-apk.ps1"]  # and where the candidate's app comes from
 KINDS = ("py", "ps1", "cmd", "json", "retained", "yml")
 INDEX: dict[str, set[str]] = {}
@@ -316,16 +322,18 @@ while waiting:
         waiting += reached[path]
 for must in ("scripts/proof_stage_a_current.py", "scripts/proof_scheduler_current.py", "scripts/remaining_physical_pilots.py",
              "scripts/stage-a-voice-test.ps1", "eval/voice_baseline_manifest.v1.json", "scripts/rag_benchmark.py",
-             ".github/workflows/candidate-apk.yml"):
+             ".github/workflows/candidate-apk.yml", "scripts/workflow_runner.py", "scripts/proof_t023_current.py",
+             "scripts/agent3_memory_protected_backup_physical.py"):
     check(must in reached, f"the test finds its way to {must}")
 for proof in sorted(CHAIN):
     left = {path: sorted(by for by, names in reached.items() if path in names)[:3] for path in reached if path not in EXCUSED and P._uden_betydning(proof, path)}
     check(not left, f"{proof}: {len(reached)} files followed; used, but does not count: {left}")
 idle = {path for path in EXCUSED if EXCUSED[path] != JUDGE} - used
 check(not idle, f"every excuse is needed {sorted(idle)}")
-for name, paths in P.PROOF_SCOPES.items():
-    gone = [path for path in paths if path != "backend/go.sum" and not (ROOT / path).exists()]
-    check(not gone, f"{name}: every path exists {gone}")
+# The desktop app is started through Gradle, which the walk above does not follow.
+operator = real("scripts/agent3_termination_ui_physical_one_click.py")
+check('ROOT / "desktop" / "gradlew.bat"' in operator and not P._uden_betydning("t023", "desktop/gradlew.bat"),
+      "t023 starts the desktop app from this checkout, and it counts")
 
 print(f"\n===== PROOF SCOPE FAIL-CLOSED: {passed} passed, {failed} failed =====")
 raise SystemExit(1 if failed else 0)
