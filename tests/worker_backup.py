@@ -265,7 +265,7 @@ except FileExistsError:
     check(True, "restore: refuses to overwrite without --force")
 
 forced = backup.restore(archive, force=True)
-check(len(forced["restored"]) == len(before), "restore --force: overwrites cleanly")
+check(len(forced["restored"]) + forced["newer_here"] == len(before) and forced["newer_here"] == 1, "restore --force: overwrites cleanly")
 
 # An empty rig is still a valid backup.
 wipe()

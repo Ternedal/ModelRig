@@ -16,7 +16,8 @@ The current inventory covers:
 - Agent 3 run, read-review, replan, replan-preview, memory, memory-grant, plan,
   task-plan and approval-use databases;
 - home-rig pilot grant/audit/data-sharing stores;
-- the notes directory used by `note_append`.
+- the notes directory used by `note_append`;
+- the conversations on the rig (below).
 
 Every per-store environment override is honoured. Relative overrides in
 `modelrig.env` are evaluated from the appliance runtime working directory, just
