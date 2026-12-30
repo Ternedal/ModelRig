@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -397,6 +398,38 @@ with Fixture(invalid_status=True) as (base, fixture):
         error = exc
     check(isinstance(error, module.TaskUiValidationError), "confirmation drift fails closed")
     check(fixture.cancelled, "failed live probe best-effort cancels persisted run")
+
+# What a run without --message sends, through main() and over the wire.
+pilot = json.loads((ROOT / "eval" / "agent3_readonly_pilot_tasks.json").read_text(encoding="utf-8"))
+task = next(item for item in pilot["tasks"] if item["id"] == "01")
+check(
+    [(step["tool"], step["risk"], step["args"]) for step in task["expected"]["steps"]]
+    == [("rig_status", "read", {})],
+    "pilot task 01 expects one plain read",
+)
+with Fixture() as (base, fixture), tempfile.TemporaryDirectory() as directory:
+    originals = module.candidate_identity, module.load_observations
+    token = os.environ.get("MODELRIG_TOKEN")
+    module.candidate_identity = lambda root: {
+        **CANDIDATE, "working_tree_clean": True, "version_stamps_consistent": True}
+    module.load_observations = lambda *args, **kwargs: {}
+    os.environ["MODELRIG_TOKEN"] = "secret-token"
+    try:
+        for extra in ([], ["--message", "Noget andet"]):
+            code = module.main([
+                "--base-url", base, "--poll-interval-seconds", "0.001",
+                "--report", str(Path(directory) / "report.json"), *extra])
+            check(code == 0, f"the whole producer run passes with {extra or 'no message'}")
+    finally:
+        module.candidate_identity, module.load_observations = originals
+        if token is None:
+            del os.environ["MODELRIG_TOKEN"]
+        else:
+            os.environ["MODELRIG_TOKEN"] = token
+    sent = [json.loads(body)["message"] for _, path, _, body in fixture.requests
+            if path.endswith("/task/plan")]
+    check(sent == [task["prompt"], "Noget andet"],
+          "without --message the probe sends pilot task 01, and a given message is kept")
 
 bad = readiness()
 bad["selected_surface"] = "agent2"
