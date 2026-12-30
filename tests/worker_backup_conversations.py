@@ -141,6 +141,10 @@ check(there()[f"{A}.jsonl"] == line("en"), "and is with it")
 rig({f"{A}.jsonl": line("en")[:5]})
 check(f"{A}.jsonl" in refused(whole), "a log here that has less is not taken for one that goes on")
 
+many = [b"".join(gone(str(uuid.UUID(int=n, version=4))) for n in range(start, start + 20000)) for start in (0, 10000)]
+began = time.monotonic()
+check(len(logs.deleted(logs.both(*many))) == 30000 and time.monotonic() - began < 20, "two long lists are one without being read again for each", time.monotonic() - began)
+
 print("a list that cannot be read")
 torn = gone(A)[:60]
 rig({LIST: torn})

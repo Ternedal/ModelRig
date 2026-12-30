@@ -70,9 +70,10 @@ def deleted(content: bytes) -> dict[str, bytes]:
 
 def both(here: bytes, backup: bytes) -> bytes:
     """What is on either list, those that are here first and as they are."""
-    lines = {**deleted(backup), **deleted(here)}
-    order = [*deleted(here), *(ident for ident in deleted(backup) if ident not in deleted(here))]
-    return b"".join(lines[ident] + b"\n" for ident in order)
+    lines = deleted(here)
+    for ident, line in deleted(backup).items():
+        lines.setdefault(ident, line)
+    return b"".join(line + b"\n" for line in lines.values())
 
 
 def goes_on_from(here: bytes, backup: bytes) -> bool:
