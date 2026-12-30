@@ -750,11 +750,23 @@ if sensitive:
 if os.name == "nt":
     shutil.rmtree(rig / "notes")
     (rig / "notes").mkdir()
+    import ctypes
+
+    def short_name(path):
+        room = ctypes.create_unicode_buffer(1024)
+        return Path(room.value).name if ctypes.windll.kernel32.GetShortPathNameW(str(path), room, 1024) else ""
+
     long_name = rig / "notes" / "et meget langt navn.md"
     long_name.write_bytes(b"min")
-    short = subprocess.run(["cmd", "/c", "for", "%I", "in", f"({long_name})", "do", "@echo", "%~snxI"], capture_output=True, text=True).stdout.strip()
+    short = short_name(long_name)
+    print(f"  ({'with' if '~' in short else 'WITHOUT'} short names)")
     if "~" in short:
-        check(refused(notes(short), FileExistsError, force=True) and long_name.read_bytes() == b"min", "a short name that is another file's is not taken for its own", short)
+        no_notes()
+        (rig / "notes" / short).write_bytes(b"fra backup")
+        by_short_name = backup.create(str(Path(base.name) / "short"))
+        no_notes()
+        long_name.write_bytes(b"min")
+        check(short_name(long_name) == short and refused(by_short_name, FileExistsError, force=True) and long_name.read_bytes() == b"min", "a short name that is another file's is not taken for its own", short)
     no_notes()
 
 print("what cannot be read, and what is not gone into")
