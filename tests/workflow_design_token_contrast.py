@@ -142,7 +142,11 @@ _BLOCK = rf"\s*([^{{}};@]+?)\s*\{{((?:{_DECLARATION})*)\s*\}}"
 
 def css_blocks(css: str) -> list[tuple[str, list[tuple[str, str]]]] | None:
     """The file as [(selector, [(name, value)])] in order, or None if it holds anything but plain
-    blocks of plain --kaliv declarations (at-rules, nesting, !important, other properties)."""
+    blocks of plain --kaliv declarations (at-rules, nesting, !important, other properties).
+    Python's \\s and \\w know characters that CSS reads as part of a name, or not at all, so the whole
+    file must be printable ASCII and line breaks."""
+    if re.search(r"[^\n\x20-\x7e]", css):
+        return None
     css, blocks, at = re.sub(r"/\*.*?\*/", " ", css, flags=re.S), [], 0
     while css[at:].strip():
         block = re.compile(_BLOCK).match(css, at)
@@ -226,6 +230,15 @@ for what, extra in {
 }.items():
     caught = [bool(css_differs(changed, tokens)) for changed in (extra + "\n" + css_text, css_text + "\n" + extra)]
     check(all(caught), f"CSS-proeven fanger {what}, foer og efter resten")
+# Review 6560434110: a character that Python calls a space and CSS does not makes another name.
+SPOTS = {"foer kolon": ":", "efter kolon": ": ", "foer semikolon": ";", "foer navnet": "--kaliv"}
+passed_by = []
+for code in (0x00, 0x09, 0x0B, 0x1C, 0x1F, 0x7F, 0x85, 0xA0, 0x1680, 0x2003, 0x2028, 0x3000, 0xFEFF, 0x0660):
+    for spot, mark in SPOTS.items():
+        changed = css_text.replace(line, line.replace(mark, (mark + chr(code)) if spot == "efter kolon" else (chr(code) + mark), 1))
+        if changed == css_text or not css_differs(changed, tokens):
+            passed_by.append(f"U+{code:04X} {spot}")
+check(not passed_by, f"CSS-proeven fanger tegn, som kun Python kalder mellemrum ({passed_by or 'ingen sluppet'})")
 important = css_text.replace(line, line.replace(";", " !important;"))
 check(important != css_text and bool(css_differs(important, tokens)), "CSS-proeven fanger !important inde i en blok")
 swapped = css_text.replace("--kaliv-accent: var(--kaliv-light-gold-accent)", "--kaliv-accent: var(--kaliv-light-warn)")
