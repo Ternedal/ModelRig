@@ -197,7 +197,7 @@ killed left, and can be deleted.
 A backup that holds personal memory is deleted when it is more than 30 days old (Anders, 29/12), so what has been
 forgotten goes from the backups too. It happens when a new backup is made in the same folder, with
 `python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, also if it is only read, in
-every folder a backup has been made in. Backups without personal memory stay.
+every folder a backup has been made in. Backups without personal memory and without conversations stay.
 
 - **It counts wherever it lies in the backup**: a copy of the memory store among the notes is found by what it is, not by
   its name, also if it is damaged, as long as its mark or its tables are there. A log beside a store of memories
@@ -231,7 +231,21 @@ every folder a backup has been made in. Backups without personal memory stay.
 - **It is also deleted if it is the only one.** Make new ones, for instance with the daily task.
 - An archive you have moved or copied to another folder is not found. Delete it yourself.
 - Memories forgotten since the backup was made come back with a restore. Forget them again.
-- The conversations on the rig are **not** in the backup.
+
+## The conversations on the rig
+
+They are in the backup from schema 3 on, as the backend keeps them (`conversations/` beside its device list, or
+`MODELRIG_CONVERSATIONS_DIR`), also if the backend runs meanwhile. The phone's and the desktop's own copies are not.
+
+- **Such a backup is deleted after 30 days** (Anders, 29/12), as one with personal memory: when a new one is made, by
+  `prune`, and by the worker while `KALIV_CONVERSATIONS_API=1`. On a rig with conversations that is every backup.
+- **What is deleted stays deleted.** A restore puts the two lists of deleted conversations together, and does not put
+  back what is on either. If one of the lists cannot be read, no conversation is put back: a list that is damaged in the
+  backup makes it `DAMAGED conversations`, and `--skip-damaged` restores the rest.
+- **Newer messages are kept.** If the conversation here has all that is in the backup and goes on, it is left as it is.
+  If it is another than in the backup, `--force` replaces it, and what was only here is gone.
+- The restore needs the backend to be stopped, also one with another device list that uses the same folder.
+- A conversation that lies among the notes, because the one folder is in the other, is only in the backup once.
 
 ## Guarantees
 

@@ -15,13 +15,14 @@ The backup inventory follows the current 2.x persistent stores:
   agent3-*.db                  Agent 3 runs/reviews/replans/memory/plans/approvals
   home-rig-*.db/data-sharing   home-rig pilot authorization/audit state
   notes/                       what note_append wrote
+  conversations/               the backend's logs of the conversations on the rig, and which are deleted
 
 WHAT IS NOT INCLUDED: model weights (re-pullable via Ollama), Piper voices,
 repository files, modelrig.env, API keys, approval secrets or other credentials.
 Those are installation/configuration inputs, not portable data archives.
 
 Schema 1 is the original V7 inventory. Schema 2 is the 2.x inventory up to v2.0.23.
-Schema 3 has the same inventory, and says whose the memory store in it is, so that
+Schema 3 has the conversations too, and says whose the memory store in it is, so that
 one without that cannot pass for one from before there was personal memory.
 New code accepts all so old backups remain restorable; new archives use the newest
 so old code fails closed instead of accepting an archive whose newer keys it
@@ -36,9 +37,9 @@ fails closed if ModelRig processes remain alive.
 A database in use has its newest content in a log beside it, so it is copied through SQLite
 and not as a file: what was stored when the backup began is in it, also while Kaliv runs.
 
-A backup that holds personal memory is deleted after 30 days (U2, Anders 29/12), so what is
-forgotten goes from the backups too. It is a cleaning that comes by, not a clock: when a new one is made, by `prune`, and by the
-worker while personal memory is on, in every folder a backup has been made in.
+A backup that holds personal memory or conversations is deleted after 30 days (U2, Anders 29/12), so what is
+forgotten or deleted goes from the backups too. It is a cleaning that comes by, not a clock: when a new one is made, by `prune`, and by the
+worker while personal memory or conversations are on, in every folder a backup has been made in.
 
 Usage:
     python -m worker.app.backup create  [--out DIR]
@@ -73,6 +74,7 @@ from typing import BinaryIO, Callable, NamedTuple, Optional
 
 BACKUP_SCHEMA = 3
 SUPPORTED_BACKUP_SCHEMAS = frozenset({1, 2, BACKUP_SCHEMA})
+CONVERSATIONS_KEY = "conversations"
 _WITH_OWNER = 3  # from here on a backup says whose the memory store in it is
 _NOT_KNOWN = "not known"
 _MADE_BY = "kaliv-backup"
@@ -91,6 +93,7 @@ _BESIDE = ("-wal", "-shm", "-journal")  # what SQLite keeps beside a database
 
 # Resolve paths exactly like the worker. Relative defaults are anchored under
 # the stable Kaliv data root; explicit env overrides continue to win.
+from . import conversation_logs  # noqa: E402
 from . import paths as _paths  # noqa: E402
 
 
@@ -186,6 +189,7 @@ def items() -> list[Item]:
     out = [Item(key, _resolved(default, env), "file", required=False) for key, default, env in files]
     out.insert(1, Item("data.json", _backend_data(), "file", required=False))
     out.append(Item("notes", _notes_dir(), "dir", required=False))
+    out.append(Item(CONVERSATIONS_KEY, conversation_logs.folder(_backend_data()), "dir", required=False))
     return out
 
 
@@ -420,6 +424,43 @@ def _make(out_dir: str) -> str:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _is_conversation(path: str) -> bool:
+    """Whether a file is one of the backend's, though it is come to by another way."""
+    if not conversation_logs.is_one_of_its(os.path.basename(path)):
+        return False
+    [there] = [os.path.realpath(it.path) for it in items() if it.key == CONVERSATIONS_KEY]
+    return os.path.normcase(os.path.realpath(os.path.dirname(path))) == os.path.normcase(there)
+
+
+def _add_conversations(tar: tarfile.TarFile, folder: str) -> dict:
+    """Each log as it is now, also while the backend adds to it. The list of the deleted is read last, so one that
+    is deleted meanwhile is on it."""
+    filed: dict[str, str] = {}
+
+    def add(name: str) -> bytes:
+        content = conversation_logs.read(os.path.join(folder, name))
+        if content:
+            info = tarfile.TarInfo(f"data/{CONVERSATIONS_KEY}/{name}")
+            info.size, info.mode = len(content), 0o600
+            tar.addfile(info, io.BytesIO(content))
+            filed[name] = _sha256_bytes(content)
+        return content
+
+    damaged = ""
+    for last in (False, True):
+        try:
+            gone = conversation_logs.deleted(add(conversation_logs.DELETED) if last else conversation_logs.read(os.path.join(folder, conversation_logs.DELETED)))
+            damaged = ""
+        except conversation_logs.ListUnreadable as why:
+            gone, damaged = {}, str(why)
+        if not last:
+            for name in sorted(os.listdir(folder)):
+                ident = conversation_logs.id_of(name)
+                if ident and ident not in gone and os.path.isfile(os.path.join(folder, name)):
+                    add(name)
+    return {"kind": "dir", "files": filed, **({"damaged": damaged} if damaged else {})}
+
+
 def _take_name(out_dir: str, stamp: str) -> str:
     """A name nobody has: two backups can be made in the same second. Taken by making the file."""
     for number in range(1, 1000):
@@ -479,9 +520,14 @@ def _create(out_dir: str, work: str) -> str:
                 if not os.path.isdir(it.path):
                     raise NotADirectoryError(f"{it.path} is set as the folder of {it.key}, and is a file")
                 filed: dict = {}
+                if it.key == CONVERSATIONS_KEY:
+                    manifest["files"][it.key] = _add_conversations(tar, it.path)
+                    continue
                 files, links = _walk(it.path)
                 left_out += [f"{it.key}/{os.path.relpath(link, it.path)}".replace(os.sep, "/") for link in links]
                 for f in files:
+                    if _is_conversation(f):
+                        continue  # it is in the backup as what it is, and must not come back as a note
                     # A note is copied as the file it is, whatever is in it, and so is what lies beside it. Copied
                     # first, so that what is written down about it is about the same bytes, also if it is in use.
                     rel, note = os.path.relpath(_as_its_database(f), it.path).replace(os.sep, "/"), os.path.join(work, _WORK_NOTE)
@@ -581,7 +627,7 @@ def _is_ours(manifest: dict) -> bool:
         return False
     if manifest["schema"] >= _WITH_OWNER:
         return manifest["made_by"] == _MADE_BY
-    return re.fullmatch(r"\d{8}-\d{6}", manifest["created"]) is not None and manifest["files"].keys() <= {item.key for item in items()}
+    return re.fullmatch(r"\d{8}-\d{6}", manifest["created"]) is not None and manifest["files"].keys() <= {item.key for item in items()} - {CONVERSATIONS_KEY}
 
 
 def _tar(archive: BinaryIO) -> tarfile.TarFile:
@@ -664,6 +710,8 @@ def _may_hold(archive: BinaryIO) -> bool | str:
         seen = _check(archive)
     except _UNREADABLE:
         return True
+    if any(conversation_logs.id_of(name) for name in manifest["files"].get(CONVERSATIONS_KEY, {}).get("files", ())):
+        return True  # Anders, 29/12: conversations too, and an answer in one can be built on a memory
     main = f"data/{MEMORY_KEY}"
     if any(whose not in (AGENT3, NEW) for member, whose in seen.memories.items() if member != main):
         return True  # among the notes, also in the old format: a log need not say whose it is
@@ -910,9 +958,13 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
                     seen.damaged.append(key)
                 continue
             places: set[str] = set()
+            if meta.get("damaged"):
+                seen.damaged.append(key)
             for rel, want in meta["files"].items():
                 member = _member(names, key, rel)
                 same(member, want, f"{key}/{rel}")
+                if key == CONVERSATIONS_KEY and not conversation_logs.is_one_of_its(rel):
+                    seen.misplaced.append(f"{key}/{rel} is not a conversation")
                 place = "/".join(os.path.normcase(part) for part in _parts(member))  # by part: on Windows it turns the slashes too
                 if not _parts(member) or place in places:
                     seen.misplaced.append(f"{key}/{rel} can not be called that here, or is there twice")
@@ -1005,6 +1057,12 @@ def _stopped(targets: dict[str, Item]):
                 held.enter_context(closing(hold(store, wait=5, lock=lock)))
             except (StoreInUse, PermissionError) as error:
                 raise StoreInUse(f"Kaliv is running, or {store.name}{lock} is out of reach: stop Kaliv before a restore") from error
+        # The folder of the conversations can be shared with a backend that has another device list.
+        if os.path.isdir(targets[CONVERSATIONS_KEY].path):
+            try:
+                held.enter_context(closing(conversation_logs.hold(targets[CONVERSATIONS_KEY].path)))
+            except conversation_logs.InUse as error:
+                raise StoreInUse(f"{error}: stop Kaliv before a restore") from error
         return held
     except BaseException:
         held.close()
@@ -1109,6 +1167,8 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
 
     with _tar(archive) as tar:
         names = frozenset(tar.getnames())
+    stays_deleted = newer_here = 0
+    list_of_deleted: Optional[tuple[str, bytes]] = None
     for key, meta in manifest["files"].items():
         it = targets[key]
         if key in skipped:
@@ -1128,10 +1188,37 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
                 clashes += [it.path + beside for beside in _BESIDE if os.path.lexists(it.path + beside)]
                 folders_there += [it.path + beside for beside in _BESIDE if os.path.isdir(it.path + beside) and not os.path.islink(it.path + beside)]
                 cut_off += [it.path + beside + _AWAY for beside in _BESIDE if os.path.lexists(it.path + beside + _AWAY)]
+        elif key == CONVERSATIONS_KEY:
+            # What is deleted, here or in the backup, stays deleted. A log here that goes on from the backup's is kept.
+            its_list, here = os.path.join(it.path, conversation_logs.DELETED), b""
+            with _tar(archive) as tar:
+                here, backup = conversation_logs.read(its_list), _content(tar, f"data/{key}/{conversation_logs.DELETED}") or b""
+                try:
+                    merged = conversation_logs.both(here, backup)
+                    gone = conversation_logs.deleted(merged)
+                except conversation_logs.ListUnreadable as why:
+                    raise ValueError(f"{why}. Nothing has been changed: a conversation that was deleted could come back") from why
+                for rel, digest in meta["files"].items():
+                    dest = _inside(it.path, f"data/{key}/{rel}")
+                    take(dest, f"{key}/{rel}")
+                    if rel == conversation_logs.DELETED:
+                        continue
+                    if conversation_logs.id_of(rel) in gone:
+                        stays_deleted += 1
+                        continue
+                    if os.path.isfile(dest) and conversation_logs.goes_on_from(conversation_logs.read(dest), _content(tar, f"data/{key}/{rel}") or b""):
+                        newer_here += 1
+                        continue
+                    put.append((f"data/{key}/{rel}", dest, digest))
+                    clashes += [dest] if os.path.lexists(dest) else []
+            if merged != here:
+                list_of_deleted = its_list, merged
         else:
             for rel, digest in meta["files"].items():
                 member = _member(names, key, rel)
                 dest = _inside(it.path, member)
+                if _is_conversation(dest):
+                    raise ValueError(f"{key}/{rel} would be put in as a conversation ({dest})")
                 take(dest, f"{key}/{rel}")
                 notes[dest] = member in seen.databases or member in seen.logs
                 put.append((member, dest, digest))
@@ -1162,12 +1249,15 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
     done = {  # worked out before anything is replaced: after that nothing may go wrong for the sake of what is said
         "restored": [dest for _from, dest, _digest in put], "skipped": skipped, "left_out": manifest.get("left_out", []),
         "memories": any(member in put_back and whose not in (AGENT3, NEW) for member, whose in seen.memories.items()),
+        "stays_deleted": stays_deleted, "newer_here": newer_here,
     }
     ready: list[tuple[str, str]] = []
     try:
         for key in manifest["files"]:
             if targets[key].kind == "dir":
                 os.makedirs(targets[key].path, exist_ok=True)
+        if list_of_deleted is not None:  # first, so that a restore that is cut off brings nothing back
+            ready.append((_written_beside(*list_of_deleted), list_of_deleted[0]))
         with _tar(archive) as tar:
             for member, dest, digest in put:
                 ready.append((_beside(tar, member, dest, digest), dest))
@@ -1187,6 +1277,19 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
             if os.path.exists(new):
                 os.remove(new)
     return done
+
+
+def _written_beside(dest: str, content: bytes) -> str:
+    handle, new = tempfile.mkstemp(prefix=".kaliv-restore-", dir=os.path.dirname(dest))
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+        return new
+    except BaseException:
+        os.remove(new)
+        raise
 
 
 def _beside(tar: tarfile.TarFile, member: str, dest: str, digest: str) -> str:
@@ -1238,7 +1341,7 @@ def _say_pruned(out_dir: str) -> int:
     for path in not_ours:
         print(f"LET BE {path}: it is called as a backup, but is not known to be one that Kaliv made", file=sys.stderr)
     for path in gone:
-        why = "a backup that was cut off left it" if os.path.basename(path).startswith(_WORK) else f"more than {PERSONAL_MEMORY_DAYS} days old, and it held personal memory or could not be told not to"
+        why = "a backup that was cut off left it" if os.path.basename(path).startswith(_WORK) else f"more than {PERSONAL_MEMORY_DAYS} days old, and it held personal memory or conversations, or could not be told not to"
         print(f"deleted {path}: {why}")
     for path in left:
         print(f"COULD NOT DELETE {path}: it is to go, and is still there", file=sys.stderr)
@@ -1268,7 +1371,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         damaged = res["damaged"]
         print(f"created {path} ({res['checked']} files, {'NOT all of them whole' if damaged else 'verified, but NOT everything' if res['left_out'] else 'verified'})")
         for key in damaged:
-            print(f"DAMAGED {key}: the database itself is damaged, and is in the backup as it is", file=sys.stderr)
+            what = "the list of those that are deleted cannot be read" if key == CONVERSATIONS_KEY else "the database itself is damaged"
+            print(f"DAMAGED {key}: {what}, and is in the backup as it is", file=sys.stderr)
         for folder in res["left_out"]:
             print(f"NOT IN THE BACKUP {folder}: {_why_left_out(folder)}", file=sys.stderr)
         return max(_say_pruned(args.out), 1 if damaged or res["left_out"] else 0)
@@ -1293,6 +1397,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"NOT RESTORED {key}: it is damaged in the backup", file=sys.stderr)
         for folder in res["left_out"]:
             print(f"NOT IN THE BACKUP {folder}: when it was made, {_why_left_out(folder)}", file=sys.stderr)
+        if res["stays_deleted"]:
+            print(f"NOTE: {res['stays_deleted']} conversations in the backup are deleted since, and stay so")
+        if res["newer_here"]:
+            print(f"NOTE: {res['newer_here']} conversations here have all that is in the backup, and are kept as they are")
         if res["memories"]:
             print("NOTE: memories forgotten since this backup was made are back; forget them again")
         return 0

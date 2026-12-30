@@ -70,6 +70,10 @@ def seed():
     for it in backup.items():
         if it.kind == "dir":
             os.makedirs(it.path, exist_ok=True)
+            if it.key == "conversations":  # the backend's, and nothing else is taken (worker_backup_conversations.py)
+                with open(os.path.join(it.path, "00000000-0000-4000-8000-000000000001.jsonl"), "w", encoding="utf-8") as f:
+                    f.write('{"seeded":true}\n')
+                continue
             with open(os.path.join(it.path, "notes.md"), "w", encoding="utf-8") as f:
                 f.write("## 2026-09-04 17:00\nMigration test\n")
             sub = os.path.join(it.path, "sub")
@@ -105,6 +109,8 @@ def snapshot() -> dict:
         elif it.kind == "dir" and os.path.isdir(it.path):
             for path in backup._walk(it.path)[0]:
                 rel = os.path.relpath(path, it.path)
+                if rel == ".owner.lock":
+                    continue  # on Windows what the backend holds while it runs, and a restore meanwhile
                 with open(path, "rb") as f:
                     out[f"{it.key}/{rel}"] = hashlib.sha256(f.read()).hexdigest()
     return out
@@ -154,6 +160,7 @@ required_keys = {
     "home-rig-audit.db",
     "data-sharing.db",
     "notes",
+    "conversations",
 }
 actual_keys = {it.key for it in backup.items()}
 check(required_keys <= actual_keys, "inventory: every current persistent store is covered")

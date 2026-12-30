@@ -73,7 +73,7 @@ This is read from the code. It does not know what any rig is set to.
 | `KALIV_CONSCIOUSNESS_TURN_COGNITION_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_UNPLANNED_LIVENESS_ENABLED` | `0` |
 | `KALIV_CONSCIOUSNESS_VISIONRIG_ENABLED` | `0` |
-| `KALIV_CONVERSATIONS_API` | `0` |
+| `KALIV_CONVERSATIONS_API` | `(unset)` |
 | `KALIV_CONVERSATIONS_GRANT_ADMIN` | `0` |
 | `KALIV_DATA_DIR` | `(unset)` |
 | `KALIV_DEVCONTROL_PILOT` | `0` |
@@ -392,6 +392,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_asr_cold_warm_probe.py`
 - `tests/worker_audit.py`
 - `tests/worker_backup.py`
+- `tests/worker_backup_conversations.py`
 - `tests/worker_backup_in_use.py`
 - `tests/worker_body_assets.py`
 - `tests/worker_body_session.py`
