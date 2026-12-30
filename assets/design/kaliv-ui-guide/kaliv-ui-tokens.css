@@ -21,7 +21,7 @@
   --kaliv-dark-surface: #171411;
   --kaliv-dark-sheet: #120E0A;
   --kaliv-dark-surface-dim: #14110E;
-  --kaliv-dark-surface-elevated: #211D19;
+  --kaliv-dark-surface-elevated: #211B16;
   --kaliv-dark-border: #2A2521;
   --kaliv-dark-drawer-hairline: #312A23;
   --kaliv-dark-divider: #1C1611;
@@ -32,9 +32,9 @@
   --kaliv-dark-section-label: #B8A691;
   --kaliv-dark-gold-fill: #B08A3E;
   --kaliv-dark-gold-accent: #D4AB52;
-  --kaliv-dark-ok: #32C76C;
-  --kaliv-dark-warn: #D8A43A;
-  --kaliv-dark-danger: #F05A54;
+  --kaliv-dark-ok: #7C8972;
+  --kaliv-dark-warn: #A08050;
+  --kaliv-dark-danger: #C96B5D;
   --kaliv-dark-status-live: #26E48F;
   --kaliv-dark-status-paused: #F2A33A;
   --kaliv-dark-status-done: #34D67A;
@@ -48,7 +48,7 @@
   --kaliv-light-surface: #FFFDF9;
   --kaliv-light-surface-dim: #EFE8DB;
   --kaliv-light-surface-elevated: #EDE5D8;
-  --kaliv-light-border: #D8CCBC;
+  --kaliv-light-border: #D7C9B4;
   --kaliv-light-hairline: #CFC3B3;
   --kaliv-light-text-primary: #231E19;
   --kaliv-light-text-secondary: #6F665C;
@@ -57,9 +57,9 @@
   --kaliv-light-gold-fill: #B08A3E;
   --kaliv-light-gold-accent: #7E621C;
   --kaliv-light-accent: #9A7427;
-  --kaliv-light-danger: #B83A3A;
-  --kaliv-light-ok: #1F9E5A;
-  --kaliv-light-warn: #B87618;
+  --kaliv-light-danger: #A34E3D;
+  --kaliv-light-ok: #5F6B52;
+  --kaliv-light-warn: #7E641B;
   --kaliv-light-selected: #F7E8C2;
   --kaliv-light-neutral: #6F665C;
 

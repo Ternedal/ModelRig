@@ -19,6 +19,7 @@ Run: python3 tests/workflow_design_token_contrast.py
 from __future__ import annotations
 
 import json
+import re
 import runpy
 from pathlib import Path
 
@@ -52,6 +53,19 @@ KNOWN_BELOW_AA = {
 SURFACES = ("canvas", "surface", "elevated", "surfaceDim", "sheet", "userBubble", "selectedTint")
 TEXT_ROLES = ("text", "muted", "faint", "caps", "accent", "accentSoft", "ok", "warn", "danger",
               "textSoft", "textBody", "userBubbleText")
+
+CSS = TOKENS.with_suffix(".css")
+# The CSS says it mirrors the two themes. These are the roles both files have; the variables that
+# only the CSS has (status, soft, hairline ...) are not in the contract and not measured here.
+CSS_ROLES = {
+    "dark": {"canvas": "canvas", "surface": "surface", "surface-elevated": "elevated", "surface-dim": "surfaceDim",
+             "sheet": "sheet", "border": "border", "divider": "divider", "text-primary": "text",
+             "text-secondary": "muted", "text-muted": "faint", "caps": "caps", "gold-accent": "accent",
+             "ok": "ok", "warn": "warn", "danger": "danger"},
+    "light": {"canvas": "canvas", "surface": "surface", "surface-elevated": "elevated", "surface-dim": "surfaceDim",
+              "border": "border", "text-primary": "text", "text-secondary": "muted", "text-faint": "faint",
+              "caps": "caps", "gold-accent": "accent", "ok": "ok", "warn": "warn", "danger": "danger"},
+}
 
 passed = failed = 0
 
@@ -103,7 +117,27 @@ def pairs(color: dict) -> list[tuple[str, str, str, float]]:
     return out
 
 
+def css_differs(css: str, color: dict) -> list[str]:
+    """The roles whose CSS variable is missing, set twice or not the JSON's value."""
+    out = []
+    for theme, roles in CSS_ROLES.items():
+        for name, role in roles.items():
+            found = re.findall(rf"^\s*--kaliv-{theme}-{name}:\s*([^;]+);", css, re.M)
+            if [v.strip().upper() for v in found] != [color[theme][role].upper()]:
+                out.append(f"{theme}.{role}: {found} != {color[theme][role]}")
+    return out
+
+
 color = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
+css_text = CSS.read_text(encoding="utf-8")
+differs = css_differs(css_text, color)
+check(not differs, f"CSS har de samme farver som JSON ({differs or 'ingen afvigelser'})")
+# Review 6558724945 on #2687: the three the CSS kept, and the four it had. Each alone must be caught.
+for theme, name, old in (("dark", "ok", "#32C76C"), ("light", "warn", "#B87618"), ("light", "danger", "#B83A3A"),
+                         ("dark", "text-muted", "#8A8073"), ("dark", "caps", "#857A6C"),
+                         ("light", "text-faint", "#776D62"), ("light", "caps", "#776D62")):
+    changed, count = re.subn(rf"(--kaliv-{theme}-{name}:\s*)[^;]+;", rf"\g<1>{old};", css_text)
+    check(count == 1 and len(css_differs(changed, color)) == 1, f"en gammel CSS-farve fanges: {theme}-{name}")
 all_pairs = pairs(color)
 below = {name for name, fg, bg, need in all_pairs if contrast(fg, bg) < need}
 
