@@ -3164,28 +3164,49 @@ private fun ChatScreen(
                 TextButton(onClick = { openAttempt++ }) { Text("Prøv igen", color = KalivTheme.colors.signal) }
             }
         } else if (messages.isEmpty()) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
-                // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
-                ChatEmptyState(
-                    source = dk.ternedal.modelrig.logic.AnswerSource.text(
-                        mode = mode,
-                        hasCloudKey = store.cloudKey != null,
-                        voiceUsesCloud = voiceUsesCloud,
-                        autoCloudFallback = autoFallback,
-                    ),
-                    suggestions = listOf(
-                        "Opsummér et dokument",
-                        "Forklar en fejl i min kode",
-                        "Udkast til en e-mail",
-                    ),
-                    onSuggestion = { input = it },
-                )
+            // U5-V4b: read again after every stored change, so a conversation that was deleted or
+            // renamed meanwhile is not offered as it was. One that cannot be read is not offered.
+            val stored by ChatDb.historyChanges.collectAsState()
+            val last by produceState<ChatDb.Continue?>(null, stored, convId) {
+                value = withContext(Dispatchers.IO) { runCatching { db.toContinue(except = convId) }.getOrNull() }
             }
+            // Checked when it is pressed, not when it was drawn, and closed for every new turn in
+            // that same step: a Send that follows at once must not land in the conversation
+            // left behind (P2.2 on #2788). The draft and its picture stay in the field.
+            val goOn = { offer: ChatDb.Continue ->
+                if (!opening.closed && !busy && !recording && !voiceBusy) {
+                    val chosen = opening.begin()
+                    scope.launch {
+                        opening.choose(
+                            chosen,
+                            still = { withContext(Dispatchers.IO) { db.canContinue(offer) } },
+                            // The same way in as from the list of conversations. The attempt makes
+                            // sure it is read also when the id is the one already asked for.
+                            go = { onConvChanged(offer.id); openAttempt++ },
+                        )
+                    }
+                }
+            }
+            // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
+            // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
+            ChatEmptyState(
+                source = dk.ternedal.modelrig.logic.AnswerSource.text(
+                    mode = mode,
+                    hasCloudKey = store.cloudKey != null,
+                    voiceUsesCloud = voiceUsesCloud,
+                    autoCloudFallback = autoFallback,
+                ),
+                suggestions = listOf(
+                    "Opsummér et dokument",
+                    "Forklar en fejl i min kode",
+                    "Udkast til en e-mail",
+                ),
+                onSuggestion = { input = it },
+                modifier = Modifier.weight(1f),
+                // Not while another one is being opened, nor in the middle of a spoken turn.
+                last = last?.takeIf { !opening.closed && !busy && !recording && !voiceBusy },
+                onContinue = goOn,
+            )
         } else {
             dk.ternedal.modelrig.ui.chat.ReadingList(
                 state = listState,
@@ -3743,8 +3764,9 @@ private fun ChatScreen(
                         )
                     }) else null,
                     onSend = {
-                        if (rigDeleted) {
-                            // U1-S3c: read-only; nothing is sent or queued.
+                        if (rigDeleted || opening.closed) {
+                            // U1-S3c: read-only; nothing is sent or queued. Nor while a
+                            // conversation is being opened: the draft waits for it.
                         } else if (rigOffline) {
                             // Riggen er væk: beskeden LÆGGES i kø. Den sendes
                             // først når du selv trykker Send nu bagefter —
