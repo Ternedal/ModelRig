@@ -162,7 +162,7 @@ check(result["runs_seen"] == 54 and result["runs_unfinished"] == 1 and result["s
 check(result["outcomes"] == {"agree": 35, "disagree": 0, "would-miss": 6, "not-comparable": 1}, f"the four outcomes are counted: {result['outcomes']}")
 check(result["would_miss_by"] == {"none": 3, "not-reusable:age": 1, "not-reusable:fingerprint": 2} and list(result["would_miss_by"]) == sorted(result["would_miss_by"]),
       f"would-miss is split by why, in a fixed order: {result['would_miss_by']}")
-check(result["without_statement"] == {"run-skipped": 6, "no-shadow-job": 1, "shadow-skipped": 4, "no-notice": 0, "unreadable-notice": 0},
+check(result["without_statement"] == {"run-skipped": 6, "no-shadow-job": 1, "shadow-skipped": 4, "shadow-cancelled": 0, "no-notice": 0, "unreadable-notice": 0},
       f"runs without a statement are counted by why: {result['without_statement']}")
 check(result["criterion"] == {"min_agree": 30, "min_days": 7, "state": "met", "reason": "35 agreeing runs (at least 30) and no disagreement"},
       f"35 agreeing runs and no disagreement meet the criterion: {result['criterion']}")
@@ -245,6 +245,30 @@ for label, annotations, bucket in (
     result = result_of(world)
     check(result["without_statement"][bucket] == 1 and sum(result["without_statement"].values()) == 1 and result["statements"] == 30,
           f"{label} is counted as {bucket}, not as an outcome: {result['without_statement']}")
+# A run that was cancelled took its shadow job with it. Seen on the first day of the shadow period, 29/12:
+# five such runs stood as "no-notice", beside the one real statement.
+for label, annotations, shadow, bucket in (
+    ("a cancelled shadow job with no annotation", [], "cancelled", "shadow-cancelled"),
+    ("a cancelled shadow job with only other annotations", [notice("Restore cache failed", "", "warning")], "cancelled", "shadow-cancelled"),
+    ("a cancelled shadow job with two shadow notices", [notice(AGREE), notice(MISS_NONE)], "cancelled", "unreadable-notice"),
+    ("a failed shadow job with no annotation", [], "failure", "no-notice"),
+    ("a shadow job that timed out with no annotation", [], "timed_out", "no-notice"),
+):
+    world = period(30)
+    world.add(annotations, hours=2, conclusion="cancelled" if shadow == "cancelled" else "success", shadow=shadow)
+    result = result_of(world)
+    check(result["without_statement"][bucket] == 1 and sum(result["without_statement"].values()) == 1 and result["statements"] == 30,
+          f"{label} is counted as {bucket}: {result['without_statement']}")
+world = period(30)
+world.add([notice(MISS_NONE)], hours=2, conclusion="cancelled", shadow="cancelled")
+result = result_of(world)
+check(result["statements"] == 31 and sum(result["without_statement"].values()) == 0 and result["would_miss_by"] == {"none": 1},
+      "a shadow job that had stated before it was cancelled has stated: the notice counts")
+world = period(30)
+world.add([WARNING], hours=2, conclusion="cancelled", shadow="cancelled")
+result = result_of(world)
+check(result["criterion"]["state"] == "disagreement" and result["outcomes"]["disagree"] == 1 and result["without_statement"]["shadow-cancelled"] == 0,
+      "a disagreement warning from a shadow job that was then cancelled is still a disagreement")
 world = period(30)
 world.add([notice(f"n{n}", "other") for n in range(130)] + [notice(MISS_INPUTS)], hours=2)
 check(result_of(world)["would_miss_by"] == {"not-reusable:fingerprint": 1}, "a notice on the second page of annotations is read")
@@ -446,7 +470,7 @@ check(f'echo "::warning title={tool.SHADOW_WARNING_TITLE}::' in qualification an
 check('shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json"' in qualification and chain.SHADOW_NOTICE_TITLE == "stage-b-chain-shadow",
       "the notice it reads is the one the shadow job writes")
 check(tool.DEFAULT_MIN_AGREE == 30 and tool.DEFAULT_MIN_DAYS == 7 and tool.LISTING_LIMIT == 1000 and tool.PER_PAGE == 100 and tool.MAX_PAGES == 10 and tool.MAX_DAYS == 62
-      and tool.WITHOUT == ("run-skipped", "no-shadow-job", "shadow-skipped", "no-notice", "unreadable-notice"), "the limits are the ADR's and GitHub's")
+      and tool.WITHOUT == ("run-skipped", "no-shadow-job", "shadow-skipped", "shadow-cancelled", "no-notice", "unreadable-notice"), "the limits are the ADR's and GitHub's")
 stage_b_inputs = (ROOT / "stage_b_chain_inputs.txt").read_text(encoding="utf-8").split()
 check("scripts/stage_b_shadow_report.py" not in stage_b_inputs and "scripts/stage_b_chain.py" in stage_b_inputs,
       "the report is not a chain input: changing it does not make a verdict stale")

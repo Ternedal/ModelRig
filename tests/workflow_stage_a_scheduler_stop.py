@@ -158,7 +158,8 @@ foreach ($name in 'Read-LaunchMembers', 'Stop-LaunchedProgram', 'Stop-LaunchedSt
     if ($found.Count -ne 1) {{ throw "function $name moved" }}
     Invoke-Expression $found[0].Extent.Text
 }}
-$script:all = @{{}}
+# By id, so that the job always lists its members in the same order.
+$script:all = New-Object 'Collections.Generic.SortedDictionary[int,object]'
 foreach ($item in ('{json.dumps(processes)}' | ConvertFrom-Json)) {{
     $p = [pscustomobject]@{{ Id = [int]$item.Id; Handle = [int]$item.Id; ProcessName = $item.Name; Spec = $item; Ended = $false }}
     $p | Add-Member ScriptMethod Kill {{
@@ -274,11 +275,11 @@ def cleanup_cases() -> None:
     # The question asked about one process answers for all of them.
     _, left, out = cleanup([10], [proc(10, "cmd"), proc(11, closed=True), proc(12, from_list=2)],
                            broken="Freeze Terminate Members3")
-    check(left == [11, 12] and "Proces 11 fra" in out and "Proces 12 fra" in out,
+    check(left == [11, 12] and "RAISED" in out and "Proces 11 fra" in out and "Proces 12 fra" in out,
           f"one that is first seen while another is looked at is named ({left})")
     gone, left, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True, until_list=1), proc(12, closed=True)],
                               broken="Terminate Members3")
-    check(left == [12] and "Proces 11 fra" not in out and "Proces 12 fra" in out,
+    check(left == [12] and "RAISED" in out and "Proces 11 fra" not in out and "Proces 12 fra" in out,
           f"one that is seen to be gone while another is looked at is not named ({left})")
     _, _, out = cleanup([10], [proc(10, "cmd"), proc(11, stubborn=True), proc(12, "conhost"), proc(13, "OpenConsole"), proc(14)],
                         broken="Terminate Members2")

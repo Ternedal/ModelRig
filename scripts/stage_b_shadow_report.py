@@ -29,8 +29,10 @@ What it counts
 - ``not-comparable``: a reusable verdict, but the full run did not finish, or
   its red was in the prefix.
 - Runs without a statement, and why: the run was skipped, it has no shadow
-  job, the shadow job was skipped (a draft, documentation only), or the job
-  left no readable notice.
+  job, the shadow job was skipped (a draft, documentation only), the shadow
+  job was cancelled with its run (a newer push replaced the run), or the job
+  left no readable notice. The last one is the one to look into: a shadow
+  job that ran to its end and said nothing.
 
 The criterion
 -------------
@@ -75,7 +77,7 @@ DEFAULT_MIN_AGREE = 30
 DEFAULT_MIN_DAYS = 7
 MET, NOT_YET, DISAGREEMENT = "met", "not-yet", "disagreement"
 EXIT = {MET: 0, NOT_YET: 10, DISAGREEMENT: 20}
-WITHOUT = ("run-skipped", "no-shadow-job", "shadow-skipped", "no-notice", "unreadable-notice")
+WITHOUT = ("run-skipped", "no-shadow-job", "shadow-skipped", "shadow-cancelled", "no-notice", "unreadable-notice")
 
 
 SHADOW_WARNING_TITLE = "Stage B chain shadow"
@@ -185,6 +187,12 @@ def statement_of(api: Callable[[str], Any], repository: str, run: Mapping[str, A
         return {"outcome": "disagree", "lookup": "reusable", "rule": None, "actual": "failure"}, None
     if statement is not None:
         return statement, None
+    if not notices and job.get("conclusion") == "cancelled":
+        # The run was cancelled, as a rule because a newer push replaced it,
+        # and took the shadow job with it. That is not a shadow job that ran
+        # and said nothing, so it is counted apart from "no-notice". A warning
+        # or a notice that the job wrote before it was cancelled still counts.
+        return None, "shadow-cancelled"
     return None, "unreadable-notice" if notices else "no-notice"
 
 
