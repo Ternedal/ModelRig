@@ -40,6 +40,11 @@ def is_one_of_its(name: str) -> bool:
     return name == DELETED or bool(id_of(name))
 
 
+def is_the_backends(name: str) -> bool:
+    """Also what it only has while it works: its lock, which nobody else can read on Windows, and a list in the making."""
+    return is_one_of_its(name) or name in (_OWNER, DELETED + ".tmp")
+
+
 def deleted(content: bytes) -> dict[str, bytes]:
     """The ids on the list, each with its line. What cannot be read is not guessed at, since any could be the one."""
     lines = content.split(b"\n")

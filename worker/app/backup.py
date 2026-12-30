@@ -426,7 +426,7 @@ def _make(out_dir: str) -> str:
 
 def _is_conversation(path: str) -> bool:
     """Whether a file is one of the backend's, though it is come to by another way."""
-    if not conversation_logs.is_one_of_its(os.path.basename(path)):
+    if not conversation_logs.is_the_backends(os.path.basename(path)):
         return False
     [there] = [os.path.realpath(it.path) for it in items() if it.key == CONVERSATIONS_KEY]
     return os.path.normcase(os.path.realpath(os.path.dirname(path))) == os.path.normcase(there)

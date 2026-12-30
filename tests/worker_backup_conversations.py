@@ -26,7 +26,11 @@ from app import backup, conversation_logs as logs  # noqa: E402
 
 DATA = Path(own_rig.DATA)
 os.environ["MODELRIG_DATA"] = str(DATA / "devices.json")
-HERE, OUT = DATA / "conversations", DATA / "backups"
+AROUND, OUT = DATA / "around", DATA / "backups"
+HERE = AROUND / "conversations"
+AROUND.mkdir()
+[by_itself] = [it.path for it in backup.items() if it.key == "conversations"]
+os.environ["MODELRIG_CONVERSATIONS_DIR"] = str(HERE)
 passed = failed = 0
 
 
@@ -68,8 +72,8 @@ def made():
     return backup.create(str(OUT))
 
 
-def filed(archive):
-    return sorted(backup._read_manifest(archive)["files"].get("conversations", {}).get("files", {}))
+def filed(archive, key="conversations"):
+    return sorted(backup._read_manifest(archive)["files"].get(key, {}).get("files", {}))
 
 
 def refused(archive, **how):
@@ -98,7 +102,7 @@ check(filed(whole) == sorted([f"{A}.jsonl", f"{B}.jsonl", LIST]), "the logs and 
 check(backup.verify(whole)["restorable"], "and it can be restored")
 with mock.patch.dict(os.environ, {"MODELRIG_CONVERSATIONS_DIR": f"  {DATA / 'andre'} "}):
     [item] = [it for it in backup.items() if it.key == "conversations"]
-    check(item.path == str(DATA / "andre"), "the folder is where the backend has it, also if it is set", item.path)
+    check(item.path == str(DATA / "andre") and by_itself == str(DATA / "conversations"), "the folder is where the backend has it, also if it is set", (item.path, by_itself))
 
 real_read, asked = logs.read, []
 
@@ -166,10 +170,11 @@ backup.restore(whole, force=True)
 check(f"{A}.jsonl" in there(), "and goes when it has ended")
 
 print("notes")
-with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(DATA)}):
+(AROUND / "min.md").write_bytes(b"min")
+(HERE / "ogsaa min.md").write_bytes(b"min")
+with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(AROUND)}):
     around = made()
-    notes = backup._read_manifest(around)["files"]["notes"]["files"]
-    check(not [name for name in notes if "conversations/" in name and logs.is_one_of_its(name.rsplit("/", 1)[1])], "a folder of notes around them does not take them in a second time", sorted(notes))
+    check(filed(around, "notes") == ["conversations/ogsaa min.md", "min.md"] and filed(around), "a folder of notes around them does not take them in a second time", filed(around, "notes"))
 rig({})
 tools = DATA / "notes"
 (tools / "conversations").mkdir(parents=True)
@@ -243,6 +248,8 @@ else:
             check(status == 201, "and has a message", (status, got))
         running = made()
         check(filed(running) == [f"{A}.jsonl", f"{B}.jsonl"], "a backup is made while it runs", filed(running))
+        with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(AROUND)}):
+            check(filed(made(), "notes") == ["min.md"], "also with a folder of notes around them, where its lock is")
         ask("DELETE", f"/api/v1/conversations/{B}", token=token)
         ask("POST", f"/api/v1/conversations/{A}/messages", {"client_message_id": str(uuid.uuid4()), "role": "user", "content": "efter backuppen"}, token)
         with mock.patch.dict(os.environ, {"MODELRIG_DATA": str(DATA / "another" / "devices.json"), "MODELRIG_CONVERSATIONS_DIR": str(HERE)}):
