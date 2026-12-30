@@ -136,19 +136,33 @@ def pairs(color: dict) -> list[tuple[str, str, str, float]]:
     return out
 
 
-def css_variables(css: str) -> dict[str, list[tuple[str, str]]]:
-    """Every declaration as {selector: [(name, value)]}; comments are not declarations."""
-    css = re.sub(r"/\*.*?\*/", " ", css, flags=re.S)
-    return {selector.strip(): re.findall(r"--kaliv-([\w-]+)\s*:\s*([^;}]+?)\s*(?=[;}])", body)
-            for selector, body in re.findall(r"([^{}]+)\{([^{}]*\}?)", css)}
+_DECLARATION = r"\s*--kaliv-([\w-]+)\s*:\s*(#[0-9A-Fa-f]{6}|\d+(?:px|ms)|var\(--kaliv-[\w-]+\))\s*;"
+_BLOCK = rf"\s*([^{{}};@]+?)\s*\{{((?:{_DECLARATION})*)\s*\}}"
+
+
+def css_blocks(css: str) -> list[tuple[str, list[tuple[str, str]]]] | None:
+    """The file as [(selector, [(name, value)])] in order, or None if it holds anything but plain
+    blocks of plain --kaliv declarations (at-rules, nesting, !important, other properties)."""
+    css, blocks, at = re.sub(r"/\*.*?\*/", " ", css, flags=re.S), [], 0
+    while css[at:].strip():
+        block = re.compile(_BLOCK).match(css, at)
+        if not block:
+            return None
+        blocks.append((block[1], re.findall(_DECLARATION, block[2])))
+        at = block.end()
+    return blocks
 
 
 def css_differs(css: str, tokens: dict) -> list[str]:
     """What the CSS says that the JSON does not, by variable."""
-    out, blocks = [], css_variables(css)
+    out, found_blocks = [], css_blocks(css)
     themes = {'[data-theme="dark"]': "dark", '[data-theme="light"]': "light"}
-    if set(blocks) != {":root", *themes}:
-        return [f"other selectors: {sorted(blocks)}"]
+    if found_blocks is None:
+        return ["something else than plain blocks of --kaliv declarations"]
+    # A later or repeated block can win in a browser, so each may be there only once.
+    if sorted(selector for selector, _ in found_blocks) != sorted([":root", *themes]):
+        return [f"other blocks: {[selector for selector, _ in found_blocks]}"]
+    blocks = dict(found_blocks)
     root: dict[str, list[str]] = {}
     for name, value in blocks[":root"]:
         root.setdefault(name, []).append(value)
@@ -198,6 +212,22 @@ for what, wrong in {
     "en manglende variabel": "",
 }.items():
     check(len(css_differs(css_text.replace(line, wrong), tokens)) == 1, f"CSS-proeven fanger {what}")
+# Review 6559845306: what a browser would follow, the check must see, wherever it stands.
+BLACK = "{ --kaliv-light-accent: #000000; }"
+for what, extra in {
+    "en :root-blok mere": f":root {BLACK}",
+    "en :root-blok mere med !important": ":root { --kaliv-light-accent: #000000 !important; }",
+    "en moerk temablok mere": '[data-theme="dark"] { --kaliv-accent: #000000; }',
+    "en lys temablok mere": '[data-theme="light"] { --kaliv-accent: #000000; }',
+    "en blok med en anden selektor": f"html {BLACK}",
+    "en blok i en @media": f"@media screen {{ :root {BLACK} }}",
+    "en @import": '@import "andet.css";',
+    "en tom :root-blok mere": ":root {}",
+}.items():
+    caught = [bool(css_differs(changed, tokens)) for changed in (extra + "\n" + css_text, css_text + "\n" + extra)]
+    check(all(caught), f"CSS-proeven fanger {what}, foer og efter resten")
+important = css_text.replace(line, line.replace(";", " !important;"))
+check(important != css_text and bool(css_differs(important, tokens)), "CSS-proeven fanger !important inde i en blok")
 swapped = css_text.replace("--kaliv-accent: var(--kaliv-light-gold-accent)", "--kaliv-accent: var(--kaliv-light-warn)")
 check(len(css_differs(swapped, tokens)) == 1, "et tema, der peger paa en anden rolle, fanges")
 all_pairs = pairs(color)
