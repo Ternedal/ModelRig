@@ -103,7 +103,7 @@ def snapshot() -> dict:
             with open(it.path, "rb") as f:
                 out[it.key] = hashlib.sha256(f.read()).hexdigest()
         elif it.kind == "dir" and os.path.isdir(it.path):
-            for path in backup._walk(it.path):
+            for path in backup._walk(it.path)[0]:
                 rel = os.path.relpath(path, it.path)
                 with open(path, "rb") as f:
                     out[f"{it.key}/{rel}"] = hashlib.sha256(f.read()).hexdigest()

@@ -159,8 +159,13 @@ where something of Kaliv's is: a store, its log or lock, or a link on the way to
 
 **A database among the notes is a note.** It is copied as the file it is, and so is what lies beside it, its log too;
 nothing in the folder is opened as a database or written to. If a program changes it in that moment, the copy can be of
-two moments. `verify` and `restore` do not say whether it is damaged. A restore is refused if there is a log beside it
-that is not in the backup: it would be played into the one that is put back, and it is not ours to delete.
+two moments. `verify` and `restore` do not say whether it is damaged. SQLite plays a
+log into the database it lies beside, so a restore is refused if only one of the two is in the backup and the other is
+there already. Nothing of it is moved or deleted for you. A text that is only called as a log is a note like others.
+
+**A folder that cannot be read ends the backup**, with `NOT MADE` and which one: without it, notes would be missing and
+nobody would know. A folder among the notes that is a link is not gone into. The backup is made, says
+`NOT IN THE BACKUP` and ends with an error, and a restore says it again.
 
 **Backups from this version (schema 3) cannot be restored by v2.0.23 or earlier.** The other way works.
 
@@ -169,7 +174,7 @@ or something that is not on its list; a file that is also to be a folder; a file
 outside the notes folder, by its name or through a link, or that cannot be called that on this system; a kind of item that does not fit; and, without `--force`,
 anything that is there already, also a log (`-wal`, `-shm`, `-journal`) without its database, since that can be all
 that is left after a crash. A file that is in use, also a log,
-is seen on Windows before the first one is replaced. Everything is written beside its place first. If the restore is cut off after that, run
+is seen on Windows before the first one is replaced, and a folder where a log would be is seen everywhere. Everything is written beside its place first. If the restore is cut off after that, run
 it again with `--force`. If it says that files called `*.before-restore` are here, they are the old database's log,
 moved aside: delete them if the restore is to be made anew. Files called `.kaliv-restore-*` are what one that was
 killed left, and can be deleted.
@@ -183,7 +188,8 @@ every folder a backup has been made in. Backups without personal memory stay.
 
 - **It counts wherever it lies in the backup**: a copy of the memory store among the notes is found by what it is, not by
   its name, also if it is damaged, as long as its mark or its tables are there. A log beside a store of memories
-  counts too, whatever can be read in it. One inside another archive, or in text, is not found.
+  counts too, whatever can be read in it, and so does a log that does not lie beside its database, since nothing says
+  whose it is. One inside another archive, or in text, is not found.
 - **One where it cannot be told is deleted too** (Anders, 29/12): it cannot be read, something in it is missing, is
   twice or is not what its own list says, its memory store was damaged, or it does not say clearly whose the memories are. The
   rest of such a backup is lost too. Backups from v2.0.23 and before stay if they can be read and their store is
@@ -206,7 +212,7 @@ every folder a backup has been made in. Backups without personal memory stay.
   each time: a disk that does not answer must not keep the worker from ending.
 - It is a cleaning that comes by, not a clock: a backup can be some hours older than 30 days, or more if nothing runs.
 - What a backup that was cut off left (`.kaliv-backup-*`) goes after a day, if it is marked as ours, holds only
-  what we put there, and no backup is still at work in it.
+  files with the names we use there, and no backup is still at work in it. Put nothing of your own in such a folder.
 - **It is also deleted if it is the only one.** Make new ones, for instance with the daily task.
 - An archive you have moved or copied to another folder is not found. Delete it yourself.
 - Memories forgotten since the backup was made come back with a restore. Forget them again.

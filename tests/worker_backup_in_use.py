@@ -414,6 +414,29 @@ if links:
     whole.unlink()
     (out / "elsewhere.gz").unlink()
 
+def lead(link, to):
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(to)], check=True, capture_output=True)
+    else:
+        link.symlink_to(to)
+
+
+def unlead(link):
+    link.rmdir() if os.name == "nt" else link.unlink()
+
+
+def refused(archive, kind=ValueError, **how):
+    try:
+        backup.restore(archive, **how)
+    except kind:
+        return True
+    return False
+
+
+def everything():
+    return {str(p): p.read_bytes() for p in Path(base.name).rglob("*") if p.is_file() and not (p.name.startswith("notes") and p.name.endswith(".tar.gz")) and not p.name.endswith(".lock")}
+
+
 print("personal memory in another place in the backup")
 (rig / "notes").mkdir(exist_ok=True)
 for name, content, says in (
@@ -491,6 +514,50 @@ for end, content in (("-wal", b"\x37\x7f\x06\x82" + b"\0" * 60), ("-wal", b"besk
     goes(f"a {end} beside a store of memories counts, whatever can be read in it", backup.create(str(out)))
 no_notes()
 
+
+
+def later_page(path):
+    """A log of a real store of memories with a page that says nothing of what it is: the first pages are in the
+    store already, and what was written since is not."""
+    MemoryStore(str(path)).close()
+    claim(path, PERSONAL)
+    mine = MemoryStore(str(path))
+    remember("foerst", mine)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    remember("kun i en loes log", mine)
+    log = Path(str(path) + "-wal").read_bytes()
+    mine.close()
+    return log
+
+
+log = later_page(Path(base.name) / "elsewhere.db")
+check(b"kun i en loes log" in log and not any(word in log for word in (b"SQLite format 3", b"KPM1", b"agent_memories")), "a log can hold a memory without a word of whose it is")
+with closing(sqlite3.connect(Path(base.name) / "another.db")) as conn:
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t(a)")
+    conn.commit()
+    another = {"another.db": None, "another.db-wal": Path(str(Path(base.name) / "another.db") + "-wal").read_bytes()}
+another["another.db"] = (Path(base.name) / "another.db").read_bytes()
+used_up = b"\0" * 28 + b"\x01" * 484 + good[4096:8192]
+for what, files, says in (
+    ("a log alone", {"loes.db-wal": log}, True), ("a log under another name", {"kopi.bin": log}, True),
+    ("a journal alone", {"j.db-journal": b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"\0" * 600}, True), ("a journal that is used up", {"j.db-journal": used_up}, True),
+    ("a log beside a database whose beginning is damaged", {"d.db": b"\xee" * 100 + another["another.db"][100:], "d.db-wal": another["another.db-wal"]}, True),
+    ("another program's database with its log", another, False), ("texts that are called as logs", {"a-wal": b"min note", "b.db-journal": b"dagbog"}, False),
+):
+    for name, content in files.items():
+        (rig / "notes" / name).write_bytes(content)
+    made = aged(backup.create(str(out)), 50)
+    no_notes()
+    said = io.StringIO()
+    with redirect_stdout(said):
+        code = backup.main(["restore", str(made), "--force"])
+    check(code == 0 and ("forgotten since" in said.getvalue()) is says, f"{what}: {'said' if says else 'not said'} when it is restored", (code, said.getvalue()))
+    check(backup.holds_personal_memory(str(made)) is says and backup.prune(str(out))[0] == ([str(made)] if says else []), f"{what}: {'goes' if says else 'stays'}")
+    made.unlink(missing_ok=True)
+    no_notes()
+
 mine_too = {"ordinary.db-wal": b"USER_NOTE 1", "ordinary.db-shm": b"USER_NOTE 2", "ordinary.db-journal": b"USER_NOTE 3"}
 with closing(sqlite3.connect(rig / "notes" / "ordinary.db")) as conn:
     conn.execute("CREATE TABLE t(a)")
@@ -543,6 +610,125 @@ for end in ("-wal", "-journal"):
         why = str(error)
     check(old_log.name in why and old_log.read_bytes() == b"en gammel log" and (rig / "notes" / "b.db").read_bytes() == before, f"an old {end} beside a database among the notes is neither played into the new one nor deleted: it is said", why)
     old_log.unlink()
+no_notes()
+
+
+def two_versions(path, first, second):
+    """A database, and the log that turns what it says into something else."""
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t(a)")
+        conn.execute("INSERT INTO t VALUES(?)", (first,))
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        store = path.read_bytes()
+        conn.execute("UPDATE t SET a=?", (second,))
+        conn.commit()
+        return store, Path(str(path) + "-wal").read_bytes()
+
+
+def says_now(path):
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("SELECT a FROM t").fetchall()
+
+
+store, its_log = two_versions(Path(base.name) / "two.db", "der", "i loggen")
+note = rig / "notes" / "to.db"
+Path(str(note) + "-wal").write_bytes(its_log)
+only_log = backup.create(str(Path(base.name) / "only-log"))
+no_notes()
+note.write_bytes(store)
+before = everything()
+check(refused(only_log, FileExistsError, force=True) and everything() == before and says_now(note) == [("der",)], "a log is not put beside a database that is there and not in the backup")
+no_notes()
+backup.restore(only_log, force=True)
+check([p.name for p in (rig / "notes").iterdir()] == ["to.db-wal"], "where there is no such database it is a file like others")
+no_notes()
+note.write_bytes(b"\xee" * 16 + store[16:])
+damaged_one = backup.create(str(Path(base.name) / "damaged-one"))
+note.write_bytes(store)
+Path(str(note) + "-wal").write_bytes(its_log)
+before = everything()
+check(refused(damaged_one, FileExistsError, force=True) and everything() == before, "nor is a damaged database put beside a log that could mend it into something else")
+Path(str(note) + "-wal").write_bytes(b"en almindelig note")
+backup.restore(damaged_one, force=True)
+check(note.read_bytes()[:16] == b"\xee" * 16 and Path(str(note) + "-wal").read_bytes() == b"en almindelig note", "beside a text that is only called so it is put, and the text stays")
+no_notes()
+note.write_bytes(store)
+Path(str(note) + "-wal").write_bytes(b"en almindelig note")
+Path(str(note) + "-wal").rename(rig / "notes" / "tekst-wal")
+texts = backup.create(str(Path(base.name) / "texts"))
+(rig / "notes" / "tekst").write_bytes(b"findes, og er ikke i backuppen")
+backup.restore(texts, force=True)
+check((rig / "notes" / "tekst").read_bytes() == b"findes, og er ikke i backuppen" and says_now(note) == [("der",)], "and a text that is called as a log is put beside anything")
+no_notes()
+for name, content in (("to.db", store), ("to.db-wal", its_log)):
+    (rig / "notes" / name).write_bytes(content)
+pair = backup.create(str(Path(base.name) / "pair"))
+note.write_bytes(b"noget andet")
+Path(str(note) + "-wal").write_bytes(b"\0 noget andet")
+backup.restore(pair, force=True)
+check(says_now(note) == [("i loggen",)], "a database and its log of the same backup are put over both that are there")
+no_notes()
+
+print("what cannot be read, and what is not gone into")
+(rig / "notes" / "synlig.md").write_text("synlig")
+closed = rig / "notes" / "lukket"
+closed.mkdir()
+(closed / "skal-med.md").write_text("skal med")
+real_scandir = os.scandir
+
+
+def shut(path="."):
+    if str(path) == str(closed):
+        raise PermissionError(13, "Permission denied", str(path))
+    return real_scandir(path)
+
+
+def tries(what):
+    said, there = io.StringIO(), Path(base.name) / "shut"
+    shutil.rmtree(there, ignore_errors=True)
+    with redirect_stderr(said), redirect_stdout(io.StringIO()):
+        code = backup.main(["create", "--out", str(there)])
+    check(code == 1 and "NOT MADE" in said.getvalue() and "lukket" in said.getvalue() and list(there.iterdir()) == [], what, (code, said.getvalue(), list(there.iterdir())))
+
+
+with mock.patch.object(backup.os, "scandir", side_effect=shut):
+    tries("a folder among the notes that cannot be read ends the backup, and says which")
+if os.name != "nt" and os.geteuid() != 0:
+    closed.chmod(0)
+    tries("also when it is the system that says no")
+    closed.chmod(0o700)
+print(f"  ({'with' if os.name != 'nt' and os.geteuid() != 0 else 'WITHOUT'} a folder that is really closed)")
+real_stat = os.stat
+
+
+def out_of_reach(path, *a, **k):
+    if str(path) == str(rig / "notes"):
+        raise PermissionError(13, "Permission denied", str(path) + "/lukket")
+    return real_stat(path, *a, **k)
+
+
+with mock.patch.object(backup.os, "stat", side_effect=out_of_reach):
+    tries("and so does the folder of notes itself: out of reach is not the same as not there")
+shutil.rmtree(closed)
+far_notes = Path(base.name) / "far-notes"
+far_notes.mkdir()
+(far_notes / "langt-vaek.md").write_text("x")
+lead(rig / "notes" / "genvej", far_notes)
+said, heard = io.StringIO(), io.StringIO()
+with redirect_stderr(heard), redirect_stdout(said):
+    code = backup.main(["create", "--out", str(Path(base.name) / "led")])
+[led] = (Path(base.name) / "led").glob("*.tar.gz")
+check(code == 1 and "NOT IN THE BACKUP notes/genvej" in heard.getvalue() and "NOT everything" in said.getvalue(), "a folder that is a link is not gone into, and that is said, as an error", (code, said.getvalue(), heard.getvalue()))
+check(backup.verify(str(led))["left_out"] == ["notes/genvej"] and backup.verify(str(led))["restorable"], "and it is written in the backup")
+unlead(rig / "notes" / "genvej")
+heard = io.StringIO()
+with redirect_stderr(heard), redirect_stdout(io.StringIO()):
+    code = backup.main(["restore", str(led), "--force"])
+check(code == 0 and "NOT IN THE BACKUP notes/genvej" in heard.getvalue() and (far_notes / "langt-vaek.md").exists(), "and said again when it is restored")
+no_notes()
+
 # The same name can also be one of Kaliv's stores.
 memories = rig / "notes" / "b.db-wal"
 memories.write_bytes(good)
@@ -639,17 +825,6 @@ for name in (backup._WORK_MARK + ".writer.lock", backup.MEMORY_KEY, "archive.tar
 os.utime(theirs, (time.time() - 2 * DAY,) * 2)
 
 
-def lead(link, to):
-    if os.name == "nt":
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(to)], check=True, capture_output=True)
-    else:
-        link.symlink_to(to)
-
-
-def unlead(link):
-    link.rmdir() if os.name == "nt" else link.unlink()
-
-
 lead(out / ".kaliv-backup-leads", theirs)
 check((out / ".kaliv-backup-leads" / "archive.tar.gz").exists() and backup.prune(str(out)) == ([], [], []) and len(list(theirs.iterdir())) == 3, "a folder that is a link or a junction is not emptied", list(theirs.iterdir()))
 unlead(out / ".kaliv-backup-leads")
@@ -717,18 +892,6 @@ count = itertools.count()  # each has a file of its own: two can be in use at th
 def notes(*names):
     digest = backup._sha256_bytes(b"ny")
     return archive_of(f"notes-{next(count)}.tar.gz", {f"data/notes/{n}": b"ny" for n in names}, {"notes": {"kind": "dir", "files": {n: digest for n in names}}})
-
-
-def refused(archive, kind=ValueError, **how):
-    try:
-        backup.restore(archive, **how)
-    except kind:
-        return True
-    return False
-
-
-def everything():
-    return {str(p): p.read_bytes() for p in Path(base.name).rglob("*") if p.is_file() and not (p.name.startswith("notes") and p.name.endswith(".tar.gz")) and not p.name.endswith(".lock")}
 
 
 before = everything()
@@ -1044,6 +1207,12 @@ with open(schedules_log, "rb"), mock.patch.object(backup.os, "replace", side_eff
     check(refused(in_use, PermissionError, force=True), "also when it is only the log of one of them")
 check((plans.read_bytes(), schedules.read_bytes()) == before and schedules_log.read_bytes() == b"en log" and not list(rig.glob("*.before-restore")), "and nothing has been moved or replaced")
 schedules_log.unlink()
+for end in ("-wal", "-shm", "-journal"):
+    in_its_place = Path(str(schedules) + end)
+    in_its_place.mkdir()
+    (in_its_place / "min.txt").write_text("min")
+    check(refused(in_use, IsADirectoryError, force=True) and (plans.read_bytes(), schedules.read_bytes()) == before and (in_its_place / "min.txt").read_text() == "min" and not list(rig.glob("*.before-restore")), f"a folder called {end[1:]} beside a database is seen before anything is replaced")
+    shutil.rmtree(in_its_place)
 schedules.unlink()
 plans.write_bytes(b"gammel")
 
@@ -1398,13 +1567,14 @@ with mock.patch.object(backup_expiry, "EVERY_SECONDS", 0.05):
         time.sleep(0.5)
         order.append(path)
 
-    first = threading.Thread(target=lambda: may.delete(slow_delete, "first"))
+    done = []
+    first = threading.Thread(target=lambda: done.append(may.delete(slow_delete, "first")))
     first.start()
     begun.wait(5)
     may.take_back(10)
     order.append("closed")
-    check(may.delete(slow_delete, "second") is False and order == ["first", "closed"], "closing waits for a deletion that has begun, and no other begins", order)
     first.join()
+    check(done == [True] and may.delete(slow_delete, "second") is False and order == ["first", "closed"], "closing waits for a deletion that has begun, and no other begins, and it is known that it was done", (order, done))
 os.environ[context_mount.MEMORY4_CONTEXT_FLAG] = "0"
 os.environ[write_mount.MEMORY4_WRITE_FLAG] = "1"
 late = aged(backup.create(str(out)), 45)
