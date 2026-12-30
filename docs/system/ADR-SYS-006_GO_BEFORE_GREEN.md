@@ -1,6 +1,6 @@
 # ADR-SYS-006: Klartegn til landing må gives, før kørslen er grøn
 
-**Status:** UDKAST, 24-12-2026, udvidet 25-12-2026 med D8 til D12 og værktøjet `scripts/landing_go.py`. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til klartegn før grøn, bundet til SHA, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag.
+**Status:** UDKAST, 24-12-2026, udvidet 25-12-2026 med D8 til D12 og værktøjet `scripts/landing_go.py`. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til klartegn før grøn, bundet til SHA, men først efter V1. Landet 29-12-2026 som udkast i tog #2772 sammen med værktøjet, efter indholdsreview (ACCEPT 6546238937 på `dc491cc6a824af9e785bb822bb0738e16e0cb031`). Det er stadig ikke vedtaget, og nummeret er et forslag: landinger følger HANDOFF, ikke dette udkast.
 **Serie:** ADR-SYS (systemniveau). **Ejer:** Anders. **Berører:** alle agenter, der lander på `main`.
 **Stopreglen (A4-005) gælder:** dokumentet lander først. Reglen træder i kraft, når det er landet, og ikke før.
 
