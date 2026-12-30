@@ -375,7 +375,7 @@ jobs:
         if: >-
           github.ref == 'refs/heads/main' &&
           needs.stage-b-slices.result == 'failure' &&
-          needs.stage-b-slices.outputs.admission_prefix == 'success' &&
+          (needs.stage-b-slices.outputs.admission_prefix == 'success' || needs.stage-b-slices.outputs.admission_cache_hit == 'true') &&
           steps.shadow.outputs.lookup == 'reusable'
         continue-on-error: true
         timeout-minutes: 2

@@ -867,11 +867,20 @@ check("          github.event_name == 'push' && github.ref == 'refs/heads/main' 
       "          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main where the chain itself ran, with no reusable verdict stored")
 failure_block = [step for step in steps if step.startswith("name: Record a failed chain run on main\n")][0]
 failure_if = " ".join(line.strip() for line in failure_block.split("        if: >-\n", 1)[1].split("        continue-on-error: true\n", 1)[0].split("\n") if line.strip())
-wrong = [(ref, slices, prefix, lookup) for ref in ("refs/heads/main", "refs/heads/other", "refs/pull/7/merge") for slices in RESULTS for prefix in ("success", "failure", "skipped", "")
-         for lookup in ("", "reusable", "none", "rejected")
-         if evaluate(failure_if, {"github.ref": ref, "needs.stage-b-slices.result": slices, "needs.stage-b-slices.outputs.admission_prefix": prefix, "steps.shadow.outputs.lookup": lookup})
-         != (ref == "refs/heads/main" and slices == "failure" and prefix == "success" and lookup == "reusable")]
-check(not wrong, f"a failure is recorded only on main, for a red chain behind a green prefix, while a verdict could still be reused: {wrong[:3]}")
+wrong = [(ref, slices, prefix, hit, lookup) for ref in ("refs/heads/main", "refs/heads/other", "refs/pull/7/merge") for slices in RESULTS for prefix in ("success", "failure", "skipped", "")
+         for hit in ("", "true", "false") for lookup in ("", "reusable", "none", "rejected")
+         if evaluate(failure_if, {"github.ref": ref, "needs.stage-b-slices.result": slices, "needs.stage-b-slices.outputs.admission_prefix": prefix,
+                                  "needs.stage-b-slices.outputs.admission_cache_hit": hit, "steps.shadow.outputs.lookup": lookup})
+         != (ref == "refs/heads/main" and slices == "failure" and (prefix == "success" or hit == "true") and lookup == "reusable")]
+check(not wrong, f"a failure is recorded only on main, for a red run behind a green prefix or behind a prefix taken from this head's cache, while a verdict could still be reused: {wrong[:3]}")
+check(not evaluate(failure_if, {"github.ref": "refs/heads/main", "needs.stage-b-slices.result": "failure", "needs.stage-b-slices.outputs.admission_prefix": "failure",
+                                "needs.stage-b-slices.outputs.admission_cache_hit": "", "steps.shadow.outputs.lookup": "reusable"})
+      and evaluate(failure_if, {"github.ref": "refs/heads/main", "needs.stage-b-slices.result": "failure", "needs.stage-b-slices.outputs.admission_prefix": "skipped",
+                                "needs.stage-b-slices.outputs.admission_cache_hit": "true", "steps.shadow.outputs.lookup": "reusable"}),
+      "a red prefix (product code) records nothing; a run started again on main, whose prefix came from the cache and whose shards went red, does")
+check("    outputs:\n      admission_prefix:\n" in workflow and "      admission_cache_hit:\n" in workflow and "        value: ${{ jobs.stage-b-admission.outputs.cache_hit }}\n" in workflow
+      and "      cache_hit: ${{ steps.stage_b_shared_cache.outputs.cache-hit }}\n" in workflow and workflow.count("        id: stage_b_shared_cache\n") == 1,
+      "the called workflow reports whether the admission job took this head's cache from an earlier run")
 check("      CHAIN_ENVIRONMENT: ${{ needs.stage-b-slices.outputs.chain_environment }}\n" in shadow_job and 'environment="${CHAIN_ENVIRONMENT:-${ImageOS:-unknown}-py$(python3 -c \'import platform; print(platform.python_version())\')}"\n' in shadow_job,
       "a minted verdict carries the environment of the runner the chain ran on")
 check('--ref "$GITHUB_REF"' in shadow_job and '--all-jobs "$ACTUAL"' in shadow_job and '--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"' in shadow_job, "the minted verdict names the ref, the run and the chain result as GitHub reports them")
@@ -959,8 +968,8 @@ check(reuse_titles == ["stage-b-chain-verdict-reused"] and chain.SHADOW_NOTICE_T
 # --- 14. D10 in the qualification workflow: a red full run on main ends the reuse ------
 record_failure_step = shadow_job.split("      - name: Record a failed chain run on main\n", 1)[1].split("      - name: Store the chain verdict\n", 1)[0]
 check("        id: record_failure\n        if: >-\n          github.ref == 'refs/heads/main' &&\n          needs.stage-b-slices.result == 'failure' &&\n"
-      "          needs.stage-b-slices.outputs.admission_prefix == 'success' &&\n          steps.shadow.outputs.lookup == 'reusable'\n        continue-on-error: true\n" in record_failure_step,
-      "a failure is recorded only on main, only when the prefix passed and the run was red, and only next to a verdict that is still reusable")
+      "          (needs.stage-b-slices.outputs.admission_prefix == 'success' || needs.stage-b-slices.outputs.admission_cache_hit == 'true') &&\n          steps.shadow.outputs.lookup == 'reusable'\n        continue-on-error: true\n" in record_failure_step,
+      "a failure is recorded only on main, only when the run was red behind a prefix that passed here or earlier on this head, and only next to a verdict that is still reusable")
 check(record_failure_step.count("verdict-create --record-failure ") == 1 and "--all-jobs failure --out" in record_failure_step and '--ref "$GITHUB_REF"' in record_failure_step
       and '          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"\n' in record_failure_step and "          set -euo pipefail\n" in record_failure_step,
       "it writes a failure record for this run, in a directory emptied of the verdict that was looked up")
