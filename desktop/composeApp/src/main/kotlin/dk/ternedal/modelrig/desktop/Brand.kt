@@ -108,9 +108,8 @@ val KalivLight = KalivColors(
     ShellTitleText = KalivTokens.Light.text,
     ShellSubtitleText = KalivTokens.Light.muted,
     ShellInactiveText = KalivTokens.Light.muted,
-    // Light warn (#957620) is only 3.5:1 on the title bar; the live label is
-    // 11sp body text and needs 4.5:1 (WCAG AA). The dot beside it keeps the
-    // warning colour, so the label uses muted ink (4.6:1) (#2518 review).
+    // The live label is 11sp body text and keeps the muted ink it got when light warn was only
+    // 3.5:1 on the title bar (#2518 review). The dot beside it has the warning colour.
     ShellLiveText = KalivTokens.Light.muted,
     isDark = false,
 )
