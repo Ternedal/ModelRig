@@ -32,5 +32,5 @@ verified runs; historical success does not prove later commits are green.
 5. Check unknowns, truncated data and access failures; reconcile with GitHub UI.
 6. Only then consider a scheduled read-only snapshot; no automated merges.
 
-See [operations](KALIV_DELIVERY_SNAPSHOT_OPERATIONS.md) and
-[master roadmap](KALIV_MASTER_ROADMAP.md).
+See [operations](KALIV_DELIVERY_SNAPSHOT_OPERATIONS.md) and the master
+delivery issue, [#2264](https://github.com/Ternedal/ModelRig/issues/2264).
