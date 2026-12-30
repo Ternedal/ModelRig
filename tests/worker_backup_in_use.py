@@ -546,7 +546,7 @@ for what, files, says in (
     ("a log beside a database whose beginning is damaged", {"d.db": b"\xee" * 100 + another["another.db"][100:], "d.db-wal": another["another.db-wal"]}, True),
     ("a log beside another program's database of the same name", {"loes.db": another["another.db"], "loes.db-wal": log}, True),
     ("a log beside its own database, of which only the first bytes are left", {"d.db": b"SQLite format 3\0" + b"\xee" * 8000, "d.db-wal": log}, True),
-    ("a log in capitals", {"LOES.DB-WAL": log}, True), ("another program's database without a log", {"another.db": another["another.db"]}, False), ("texts that are called as logs", {"a-wal": b"min note", "b.db-journal": b"dagbog"}, False),
+    ("a log in capitals", {"LOES.DB-WAL": log}, True), ("a journal that is used up, in capitals", {"J.DB-JOURNAL": used_up}, True), ("another program's database without a log", {"another.db": another["another.db"]}, False), ("texts that are called as logs", {"a-wal": b"min note", "b.db-journal": b"dagbog"}, False),
 ):
     for name, content in files.items():
         (rig / "notes" / name).write_bytes(content)
@@ -683,7 +683,7 @@ check((rig / "notes" / "tekst").read_bytes() == b"findes, og er ikke i backuppen
 no_notes()
 
 # Names that are one where case does not count: on Windows SQLite finds the log.
-for archived, there in (({"to.db-WAL": its_log}, {"to.db": store}), ({"TO.DB": store}, {"to.db-wal": its_log}), ({"To.db": store, "to.db-wal": its_log}, {"to.db": store}), ({"x-wal.db-wal": its_log}, {"X-WAL.DB": store})):
+for archived, there in (({"to.db-WAL": its_log}, {"to.db": store}), ({"TO.DB": store}, {"to.db-wal": its_log}), ({"To.db": store, "to.db-wal": its_log}, {"to.db": store}), ({"x-wal.db-wal": its_log}, {"X-WAL.DB": store}), ({"a-wal-wal": its_log}, {"a-wal": store})):
     for name, content in archived.items():
         (rig / "notes" / name).write_bytes(content)
     mixed_case = backup.create(str(Path(base.name) / "case"))
