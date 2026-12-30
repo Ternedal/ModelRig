@@ -38,6 +38,9 @@ on:
       admission_prefix:
         description: Outcome of the admission prefix step (success, failure, skipped, or empty when it never started).
         value: ${{ jobs.stage-b-admission.outputs.prefix }}
+      admission_cache_hit:
+        description: "'true' when the admission job took this head's Stage-B cache from an earlier run, so that neither the prefix nor the admission chain ran in it; the shards still run."
+        value: ${{ jobs.stage-b-admission.outputs.cache_hit }}
       chain_reused:
         description: "'true' when a verified verdict stood in for the chain and the chain jobs were skipped; anything else means the chain ran or was due to run."
         value: ${{ jobs.stage-b-admission.outputs.chain_reused }}
@@ -74,6 +77,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       prefix: ${{ steps.admission_prefix.outcome }}
+      cache_hit: ${{ steps.stage_b_shared_cache.outputs.cache-hit }}
       chain_reused: ${{ steps.chain_decision.outputs.reuse }}
       chain_ran: ${{ steps.admission_chain.outcome }}
       chain_environment: ${{ steps.chain_identity.outputs.environment }}
