@@ -6,10 +6,12 @@ backup: what is on the list of either stays deleted, and of two logs where one g
 """
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from typing import IO
 
@@ -18,7 +20,15 @@ _ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _LOG = re.compile(rf"({_ID})\.jsonl")
 # As the backend reads a last line that was cut off: the id is written first.
 _BEGINS = re.compile(rf'\{{"id":"({_ID})"'.encode())
+_TOMBSTONE = re.compile(rf'\{{"id":"({_ID})","at":"([^"\\]*)","device":"[A-Za-z0-9_-]{{1,64}}"\}}'.encode())
+_TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.(\d{1,9}))?Z", re.ASCII)
+_DEVICE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_LABEL = re.compile(r"[A-Za-z0-9._:/+@-]*")
+_FIELDS = {"v": int, "rev": int, "type": str, "at": str, "device": str, "id": str, "title": str, "source": str, "model": str,
+           "seq": int, "client_message_id": str, "role": str, "content": str, "media_jobs": list}
 _OWNER = ".owner.lock"
+# The backend's own limits (model.go). What is beyond them is on the disk, and is not read.
+MAX_IDS, MAX_LOG, MAX_ALL = 200_000, 64 << 20, 1 << 30
 
 
 class ListUnreadable(ValueError):
@@ -42,30 +52,148 @@ def is_one_of_its(name: str) -> bool:
 
 def is_the_backends(name: str) -> bool:
     """Also what it only has while it works: its lock, which nobody else can read on Windows, and a list in the making."""
+    name = os.path.normcase(name)
     return is_one_of_its(name) or name in (_OWNER, DELETED + ".tmp")
+
+
+def _when(at: object) -> bool:
+    """A time as the backend writes it, and not its nothing."""
+    parts = _TIME.fullmatch(at) if isinstance(at, str) else None
+    if parts is None:
+        return False
+    try:
+        return datetime(*map(int, parts.groups()[:6])) != datetime(1, 1, 1) or bool((parts[8] or "").strip("0"))
+    except ValueError:
+        return False
+
+
+def _deletes(line: bytes) -> str:
+    """Which one a whole line deletes. Only as the backend writes it: it would also read a field in other letters,
+    or the last of two, and then another could be meant than is read here."""
+    one = _TOMBSTONE.fullmatch(line)
+    return one[1].decode() if one and _when(one[2].decode()) else ""
 
 
 def deleted(content: bytes) -> dict[str, bytes]:
     """The ids on the list, each with its line. What cannot be read is not guessed at, since any could be the one."""
+    if len(content) > MAX_IDS * 512:
+        raise ListUnreadable("the list of deleted conversations is longer than the backend reads")
     lines = content.split(b"\n")
     last, found = lines.pop(), {}
     for number, line in enumerate(lines, 1):
-        try:
-            one = json.loads(line)
-            ident, at = one["id"], one["at"]
-        except (ValueError, TypeError, LookupError):
-            ident = at = None
-        if not isinstance(ident, str) or not re.fullmatch(_ID, ident) or not isinstance(at, str) or not line.startswith(b"{"):
+        ident = _deletes(line)
+        if not ident:
             raise ListUnreadable(f"line {number} of the list of deleted conversations cannot be read")
         found.setdefault(ident, line)
     if last:
-        named = _BEGINS.match(last)
-        if named is None:
-            raise ListUnreadable("the list of deleted conversations ends in something that names none")
-        ident = named[1].decode()
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        found.setdefault(ident, json.dumps({"id": ident, "at": now, "device": "recovered"}, separators=(",", ":")).encode())
+        ident, named = _deletes(last), _BEGINS.match(last)
+        if not ident:  # cut off: that counts if it says which, and nothing after it is whole
+            if named is None or b"}" in last:
+                raise ListUnreadable("the list of deleted conversations ends in something that cannot be read")
+            ident = named[1].decode()
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            last = json.dumps({"id": ident, "at": now, "device": "recovered"}, separators=(",", ":")).encode()
+        found.setdefault(ident, last)
     return found
+
+
+def _strict(pairs: list) -> dict:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("a field is there twice")
+    return dict(pairs)
+
+
+def _no(what: str):
+    raise ValueError(f"{what} is no JSON")
+
+
+def _json(text: str):
+    return json.loads(text, object_pairs_hook=_strict, parse_constant=_no)
+
+
+def _follows(event: object, ident: str, rev: int, seq: int, said: set[str]) -> bool:
+    """Whether the backend takes an event as the next one of the conversation (model.go, check). What it reads and
+    never writes, such as a field in other letters, is not taken here: no log is called sound that it does not read."""
+    if not isinstance(event, dict) or any(key not in _FIELDS or type(value) is not _FIELDS[key] for key, value in event.items()):
+        return False
+    get = event.get
+    if get("v") != 1 or get("rev") != rev + 1 or not _when(get("at")) or not _DEVICE.fullmatch(get("device", "")):
+        return False
+    if (get("type") == "created") != (rev == 0):
+        return False
+    if get("type") == "created":
+        return get("id") == ident and _title(get("title", "")) and all(len(get(label, "")) <= 100 and _LABEL.fullmatch(get(label, "")) for label in ("source", "model"))
+    if get("type") == "title":
+        return "title" in event and _title(event["title"])
+    if get("type") != "message" or get("seq") != seq + 1 or "content" not in event or get("role") not in ("user", "assistant"):
+        return False
+    jobs = get("media_jobs", [])
+    whole = all(isinstance(job, dict) and job.keys() == {"job_id", "kind"} and isinstance(job["job_id"], str) and re.fullmatch(r"[0-9a-f]{32}", job["job_id"]) and job["kind"] in ("image", "video") for job in jobs)
+    if not whole or len(jobs) > 32 or len({job["job_id"] for job in jobs}) != len(jobs) or not (event["content"] or jobs):
+        return False
+    return len(event["content"].encode()) <= 256 << 10 and bool(re.fullmatch(_ID, get("client_message_id", ""))) and event["client_message_id"] not in said
+
+
+def _title(title: str) -> bool:
+    return len(title) <= 200 and len(title.encode()) <= 800 and not any(unicodedata.category(sign) == "Cc" for sign in title)
+
+
+def _cut_off(tail: bytes) -> bool:
+    """Whether this is the beginning of one line, so a write that was cut off. A whole line without its end is not,
+    nor is anything else: the backend does not guess at those, and calls the conversation unavailable."""
+    if not tail.startswith(b"{"):
+        return False
+    try:
+        text = codecs.getincrementaldecoder("utf-8")().decode(tail)  # the last sign can be cut off too
+    except UnicodeDecodeError:
+        return False
+    text = re.sub(r"(?<!\\)((?:\\\\)*)\\(?:u[0-9a-fA-F]{0,3})?\Z", r"\1", text)
+    open_ones, in_text, skip = [], False, False
+    for sign in text:
+        if skip:
+            skip = False
+        elif in_text:
+            in_text, skip = sign != '"', sign == "\\"
+        elif sign == '"':
+            in_text = True
+        elif sign in "{[":
+            open_ones.append("}" if sign == "{" else "]")
+        elif sign in "}]":
+            if not open_ones or open_ones.pop() != sign or not open_ones:
+                return False
+    end = "".join(reversed(open_ones))
+    for more in ('"', '":0') if in_text else ("", "0", ":0", '"":0'):
+        try:
+            json.loads(text + more + end, parse_constant=_no)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def is_sound(ident: str, content: bytes) -> bool:
+    """Whether the backend can read a log, as it would when it starts (durable.go, loadConversation)."""
+    if len(content) > MAX_LOG:
+        return False
+    lines = content.split(b"\n")
+    tail, rev, seq, said = lines.pop(), 0, 0, set()
+    try:
+        for line in lines:
+            event = _json(line.decode())
+            if not _follows(event, ident, rev, seq, said):
+                return False
+            rev += 1
+            if event["type"] == "message":
+                seq += 1
+                said.add(event["client_message_id"])
+    except (ValueError, RecursionError):
+        return False
+    return not tail or _cut_off(tail)
+
+
+def looks_like_one(content: bytes) -> bool:
+    """Whether a file begins as the log of a conversation does, wherever it lies and whatever it is called."""
+    return content.startswith(b'{"v":1,"rev":1,"type":"created",')
 
 
 def both(here: bytes, backup: bytes) -> bytes:
@@ -77,7 +205,7 @@ def both(here: bytes, backup: bytes) -> bytes:
 
 
 def goes_on_from(here: bytes, backup: bytes) -> bool:
-    """Whether the log that is here has all that the other has. A last line that was cut off counts for nothing."""
+    """Whether the log that is here has all that the other has, if both are sound. A last line that was cut off counts for nothing."""
     return here.startswith(backup[:backup.rfind(b"\n") + 1])
 
 

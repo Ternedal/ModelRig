@@ -72,7 +72,7 @@ def seed():
             os.makedirs(it.path, exist_ok=True)
             if it.key == "conversations":  # the backend's, and nothing else is taken (worker_backup_conversations.py)
                 with open(os.path.join(it.path, "00000000-0000-4000-8000-000000000001.jsonl"), "w", encoding="utf-8") as f:
-                    f.write('{"seeded":true}\n')
+                    f.write('{"v":1,"rev":1,"type":"created","at":"2026-12-30T12:00:00Z","device":"d","id":"00000000-0000-4000-8000-000000000001","title":"x"}\n')
                 continue
             with open(os.path.join(it.path, "notes.md"), "w", encoding="utf-8") as f:
                 f.write("## 2026-09-04 17:00\nMigration test\n")

@@ -242,11 +242,20 @@ They are in the backup from schema 3 on, as the backend keeps them (`conversatio
   `prune`, and by the worker while `KALIV_CONVERSATIONS_API=1`. On a rig with conversations that is every backup.
 - **What is deleted stays deleted.** A restore puts the two lists of deleted conversations together, and does not put
   back what is on either. If one of the lists cannot be read, no conversation is put back: a list that is damaged in the
-  backup makes it `DAMAGED conversations`, and `--skip-damaged` restores the rest.
-- **Newer messages are kept.** If the conversation here has all that is in the backup and goes on, it is left as it is.
-  If it is another than in the backup, `--force` replaces it, and what was only here is gone.
+  backup makes it `DAMAGED conversations`, and `--skip-damaged` restores the rest. Only a line as the backend writes it
+  can be read; the backend itself takes some more.
+- **It can delete here.** A conversation that is here, and deleted in the backup, goes when Kaliv starts. That needs
+  `--force`, and it says `DELETED HERE` and which.
+- **Newer messages are kept.** If the conversation here has all that is in the backup and goes on, it is left as it is,
+  also with `--force`. If it is another than in the backup, or Kaliv cannot read it, only `--force` replaces it, it says
+  `REPLACED` and which, and what was only here is gone.
+- A conversation that Kaliv could not read where the backup was made is in it as it is. It is put back only where there
+  is none, and it is said.
+- If those here and those in the backup are together more than Kaliv reads (1 GiB, or 200 000 ids), nothing is restored.
 - The restore needs the backend to be stopped, also one with another device list that uses the same folder.
-- A conversation that lies among the notes, because the one folder is in the other, is only in the backup once.
+- **Among the notes** a conversation is not taken in as a note: not where the one folder is in the other, and not by a
+  link or a hard link to it, which is said as `NOT IN THE BACKUP`. A copy among the notes is taken in, and gives the
+  backup 30 days too, if it is a file that begins as a log does. In an archive, or with something before it, it is not seen.
 
 ## Guarantees
 
