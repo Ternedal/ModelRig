@@ -19,6 +19,7 @@ Run: python3 tests/workflow_design_token_contrast.py
 from __future__ import annotations
 
 import json
+import re
 import runpy
 from pathlib import Path
 
@@ -47,6 +48,43 @@ KNOWN_BELOW_AA = {
     "brand.highlight on light.surface",
     "gold.fill on light.canvas",
 }
+
+# Roller med egen alpha (scrim, gold.tint) kan ikke maales uden kompositering og indgaar ikke.
+SURFACES = ("canvas", "surface", "elevated", "surfaceDim", "sheet", "userBubble", "selectedTint")
+TEXT_ROLES = ("text", "muted", "faint", "caps", "accent", "accentSoft", "ok", "warn", "danger",
+              "textSoft", "textBody", "userBubbleText")
+
+CSS = TOKENS.with_suffix(".css")
+# The CSS mirrors the JSON. EVERY variable is accounted for: either it is here with the value it must
+# have in the JSON, or it is in CSS_ONLY with the reason. An unknown variable is an error.
+CSS_MIRROR = {
+    "gold-fill": "color.gold.fill", "gold-on": "color.gold.on",
+    "gold-accent-dark": "color.dark.accent", "gold-accent-light": "color.light.accent",
+    "gold-outline": "color.light.accent",
+    **{f"{theme}-{name}": f"color.{theme}.{role}" for theme in ("dark", "light") for name, role in {
+        "canvas": "canvas", "surface": "surface", "surface-elevated": "elevated", "surface-dim": "surfaceDim",
+        "border": "border", "text-primary": "text", "text-secondary": "muted", "caps": "caps",
+        "gold-accent": "accent", "ok": "ok", "warn": "warn", "danger": "danger"}.items()},
+    "dark-sheet": "color.dark.sheet", "dark-divider": "color.dark.divider", "dark-text-muted": "color.dark.faint",
+    "light-text-faint": "color.light.faint", "light-accent": "color.light.accent",
+    "light-selected": "color.light.selectedTint",
+    # Theme.kt draws its hairline with border. Neutral has had the value of muted all along.
+    "light-hairline": "color.light.border", "light-neutral": "color.light.muted",
+    "dark-gold-fill": "color.gold.fill", "light-gold-fill": "color.gold.fill",
+    **{f"space-{n}": f"spacing.{n}" for n in ("1", "2", "3", "4", "5", "6", "8", "10", "12")},
+    **{f"radius-{n}": f"radius.{n}" for n in ("control", "button", "bubble", "panel")},
+    **{f"motion-{n}": f"motion.{n}Ms" for n in ("fast", "normal", "panel")},
+}
+_LEGACY = "older name kept for those who use it, with its old value; the file says so"
+_NO_ROLE = "a role the JSON does not have"
+CSS_ONLY = {
+    **{n: _LEGACY for n in ("bronze", "gold", "gold-highlight", "success", "warning", "danger", "info")},
+    **{f"dark-{n}": _NO_ROLE for n in (
+        "deep", "drawer-hairline", "section-label", "status-live", "status-paused", "status-done",
+        "status-blocked", "gold-soft", "warn-soft", "danger-soft")},
+}
+# What [data-theme] calls a colour is what the JSON calls it.
+CSS_THEMED = ("canvas", "surface", "elevated", "border", "text", "muted", "faint", "caps", "accent")
 
 passed = failed = 0
 
@@ -81,19 +119,15 @@ def pairs(color: dict) -> list[tuple[str, str, str, float]]:
     out = []
     for theme in ("dark", "light"):
         t = color[theme]
-        for bg in ("canvas", "surface", "elevated"):
-            for fg in ("text", "muted"):
+        # U5-V2: every role that is used as text must be readable on every surface it can be put
+        # on. The old rule measured faint, caps and the status colours on one surface each, and
+        # the status colours only as icons; the light "Udløber" label was 3.4:1 on its badge.
+        for bg in SURFACES:
+            for fg in TEXT_ROLES:
                 out.append((f"{theme}.{fg} on {theme}.{bg}", t[fg], t[bg], AA_TEXT))
-        # DDR-001: nye tekstroller maales HVOR DE BRUGES (svag/caps/accent staar
-        # paa canvas; statusfarver paa surface). Roller med egen alpha (scrim,
-        # gold.tint) kan ikke maales uden kompositering og indgaar ikke.
-        for fg in ("faint", "caps", "accent", "accentSoft"):
-            out.append((f"{theme}.{fg} on {theme}.canvas", t[fg], t["canvas"], AA_TEXT))
-        out.append((f"{theme}.textSoft on {theme}.surfaceDim", t["textSoft"], t["surfaceDim"], AA_TEXT))
-        out.append((f"{theme}.textBody on {theme}.canvas", t["textBody"], t["canvas"], AA_TEXT))
-        out.append((f"{theme}.userBubbleText on {theme}.userBubble", t["userBubbleText"], t["userBubble"], AA_TEXT))
-        for fg in ("ok", "warn", "danger"):
-            out.append((f"{theme}.{fg} on {theme}.surface", t[fg], t["surface"], AA_UI))
+        # The status line of a running answer (AnswerStatus).
+        ink = color["signal"]["soft" if theme == "dark" else "ink"]
+        out.append((f"signal text on {theme}.canvas", ink, t["canvas"], AA_TEXT))
         out.append((f"gold.fill on {theme}.canvas", color["gold"]["fill"], t["canvas"], AA_UI))
         for group in ("brand", "semantic"):
             for name, hexv in color[group].items():
@@ -102,7 +136,113 @@ def pairs(color: dict) -> list[tuple[str, str, str, float]]:
     return out
 
 
-color = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
+_DECLARATION = r"\s*--kaliv-([\w-]+)\s*:\s*(#[0-9A-Fa-f]{6}|\d+(?:px|ms)|var\(--kaliv-[\w-]+\))\s*;"
+_BLOCK = rf"\s*([^{{}};@]+?)\s*\{{((?:{_DECLARATION})*)\s*\}}"
+
+
+def css_blocks(css: str) -> list[tuple[str, list[tuple[str, str]]]] | None:
+    """The file as [(selector, [(name, value)])] in order, or None if it holds anything but plain
+    blocks of plain --kaliv declarations (at-rules, nesting, !important, other properties).
+    Python's \\s and \\w know characters that CSS reads as part of a name, or not at all, so the whole
+    file must be printable ASCII and line breaks."""
+    if re.search(r"[^\n\x20-\x7e]", css):
+        return None
+    css, blocks, at = re.sub(r"/\*.*?\*/", " ", css, flags=re.S), [], 0
+    while css[at:].strip():
+        block = re.compile(_BLOCK).match(css, at)
+        if not block:
+            return None
+        blocks.append((block[1], re.findall(_DECLARATION, block[2])))
+        at = block.end()
+    return blocks
+
+
+def css_differs(css: str, tokens: dict) -> list[str]:
+    """What the CSS says that the JSON does not, by variable."""
+    out, found_blocks = [], css_blocks(css)
+    themes = {'[data-theme="dark"]': "dark", '[data-theme="light"]': "light"}
+    if found_blocks is None:
+        return ["something else than plain blocks of --kaliv declarations"]
+    # A later or repeated block can win in a browser, so each may be there only once.
+    if sorted(selector for selector, _ in found_blocks) != sorted([":root", *themes]):
+        return [f"other blocks: {[selector for selector, _ in found_blocks]}"]
+    blocks = dict(found_blocks)
+    root: dict[str, list[str]] = {}
+    for name, value in blocks[":root"]:
+        root.setdefault(name, []).append(value)
+    for name in CSS_MIRROR.keys() | CSS_ONLY.keys() | root.keys():
+        found = root.get(name, [])
+        if len(found) != 1:
+            out.append(f"{name}: set {len(found)} times")
+        elif name in CSS_MIRROR:
+            want = tokens
+            for step in CSS_MIRROR[name].split("."):
+                want = want[step]
+            want = f"{want}{'ms' if name.startswith('motion-') else 'px'}" if isinstance(want, int) else want
+            if found[0].upper() != want.upper():
+                out.append(f"{name}: {found[0]} != {want}")
+        elif name not in CSS_ONLY:
+            out.append(f"{name}: neither mirrored nor said to be the CSS's own")
+    for selector, theme in themes.items():
+        names = [name for name, _ in blocks[selector]]
+        if sorted(names) != sorted(CSS_THEMED):
+            out.append(f"{selector}: {names}")
+        for name, value in blocks[selector]:
+            target = re.fullmatch(r"var\(--kaliv-([\w-]+)\)", value)
+            if not target or CSS_MIRROR.get(target[1]) != f"color.{theme}.{name}":
+                out.append(f"{selector} {name}: {value}")
+    return sorted(out)
+
+
+tokens = json.loads(TOKENS.read_text(encoding="utf-8"))
+color = tokens["color"]
+css_text = CSS.read_text(encoding="utf-8")
+differs = css_differs(css_text, tokens)
+check(not differs, f"hver CSS-variabel er JSON'ens eller navngivet som CSS'ens egen ({differs or 'ingen afvigelser'})")
+check(not CSS_MIRROR.keys() & CSS_ONLY.keys(), "ingen CSS-variabel er begge dele")
+# Reviews 6558724945 and 6559005128 on #2687. Every mirrored variable, changed alone, must be caught.
+missed = []
+for name in CSS_MIRROR:
+    changed, count = re.subn(rf"(--kaliv-{name}:\s*)[^;]+;", r"\g<1>#000000;", css_text)
+    if count != 1 or len(css_differs(changed, tokens)) != 1:
+        missed.append(name)
+check(not missed, f"hver spejlet CSS-variabel fanges, naar den alene aendres ({len(CSS_MIRROR)} proevet, {missed or 'ingen sluppet'})")
+line = "  --kaliv-light-warn: #7E641B;\n"
+check(css_text.count(line) == 1, "linjen til de naeste proever findes")
+for what, wrong in {
+    "en dublet paa samme linje": line.replace(";\n", "; --kaliv-light-warn: #B87618;\n"),
+    "en linje, der er kommenteret ud": f"  /*{line.strip()}*/\n",
+    "en ny variabel, ingen har taget stilling til": line + "  --kaliv-light-new: #123456;\n",
+    "en manglende variabel": "",
+}.items():
+    check(len(css_differs(css_text.replace(line, wrong), tokens)) == 1, f"CSS-proeven fanger {what}")
+# Review 6559845306: what a browser would follow, the check must see, wherever it stands.
+BLACK = "{ --kaliv-light-accent: #000000; }"
+for what, extra in {
+    "en :root-blok mere": f":root {BLACK}",
+    "en :root-blok mere med !important": ":root { --kaliv-light-accent: #000000 !important; }",
+    "en moerk temablok mere": '[data-theme="dark"] { --kaliv-accent: #000000; }',
+    "en lys temablok mere": '[data-theme="light"] { --kaliv-accent: #000000; }',
+    "en blok med en anden selektor": f"html {BLACK}",
+    "en blok i en @media": f"@media screen {{ :root {BLACK} }}",
+    "en @import": '@import "andet.css";',
+    "en tom :root-blok mere": ":root {}",
+}.items():
+    caught = [bool(css_differs(changed, tokens)) for changed in (extra + "\n" + css_text, css_text + "\n" + extra)]
+    check(all(caught), f"CSS-proeven fanger {what}, foer og efter resten")
+# Review 6560434110: a character that Python calls a space and CSS does not makes another name.
+SPOTS = {"foer kolon": ":", "efter kolon": ": ", "foer semikolon": ";", "foer navnet": "--kaliv"}
+passed_by = []
+for code in (0x00, 0x09, 0x0B, 0x1C, 0x1F, 0x7F, 0x85, 0xA0, 0x1680, 0x2003, 0x2028, 0x3000, 0xFEFF, 0x0660):
+    for spot, mark in SPOTS.items():
+        changed = css_text.replace(line, line.replace(mark, (mark + chr(code)) if spot == "efter kolon" else (chr(code) + mark), 1))
+        if changed == css_text or not css_differs(changed, tokens):
+            passed_by.append(f"U+{code:04X} {spot}")
+check(not passed_by, f"CSS-proeven fanger tegn, som kun Python kalder mellemrum ({passed_by or 'ingen sluppet'})")
+important = css_text.replace(line, line.replace(";", " !important;"))
+check(important != css_text and bool(css_differs(important, tokens)), "CSS-proeven fanger !important inde i en blok")
+swapped = css_text.replace("--kaliv-accent: var(--kaliv-light-gold-accent)", "--kaliv-accent: var(--kaliv-light-warn)")
+check(len(css_differs(swapped, tokens)) == 1, "et tema, der peger paa en anden rolle, fanges")
 all_pairs = pairs(color)
 below = {name for name, fg, bg, need in all_pairs if contrast(fg, bg) < need}
 
@@ -127,6 +267,10 @@ sab["dark"]["text"] = sab["dark"]["canvas"]          # tekst = baggrund -> ratio
 sab_below = {n for n, fg, bg, need in pairs(sab) if contrast(fg, bg) < need}
 check("dark.text on dark.canvas" in sab_below,
       "tekst i baggrundsfarve fanges som under AA")
+sab = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
+sab["light"]["warn"] = "#957620"                     # the value before U5-V2
+sab_below = {n for n, fg, bg, need in pairs(sab) if contrast(fg, bg) < need}
+check("light.warn on light.elevated" in sab_below, "den gamle lyse advarselstekst fanges")
 
 # #1270 er en desktop binding-kontrakt, ikke et nyt top-level testinventar.
 # Koer den fokuserede suite herfra, saa CURRENT_STATE's genererede tests/*.py

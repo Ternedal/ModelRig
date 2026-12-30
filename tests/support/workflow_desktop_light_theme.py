@@ -272,8 +272,12 @@ check(
     f"light TextHigh paa elevated er AA for sma status/badge labels ({text_on_elevated:.2f}:1)",
 )
 check(
-    warn_on_elevated < AA_TEXT,
-    f"light Warning paa elevated demonstrerer small-text sabotage ({warn_on_elevated:.2f}:1)",
+    warn_on_elevated >= AA_TEXT,
+    f"light Warning paa elevated er AA for smaa labels siden U5-V2 ({warn_on_elevated:.2f}:1)",
+)
+check(
+    contrast("#957620", elevated) < AA_TEXT,
+    "den gamle light Warning demonstrerer small-text sabotage",
 )
 primary_on_accent = contrast(primary_ink, accent)
 primary_on_old_top = contrast(primary_ink, old_gradient_top)

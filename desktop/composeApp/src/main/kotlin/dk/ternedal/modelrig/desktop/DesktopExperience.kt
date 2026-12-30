@@ -55,7 +55,8 @@ internal val daylight = KalivLight.copy(
     Border = KalivTokens.Light.border,
     Signal = KalivTokens.Light.accent, Highlight = KalivTokens.Light.accentSoft, Amber = KalivTokens.Light.accentSoft,
     TextHigh = KalivTokens.Light.text, TextMuted = KalivTokens.Light.muted,
-    // light.warn (#957620) is below AA as text on the light canvas; #2646's darker warning text is kept.
+    // #2646's darker warning text is kept: the panels here are translucent, and light.warn is
+    // measured on solid surfaces only.
     Danger = KalivTokens.Light.danger, Success = KalivTokens.Light.ok, Warning = Color(0xFF805308),
     ShellTitleBar = KalivTokens.Light.canvas.copy(alpha = .80f), ShellRail = KalivTokens.Light.surface.copy(alpha = .74f),
     ShellPanel = KalivTokens.Light.surface.copy(alpha = .90f),
