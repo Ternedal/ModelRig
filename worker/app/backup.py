@@ -221,8 +221,10 @@ def _is_there(item: Item) -> bool:
         os.stat(item.path)
         return True
     except FileNotFoundError:
-        if item.kind == "dir" and os.path.lexists(item.path):
-            raise FileNotFoundError(f"{item.path} is set as the folder of {item.key}, and is a link to nothing") from None
+        path = Path(os.path.abspath(item.path))
+        for step in (*reversed(path.parents), *([path] if item.kind == "dir" else [])):  # a database may be a link to one not made yet
+            if os.path.lexists(step) and not os.path.exists(step):
+                raise FileNotFoundError(f"{item.path} is set for {item.key}, and {step} is a link to nothing") from None
         above = next((str(folder) for folder in Path(os.path.realpath(item.path)).parents if os.path.lexists(folder)), "")
         if above and not os.path.isdir(above):
             raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
@@ -259,8 +261,41 @@ def _of_sqlite(path: str) -> bool:
 def _families(path: str) -> set[str]:
     """The names a file can belong with: a database has its own, and a log also that of its database. Whether
     case counts depends on the disk, so it does not here."""
-    name = os.path.basename(path).casefold()
-    return {name, *(name[:-len(end)] for end in _LOG_NAMES if name.endswith(end))}
+    return {name.casefold() for name in _spelled(path)}
+
+
+def _spelled(path: str) -> set[str]:
+    name = os.path.basename(path)
+    return {name, *(name[:-len(end)] for end in _LOG_NAMES if name.casefold().endswith(end))}
+
+
+def _as_its_database(path: str) -> str:
+    """What a log is called in the backup. Where case does not count it can be in other letters than its database,
+    and would be lost to it where case does. It gets the database's, so that in a backup only the same letters belong together."""
+    folder, name = os.path.split(path)
+    for end in _LOG_NAMES:
+        if name.casefold().endswith(end):
+            for other in os.listdir(folder):
+                its_log = os.path.join(folder, other + end)
+                if other != name[:-len(end)] and other.casefold() == name[:-len(end)].casefold() and os.path.lexists(its_log) and os.path.samefile(its_log, path) and _of_sqlite(path):
+                    return its_log
+    return path
+
+
+def _mixed(put: list[tuple[str, str, bool]]) -> list[str]:
+    """[put]: what a note is called in the archive, where it goes, and whether it is of SQLite. Two folders can be
+    one here, by a link, and two spellings can. SQLite would play the log of one database into another."""
+    from_where: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    of_sqlite: set[tuple[str, str]] = set()
+    goes: dict[tuple[str, str], list[str]] = {}
+    for member, dest, sqlite in put:
+        for family in _spelled(member):
+            here = (os.path.normcase(os.path.dirname(dest)), os.path.normcase(family))
+            from_where.setdefault(here, set()).add((os.path.dirname(member), family))
+            goes.setdefault(here, []).append(member.removeprefix("data/"))
+            if sqlite:
+                of_sqlite.add(here)
+    return sorted({name for here in of_sqlite if len(from_where[here]) > 1 for name in goes[here]})
 
 
 def _torn_apart(put: dict[str, bool]) -> list[str]:
@@ -414,7 +449,7 @@ def _create(out_dir: str, work: str) -> str:
                 for f in files:
                     # A note is copied as the file it is, whatever is in it, and so is what lies beside it. Copied
                     # first, so that what is written down about it is about the same bytes, also if it is in use.
-                    rel, note = os.path.relpath(f, it.path).replace(os.sep, "/"), os.path.join(work, _WORK_NOTE)
+                    rel, note = os.path.relpath(_as_its_database(f), it.path).replace(os.sep, "/"), os.path.join(work, _WORK_NOTE)
                     shutil.copyfile(f, note)
                     filed[rel] = _sha256_file(note)
                     tar.add(note, arcname=f"data/{it.key}/{rel}")
@@ -598,9 +633,11 @@ def _may_hold(archive: BinaryIO) -> bool | str:
     about, owner = manifest["files"].get(MEMORY_KEY), seen.memories.get(main)
     if about is not None and (about.get("damaged") or owner not in (AGENT3, NEW, _nobodys())):
         return True
+    if seen.problems:
+        return True  # what does not fit its list, or is not there, could be anything, also in the old format
     if manifest["schema"] < _WITH_OWNER:
         return False  # the store itself has nobody's mark, or Agent 3's: from before there was personal memory
-    return bool(seen.problems) or owner == _nobodys() or (about is not None and about.get("owner") != owner)
+    return owner == _nobodys() or (about is not None and about.get("owner") != owner)
 
 
 def _nobodys() -> str:
@@ -1065,6 +1102,12 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
             clashes += [it.path] if os.path.lexists(it.path) and not (os.path.isdir(it.path) and not any(_walk(it.path))) else []
     if folders_there:
         raise IsADirectoryError("a folder lies where the log of a database would be. Move it away: " + ", ".join(folders_there))
+    mixed = _mixed([(member, dest, notes[dest]) for member, dest, _digest in put if dest in notes])
+    if mixed:
+        raise ValueError(
+            "these are of different databases in the backup, and would be taken for one and its log here, because two folders are "
+            "one by a link, or because case does not count. Nothing has been changed: " + ", ".join(mixed)
+        )
     left = _torn_apart(notes)
     if left:
         raise FileExistsError("a database among the notes and its log belong together, and only one of them is in the backup. Move away what is there: " + ", ".join(left))

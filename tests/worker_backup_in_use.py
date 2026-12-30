@@ -569,6 +569,13 @@ for schema in (1, 2):
     check(backup.holds_personal_memory(str(text_only)) is False, f"schema {schema}: and a text does not")
     text_only.unlink()
     no_notes()
+    # What is hurt in the archive can be what tells whose it is. The rest of it can still be read.
+    (rig / "notes" / "loes.db-wal").write_bytes(log)
+    old = backdated(backup.create(str(out)), schema)
+    no_notes()
+    hurt = rewritten(old, lambda files, _about: files.update({"data/notes/loes.db-wal": files["data/notes/loes.db-wal"][:-1] + b"?"}), schema)
+    check(backup.verify(str(hurt))["problems"] == ["hash mismatch: notes/loes.db-wal"], f"schema {schema}: the fixture is hurt in one place", backup.verify(str(hurt))["problems"])
+    goes(f"schema {schema}: a log that does not fit the list", hurt)
 
 mine_too = {"ordinary.db-wal": b"USER_NOTE 1", "ordinary.db-shm": b"USER_NOTE 2", "ordinary.db-journal": b"USER_NOTE 3"}
 with closing(sqlite3.connect(rig / "notes" / "ordinary.db")) as conn:
@@ -729,6 +736,61 @@ for end in ("-wal", "-journal"):
     in_its_place.rmdir()
     no_notes()
 
+# Two folders of the archive that are one here: the log of one database must not be played into another.
+def of_two_folders(**files):
+    shutil.rmtree(rig / "notes")
+    (rig / "notes").mkdir()
+    for name, content in files.items():
+        place = rig / "notes" / name.replace("__", "/").replace("_wal", ".db-wal").replace("_db", ".db")
+        place.parent.mkdir(exist_ok=True)
+        place.write_bytes(content)
+    made = backup.create(str(Path(base.name) / "two-folders"))
+    shutil.rmtree(rig / "notes")
+    (rig / "notes" / "a").mkdir(parents=True)
+    return made
+
+
+a_first, a_wal = two_versions(Path(base.name) / "to-a.db", "A", "A i loggen")
+b_first, b_wal = two_versions(Path(base.name) / "to-b.db", "B", "B i loggen")
+in_a, in_b = rig / "notes" / "a", rig / "notes" / "b"
+torn = of_two_folders(a__to_db=a_first, b__to_wal=b_wal)
+lead(in_b, in_a)
+(in_a / "to.db").write_bytes(b_first)
+before = everything()
+check(refused(torn, force=True) and everything() == before, "a log of another folder is not put beside a database, though the two folders are one here")
+(in_a / "to.db").unlink()
+check(refused(torn, force=True) and not any(in_a.iterdir()), "nor when nothing is there yet")
+unlead(in_b)
+backup.restore(torn, force=True)
+check(says_now(in_a / "to.db") == [("A",)] and (in_b / "to.db-wal").read_bytes() == b_wal, "two folders that are two get what is theirs")
+both = of_two_folders(a__to_db=a_first, a__to_wal=a_wal, b__andet_db=b_first)
+lead(in_b, in_a)
+backup.restore(both, force=True)
+check(says_now(in_a / "andet.db") == [("B",)] and says_now(in_a / "to.db") == [("A i loggen",)], "a database with its log and another one can come from two folders to one")
+unlead(in_b)
+shutil.rmtree(rig / "notes")
+(rig / "notes").mkdir()
+
+# In a backup the same letters belong together. What was one where it was made is given one name, so that it is one everywhere.
+note.write_bytes(a_first)
+(rig / "notes" / "TO.db-wal").write_bytes(a_wal)
+named = sorted(backup._read_manifest(backup.create(str(Path(base.name) / "letters")))["files"]["notes"]["files"])
+check(named == (["to.db", "to.db-wal"] if os.name == "nt" else ["TO.db-wal", "to.db"]), "a log in other letters gets its database's where they are one, and keeps its own where they are not", named)
+no_notes()
+note.write_bytes(a_first)
+strangers = rewritten(backup.create(str(Path(base.name) / "strangers")), lambda files, about: (files.update({"data/notes/TO.db-wal": b_wal}), about["notes"]["files"].update({"TO.db-wal": backup._sha256_bytes(b_wal)})))
+no_notes()
+if os.name == "nt":
+    check(refused(strangers, force=True) and not any((rig / "notes").iterdir()), "two that were not one where the backup was made are not made one here")
+else:
+    backup.restore(strangers, force=True)
+    check(says_now(note) == [("A",)] and (rig / "notes" / "TO.db-wal").read_bytes() == b_wal, "two that are not one here either are put back as they were")
+two_spellings = [("data/notes/to.db", str(note), True), ("data/notes/TO.db-wal", str(rig / "notes" / "TO.db-wal"), True)]
+with mock.patch.object(os.path, "normcase", str.lower):
+    check(backup._mixed(two_spellings) == ["notes/TO.db-wal", "notes/to.db"], "where case does not count they are named")
+    check(backup._mixed([(name, there, False) for name, there, _ in two_spellings]) == [], "and texts are not databases")
+no_notes()
+
 # Case can count in one folder and not in the next, also on Windows. Here is what the two mean for the same names.
 sensitive = os.name != "nt"
 if os.name == "nt":
@@ -819,6 +881,7 @@ places = {"goes through a file": rig / "notes" / "synlig.md" / "under"}
 if links:
     (rig / "til-ingenting").symlink_to(rig / "findes-ikke")
     places["is a link to nothing"] = rig / "til-ingenting"
+    places["is under a link to nothing"] = rig / "til-ingenting" / "noter"
 for what, place in places.items():
     with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(place)}):
         said = io.StringIO()
