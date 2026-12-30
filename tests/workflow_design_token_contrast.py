@@ -55,17 +55,36 @@ TEXT_ROLES = ("text", "muted", "faint", "caps", "accent", "accentSoft", "ok", "w
               "textSoft", "textBody", "userBubbleText")
 
 CSS = TOKENS.with_suffix(".css")
-# The CSS says it mirrors the two themes. These are the roles both files have; the variables that
-# only the CSS has (status, soft, hairline ...) are not in the contract and not measured here.
-CSS_ROLES = {
-    "dark": {"canvas": "canvas", "surface": "surface", "surface-elevated": "elevated", "surface-dim": "surfaceDim",
-             "sheet": "sheet", "border": "border", "divider": "divider", "text-primary": "text",
-             "text-secondary": "muted", "text-muted": "faint", "caps": "caps", "gold-accent": "accent",
-             "ok": "ok", "warn": "warn", "danger": "danger"},
-    "light": {"canvas": "canvas", "surface": "surface", "surface-elevated": "elevated", "surface-dim": "surfaceDim",
-              "border": "border", "text-primary": "text", "text-secondary": "muted", "text-faint": "faint",
-              "caps": "caps", "gold-accent": "accent", "ok": "ok", "warn": "warn", "danger": "danger"},
+# The CSS mirrors the JSON. EVERY variable is accounted for: either it is here with the value it must
+# have in the JSON, or it is in CSS_ONLY with the reason. An unknown variable is an error.
+CSS_MIRROR = {
+    "gold-fill": "color.gold.fill", "gold-on": "color.gold.on",
+    "gold-accent-dark": "color.dark.accent", "gold-accent-light": "color.light.accent",
+    "gold-outline": "color.light.accent",
+    **{f"{theme}-{name}": f"color.{theme}.{role}" for theme in ("dark", "light") for name, role in {
+        "canvas": "canvas", "surface": "surface", "surface-elevated": "elevated", "surface-dim": "surfaceDim",
+        "border": "border", "text-primary": "text", "text-secondary": "muted", "caps": "caps",
+        "gold-accent": "accent", "ok": "ok", "warn": "warn", "danger": "danger"}.items()},
+    "dark-sheet": "color.dark.sheet", "dark-divider": "color.dark.divider", "dark-text-muted": "color.dark.faint",
+    "light-text-faint": "color.light.faint", "light-accent": "color.light.accent",
+    "light-selected": "color.light.selectedTint",
+    # Theme.kt draws its hairline with border. Neutral has had the value of muted all along.
+    "light-hairline": "color.light.border", "light-neutral": "color.light.muted",
+    "dark-gold-fill": "color.gold.fill", "light-gold-fill": "color.gold.fill",
+    **{f"space-{n}": f"spacing.{n}" for n in ("1", "2", "3", "4", "5", "6", "8", "10", "12")},
+    **{f"radius-{n}": f"radius.{n}" for n in ("control", "button", "bubble", "panel")},
+    **{f"motion-{n}": f"motion.{n}Ms" for n in ("fast", "normal", "panel")},
 }
+_LEGACY = "older name kept for those who use it, with its old value; the file says so"
+_NO_ROLE = "a role the JSON does not have"
+CSS_ONLY = {
+    **{n: _LEGACY for n in ("bronze", "gold", "gold-highlight", "success", "warning", "danger", "info")},
+    **{f"dark-{n}": _NO_ROLE for n in (
+        "deep", "drawer-hairline", "section-label", "status-live", "status-paused", "status-done",
+        "status-blocked", "gold-soft", "warn-soft", "danger-soft")},
+}
+# What [data-theme] calls a colour is what the JSON calls it.
+CSS_THEMED = ("canvas", "surface", "elevated", "border", "text", "muted", "faint", "caps", "accent")
 
 passed = failed = 0
 
@@ -117,27 +136,70 @@ def pairs(color: dict) -> list[tuple[str, str, str, float]]:
     return out
 
 
-def css_differs(css: str, color: dict) -> list[str]:
-    """The roles whose CSS variable is missing, set twice or not the JSON's value."""
-    out = []
-    for theme, roles in CSS_ROLES.items():
-        for name, role in roles.items():
-            found = re.findall(rf"^\s*--kaliv-{theme}-{name}:\s*([^;]+);", css, re.M)
-            if [v.strip().upper() for v in found] != [color[theme][role].upper()]:
-                out.append(f"{theme}.{role}: {found} != {color[theme][role]}")
-    return out
+def css_variables(css: str) -> dict[str, list[tuple[str, str]]]:
+    """Every declaration as {selector: [(name, value)]}; comments are not declarations."""
+    css = re.sub(r"/\*.*?\*/", " ", css, flags=re.S)
+    return {selector.strip(): re.findall(r"--kaliv-([\w-]+)\s*:\s*([^;}]+?)\s*(?=[;}])", body)
+            for selector, body in re.findall(r"([^{}]+)\{([^{}]*\}?)", css)}
 
 
-color = json.loads(TOKENS.read_text(encoding="utf-8"))["color"]
+def css_differs(css: str, tokens: dict) -> list[str]:
+    """What the CSS says that the JSON does not, by variable."""
+    out, blocks = [], css_variables(css)
+    themes = {'[data-theme="dark"]': "dark", '[data-theme="light"]': "light"}
+    if set(blocks) != {":root", *themes}:
+        return [f"other selectors: {sorted(blocks)}"]
+    root: dict[str, list[str]] = {}
+    for name, value in blocks[":root"]:
+        root.setdefault(name, []).append(value)
+    for name in CSS_MIRROR.keys() | CSS_ONLY.keys() | root.keys():
+        found = root.get(name, [])
+        if len(found) != 1:
+            out.append(f"{name}: set {len(found)} times")
+        elif name in CSS_MIRROR:
+            want = tokens
+            for step in CSS_MIRROR[name].split("."):
+                want = want[step]
+            want = f"{want}{'ms' if name.startswith('motion-') else 'px'}" if isinstance(want, int) else want
+            if found[0].upper() != want.upper():
+                out.append(f"{name}: {found[0]} != {want}")
+        elif name not in CSS_ONLY:
+            out.append(f"{name}: neither mirrored nor said to be the CSS's own")
+    for selector, theme in themes.items():
+        names = [name for name, _ in blocks[selector]]
+        if sorted(names) != sorted(CSS_THEMED):
+            out.append(f"{selector}: {names}")
+        for name, value in blocks[selector]:
+            target = re.fullmatch(r"var\(--kaliv-([\w-]+)\)", value)
+            if not target or CSS_MIRROR.get(target[1]) != f"color.{theme}.{name}":
+                out.append(f"{selector} {name}: {value}")
+    return sorted(out)
+
+
+tokens = json.loads(TOKENS.read_text(encoding="utf-8"))
+color = tokens["color"]
 css_text = CSS.read_text(encoding="utf-8")
-differs = css_differs(css_text, color)
-check(not differs, f"CSS har de samme farver som JSON ({differs or 'ingen afvigelser'})")
-# Review 6558724945 on #2687: the three the CSS kept, and the four it had. Each alone must be caught.
-for theme, name, old in (("dark", "ok", "#32C76C"), ("light", "warn", "#B87618"), ("light", "danger", "#B83A3A"),
-                         ("dark", "text-muted", "#8A8073"), ("dark", "caps", "#857A6C"),
-                         ("light", "text-faint", "#776D62"), ("light", "caps", "#776D62")):
-    changed, count = re.subn(rf"(--kaliv-{theme}-{name}:\s*)[^;]+;", rf"\g<1>{old};", css_text)
-    check(count == 1 and len(css_differs(changed, color)) == 1, f"en gammel CSS-farve fanges: {theme}-{name}")
+differs = css_differs(css_text, tokens)
+check(not differs, f"hver CSS-variabel er JSON'ens eller navngivet som CSS'ens egen ({differs or 'ingen afvigelser'})")
+check(not CSS_MIRROR.keys() & CSS_ONLY.keys(), "ingen CSS-variabel er begge dele")
+# Reviews 6558724945 and 6559005128 on #2687. Every mirrored variable, changed alone, must be caught.
+missed = []
+for name in CSS_MIRROR:
+    changed, count = re.subn(rf"(--kaliv-{name}:\s*)[^;]+;", r"\g<1>#000000;", css_text)
+    if count != 1 or len(css_differs(changed, tokens)) != 1:
+        missed.append(name)
+check(not missed, f"hver spejlet CSS-variabel fanges, naar den alene aendres ({len(CSS_MIRROR)} proevet, {missed or 'ingen sluppet'})")
+line = "  --kaliv-light-warn: #7E641B;\n"
+check(css_text.count(line) == 1, "linjen til de naeste proever findes")
+for what, wrong in {
+    "en dublet paa samme linje": line.replace(";\n", "; --kaliv-light-warn: #B87618;\n"),
+    "en linje, der er kommenteret ud": f"  /*{line.strip()}*/\n",
+    "en ny variabel, ingen har taget stilling til": line + "  --kaliv-light-new: #123456;\n",
+    "en manglende variabel": "",
+}.items():
+    check(len(css_differs(css_text.replace(line, wrong), tokens)) == 1, f"CSS-proeven fanger {what}")
+swapped = css_text.replace("--kaliv-accent: var(--kaliv-light-gold-accent)", "--kaliv-accent: var(--kaliv-light-warn)")
+check(len(css_differs(swapped, tokens)) == 1, "et tema, der peger paa en anden rolle, fanges")
 all_pairs = pairs(color)
 below = {name for name, fg, bg, need in all_pairs if contrast(fg, bg) < need}
 
