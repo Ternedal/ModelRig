@@ -6,7 +6,7 @@ one at $MODELRIG_BIN; without it that is said. Run: PYTHONPATH=worker python3 te
 import io
 import json
 import os
-import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -172,6 +172,7 @@ check(f"{A}.jsonl" in there(), "and goes when it has ended")
 print("notes")
 (AROUND / "min.md").write_bytes(b"min")
 (HERE / "ogsaa min.md").write_bytes(b"min")
+(HERE / ".owner.lock").write_bytes(b"")
 with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(AROUND)}):
     around = made()
     check(filed(around, "notes") == ["conversations/ogsaa min.md", "min.md"] and filed(around), "a folder of notes around them does not take them in a second time", filed(around, "notes"))
@@ -183,7 +184,7 @@ note = made()
 with mock.patch.dict(os.environ, {"MODELRIG_CONVERSATIONS_DIR": str(tools / "conversations")}):
     (tools / "conversations" / f"{A}.jsonl").unlink()
     check("as a conversation" in refused(note, force=True), "and a note is not put in as one")
-(tools / "conversations").rmdir()
+shutil.rmtree(tools / "conversations")  # with the lock, which on Windows is a file
 
 print("thirty days")
 for archive in OUT.glob("*.tar.gz"):
