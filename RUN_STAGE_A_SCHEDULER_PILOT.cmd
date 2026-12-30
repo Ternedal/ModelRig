@@ -9,9 +9,9 @@ echo ================================================================
 echo   KALIV STAGE A - EN GUIDET SCHEDULER-PILOT
 echo ================================================================
 echo.
-echo Denne launcher opdaterer den eksakte valideringsgren og beder selv om
- echo administratoradgang. Read, revocation, crash-recovery, rapport og cleanup
- echo koeres automatisk.
+echo Denne launcher koerer paa den kandidat, der er checket ud, og beder selv om
+echo administratoradgang. Piloten koerer i et nyt administrator-vindue. Read,
+echo revocation, crash-recovery, rapport og cleanup koeres automatisk.
 echo.
 echo Din eneste handling bliver at forbinde Pixel 6a og godkende EN vist
  echo note_append-plan i Kaliv. Ingen token, ID eller JSON skal kopieres.
@@ -31,6 +31,7 @@ if "%EXIT_CODE%"=="0" (
     echo ================================================================
     echo   SCHEDULER-PILOTEN STOPPEDE SIKKERT
     echo ================================================================
+    echo Fejlen stod i administrator-vinduet eller staar ovenfor.
     echo Delresultater er bevaret. Koer samme launcher igen for at fortsaette.
     echo Brug STOP_STAGE_A_PHONE_TEST.cmd, hvis teststacken skal lukkes.
 )
