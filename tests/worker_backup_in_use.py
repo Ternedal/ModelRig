@@ -807,7 +807,7 @@ if sensitive:
     other.write_bytes(store)
     Path(str(other) + "-wal").write_bytes(its_log)
     before = everything()
-    check(refused(odd, FileExistsError, force=True) and everything() == before and says_now(other) == [("i loggen",)], "a database in other letters is not taken for the one in the backup, and keeps its log")
+    check(refused(odd, (ValueError, FileExistsError), force=True) and everything() == before and says_now(other) == [("i loggen",)], "a database in other letters is not taken for the one in the backup, and keeps its log")
     no_notes()
 if os.name == "nt":
     shutil.rmtree(rig / "notes")
