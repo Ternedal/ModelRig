@@ -87,7 +87,7 @@ def compose_backup_expiry_lifespan(inner_lifespan: Callable[[Any], Any]) -> Call
     async def composed(app: Any):
         async with inner_lifespan(app) as state:
             on = any(getattr(app.state, f"memory4_{part}_mounted", False) for part in ("write", "context"))
-            on = on or os.getenv("KALIV_CONVERSATIONS_API") == "1"  # as the backend reads it: those are in the backups too
+            on = on or os.getenv("KALIV_CONVERSATIONS_API", "0") == "1"  # as the backend reads it: those are in the backups too
             expiry = BackupExpiry() if on else None
             try:
                 yield state
