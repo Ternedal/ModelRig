@@ -77,6 +77,11 @@ func run(lanHost string, lanPort, adminPort int, workerURL, dataPath string) err
 		return err
 	}
 
+	owned, err := store.Own(dataPath)
+	if err != nil {
+		return fmt.Errorf("own isolated A4-25f store: %w", err)
+	}
+	defer owned.Close()
 	st, err := store.Open(dataPath)
 	if err != nil {
 		return fmt.Errorf("open isolated A4-25f store: %w", err)

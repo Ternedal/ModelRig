@@ -11,6 +11,7 @@ from typing import Any, Callable
 from .memory import (
     KINDS,
     REVIEW_STATES,
+    SENSITIVITIES,
     SOURCE_TYPES,
     MemoryConflict,
     MemoryNotFound,
@@ -257,7 +258,7 @@ class ProtectedMemoryWriter:
             deleted_at=None,
         )
 
-    def delete(
+    def delete(  # also of a public or operational memory, which is stored plain (U2-M1h)
         self,
         memory_id: str,
         *,
@@ -276,30 +277,31 @@ class ProtectedMemoryWriter:
                 raise MemoryNotFound("memory not found")
             if only_active and row["lifecycle_status"] != "active":  # as in [MemoryStore.delete]
                 raise MemoryConflict("memory was replaced before protected delete")
-            self._validate_protected_row(row)
+            plain = row["sensitivity"] not in PROTECTED_SENSITIVITIES
+            (self._validate_plain_row if plain else self._validate_protected_row)(row)
             if float(row["updated_at"]) != expected:
                 raise MemoryConflict("memory changed before protected delete")
+            redacted = "" if plain else (
+                "value_protected=NULL,source_ref_protected=NULL,protection_state='redacted',"
+                "protection_fields='',protection_updated_at=?,"
+            )
             changed = self._execute(
                 "UPDATE agent_memories SET subject='',predicate='',value='',source_ref=NULL,"
-                "value_protected=NULL,source_ref_protected=NULL,"
-                "review_status='rejected',lifecycle_status='deleted',"
-                "deleted_at=?,updated_at=?,protection_state='redacted',"
-                "protection_fields='',protection_updated_at=? "
+                + redacted + "review_status='rejected',lifecycle_status='deleted',"
+                "deleted_at=?,updated_at=? "
                 "WHERE id=? AND lifecycle_status!='deleted' AND updated_at=?",
-                (now, now, now, cleaned_id, expected),
+                (*(() if plain else (now,)), now, now, cleaned_id, expected),
             ).rowcount
             if changed != 1:
                 raise MemoryConflict("memory changed while protected delete committed")
-            # U2-M1c: the versions it replaced are forgotten with it. The authority is the one
-            # over the memory named; a public or operational version it replaced is erased as a
-            # part of it, while naming such a memory itself is still refused above.
+            # U2-M1c: the versions it replaced are forgotten with it, whatever their sensitivity.
             erase_forgotten(self._conn, now, protected=True)
             deleted = self._row_locked(cleaned_id)
             if deleted is None:
                 raise ProtectedMemoryWriteError(
                     "protected delete lost the lifecycle tombstone"
                 )
-            self._validate_protected_row(deleted)
+            (self._validate_plain_row if plain else self._validate_protected_row)(deleted)
         self._wal.empty()
         return MemoryRecord(
             id=cleaned_id,
@@ -458,6 +460,17 @@ class ProtectedMemoryWriter:
             raise ProtectedMemoryWriteError(
                 "protected memory migration receipt is not write-eligible"
             )
+
+    def _validate_plain_row(self, row: sqlite3.Row) -> None:
+        """A public or operational memory: what the encryption left as it was."""
+        if row["sensitivity"] not in SENSITIVITIES:
+            raise ProtectedMemoryWriteError(f"memory {row['id']} has invalid sensitivity")
+        if (
+            row["protection_state"] != "plaintext"
+            or row["value_protected"] is not None
+            or row["source_ref_protected"] is not None
+        ):
+            raise ProtectedMemoryWriteError(f"plain memory {row['id']} is marked as protected")
 
     def _validate_protected_row(self, row: sqlite3.Row) -> None:
         if row["sensitivity"] not in PROTECTED_SENSITIVITIES:

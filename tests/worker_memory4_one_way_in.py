@@ -20,6 +20,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "worker"), str(ROOT / "tests")]
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+import own_rig  # noqa: E402,F401  before the worker: it must not find the files of a real rig
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

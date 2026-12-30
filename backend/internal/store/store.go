@@ -61,6 +61,9 @@ type Store struct {
 	mu   sync.Mutex
 	path string
 	d    data
+	// disk is how it is written, and onDisk what is there (durable.go). Guarded by mu.
+	disk   disk
+	onDisk []byte
 	// memoryUses counts d.MemoryWrites per device, for those who wait for them.
 	// earlierWrites are those of a previous process, not yet taken up. Guarded by mu.
 	memoryUses    map[string]*memoryUse
@@ -71,7 +74,11 @@ type Store struct {
 
 // Open loads the store from path, creating an empty file if absent.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, d: data{Pairings: map[string]Pairing{}}}
+	path, err := theFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{path: path, d: data{Pairings: map[string]Pairing{}}, disk: realDisk()}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, s.persistLocked()
@@ -82,6 +89,7 @@ func Open(path string) (*Store, error) {
 	if err := json.Unmarshal(b, &s.d); err != nil {
 		return nil, err
 	}
+	s.onDisk = b
 	if s.d.Pairings == nil {
 		s.d.Pairings = map[string]Pairing{}
 	}
@@ -98,11 +106,7 @@ func (s *Store) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return s.writeLocked(b)
 }
 
 // ---- Pairings ----

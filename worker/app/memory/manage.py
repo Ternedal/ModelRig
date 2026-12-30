@@ -45,8 +45,9 @@ class MemorySubstrate:
     get: Callable[[str], MemoryRecord]
     correct: Callable[..., MemoryRecord]
     forget: Callable[..., Any]
-    # The encrypted store can only change what it encrypts (activation stop 6).
-    changeable: Callable[[MemoryRecord], bool]
+    # Anything shown can be forgotten. The encrypted store corrects only what it encrypts: a public or
+    # operational memory would be written anew as plain text, and chat makes none.
+    correctable: Callable[[MemoryRecord], bool]
 
 
 def version_of(record: MemoryRecord) -> str:
@@ -93,8 +94,6 @@ class MemoryManager:
             seen = self._store.get(change.memory_id)
             if seen.sensitivity == "secret":
                 return self._outcome(GONE)
-            if not self._store.changeable(seen):
-                return self._outcome(REFUSED)
             if change.value is None:
                 # The store decides, in the transaction that erases: what was read above may
                 # have been replaced since, and the version alone does not say so when a coarse
@@ -103,7 +102,7 @@ class MemoryManager:
                     change.memory_id, expected_updated_at=change.version, only_active=True
                 )
                 return self._outcome(DONE)
-            if self._expired(seen):
+            if self._expired(seen) or not self._store.correctable(seen):
                 return self._outcome(REFUSED)
             corrected = self._store.correct(
                 change.memory_id,
@@ -132,7 +131,6 @@ class MemoryManager:
         return record.expires_at is not None and record.expires_at <= self._clock()
 
     def _shown(self, record: MemoryRecord) -> dict[str, object]:
-        changeable = self._store.changeable(record)
         return {
             "id": record.id,
             "version": version_of(record),
@@ -145,8 +143,8 @@ class MemoryManager:
             "created_at": record.created_at,
             "updated_at": record.updated_at,
             "expires_at": record.expires_at,
-            "can_correct": changeable and not self._expired(record),
-            "can_forget": changeable,
+            "can_correct": self._store.correctable(record) and not self._expired(record),
+            "can_forget": True,
         }
 
 
@@ -156,7 +154,7 @@ def plain_substrate(store) -> MemorySubstrate:
         get=store.get,
         correct=store.correct,
         forget=store.delete,
-        changeable=lambda _record: True,
+        correctable=lambda _record: True,
     )
 
 
@@ -182,5 +180,5 @@ def protected_substrate(writer) -> MemorySubstrate:
         get=get,
         correct=partial(writer.correct, access=write),
         forget=partial(writer.delete, access=write),
-        changeable=lambda record: record.sensitivity == "private",
+        correctable=lambda record: record.sensitivity == "private",
     )

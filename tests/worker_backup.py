@@ -18,6 +18,10 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+from contextlib import closing
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "support"))
+import own_rig  # noqa: E402,F401  this test deletes every store it knows: none of them may be a real rig's
 
 _root = tempfile.mkdtemp(prefix="kaliv-backup-test-")
 # One stable root exercises the same defaults used by a real Windows rig. The
@@ -27,6 +31,10 @@ os.environ["MODELRIG_DATA"] = os.path.join(_root, "backend", "modelrig-data.json
 os.environ["KALIV_TOOLS_DIR"] = os.path.join(_root, "notes")
 
 from app import backup  # noqa: E402
+
+_elsewhere = [it.path for it in backup.items() if not os.path.realpath(it.path).startswith(os.path.join(os.path.realpath(_root), ""))]
+if _elsewhere:
+    sys.exit(f"NOT RUN: these are not this test's own, and it would delete them: {_elsewhere}")
 
 passed = failed = 0
 
@@ -78,15 +86,24 @@ def seed():
                 f.write('{"key":"%s","seeded":true}' % it.key)
 
 
+def _content(path: str) -> str:
+    """Everything a database says. SQLite's own copy of it is another file, byte for byte."""
+    with closing(sqlite3.connect(path)) as con:
+        marks = [con.execute(f"PRAGMA {mark}").fetchone()[0] for mark in ("application_id", "user_version", "journal_mode")]
+        return hashlib.sha256(repr([marks, *con.iterdump()]).encode()).hexdigest()
+
+
 def snapshot() -> dict:
-    """sha256 of every persistent file, for a byte-for-byte before/after."""
+    """What every persistent file holds: the content of a database, and the bytes of the rest."""
     out = {}
     for it in backup.items():
-        if it.kind == "file" and os.path.exists(it.path):
+        if it.kind == "file" and os.path.exists(it.path) and it.path.lower().endswith(".db"):
+            out[it.key] = _content(it.path)
+        elif it.kind == "file" and os.path.exists(it.path):
             with open(it.path, "rb") as f:
                 out[it.key] = hashlib.sha256(f.read()).hexdigest()
         elif it.kind == "dir" and os.path.isdir(it.path):
-            for path in backup._walk(it.path):
+            for path in backup._walk(it.path)[0]:
                 rel = os.path.relpath(path, it.path)
                 with open(path, "rb") as f:
                     out[f"{it.key}/{rel}"] = hashlib.sha256(f.read()).hexdigest()
@@ -155,7 +172,7 @@ check(os.path.exists(archive), "create: archive written")
 check(archive.endswith(".tar.gz"), "create: archive is a gzip tarball")
 check(not os.path.exists(archive + ".tmp"), "create: no leftover temp file")
 manifest = backup._read_manifest(archive)
-check(manifest["schema"] == 2, "schema: expanded 2.x inventory writes schema 2")
+check(manifest["schema"] == 3, "schema: a backup that says whose the memories are writes schema 3")
 check(1 in backup.SUPPORTED_BACKUP_SCHEMAS, "schema: current code retains schema-1 restore compatibility")
 
 verified = backup.verify(archive)
@@ -167,6 +184,9 @@ check(verified["checked"] == len(before), "verify: every seeded file is in the a
 legacy = os.path.join(_root, "legacy-schema-1.tar.gz")
 archive_with_schema(archive, legacy, 1)
 check(backup.verify(legacy)["ok"], "schema: current code still verifies legacy schema 1")
+archive_with_schema(archive, legacy, 2)
+check(backup.verify(legacy)["ok"], "schema: and schema 2, of v2.0.23 and before")
+archive_with_schema(archive, legacy, 1)
 future = os.path.join(_root, "unsupported-schema.tar.gz")
 archive_with_schema(archive, future, 999)
 try:
@@ -182,7 +202,13 @@ restored = backup.restore(archive)
 check(len(restored["restored"]) == len(before), "restore: every file came back")
 
 after = snapshot()
-check(after == before, "restore: byte-for-byte identical to before")
+check(after == before, "restore: every database holds the same, and every other file is byte for byte the same")
+
+for schema in (1, 2):
+    archive_with_schema(archive, legacy, schema)
+    wipe()
+    backup.restore(legacy)
+    check(snapshot() == before, f"restore: schema {schema} to a machine with nothing brings back the same")
 
 # Every restored sqlite store must still be structurally readable.
 for it in backup.items():
@@ -238,7 +264,7 @@ check(len(forced["restored"]) == len(before), "restore --force: overwrites clean
 wipe()
 empty = backup.create(os.path.join(_root, "empty"))
 check(backup.verify(empty)["ok"], "create: an empty rig produces a valid empty backup")
-check(backup._read_manifest(empty)["schema"] == 2, "create: empty rig still emits current schema 2")
+check(backup._read_manifest(empty)["schema"] == 3, "create: empty rig still emits current schema 3")
 
 # --- complete-rig orchestration contract -----------------------------------
 # Keep this in the existing backup test instead of adding a new tests/*.py file:

@@ -392,6 +392,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_asr_cold_warm_probe.py`
 - `tests/worker_audit.py`
 - `tests/worker_backup.py`
+- `tests/worker_backup_in_use.py`
 - `tests/worker_body_assets.py`
 - `tests/worker_body_session.py`
 - `tests/worker_browser_host.py`
@@ -586,9 +587,12 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_media_staged_video_sink.py`
 - `tests/worker_media_volume.py`
 - `tests/worker_media_work_area.py`
+- `tests/worker_memory4_clean_store.py`
 - `tests/worker_memory4_manage.py`
 - `tests/worker_memory4_one_way_in.py`
+- `tests/worker_memory4_one_writer.py`
 - `tests/worker_memory4_personal_journey.py`
+- `tests/worker_memory4_tests_keep_out.py`
 - `tests/worker_memory_forget_chain.py`
 - `tests/worker_migrate.py`
 - `tests/worker_netguard.py`

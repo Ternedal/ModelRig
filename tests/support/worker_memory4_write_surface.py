@@ -9,6 +9,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+import own_rig  # noqa: F401  before the worker: it must not find the files of a real rig
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 

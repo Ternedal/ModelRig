@@ -44,7 +44,7 @@ grant per device, default deny. Person-bound records stay the long-term goal.
     unpairing have taken effect, but the answer is an error that says so, not success; a rotation has not
     happened. Asking again waits again. Only the device in question waits.
   - The backend writes the commit's ticket in its device store before it begins, so a restart of the backend
-    does not forget it. A power cut is another matter: the file is not flushed to disk (activation stop 5).
+    does not forget it. The ticket is flushed to the disk first (activation stop 5).
   - A restarted worker has no tickets, so its answer is only good if the old one has ended (stop 5).
 - **Without the grant** the device gets the ordinary chat with the request it sent; Memory 4 neither
   reads, stores nor changes anything, and the answer does not say so. (Consciousness Core, off by default,
@@ -55,6 +55,10 @@ grant per device, default deny. Person-bound records stay the long-term goal.
   `KALIV_PERSONAL_MEMORY_GRANT_ADMIN=1`, loopback callers only, `X-Admin-Key` against `MODELRIG_ADMIN_KEY`,
   never Bearer, every attempt audited. Independent of the memory flags. Recorded in
   [its DC-L16 transition](../devcontrol/dc-l16/personal-memory-grant-admin-route-transition.json).
+
+**Before you give it: an answer that builds on a memory stays in the conversation.** Every device with the
+`conversations` grant can read it there, also one without this grant, and also after the memory is forgotten
+(accepted by Anders, activation stop 2).
 
 On the rig itself (PowerShell; the backend needs the switch and the key when it starts):
 
@@ -100,15 +104,41 @@ Personal memory must not be switched on for real data until each of these is clo
    - Consciousness Core's bridge (`experience.py`) is not connected to the store anywhere in the worker; whoever
      connects it must close this again.
 2. **Answers in the conversation.** An answer built on a memory is stored in the conversation, which has its
-   own grant. A device that may read conversations but not memory can read it there. To be decided.
-3. **Retention and backup** (O4).
+   own grant. A device that may read conversations but not memory can read it there. **Accepted** by Anders on 29/12
+   (#2541 comment 8182777972), if it is said clearly where the grant is given. **Closed** (U2-M1j): it is said above
+   the command that gives it, by the trial script before it gives it, and on the memory screen on both devices.
+3. **Retention and backup** (O4). **Decided** by Anders on 29/12 (the same comment): backups that hold memory are
+   deleted after 30 days. The memories themselves stay until they are forgotten or expire. **Built** (U2-M1i), not
+   tried on the rig: a new backup deletes the old ones beside it, and the worker looks four times a day while memory
+   is on, also if it is only read, in every folder a backup has been made in. An archive that was moved elsewhere is not found, and with
+   memory off nobody looks but the next backup, so 30 days is when a backup may go, not a promise to the hour. Where it cannot be
+   told whether memory is in an old archive, it is deleted too (Anders 29/12, #2541 comment 8186843524),
+   if Kaliv made it; a file that is only called as a backup is let be. A restore brings back what was forgotten since, and says so.
+   See `scripts/BACKUP.md`.
 4. A physical run on Windows and Android.
-5. **One writer at a time, and a durable device store.** Shown on the rig: when a worker or a backend is
-   restarted, the old process has ended and cannot store anything more before the new one answers. The
-   device store, which holds the revocations and the tickets, survives a power cut.
-6. **Stores used before this.** An earlier version could leave erased text in unused parts of the database
-   file, depending on how SQLite was built. Such a store is vacuumed once before use, or not used. And there
-   is a decided way to forget public and operational memories in the encrypted store.
+5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open
+   until it has landed and been tried there.
+   - **One backend.** The backend takes a lock beside the device store (`<file>.lock`) before it reads it, and holds
+     it until the process has ended. A second one waits 10 seconds and then does not start.
+     A link leads to the same lock, and a store with a hard link is refused.
+   - **One writing worker.** A worker that writes takes a lock beside the memory store (`<file>.writer.lock`) before
+     it has any route. In the packaged worker the supervisor stops only the outermost process; while the one inside
+     it lives, a new worker does not start, and the supervisor tries again. So a worker that answers is the only one
+     that can store, and "I do not know that ticket" is true.
+   - **The device store** (grants, pairings and tickets) is flushed to the disk before anything is told to be done:
+     the file, then its name. If that is not certain, the change is refused, and what was there before is put back.
+   - The lock files are never removed. They hold for local files; network shares are not tried. A backend or a worker
+     from before this takes no lock, so do not run one beside a new one.
+   - **For the rig:** a power cut on Windows right after a revocation, and a restart of the packaged worker.
+6. **Stores used before this.** Closed in the code (U2-M1h); nothing is left of it for the rig but the ordinary trial.
+   - An earlier version could leave erased text in unused parts of the database file, depending on how SQLite was
+     built. The worker that writes builds the file anew once (`VACUUM`), before anything uses it, and writes in its
+     header that it has been done (`user_version`). If something reads the store meanwhile, the old pages cannot go,
+     and the worker does not start with memory; it tries again at the next start.
+   - Public and operational memories in the encrypted store can be forgotten like any other, from a device too. They
+     are not corrected there: that would write them anew as plain text, and chat makes none.
+   - Not reached: what the disk itself keeps of a file that has become smaller, and an earlier version that writes to
+     the store afterwards.
 
 ## 3. The journey today
 
@@ -140,9 +170,8 @@ with a new app on the same file for each restart. It asserts the context the mod
 - **A write that fails** leaves nothing behind: its transaction is ended before anyone else gets the store. If
   SQLite cannot end it, the store closes itself for good, and memory is refused until the worker has been
   restarted, rather than showing something that was never stored.
-- **Mixed sensitivity.** The authority is the one over the memory named. A public or operational version it
-  replaced is erased with it. A public or operational memory named by itself is still refused by the
-  encrypted store's writer (stop 6).
+- **Mixed sensitivity.** All versions are erased together, whatever their sensitivity. In the encrypted store a
+  public or operational one is a plain row, and stays one without its content.
 - **Forgotten is not yet gone from the files.** The forget is done when it is committed: the memory is no
   longer given to anyone who asks after that. Both stores ask SQLite to overwrite erased text, but the
   write-ahead log keeps the old pages until it is emptied, and a connection in the middle of a read (which
@@ -151,7 +180,7 @@ with a new app on the same file for each restart. It asserts the context the mod
   may still be in the log.
 - **Said again.** The same statement in a later turn is remembered again. That is a new statement: each
   completed turn gets its own random `source_ref` and is sent once.
-- **Not covered:** backups made before the forget (O4), the conversation itself (deleted on its own), and
+- **Not covered:** backups made before the forget: they go when they are more than 30 days old and a cleaning comes by (stop 3), the conversation itself (deleted on its own), and
   copies outside SQLite's files (the disk, the file system).
 
 ### See, correct and forget from a device (M1c-2, the rig)
@@ -181,8 +210,8 @@ write surface (`KALIV_MEMORY4_WRITE_ENABLED=1`). Chat need not read or write mem
 - **What is shown:** also memories that have expired, because they are still stored; they can be forgotten but
   not corrected. Not shown: secret memories, where a memory came from, and the versions a correction has
   replaced. **Those are still stored** until the memory is forgotten, so a correction does not erase the old text.
-- **What cannot be changed:** public and operational memories in the encrypted store (stop 6). They are shown
-  with `can_correct` and `can_forget` false. Chat only makes private ones.
+- **What cannot be corrected:** public and operational memories in the encrypted store (stop 6). They are shown
+  with `can_correct` false, and can be forgotten. Chat only makes private ones.
 - **A correction** is at most 4,000 characters, as long as a memory from chat can be, keeps the memory's expiry,
   and now also updates the encrypted store's exact-match index, in the same transaction. Before, a correction
   left the index stale, and every later turn was refused until it was repaired.
@@ -222,8 +251,8 @@ The physical run is planned in [RIGDAG_HUKOMMELSE.md](../RIGDAG_HUKOMMELSE.md). 
 ## 4. Open
 
 - The physical run on Windows and Android, on one SHA with the rig's part and both screens.
-- **Owner decisions:** retention and backup (O4), and migration of anything real. Backups made before a
-  forget still hold the text; what should happen to them is O4.
+- **Owner decision:** migration of anything real. Backups made before a forget still hold the text until they are
+  deleted (activation stop 3).
 
 ## 5. Evidence
 

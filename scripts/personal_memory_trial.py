@@ -538,6 +538,9 @@ def at_the_rig(trial, say=print, read=input):
             if len(found) != 1:
                 say(f"  {len(found)} enheder hedder {name!r}. Skriv: enheder")
                 continue
+            if word == "adgang":  # before it is given: it is the condition for giving it (#2541)
+                say("  Et svar, der bygger på et minde, bliver i samtalen. Alle enheder med adgang til samtaler kan læse"
+                    " det, også dem uden adgang til hukommelsen, og også efter at mindet er glemt.")
             status = trial.grant(found[0], give=word == "adgang")
             say("  Gjort." if status == 200 else f"  Ikke bekræftet ({status}). Prøv igen.")
         elif word == "genstart":

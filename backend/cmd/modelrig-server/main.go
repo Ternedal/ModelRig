@@ -44,6 +44,12 @@ func main() {
 	}
 
 	log.Printf("  device store: %s", cfg.DataPath)
+	// Held until this process ends: only one backend may use the store (U2-M1g).
+	owned, err := store.Own(cfg.DataPath)
+	if err != nil {
+		log.Fatalf("store: %v", err)
+	}
+	defer owned.Close()
 	st, err := store.Open(cfg.DataPath)
 	if err != nil {
 		log.Fatalf("store: %v", err)

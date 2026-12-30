@@ -113,6 +113,7 @@ class PersonalMemoryJourneyTest {
         until(PersonalMemoryText.TITLE)
         compose.onNodeWithText(PersonalMemoryText.TITLE).performScrollTo().performClick()
         until(PersonalMemoryText.INTRO)
+        until("også dem uden adgang til hukommelsen, og også efter") // a condition of Anders' choice of 29/12
     }
 
     /** The phone on its side, as Android tells the app. */
