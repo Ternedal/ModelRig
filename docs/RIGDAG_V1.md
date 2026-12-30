@@ -328,7 +328,7 @@ Alt herunder står i #2275 med dato og rå resultater.
 | Piloten fandt ikke parringsfilen, når kandidatens backend allerede kørte | sæt `MODELRIG_DATA=C:\Rig\ModelRig\modelrig-data.json` |
 | `task_ui`-proben blev afvist (409) med sin standardbesked | rettet i #2773: uden `--message` sendes teksten fra pilotens opgave 01. Ikke prøvet på riggen med den nye standard |
 | Læsetrin var for hurtige til, at man kunne nå at trykke Stop i `task_ui` | Ollama blev sat på pause efter Start; skriv det i operatørnoten |
-| `RUN_STAGE_A_SCHEDULER_PILOT.cmd` lukkede sit vindue sammen med fejlen, og workeren blev stående på 8099 | rettet i #2770: vinduet venter på Enter, og en mislykket start lukker det, den selv startede. Ikke prøvet på riggen |
+| `RUN_STAGE_A_SCHEDULER_PILOT.cmd` lukkede sit vindue sammen med fejlen, og workeren blev stående på 8099 | rettet i #2770: vinduet venter på Enter, og en mislykket start stopper den backend og worker, den selv satte i gang. Konsolvinduerne bliver stående, så fejlen kan læses, og det, der ikke kunne stoppes, nævnes. Ikke prøvet på riggen |
 
 **Gate 8 måler kun tid.** På 2.0.23 gav ét af fire forsøg, der nåede modellen, et svar, og Anders
 vurderede det som volapyk. Årsagen blev fundet bagefter: brugerens ord nåede aldrig modellen (8119038307). En bestået gate 8 siger ikke, at tankeruten kan bruges.
