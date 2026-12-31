@@ -763,12 +763,16 @@ class AtTheRig(unittest.TestCase):
     def test_what_is_seen_is_whole_and_from_one_moment(self):
         a, b = "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a10", "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a11"
 
+        def about(ident, revision):  # every field that the backend tells of a conversation; here each message is one revision
+            return {"id": ident, "title": "T", "source": "s", "model": "m", "created_at": "2026-12-31T12:00:00Z", "updated_at": f"2026-12-31T12:00:0{revision}Z",
+                    "created_by_device": "d", "revision": revision, "last_seq": revision - 1, "message_count": revision - 1, "unavailable": False}
+
         def listed(**revisions):
-            return 200, {"conversations": [{"id": {"a": a, "b": b}[i], "revision": r, "unavailable": False} for i, r in revisions.items()], "has_more": False, "next_cursor": ""}
+            return 200, {"schema": "kaliv-conversation/v1", "conversations": [about({"a": a, "b": b}[i], r) for i, r in revisions.items()], "has_more": False, "next_cursor": ""}
 
         def read(revision, *said):
-            return 200, {"conversation": {"id": a, "revision": revision, "title": "T", "message_count": len(said), "last_seq": len(said)}, "has_more": False, "next_after_seq": len(said),
-                         "messages": [{"seq": n, "role": "user", "content": text} for n, text in enumerate(said, 1)]}
+            return 200, {"schema": "kaliv-conversation/v1", "conversation": about(a, revision), "has_more": False, "next_after_seq": len(said),
+                         "messages": [{"seq": n, "revision": n + 1, "role": "user", "content": text} for n, text in enumerate(said, 1)]}
         whole = [(a, 3, "T", [("user", "x"), ("user", "y")])]
         good = (listed(a=3), read(3, "x", "y"), listed(a=3))
         for what, answers, seen in (
@@ -784,9 +788,9 @@ class AtTheRig(unittest.TestCase):
         moving = (listed(a=2), read(3, "x", "y"))
         for what, answers in {
             "never still": moving * 3, "refused": [(403, "{}")], "no answer": [TimeoutError()], "cut off": [http.client.IncompleteRead(b"")],
-            "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"has_more": False, "next_cursor": ""})],
-            "more of them": [(200, {"conversations": [], "has_more": True, "next_cursor": "x"})], "more, but not where": [(200, {"conversations": [], "has_more": True, "next_cursor": ""})],
-            "no more, but a place to go on from": [(200, {"conversations": [], "has_more": False, "next_cursor": "x"})] * 2,
+            "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"schema": "kaliv-conversation/v1", "has_more": False, "next_cursor": ""})],
+            "more of them": [(200, {**listed()[1], "has_more": True, "next_cursor": "x"})], "more, but not where": [(200, {**listed()[1], "has_more": True, "next_cursor": ""})],
+            "no more, but a place to go on from": [(200, {**listed()[1], "has_more": False, "next_cursor": "x"})] * 2,
             "and only in the last list": [*good[:2], (200, {**listed(a=3)[1], "next_cursor": "x"})],
             "one that is refused": [listed(a=3), (503, "{}"), listed(a=3)], "the last list fails": [*good[:2], (500, "{}")],
         }.items():
@@ -810,7 +814,7 @@ class AtTheRig(unittest.TestCase):
                         at = at[key]
                     if other is KeyError:
                         del at[path[-1]]
-                    elif path[-1] in ("title", "content") and isinstance(other, str) or other == at[path[-1]] and type(other) is type(at[path[-1]]):
+                    elif path[-1] == "content" and isinstance(other, str) or other == at[path[-1]] and type(other) is type(at[path[-1]]):
                         continue  # as good as what is there
                     else:
                         at[path[-1]] = other
@@ -823,9 +827,24 @@ class AtTheRig(unittest.TestCase):
         twice[1]["conversations"] *= 2
         other = read(3, "x", "y")
         other[1]["conversation"]["id"] = b
-        for right, wrong_everywhere in ((json.dumps(a), '"../devices"'), ('"revision": 3', '"revision": 0')):  # the same in all three
+        for right, wrong_everywhere in ((json.dumps(a), '"../devices"'), ('"revision": 3', '"revision": 0'), ('"last_seq": 2', '"last_seq": 1'),
+                                        ('"unavailable": false', '"unavailable": true'), ('conversation/v1', 'conversation/v2')):  # the same in all three
             with self.subTest(wrong_everywhere), self.assertRaises(trial.Refused):
                 self._asked(*[(200, json.dumps(said).replace(right, wrong_everywhere)) for _, said in good])[0].on_the_rig()
+        empty = (listed(a=1), read(1), listed(a=1))
+        self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
+        for told in (good, empty):  # and the same wrong thing all three times
+            for field, right in {"id": str, "revision": int, "title": str, "message_count": int, "last_seq": int, "unavailable": bool}.items():
+                for bad in [*wrong, -1]:
+                    if type(bad) is right and (field == "title" or bad == told[0][1]["conversations"][0][field]):
+                        continue
+                    answers = json.loads(json.dumps(told))
+                    for at in (answers[0][1]["conversations"][0], answers[1][1]["conversation"], answers[2][1]["conversations"][0]):
+                        at[field] = bad
+                    if (field, bad) == ("revision", 7) and type(bad) is int:
+                        continue  # a revision that fits
+                    with self.subTest(messages=len(told[1][1]["messages"]), field=field, value=bad), self.assertRaises(trial.Refused):
+                        self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
         for what, answers in {"named twice": [twice, twice], "another than was asked for": [listed(a=3), other, listed(a=3)]}.items():
             with self.subTest(what), self.assertRaises(trial.Refused):
                 self._asked(*answers)[0].on_the_rig()

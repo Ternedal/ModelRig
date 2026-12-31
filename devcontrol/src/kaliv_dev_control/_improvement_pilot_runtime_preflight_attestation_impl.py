@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -175,7 +176,7 @@ def _now_utc_seconds() -> str:
     )
 
 
-def _require_packet(value: Any) -> PilotRuntimePreflightObservationPacket:
+def _require_inert_packet(value: Any) -> PilotRuntimePreflightObservationPacket:
     if type(value) is not PilotRuntimePreflightObservationPacket:
         raise PilotRuntimePreflightAttestationError(
             "exact PilotRuntimePreflightObservationPacket is required"
@@ -201,6 +202,12 @@ def _require_packet(value: Any) -> PilotRuntimePreflightObservationPacket:
         raise PilotRuntimePreflightAttestationError(
             "runtime preflight packet is not inert exact evidence"
         )
+    return value
+
+
+def _require_packet(value: Any) -> PilotRuntimePreflightObservationPacket:
+    """Accept a packet somebody else built: read it again, and compare."""
+    value = _require_inert_packet(value)
     try:
         replayed = PilotRuntimePreflightObservationPacket.from_mapping(
             value.to_dict()
@@ -253,11 +260,18 @@ class PilotRuntimePreflightAttestation:
     schema: str = PILOT_RUNTIME_PREFLIGHT_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotRuntimePreflightAttestation._check(self, _require_packet)
+
+    def _check(
+        self,
+        require_packet: Callable[[Any], PilotRuntimePreflightObservationPacket],
+    ) -> None:
         if self.schema != PILOT_RUNTIME_PREFLIGHT_ATTESTATION_SCHEMA:
             raise PilotRuntimePreflightAttestationError(
                 "runtime preflight attestation schema is unsupported"
             )
-        packet = _require_packet(self.packet)
+        packet = require_packet(self.packet)
         _hex64(self.packet_sha256, name="packet_sha256")
         if self.packet_sha256 != packet.sha256:
             raise PilotRuntimePreflightAttestationError(
@@ -311,10 +325,23 @@ class PilotRuntimePreflightAttestation:
             raise PilotRuntimePreflightAttestationError(
                 "runtime preflight attestation packet is invalid"
             )
+        # Read from a private copy of plain JSON, the packet has been held by nobody
+        # else, and is not read again. Everything else takes the ordinary way.
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotRuntimePreflightAttestation and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
+            packet = data["packet"]
         data["packet"] = PilotRuntimePreflightObservationPacket.from_mapping(
             packet
         )
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_packet)
 
     def to_dict(self) -> dict[str, Any]:
         return {

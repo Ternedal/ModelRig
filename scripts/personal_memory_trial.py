@@ -438,43 +438,53 @@ class Trial:
         if (given["device_id"], given["grant"], given["enabled"]) != (self._reader[0], ACCESS["samtaler"][1], True):
             raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
 
-    def _revisions(self):
-        page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), conversations=list, has_more=bool, next_cursor=str)
+    def _listed(self):
+        page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), schema=str, conversations=list, has_more=bool, next_cursor=str)
         found = {}
-        for one in page["conversations"]:
-            _with(one, id=str, revision=int, unavailable=bool)
-            if not CONVERSATION.fullmatch(one["id"]) or one["id"] in found or one["revision"] < 1:
+        for one in map(_about, page["conversations"]):
+            if one["id"] in found:
                 raise Refused("Riggens liste over samtaler hænger ikke sammen.")
-            if one["unavailable"]:
-                raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
-            found[one["id"]] = one["revision"]
-        if page["has_more"] or page["next_cursor"]:  # the rig says both ways that there is more: neither may
+            found[one["id"]] = one
+        if page["schema"] != SCHEMA or page["has_more"] or page["next_cursor"]:  # the rig says both ways that there is more: neither may
             raise Refused("Listen er ikke hele listen. Der er flere end 500 samtaler, eller riggen modsiger sig selv.")
         return found
 
     def _whole(self, ident):
-        said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]), conversation=dict, messages=list, has_more=bool, next_after_seq=int)
-        about = _with(said["conversation"], id=str, revision=int, title=str, message_count=int, last_seq=int)
-        messages = [_with(one, seq=int, role=str, content=str) for one in said["messages"]]
-        if (said["has_more"] or about["id"] != ident or not about["message_count"] == about["last_seq"] == said["next_after_seq"] == len(messages)
-                or [one["seq"] for one in messages] != list(range(1, len(messages) + 1)) or any(one["role"] not in ROLES for one in messages)):
+        said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]),
+                     schema=str, conversation=dict, messages=list, has_more=bool, next_after_seq=int)
+        about, messages = _about(said["conversation"]), [_with(one, seq=int, revision=int, role=str, content=str) for one in said["messages"]]
+        revisions = [0, *(one["revision"] for one in messages), about["revision"] + 1]
+        if (said["schema"] != SCHEMA or said["has_more"] or about["id"] != ident or not about["message_count"] == said["next_after_seq"] == len(messages)
+                or [one["seq"] for one in messages] != list(range(1, len(messages) + 1)) or revisions != sorted(set(revisions))
+                or any(one["role"] not in ROLES for one in messages)):
             raise Refused(f"Samtalen {ident} kom ikke hel.")
-        return ident, about["revision"], about["title"], [(one["role"], one["content"]) for one in messages]
+        return about, [(one["role"], one["content"]) for one in messages]
 
     def on_the_rig(self):
         """Every conversation as the rig has it, whole, and all from the same moment: id, revision, title and messages. The
-        script has no copy to show instead. A list before and one after must name the revisions that were read."""
+        script has no copy to show instead. The rig tells of each three times: in a list before, with its messages, and in
+        a list after. All that it tells must be the same all three times, not only what is shown."""
         for _ in range(3):
-            before, found = self._revisions(), []
+            before = self._listed()
             try:
                 found = [self._whole(ident) for ident in before]
             except Refused:
-                if self._revisions() == before:  # and not one that was deleted meanwhile
+                if self._listed() == before:  # and not one that was deleted meanwhile
                     raise
                 continue
-            if {ident: revision for ident, revision, *_ in found} == before == self._revisions():
-                return found
-        raise Refused("Samtalerne ændrer sig, mens der spørges. Vent, til svarene er færdige, og skriv: samtaler")
+            if {about["id"]: about for about, _ in found} == before == self._listed():
+                return [(about["id"], about["revision"], about["title"], messages) for about, messages in found]
+        raise Refused("Samtalerne ændrer sig, mens der spørges, eller riggen modsiger sig selv. Vent, til svarene er færdige, og skriv: samtaler")
+
+
+def _about(one):
+    """What the rig tells of a conversation, the same in a list and with its messages; or [Refused]."""
+    _with(one, id=str, revision=int, title=str, message_count=int, last_seq=int, unavailable=bool)
+    if not CONVERSATION.fullmatch(one["id"]) or one["revision"] < 1 or not 0 <= one["message_count"] == one["last_seq"]:
+        raise Refused("Det, riggen siger om en samtale, hænger ikke sammen.")
+    if one["unavailable"]:
+        raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
+    return one
 
 
 def _with(said, **fields):
@@ -624,6 +634,7 @@ def check_model(model, ollama=OLLAMA):
 # The two are given and taken each for itself: the word of the prompt, the name in the address, and the name in the file.
 ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
 ROLES = {"user": "spurgt", "assistant": "svaret"}  # all that a conversation can have
+SCHEMA = "kaliv-conversation/v1"
 CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 ON_OUR_FILES = """
