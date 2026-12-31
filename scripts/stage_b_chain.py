@@ -211,13 +211,16 @@ def select_entries(entries: Iterable[tuple[str, str, str]], sha: str, globs: Ite
     """The same selection over a commit's entries, however they were read.
 
     ``entries`` is every blob and gitlink of the commit's tree as
-    ``(path, mode, object id)`` in the order ``git ls-tree -r`` gives them.
+    ``(path, mode, object id)``. They are put in sorted order here, so the
+    fingerprint does not depend on the order a reader got them in:
+    ``release_fingerprint.tracked_entries`` already sorts what ``git ls-tree``
+    gives, and GitHub promises no order for a tree it lists.
     """
     globs = tuple(globs)
     patterns = [(_anchored_regex(g), g) for g in globs]
     matched_by: dict[str, int] = {g: 0 for g in globs}
     selected: list[tuple[str, str, str]] = []
-    for path, mode, obj in entries:
+    for path, mode, obj in sorted(entries):
         hit = False
         for regex, glob in patterns:
             if regex.match(path):
