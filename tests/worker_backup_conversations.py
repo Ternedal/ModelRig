@@ -184,13 +184,13 @@ with mock.patch.object(logs, "MAX_ALL", len(sound) + 10):
     rig({f"{B}.jsonl": log(B, "to")})
     check("more than Kaliv reads" in refused(lone, force=True) and set(there()) == {f"{B}.jsonl"}, "more than the backend can read together is refused")
 
-for what, archive_log in (("a field of another kind of event", log(A).replace(b"}", b',"media_jobs":[{"unknown":"field"}]}')), ("a number that is too great", log(A).replace(b"}", b',"seq":9223372036854775808}')), ("no whole line", log(A)[:50])):
+for what, archive_log in (("a list as its type", log(A).replace(b'"created"', b"[]")), ("an object as its type", log(A).replace(b'"created"', b"{}")), ("a field of another kind of event", log(A).replace(b"}", b',"media_jobs":[{"unknown":"field"}]}')), ("a number that is too great", log(A).replace(b"}", b',"seq":9223372036854775808}')), ("no whole line", log(A)[:50])):
     rig({f"{A}.jsonl": archive_log})
     hurt = made()
     rig({f"{A}.jsonl": sound})
     backup.restore(hurt, force=True)
     check(there()[f"{A}.jsonl"] == sound and backup.verify(hurt)["unreadable"] == [f"{A}.jsonl"], f"one in the backup with {what} does not take the place of a sound one, with --force")
-for tail in (b'{"v":\\', b'{"v":1,\xc3'):
+for tail in (b'{"v":\\', b'{"v":1,\xc3', b'{"type":[]}\n', b'{"type":{}}\n'):
     rig({f"{A}.jsonl": sound + tail})
     check(A in refused(whole) and backup.restore(whole, force=True)["replaced"] == [A], f"{tail} is no write that was cut off")
 with mock.patch.object(logs, "MAX_IDS", 2):
@@ -425,6 +425,19 @@ else:
         "escape outside a text": base + b'{"v":\\', "half a sign outside a text": base + b'{"v":1,\xc3', "no such escape": base + b'{"v":"\\x', "leading zero": base + b'{"v":01', "half a word": base + b'{"v":tx',
         "closed twice": base + b'{"v":1}}', "carriage": base.replace(b"}\n", b"}\r\n", 1) + b"x",
     }
+    # Every kind of value in every field, of every kind of event, and of a media job.
+    kinds = {"null": b"null", "true": b"true", "a number": b"7", "a fraction": b"1.5", "a text": b'"x"', "a list": b"[]", "a list in a list": b"[[]]", "an object": b"{}", "an object in a list": b"[{}]"}
+    three = {"created": first(), "message": then(media_jobs=[job]), "title": first() + event(2, "title", title="y")}
+    swapped = {}
+    for name, content in three.items():
+        *before, last = content.splitlines()
+        fields = json.loads(last)
+        places = [(fields, key) for key in fields] + [(one, key) for one in fields.get("media_jobs", []) for key in one]
+        for holder, key in places:
+            was, holder[key] = holder[key], "HERE"
+            for kind, value in kinds.items():
+                swapped[f"{kind} as {key} in {name}"] = b"".join(line + b"\n" for line in (*before, json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode().replace(b'"HERE"', value)))
+            holder[key] = was
     lots, files = {}, {}
     for number, (what, content) in enumerate([*good.items(), *bad.items()]):
         ident = str(uuid.UUID(int=1000 + number, version=4))
@@ -468,7 +481,9 @@ else:
         with mock.patch.dict(os.environ, {"MODELRIG_DATA": str(DATA / "another" / "devices.json"), "MODELRIG_CONVERSATIONS_DIR": str(HERE)}):
             check("stop Kaliv" in refused(running, force=True), "a restore does not go under it, also with another device list")
     kept = there()
-    rig(files | hurt_ones)
+    swapped = {str(uuid.UUID(int=9000 + number, version=4)): (what, content) for number, (what, content) in enumerate(swapped.items())}
+    swapped = {ident: (what, content.replace(A.encode(), ident.encode())) for ident, (what, content) in swapped.items()}
+    rig(files | hurt_ones | {f"{ident}.jsonl": content for ident, (_, content) in swapped.items()})
     with Backend():
         read, cursor = {}, ""
         while True:
@@ -479,6 +494,8 @@ else:
             if not cursor:
                 break
     by_chance = {name[:-6]: logs.is_sound(name[:-6], content) for name, content in hurt_ones.items()}
+    wrongly = [what for ident, (what, content) in swapped.items() if logs.is_sound(ident, content) and not read.get(ident)]
+    check(not wrongly and len(swapped) > 200, f"{len(swapped)} with a value of another kind in a field: none is called sound that is not read there", wrongly)
     wrongly = [hurt_ones[f"{ident}.jsonl"][-90:] for ident, sound_here in by_chance.items() if sound_here and not read.get(ident)]
     stricter = [hurt_ones[f"{ident}.jsonl"] for ident, sound_here in by_chance.items() if not sound_here and read.get(ident)]
     check(not wrongly and 100 < sum(by_chance.values()) < 600, f"{len(by_chance)} hurt by chance: {sum(by_chance.values())} are sound here and there, {len(stricter)} only there", (wrongly[:3], sum(by_chance.values())))

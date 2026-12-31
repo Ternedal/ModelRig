@@ -116,10 +116,10 @@ def _json(text: str):
 def _follows(event: object, ident: str, rev: int, seq: int, said: set[str]) -> bool:
     """Whether the backend takes an event as the next one of the conversation (model.go, check). Only what it writes in
     one of that type is taken: it reads the other fields too, and refuses the log for them, or does not, by rules of its own."""
-    if not isinstance(event, dict) or event.get("type") not in _ITS_OWN:
-        return False
-    kind = event["type"]
-    if any(key not in _FIELDS or type(value) is not _FIELDS[key] or key not in (*_IN_ALL, *_ITS_OWN[kind]) for key, value in event.items()):
+    if not isinstance(event, dict) or any(key not in _FIELDS or type(value) is not _FIELDS[key] for key, value in event.items()):
+        return False  # first of all: what follows can then be asked of any of them
+    kind = event.get("type")
+    if kind not in _ITS_OWN or any(key not in (*_IN_ALL, *_ITS_OWN[kind]) for key in event):
         return False
     get = event.get
     if get("v") != 1 or get("rev") != rev + 1 or not _when(get("at")) or not _DEVICE.fullmatch(get("device", "")):
