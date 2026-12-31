@@ -387,8 +387,11 @@ class Trial:
         """The rig's own tool, on the trial's files. It refuses before it does anything if one of them is not the trial's."""
         self.commands()
         python, env = self._python
-        done = subprocess.run([*python, "-c", ON_OUR_FILES, str(self.folder), *args], cwd=self.folder, env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        try:
+            done = subprocess.run([*python, "-c", ON_OUR_FILES, str(self.folder), *args], cwd=self.folder, env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        except subprocess.TimeoutExpired:
+            return 1, "Ikke færdig efter ti minutter, og stoppet. Hvor langt den nåede, vides ikke."
         return done.returncode, done.stdout.decode("utf-8", "replace")
 
     def back_up(self):
@@ -402,7 +405,8 @@ class Trial:
             return 1, "Der er ingen backup endnu. Skriv: backup"
         self.stop()
         try:
-            return self._backup_tool("restore", str(made[-1]), "--force")
+            code, told = self._backup_tool("restore", str(made[-1]), "--force")
+            return code, f"Fra {made[-1].name}\n{told}"
         finally:
             self.start()
 

@@ -878,6 +878,24 @@ class AtTheRig(unittest.TestCase):
         trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
         self.assertEqual(said[1:], ["  backup: x\n  verified", "  Gjort.", "  NOTE: y", "  Ikke gjort, eller ikke det hele (1). Læs linjerne ovenfor."])
 
+    def test_a_restore_takes_the_newest_and_a_tool_that_hangs_is_said(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it = trial.Trial(folder, "backend", model="m", admin_key="k")
+        it.stop = it.start = lambda: None
+        (folder / "backups").mkdir()
+        for name, when in (("c", 200), ("a", 300), ("b", 100)):
+            path = folder / "backups" / f"kaliv-backup-{name}.tar.gz"
+            path.write_bytes(b"x")
+            os.utime(path, (when, when))
+        with mock.patch.object(it, "_backup_tool", return_value=(0, "ok")) as tool:
+            self.assertEqual(it.restore(), (0, "Fra kaliv-backup-a.tar.gz\nok"))
+        tool.assert_called_once_with("restore", str(folder / "backups" / "kaliv-backup-a.tar.gz"), "--force")
+        it._python = ["python"], {}
+        with mock.patch.object(it, "commands"), mock.patch.object(trial.subprocess, "run", side_effect=trial.subprocess.TimeoutExpired("x", 600)):
+            code, told = it.back_up()
+        self.assertEqual((code, "vides ikke" in told), (1, True))
+
     def test_a_restore_starts_the_trial_again_whatever_came_of_it(self):
         folder = trial.new_folder()
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
