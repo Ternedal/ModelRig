@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Sequence
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -152,7 +153,7 @@ def _notes(value: Sequence[str]) -> tuple[str, ...]:
     return items
 
 
-def _require_candidate(value: Any) -> PilotIntegrationSelectionCandidateProof:
+def _require_inert_candidate(value: Any) -> PilotIntegrationSelectionCandidateProof:
     if type(value) is not PilotIntegrationSelectionCandidateProof:
         raise PilotIntegrationHumanSelectionError(
             "exact PilotIntegrationSelectionCandidateProof is required"
@@ -184,6 +185,12 @@ def _require_candidate(value: Any) -> PilotIntegrationSelectionCandidateProof:
         raise PilotIntegrationHumanSelectionError(
             "integration candidate is not inert verified evidence"
         )
+    return value
+
+
+def _require_candidate(value: Any) -> PilotIntegrationSelectionCandidateProof:
+    """Accept an object somebody else built: read it again, and compare."""
+    value = _require_inert_candidate(value)
     try:
         replayed = PilotIntegrationSelectionCandidateProof.from_mapping(
             value.to_dict()
@@ -225,12 +232,19 @@ class PilotIntegrationHumanSelection:
     schema: str = PILOT_INTEGRATION_HUMAN_SELECTION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotIntegrationHumanSelection._check(self, _require_candidate)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotIntegrationSelectionCandidateProof],
+    ) -> None:
         if self.schema != PILOT_INTEGRATION_HUMAN_SELECTION_SCHEMA:
             raise PilotIntegrationHumanSelectionError(
                 "human integration selection schema is unsupported"
             )
         _identifier(self.selection_id, name="selection_id")
-        candidate = _require_candidate(self.candidate_proof)
+        candidate = require_nested(self.candidate_proof)
         _hex64(self.candidate_proof_sha256, name="candidate_proof_sha256")
         if self.candidate_proof_sha256 != candidate.sha256:
             raise PilotIntegrationHumanSelectionError(
@@ -280,11 +294,21 @@ class PilotIntegrationHumanSelection:
             raise PilotIntegrationHumanSelectionError(
                 "human selection notes are invalid"
             )
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotIntegrationHumanSelection and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
         data["candidate_proof"] = PilotIntegrationSelectionCandidateProof.from_mapping(
             data["candidate_proof"]
         )
         data["notes"] = tuple(data["notes"])
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_candidate)
 
     def to_dict(self) -> dict[str, Any]:
         return {

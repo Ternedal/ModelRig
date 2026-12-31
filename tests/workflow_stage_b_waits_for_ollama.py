@@ -213,10 +213,13 @@ check(r["error"] is None and r["asked"] == 4 and datetime.fromisoformat(r["trial
       "Ollama is late: the stamp is set after the green answer, not after the new process number")
 for which in ("backend", "worker"):
     # Review 6513227072: green when asked first, red while the 1 GiB exe is hashed.
+    # The time covers the whole check. On a slow runner five seconds can be used up before the
+    # second probe has answered (#2275, 8250840169), and then the reason is another one.
     ollama = {"up": True}
-    r = trial(lambda _n: (200, json.dumps(OK_FULL if ollama["up"] else NO_OLLAMA).encode()), which=which, timeout=5.0,
+    r = trial(lambda _n: (200, json.dumps(OK_FULL if ollama["up"] else NO_OLLAMA).encode()), which=which, timeout=15.0,
               hashed=lambda _rig: ollama.update(up=False))
-    check(nothing_recorded(r) and "fejl i ollama" in r["error"], f"{which}: Ollama goes down while the versions are read: no stamp")
+    check(nothing_recorded(r) and "fejl i ollama" in r["error"],
+          f"{which}: Ollama goes down while the versions are read: no stamp ({r['error']})")
 records: list[dict[str, Any]] = []
 plain_probe = collector.probe
 collector.probe = lambda **kw: records.append(plain_probe(**kw)) or records[-1]
