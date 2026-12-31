@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -206,7 +207,7 @@ def _notes(value: Sequence[str]) -> tuple[str, ...]:
     return items
 
 
-def _require_satisfied_preflight(
+def _require_inert_satisfied_preflight(
     value: Any,
 ) -> PilotRuntimePreflightAttestationProof:
     if type(value) is not PilotRuntimePreflightAttestationProof:
@@ -233,6 +234,14 @@ def _require_satisfied_preflight(
         raise PilotStartAuthorizationError(
             "pilot-start authorization requires a fully satisfied inert ADR-DC-023 proof"
         )
+    return value
+
+
+def _require_satisfied_preflight(
+    value: Any,
+) -> PilotRuntimePreflightAttestationProof:
+    """Accept an object somebody else built: read it again, and compare."""
+    value = _require_inert_satisfied_preflight(value)
     try:
         replayed = PilotRuntimePreflightAttestationProof.from_mapping(value.to_dict())
     except Exception as exc:
@@ -318,12 +327,19 @@ class PilotStartAuthorization:
     schema: str = PILOT_START_AUTHORIZATION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotStartAuthorization._check(self, _require_satisfied_preflight)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotRuntimePreflightAttestationProof],
+    ) -> None:
         if self.schema != PILOT_START_AUTHORIZATION_SCHEMA:
             raise PilotStartAuthorizationError(
                 "pilot-start authorization schema is unsupported"
             )
         _identifier(self.authorization_id, name="authorization_id")
-        preflight = _require_satisfied_preflight(self.preflight_proof)
+        preflight = require_nested(self.preflight_proof)
         for name, value, pattern in (
             ("preflight_proof_sha256", self.preflight_proof_sha256, _HEX64),
             ("attestation_sha256", self.attestation_sha256, _HEX64),
@@ -445,13 +461,23 @@ class PilotStartAuthorization:
             raise PilotStartAuthorizationError(
                 "authorization notes must be an array"
             )
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotStartAuthorization and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
         data["preflight_proof"] = (
             PilotRuntimePreflightAttestationProof.from_mapping(
                 data["preflight_proof"]
             )
         )
         data["notes"] = tuple(data["notes"])
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_satisfied_preflight)
 
     def to_dict(self) -> dict[str, Any]:
         return {
