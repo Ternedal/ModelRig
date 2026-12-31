@@ -36,6 +36,7 @@ scripts/stamp_build_identity.py
 # The machinery that decides whether a verdict may be reused.
 stage_b_chain_inputs.txt
 scripts/stage_b_chain.py
+scripts/stage_b_authority.py
 scripts/release_fingerprint.py
 scripts/stage_b_cache_manifest.py
 .github/workflows/_stage_b_slices.yml

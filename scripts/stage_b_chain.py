@@ -77,6 +77,7 @@ CLOCK_SKEW = timedelta(minutes=5)
 REQUIRED_SELF_INPUTS: tuple[str, ...] = (
     INPUTS_FILE,
     "scripts/stage_b_chain.py",
+    "scripts/stage_b_authority.py",
     "scripts/release_fingerprint.py",
     ".github/workflows/_stage_b_slices.yml",
     ".github/workflows/exact-head-qualification.yml",
@@ -203,11 +204,20 @@ def load_inputs(repo_root: Path, sha: str) -> tuple[tuple[str, ...], str]:
 
 def select_inputs(repo_root: Path, sha: str, globs: Iterable[str]) -> list[tuple[str, str, str]]:
     """(path, mode, object id) for every tracked entry the list matches."""
+    return select_entries(rf.tracked_entries(repo_root, sha), sha, globs)
+
+
+def select_entries(entries: Iterable[tuple[str, str, str]], sha: str, globs: Iterable[str]) -> list[tuple[str, str, str]]:
+    """The same selection over a commit's entries, however they were read.
+
+    ``entries`` is every blob and gitlink of the commit's tree as
+    ``(path, mode, object id)`` in the order ``git ls-tree -r`` gives them.
+    """
     globs = tuple(globs)
     patterns = [(_anchored_regex(g), g) for g in globs]
     matched_by: dict[str, int] = {g: 0 for g in globs}
     selected: list[tuple[str, str, str]] = []
-    for path, mode, obj in rf.tracked_entries(repo_root, sha):
+    for path, mode, obj in entries:
         hit = False
         for regex, glob in patterns:
             if regex.match(path):

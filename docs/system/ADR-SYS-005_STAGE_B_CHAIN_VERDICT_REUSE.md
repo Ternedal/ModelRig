@@ -1,6 +1,7 @@
 # ADR-SYS-005: Stage B-kædens verdikt genbruges på identisk input
 
 **Status:** UDKAST rev. 3, 24-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den.
+**Rev. 10, 31-12-2026: autoriteten flyttes.** Afsnit 15 erstatter D5, D6 og D10's mekanik: verdikten læses af GitHubs egen kørselshistorik i beslutningsøjeblikket, ikke af en post i en cache. Anders valgte den vej 31/12 kl. 10:14 efter review 6562614488. Indtil afsnit 15 er koblet på workflowet, gælder det landede trin 1 uændret (skygge, afgør intet).
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -286,3 +287,79 @@ Hører til trin 1 og 2 og ligger som fjerde commit på grenen `prep/stage-b-chai
 
 - En gren fra før notitsen skriver ingen notits. Dens kørsler tælles som "uden udsagn" og hverken for eller imod. Et skyggejob, hvis trin fejlede før notitsen, giver heller intet udsagn.
 - Optællingen bruger omkring 100 læsninger pr. døgn og tager halvandet minut pr. døgn i perioden. GitHub afkorter en filtreret liste ved 1000 kørsler; værktøjet læser derfor ét døgn ad gangen og nægter at svare, hvis et døgn når grænsen.
+
+## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 10)
+
+### Hvorfor
+
+Review 6562614488 gav trin 3 og 4 (#2761) NO ACCEPT med fem blokerende fund. De har én rod: en post i Actions-cachen fortalte selv, hvor den kom fra, hvornår og fra hvilket forsøg, og beslutningen troede på den. En genkørsel af det udstedende job kunne lave en frisk grøn post af gamle outputs (P2.2); "nyeste" var den senest gemte post, ikke den senest kørte kæde (P2.4); miljøet blev læst af det forkerte job (P2.3); hovedets egen cache kunne stå i stedet for en admission, der aldrig kørte (P2.1); en genbrugt PR kunne lande efter, at `main` var blevet rød (P2.5); og en indsat post med opdigtet oprindelse blev godtaget (N1).
+
+### Beslutning (afløser D5, D6 og mekanikken i D10)
+
+**D15.1. Der gemmes ingen verdikt.** `scripts/stage_b_authority.py` læser hver kendsgerning i beslutningsøjeblikket fra GitHubs API. Ingen post udstedes, gemmes, slås op eller tilbagekaldes.
+
+**D15.2. Hvilket input.** Kandidatens kædefingerprint (D2, uændret) holdes op mod fingerprintet for den commit, hver kørsel på `main` blev lavet for. Det regnes ud her, af den commits træ, som GitHub har det, med samme udvælgelse og hash som `stage_b_chain.compute`. Intet, en kørsel eller en fil siger om sit eget fingerprint, bliver troet. En commit uden brugbar inputliste har intet fingerprint og er ikke samme input.
+
+**D15.3. Hvad kørte.** For hvert forsøg af hver sådan kørsel læses GitHubs liste over job og trin:
+
+- **grøn:** første forsøg; alle ni kædejob grønne i det forsøg; admission-præfikset og admission-kæden kørt i jobbet (ikke hentet fra hovedets cache); hvert shards eget trin grønt; alle ni job i ét rapporteret miljø.
+- **rød:** i et hvilket som helst forsøg et rødt shard, eller en rød admission-kæde bag et grønt præfiks.
+- **alt andet er intet bevis.** Et rødt præfiks er produktkode, ikke kæden (som D10).
+
+**D15.4. Hvad er nyest.** Beviser ordnes efter, hvornår deres kædejob sluttede, som GitHub har noteret det. Det nyeste bevis for dette input afgør: rødt betyder, at kæden kører; grønt må træde i stedet, når commit'en ligger på `main`, miljøet er det, den spørgende runner selv har, og beviset ikke er ældre end grænsen (D6's 14 dage, nu regnet fra kædens afslutning).
+
+**D15.5. Genkørsler.** En kørsel, der startes igen, kan ende et genbrug (dens røde tæller), men ikke begynde et (kun et første forsøg er grønt). Intet kan skrives, som gør gammelt bevis nyt.
+
+**D15.6. Miljø.** Hvert af de ni job melder selv sit miljø som en notits (`stage-b-environment`). Mangler én, eller er de ikke ens, er der intet miljø, og så intet genbrug. Den spørgende runners eget miljø tages aldrig i stedet.
+
+**D15.7. Kan GitHub ikke læses, er svaret nej.** Værktøjet slutter altid med exit 0 og et svar; `unreadable` betyder fuld kørsel.
+
+### Sådan lukker det fundene
+
+| Fund | Lukning |
+|---|---|
+| P2.2 | Der udstedes intet. Kun første forsøg er grønt, og dets tid er kædens |
+| P2.4 | Rækkefølgen er kædejobbenes sluttid hos GitHub. En rød kørsel kræver ingen post for at tælle |
+| N1 | Ingen post at forfalske. At en kørsel siger `main`, er ikke nok: commit'en skal ligge på `main` |
+| P2.3 | Miljøet meldes af de ni job selv (kræver koblingen nedenfor) |
+| P2.1 | En kørsel, hvis admission kom fra en cache, er intet bevis. Resten (gate 1 og den dispatchede release-kørsel) kræver koblingen nedenfor |
+| P2.5 | Samme spørgsmål stilles igen ved landing (kræver koblingen nedenfor) |
+
+### Hvad der er bygget i denne PR, og hvad der ikke er
+
+**Bygget:** værktøjet, dets test og en optagelse af GitHubs eget svar for `main`-kørsel 52745374491. Værktøjet er sat på kædens egen inputliste, så en ændring af det er en ændring af input. Intet workflow bruger det endnu.
+
+**Ikke bygget endnu (næste PR'er, i denne rækkefølge):**
+
+1. De ni job melder miljø; admission-jobbet spørger værktøjet og melder svaret; skyggejobbet sammenligner svaret med kørslens udfald. Udstedelse, lagring og opslag af poster tages ud. Workflowet skal kunne læse Actions og checks (`actions: read`, `checks: read`). Afgør stadig intet.
+2. Genbrug bag kontakten (afløser #2761), med landingsværktøjets gentjek (P2.5), gate 1's krav om, at admission kørte i den dømte kørsel, og frisk admission for den dispatchede release-kørsel (P2.1).
+3. Release-buildet (afløser #2763).
+
+### Efterprøvning
+
+**Verificeret mod GitHub, 31/12:**
+
+- Fingerprintet læst gennem API'et er det samme som det lokale på 8 af 8 rigtige commits (fire forskellige inputsæt).
+- Hvad en genkørsel ser ud som hos GitHub, er læst af en rigtig (kørsel 52085565282): dens job har nyt forsøgsnummer og nye id'er.
+- Trinnavnene, værktøjet læser, er læst af en rigtig kørsels admission-job og shard-job.
+- **Tilbageblik over alle fulde Stage B-kørsler siden 28/12** (miljøet ikke bedømt, fordi ingen job meldte det dengang): for hver kørsel er spørgsmålet stillet, som det ville være blevet stillet, da dens præfiks var færdigt. 18 kørsler kunne sammenlignes: **9 gange ville svaret have været ja, og alle 9 kørsler endte grønne; 0 uenige**; 9 gange nej, fordi `main` endnu ikke havde en færdig kørsel for det input.
+- Tilbageblikket viser også, at det landede skyggejob tæller for højt: det slår op, når kørslen er færdig, og ikke, når beslutningen skulle træffes. #2785's kørsel står som `agree` i optællingen, men ville have fået nej i beslutningsøjeblikket.
+
+**Verificeret lokalt:** `tests/workflow_stage_b_authority.py`, 76 tjek. 34 mutationer af værktøjet, alle fanget.
+
+**Ikke verificeret:**
+
+- Intet workflow har kaldt værktøjet. Token, rettigheder og notitser er ikke prøvet i Actions.
+- Hvordan GitHub lister job i et forsøg, hvor kun nogle job blev kørt igen. Reglen er lavet, så svaret ikke betyder noget: et job tæller kun i det forsøg, det selv bærer, og kun første forsøg er grønt.
+- Merge group og schedule er ikke observeret.
+
+### Nye valg til Anders
+
+| Nr. | Spørgsmål | Anbefaling |
+|---|---|---|
+| Q14 | Skal en rød kørsel på `main` i ét miljø ende genbruget i alle miljøer? | Ja (det er sådan, værktøjet gør) |
+| Q15 | Må kun første forsøg være grønt bevis? | Ja |
+| Q16 | Må kvalifikations-workflowet få læseadgang til Actions og checks? | Ja; det er kun læsning |
+| Q17 | Skal en PR, der blev grøn ved genbrug, vente ved landing, hvis `main` siden er blevet rød på samme input? | Ja |
+| Q18 | Skal skyggeperioden begynde forfra, når den nye mekanik er koblet på? | Ja, men tilbageblikket kan bruges som første bevis |
+

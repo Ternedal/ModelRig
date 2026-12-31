@@ -72,6 +72,7 @@ def write(repo: Path, relative: str, text: str) -> None:
 FIXTURE_LIST = """devcontrol/**
 stage_b_chain_inputs.txt
 scripts/stage_b_chain.py
+scripts/stage_b_authority.py
 scripts/release_fingerprint.py
 .github/workflows/_stage_b_slices.yml
 .github/workflows/exact-head-qualification.yml
@@ -119,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     write(repo, "stage_b_chain_inputs.txt", FIXTURE_LIST)
-    for relative in ("devcontrol/core.py", "scripts/stage_b_chain.py", "scripts/release_fingerprint.py", ".github/workflows/_stage_b_slices.yml", ".github/workflows/exact-head-qualification.yml", "android/App.kt"):
+    for relative in ("devcontrol/core.py", "scripts/stage_b_chain.py", "scripts/stage_b_authority.py", "scripts/release_fingerprint.py", ".github/workflows/_stage_b_slices.yml", ".github/workflows/exact-head-qualification.yml", "android/App.kt"):
         write(repo, relative, f"content of {relative}\n")
     minted_on = commit_all(repo, "main: full chain run here")
     write(repo, "android/App.kt", "product change, chain inputs untouched\n")

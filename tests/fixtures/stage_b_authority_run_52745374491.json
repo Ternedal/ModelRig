@@ -1,0 +1,843 @@
+{
+ "jobs": [
+  {
+   "completed_at": "2026-12-30T12:14:49Z",
+   "conclusion": "success",
+   "id": 163248700800,
+   "name": "exact-head-core",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Version sites match VERSION"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install exact DevControl packaging toolchain"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Backend vet"
+    },
+    {
+     "conclusion": "success",
+     "name": "Backend tests"
+    },
+    {
+     "conclusion": "success",
+     "name": "Python lint gate"
+    },
+    {
+     "conclusion": "success",
+     "name": "PowerShell syntax gate"
+    },
+    {
+     "conclusion": "success",
+     "name": "Full repository Python suite on exact head"
+    },
+    {
+     "conclusion": "skipped",
+     "name": "Upload exact-head failed Python log"
+    },
+    {
+     "conclusion": "success",
+     "name": "DevControl DC-L01 through DC-L13 tests on exact head"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T12:26:08Z",
+   "conclusion": "success",
+   "id": 163248701939,
+   "name": "stage-b-slices / stage-b-admission",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Restore exact-head Stage-B shared cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run Stage-B admission prefix"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run Stage-B admission chain and publish canonical cache root"
+    },
+    {
+     "conclusion": "success",
+     "name": "Seal exact-head Stage-B shared cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B shared cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Upload exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Restore exact-head Stage-B shared cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T11:59:40Z",
+   "conclusion": "skipped",
+   "id": 163248703406,
+   "name": "legacy-merge-tree-equivalence",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "completed_at": "2026-12-30T11:59:40Z",
+   "conclusion": "skipped",
+   "id": 163248703870,
+   "name": "release-class",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "completed_at": "2026-12-30T13:32:05Z",
+   "conclusion": "success",
+   "id": 163263044134,
+   "name": "stage-b-slices / stage-b-midchain-2b",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T13:56:40Z",
+   "conclusion": "success",
+   "id": 163263044136,
+   "name": "stage-b-slices / stage-b-downstream-1",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T13:24:55Z",
+   "conclusion": "success",
+   "id": 163263044149,
+   "name": "stage-b-slices / stage-b-midchain-2",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T13:21:23Z",
+   "conclusion": "success",
+   "id": 163263044155,
+   "name": "stage-b-slices / stage-b-midchain-3",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T13:26:41Z",
+   "conclusion": "success",
+   "id": 163263044166,
+   "name": "stage-b-slices / stage-b-downstream-4",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T14:13:05Z",
+   "conclusion": "success",
+   "id": 163263044179,
+   "name": "stage-b-slices / stage-b-downstream-2",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T13:49:02Z",
+   "conclusion": "success",
+   "id": 163263044226,
+   "name": "stage-b-slices / stage-b-midchain-1",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T13:55:04Z",
+   "conclusion": "success",
+   "id": 163263044477,
+   "name": "stage-b-slices / stage-b-downstream-3",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Assert exact checkout authority"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Install worker deps"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build backend"
+    },
+    {
+     "conclusion": "success",
+     "name": "Materialize the chain inputs"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run bounded Stage-B shard"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T14:13:21Z",
+   "conclusion": "success",
+   "id": 163323200062,
+   "name": "stage-b-verdict",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Stage B completed, or skipped for an allowed reason"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  },
+  {
+   "completed_at": "2026-12-30T14:13:35Z",
+   "conclusion": "success",
+   "id": 163323360978,
+   "name": "stage-b-chain-shadow",
+   "run_attempt": 1,
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Chain fingerprint and environment"
+    },
+    {
+     "conclusion": "success",
+     "name": "Look up a chain verdict minted on main"
+    },
+    {
+     "conclusion": "success",
+     "name": "Shadow comparison"
+    },
+    {
+     "conclusion": "success",
+     "name": "Mint a chain verdict"
+    },
+    {
+     "conclusion": "success",
+     "name": "Store the chain verdict"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    {
+     "conclusion": "success",
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    {
+     "conclusion": "success",
+     "name": "Complete job"
+    }
+   ]
+  }
+ ],
+ "source": "GET /repos/Ternedal/ModelRig/actions/runs/52745374491/attempts/1/jobs, read 31/12/2026; only the fields the tool reads"
+}

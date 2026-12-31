@@ -72,6 +72,7 @@ tests/support/source_code.py
 notes.txt
 stage_b_chain_inputs.txt
 scripts/stage_b_chain.py
+scripts/stage_b_authority.py
 scripts/release_fingerprint.py
 .github/workflows/_stage_b_slices.yml
 .github/workflows/exact-head-qualification.yml
@@ -86,6 +87,7 @@ SAMPLE_PER_GLOB = {
     "notes.txt": "notes.txt",
     "stage_b_chain_inputs.txt": "stage_b_chain_inputs.txt",
     "scripts/stage_b_chain.py": "scripts/stage_b_chain.py",
+    "scripts/stage_b_authority.py": "scripts/stage_b_authority.py",
     "scripts/release_fingerprint.py": "scripts/release_fingerprint.py",
     ".github/workflows/_stage_b_slices.yml": ".github/workflows/_stage_b_slices.yml",
     ".github/workflows/exact-head-qualification.yml": ".github/workflows/exact-head-qualification.yml",
@@ -426,6 +428,7 @@ EXPECTED_GLOBS = (
     "scripts/stamp_build_identity.py",
     "stage_b_chain_inputs.txt",
     "scripts/stage_b_chain.py",
+    "scripts/stage_b_authority.py",
     "scripts/release_fingerprint.py",
     "scripts/stage_b_cache_manifest.py",
     ".github/workflows/_stage_b_slices.yml",
