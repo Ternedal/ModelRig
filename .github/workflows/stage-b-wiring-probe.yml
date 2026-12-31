@@ -409,7 +409,8 @@ jobs:
           say("the asking step of the probe is the one in exact-head-qualification.yml, line for line, in both asking jobs", probe.count(ask_step) == 2, f"{len(ask_step.splitlines())} lines")
           say("the shadow step is the one in exact-head-qualification.yml, in all three shadow jobs", probe.count(shadow_step) == 3, f"{len(shadow_step.splitlines())} lines")
           say("the report step of the nine jobs is the one in _stage_b_slices.yml", nine.count(notice) == 2 and chainwf.count(notice) == 2, notice.splitlines()[-1].strip())
-          for line in ("    permissions:\n      contents: read\n      actions: read\n      checks: read\n    outputs:\n      lookup: ${{ steps.ask.outputs.lookup }}\n      rule: ${{ steps.ask.outputs.rule }}\n",):
+          # Written in two pieces: an expression in a run block is filled in by Actions before the script runs.
+          for line in ("    permissions:\n      contents: read\n      actions: read\n      checks: read\n    outputs:\n      lookup: $" + "{{ steps.ask.outputs.lookup }}\n      rule: $" + "{{ steps.ask.outputs.rule }}\n",):
               say("the asking job's permissions and outputs are the real job's, in both asking jobs (the second question has them too, and one output more)", caller.count(line) == 1 and probe.count(line) == 3)
 
           print("== 1. the nine jobs, as GitHub lists them ==")
