@@ -254,9 +254,14 @@ class Inputs:
     commit, and its bytes are checked against the object id the tree gives. A
     commit without a usable list has no fingerprint (None): its inputs are not
     these. An answer that did not come whole is an error, never None.
+
+    Git objects are named by their content, so a clone cannot hold another
+    tree under a commit's id, except through a replace ref. Those are switched
+    off for every git call this process makes.
     """
 
     def __init__(self, api: Api, repo: str, root: Path | None = None, known: dict[str, str | None] | None = None) -> None:
+        os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
         self.api, self.repo, self.root = api, repo, root
         self.known: dict[str, str | None] = {} if known is None else known
         self.lists: dict[str, bytes] = {}
@@ -735,7 +740,7 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     if args.command == "fingerprint-of":
         try:
             found = fingerprint_of_commit(api, args.repo, args.sha)
-        except AuthorityError as exc:
+        except Exception as exc:  # noqa: BLE001
             print(str(exc), file=sys.stderr)
             return 1
         print(found or "none")

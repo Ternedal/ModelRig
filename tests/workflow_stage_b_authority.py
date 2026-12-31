@@ -215,6 +215,11 @@ with tempfile.TemporaryDirectory() as temp:
     three = commit(repo, "inside the inputs")
     other = tool.fingerprint_of_commit(tree_api(repo, three).__getitem__, REPO, three)
     check(other == chain.compute(repo, three)["chain_fingerprint"] and other != local and here.of(three) == other, "a commit that changes an input: another fingerprint, and again git's, by both ways")
+    git(repo, "replace", one, three)
+    swapped = subprocess.run(["git", "ls-tree", "-r", one], cwd=repo, capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": temp}).stdout
+    check(swapped == git(repo, "ls-tree", "-r", three) and tool.Inputs(never, REPO, repo).of(one) == local,
+          "a replace ref in the clone makes git show another tree under the commit's id; the tool switches replace refs off and still reads the commit's own")
+    git(repo, "replace", "-d", one)
     absent = "e" * 40
     elsewhere = tool.Inputs({key.replace(one, absent): value for key, value in answers.items()}.__getitem__, REPO, repo)
     check(elsewhere.of(absent) == local and (elsewhere.local, elsewhere.remote) == (0, 1), "a commit that is not in this clone is read through the API instead")
