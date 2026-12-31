@@ -8,19 +8,27 @@ came from, when, and from which attempt. Review 6562614488 showed five ways in
 which such a record can say more than was measured.
 
 This tool keeps no record. Every fact it uses is read at the moment of the
-decision, and a yes needs every one of them (reviews 6573711101, 6574597588):
+decision, and a yes needs every one of them (reviews 6573711101, 6574597588,
+6577070441):
 
 * **Which commits.** Main's whole first-parent line is read from git objects
   in the job's own clone, back to the first commit, and its tip must be
   GitHub's main right now. Every commit on it whose chain fingerprint is the
   asked one is found there. Nothing a run or a file says about its own
-  fingerprint is believed.
+  fingerprint is believed. That line is main's history as it stands, not a
+  log of every commit the ref has pointed at: a commit that a rewrite of main
+  removed is not on it, and its runs are not read (ADR D15.9, the limits).
 * **Which runs.** For each such commit GitHub lists every run it has, however
   old the run, whenever it ran and whatever ref it names (a release build
   names a tag): no span of time is assumed. A listing must add up to the
-  count GitHub gives, and each workflow's recent runs, listed the other way,
-  must be among them. A history that cannot be shown whole is a no. A run for
-  a commit that main never pointed at is not evidence, green or red.
+  count GitHub gives. Each workflow's recent runs are listed the other way,
+  and the two listings are held to one contract: a run both can show is in
+  both, and both say the same of it in every fact a decision rests on
+  (``RUN_FACTS``); a run only its commit's listing can show is read by
+  itself too. A run says itself whether it calls the chain: one that
+  does, in a workflow that is not a known caller, is never passed by. A
+  history that cannot be shown whole is a no. A run for a commit that main's
+  line does not hold is not evidence, green or red.
 * **What ran.** For each attempt, GitHub's list of jobs and steps:
 
   - *green*: a finished first attempt of the qualification workflow on main,
@@ -38,10 +46,18 @@ decision, and a yes needs every one of them (reviews 6573711101, 6574597588):
   (``red``). A red that overlaps the green, or two greens ending in the same
   second, leave the order open (``unsettled``). An attempt for the same
   inputs that has not finished is a no as well (``pending``; ADR Q19).
+* **Whose times.** The times are the chain jobs' own, under one contract
+  (``_usable_times``, ADR D15.15): a job that began ended no earlier than it
+  began, its steps lie inside it, it did not begin before its run was made or
+  end after an ended run last changed, and nothing lies in the future. A job
+  that breaks it makes the answer unreadable. A job that never began (skipped,
+  or cancelled before its first step) carries times in no order, as GitHub
+  lists them; only the latest of them is read.
 * **Where and in what.** The green's commit must be on main, and each of its
   nine jobs must have reported, once, the environment of the runner that asks.
 * **Nothing moved meanwhile.** Main and every listing are read again at the
-  end. Anything that differs is a no.
+  end, and every run is held to every one of its facts. Anything that differs
+  is a no.
 
 A started-again run can end a reuse (its red counts) but cannot begin one (only
 a first attempt is green). Nothing can be written that makes old evidence new.
@@ -105,6 +121,9 @@ SOURCES: tuple[Source, ...] = (
     Source("build-and-release.yml", "server-tests / stage-b-slices", False, None),
 )
 GREEN_EVENTS: tuple[str, ...] = ("push", "workflow_dispatch")
+#: The chain itself. GitHub says of every run which reusable workflows it references, so a run says itself whether it
+#: calls the chain: a workflow that does and is not named above is never passed by in silence.
+CHAIN_WORKFLOW = ".github/workflows/_stage_b_slices.yml"
 PREFIX_STEP = "Run Stage-B admission prefix"
 CHAIN_STEP = "Run Stage-B admission chain and publish canonical cache root"
 SHARD_STEP = "Run bounded Stage-B shard"
@@ -119,6 +138,8 @@ STEP_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "neutral", "ti
 CHAIN_JOB_CONCLUSIONS = ("success", "failure", "timed_out", "cancelled", "skipped")
 #: A job that ended like this is red.
 RED = ("failure", "timed_out")
+#: A job that ended like this ran to an end of its own: it began, whatever its steps say.
+RAN = ("success", "failure", "timed_out")
 #: A chain step that ended like this began the chain's work and did not end it well: red, or broken off while it ran.
 BROKEN = ("failure", "timed_out", "cancelled")
 RULES = ("none", "red", "unsettled", "pending", "age", "ref", "environment", "incomplete", "unreadable")
@@ -137,6 +158,10 @@ ORDER_MARGIN = timedelta(minutes=2)
 #: How old a yes may be when something is landed on it. A caller can ask for less, never for more.
 LANDING_WINDOW = timedelta(minutes=10)
 MAX_AGE_DAYS = (1, 30)
+
+#: What a run's record says that a decision rests on. One form for both listings: they must say the same of every run
+#: both can show, and the reading at the end must find every run as the first reading left it.
+RUN_FACTS = ("id", "run_attempt", "status", "conclusion", "event", "head_branch", "head_sha", "home", "workflow", "workflow_id", "calls_chain", "created_at", "started_at")
 
 FIELDS = ("schema", "chain_fingerprint", "environment", "reuse", "rule", "newest", "source", "pending", "history", "read_at", "error")
 SOURCE_FIELDS = ("run_id", "run_attempt", "git_sha", "event", "workflow", "start", "end", "why", "environment")
@@ -424,10 +449,14 @@ def github_main(api: Api, repo: str) -> str:
 
 
 # ---------------------------------------------------------------- history ---
-def _run(entry: object) -> dict:
+def _run(entry: object, repo: str) -> dict:
+    """One run as a listing gives it, in the one form both listings are held to."""
     entry = _object(entry, "a run")
+    if _object(entry.get("repository"), "a run's repository").get("full_name") != repo:
+        raise AuthorityError("a run of another repository's Actions came in a listing of this one")
     home = entry.get("head_repository")
     path = _text(entry.get("path"), "a run's workflow")
+    called = [_text(_object(item, "a referenced workflow").get("path"), "a referenced workflow's path") for item in _array(entry.get("referenced_workflows"), "the workflows a run references")]
     run = {
         "id": _number(entry.get("id"), "a run's id"),
         "run_attempt": _number(entry.get("run_attempt"), "a run's attempt"),
@@ -436,52 +465,89 @@ def _run(entry: object) -> dict:
         "event": _text(entry.get("event"), "a run's event"),
         "head_branch": _maybe_text(entry.get("head_branch"), "a run's branch"),
         "head_sha": _oid(entry.get("head_sha"), "a run's commit"),
-        "created_at": _time(entry.get("created_at"), "a run's creation"),
         "home": None if home is None else _text(_object(home, "a run's repository").get("full_name"), "a run's repository"),
+        "workflow": path,
+        "workflow_id": _number(entry.get("workflow_id"), "a run's workflow id"),
+        "calls_chain": any(item.partition("@")[0].endswith("/" + CHAIN_WORKFLOW) for item in called),
+        "created_at": _time(entry.get("created_at"), "a run's creation"),
+        "started_at": _time(entry.get("run_started_at"), "a run's start"),
+        "updated_at": _time(entry.get("updated_at"), "a run's last change"),
         "source": next((source for source in SOURCES if path == f".github/workflows/{source.workflow}"), None),
     }
     if (run["status"] == "completed") != (run["conclusion"] is not None):
         raise AuthorityError(f"run {run['id']} is {run['status']} with conclusion {run['conclusion']!r}")
+    if not run["created_at"] <= run["started_at"] <= run["updated_at"]:
+        raise AuthorityError(f"run {run['id']} was made, started and last changed in another order than that")
     return run
 
 
 def read_runs(api: Api, repo: str, line: Mainline, same: list[str], *, recent: datetime) -> dict[int, dict]:
-    """Every run of a source, in this repository, for a commit of main with these inputs. Whole, or an error."""
+    """Every run that calls the chain, in this repository, for a commit of main with these inputs. Whole, or an error.
+
+    Two ways to every run, held to one contract (D15.9). By commit: every run
+    of each commit with these inputs, whatever its age, ref and workflow. By
+    workflow: each source's runs made since ``recent``, on the source's branch
+    when it has one. A run that both listings can show must be in both, and
+    both must say the same of it in every field of ``RUN_FACTS``. A run that
+    only its commit's listing can show is read by itself as well, and must
+    say the same there.
+    """
     runs: dict[int, dict] = {}
     seen: set[int] = set()
     for sha in same:
         for entry in _pages(api, f"repos/{repo}/actions/runs?head_sha={sha}", "workflow_runs", f"the runs of commit {sha}"):
-            run = _run(entry)
+            run = _run(entry, repo)
             if run["head_sha"] != sha:
                 raise AuthorityError(f"a run of another commit came in the listing of {sha}")
             if run["id"] in seen:
                 raise Incomplete(f"the runs of commit {sha} came with run {run['id']} twice")
             seen.add(run["id"])
-            if run["source"] is not None and run["home"] == repo:
-                runs[run["id"]] = run
-    # A second way to the same runs: each source's recent runs, listed by workflow. A run that names main must be for
-    # a commit main pointed at, and every run for a commit with these inputs must be in that commit's listing above.
+            if run["home"] != repo:
+                continue
+            if run["source"] is None:
+                if run["calls_chain"]:
+                    raise AuthorityError(f"run {run['id']} of {run['workflow']} calls the chain, and that workflow is not one of the known callers")
+                continue
+            runs[run["id"]] = run
+    other: dict[int, dict] = {}
+    listed: set[int] = set()
     for source in SOURCES:
         base = f"repos/{repo}/actions/workflows/{source.workflow}/runs?created=%3E%3D{_stamp(recent)}" + (f"&branch={source.branch}" if source.branch else "")
-        ids: set[int] = set()
         for entry in _pages(api, base, "workflow_runs", f"the recent runs of {source.workflow}"):
-            run = _run(entry)
-            if run["source"] is not source:
-                raise AuthorityError(f"a run of another workflow came in the listing of {source.workflow}")
-            if run["id"] in ids:
+            run = _run(entry, repo)
+            if run["source"] is not source or run["created_at"] < recent or (source.branch and run["head_branch"] != source.branch):
+                raise AuthorityError(f"run {run['id']} came in a listing of {source.workflow} that did not ask for it")
+            if run["id"] in listed:
                 raise Incomplete(f"the recent runs of {source.workflow} came with run {run['id']} twice")
-            ids.add(run["id"])
+            listed.add(run["id"])
             if run["home"] != repo:
                 continue
             if source.branch and run["head_sha"] not in line.on_line:
                 raise Incomplete(f"run {run['id']} says {source.branch}, and its commit {run['head_sha']} is not on main's first-parent line in this clone")
-            if run["head_sha"] in same and run["id"] not in runs:
-                raise Incomplete(f"run {run['id']} is missing from the listing of its own commit {run['head_sha']}")
+            if run["head_sha"] in same:
+                other[run["id"]] = run
+    # The runs both listings can show: made since ``recent``, and on the source's branch when its listing is by branch.
+    due = {run_id for run_id, run in runs.items() if run["created_at"] >= recent and run["source"].branch in (None, run["head_branch"])}
+    for run_id in sorted(due | set(other)):
+        if run_id not in runs or run_id not in other:
+            here, there = ("workflow", "commit") if run_id in other else ("commit", "workflow")
+            raise Incomplete(f"run {run_id} is in the listing of its {here} and not in the listing of its {there}")
+        differ = [field for field in RUN_FACTS if runs[run_id][field] != other[run_id][field]]
+        if differ:
+            raise Incomplete(f"the two listings do not say the same of run {run_id}: {', '.join(differ)}")
+    # A run no workflow's listing can show (made before ``recent``, or on another branch than the listing is by) is
+    # read once more by itself: nothing a decision rests on comes from one listing alone.
+    for run_id in sorted(set(runs) - due):
+        alone = _run(api(f"repos/{repo}/actions/runs/{run_id}"), repo)
+        differ = [field for field in RUN_FACTS if runs[run_id][field] != alone[field]]
+        if differ:
+            raise Incomplete(f"run {run_id} does not say of itself what the listing of its commit says of it: {', '.join(differ)}")
     return runs
 
 
-def _marks(runs: Mapping[int, Mapping[str, Any]]) -> dict[int, tuple]:
-    return {run_id: (run["run_attempt"], run["status"], run["conclusion"]) for run_id, run in runs.items()}
+def _facts(runs: Mapping[int, Mapping[str, Any]]) -> dict[int, tuple]:
+    """What each run's record says. A run that has ended is also held to the time of its last change: anything that touches it moves that."""
+    return {run_id: tuple(run[field] for field in RUN_FACTS) + (run["updated_at"] if run["status"] == "completed" else None,) for run_id, run in runs.items()}
 
 
 def _job(entry: object, run: Mapping[str, Any]) -> dict:
@@ -491,10 +557,14 @@ def _job(entry: object, run: Mapping[str, Any]) -> dict:
     steps = []
     for step in _array(entry.get("steps"), "a job's steps"):
         step = _object(step, "a step")
-        said = {"name": _text(step.get("name"), "a step's name"), "status": _one_of(step.get("status"), STEP_STATUSES, "a step's status"),
-                "conclusion": _maybe_one_of(step.get("conclusion"), STEP_CONCLUSIONS, "a step's conclusion"), "completed_at": _maybe_time(step.get("completed_at"), "a step's end")}
+        said = {"name": _text(step.get("name"), "a step's name"), "status": _one_of(step.get("status"), STEP_STATUSES, "a step's status"), "conclusion": _maybe_one_of(step.get("conclusion"), STEP_CONCLUSIONS, "a step's conclusion"),
+                "started_at": _maybe_time(step.get("started_at"), "a step's start"), "completed_at": _maybe_time(step.get("completed_at"), "a step's end")}
         if (said["status"] == "completed") != (said["conclusion"] is not None):
             raise AuthorityError(f"step {said['name']!r} is {said['status']} with conclusion {said['conclusion']!r}")
+        # D15.15: a step that has ended has a start and an end, in that order; one that runs has a start and no end; one that waits has neither.
+        times = (said["started_at"] is not None, said["completed_at"] is not None)
+        if times != {"completed": (True, True), "in_progress": (True, False)}.get(said["status"], (False, False)) or (times == (True, True) and said["started_at"] > said["completed_at"]):
+            raise AuthorityError(f"step {said['name']!r} is {said['status']} with start {step.get('started_at')!r} and end {step.get('completed_at')!r}")
         steps.append(said)
     job = {
         "id": _number(entry.get("id"), "a job's id"),
@@ -502,6 +572,7 @@ def _job(entry: object, run: Mapping[str, Any]) -> dict:
         "run_attempt": _number(entry.get("run_attempt"), "a job's attempt"),
         "status": _one_of(entry.get("status"), RUN_STATUSES, "a job's status"),
         "conclusion": _maybe_one_of(entry.get("conclusion"), CONCLUSIONS, "a job's conclusion"),
+        "created_at": _time(entry.get("created_at"), "a job's creation"),
         "started_at": _maybe_time(entry.get("started_at"), "a job's start"),
         "completed_at": _maybe_time(entry.get("completed_at"), "a job's end"),
         "steps": steps,
@@ -532,7 +603,9 @@ def _as_of(jobs: list[dict], attempt: int, when: datetime) -> tuple[list[dict], 
         if job["completed_at"] is not None and job["completed_at"] <= when:
             then.append(job)
         elif job["started_at"] is not None and job["started_at"] <= when:
-            steps = [step if step["completed_at"] is not None and step["completed_at"] <= when else dict(step, status="in_progress", conclusion=None, completed_at=None) for step in job["steps"]]
+            steps = [step if step["completed_at"] is not None and step["completed_at"] <= when
+                     else dict(step, status="in_progress", conclusion=None, completed_at=None) if step["started_at"] is not None and step["started_at"] <= when
+                     else dict(step, status="pending", conclusion=None, started_at=None, completed_at=None) for step in job["steps"]]
             then.append(dict(job, status="in_progress", conclusion=None, completed_at=None, steps=steps))
     ended = begun and all(job["completed_at"] is not None and job["completed_at"] <= when for job in mine)
     return then, begun, ended
@@ -560,24 +633,76 @@ def _broken(job: Mapping[str, Any], name: str) -> bool:
     return how in BROKEN or (how == "running" and job["status"] == "completed")
 
 
-def _known_chain_job(name: str, job: Mapping[str, Any]) -> None:
-    """A chain job in a state the rules know, or an error: an odd state is never read as "nothing happened"."""
+def _began(job: Mapping[str, Any]) -> bool:
+    """Did the job begin its work? It ran to an end of its own, or it lists a step that began."""
+    return job["conclusion"] in RAN or any(step["status"] in ("in_progress", "completed") for step in job["steps"])
+
+
+def _usable_times(job: Mapping[str, Any], run: Mapping[str, Any], attempt: int, now: datetime) -> None:
+    """The one contract for the times of a chain job (D15.15). A job that breaks it is unusable, never "no evidence".
+
+    * No time of the job or of its steps lies after now (beyond the clock skew).
+    * A job that has begun or ended has a start, and no job began before its run was made.
+    * No job of a run that has ended ended after that run last changed.
+    * A job that began its work (it ran to an end of its own, or it lists a step that began) ended no earlier than
+      it began, and each of its steps lies inside the job's own time. In a first attempt its record was made
+      before it began: only a later attempt can list a job that an earlier one ran.
+
+    What GitHub is seen to do with a job that never began is kept: a skipped job, and a job cancelled before its
+    first step, carry a start and an end in no order (seen: the start up to minutes after the end). Nothing is read
+    from such a job's times but the latest of them (``classify``).
+    """
+    late = now + chain.CLOCK_SKEW
+    if any(moment is not None and moment > late for moment in (job["started_at"], job["completed_at"], *(step[key] for step in job["steps"] for key in ("started_at", "completed_at")))):
+        raise AuthorityError(f"{job['name']} has a time that has not been yet")
+    if job["started_at"] is None:
+        if job["status"] in ("in_progress", "completed"):
+            raise AuthorityError(f"{job['name']} is {job['status']}, and has no start")
+        return
+    if job["started_at"] < run["created_at"]:
+        raise AuthorityError(f"{job['name']} began before its run was made")
+    if job["completed_at"] is not None and run["status"] == "completed" and job["completed_at"] > run["updated_at"]:
+        raise AuthorityError(f"{job['name']} ended after its run last changed")
+    if not _began(job):
+        return
+    if job["completed_at"] is not None and job["started_at"] > job["completed_at"]:
+        raise AuthorityError(f"{job['name']} ran, and ended before it began")
+    for step in job["steps"]:
+        if (step["started_at"] is not None and step["started_at"] < job["started_at"]) or (step["completed_at"] is not None and job["completed_at"] is not None and step["completed_at"] > job["completed_at"]):
+            raise AuthorityError(f"{job['name']}: the step {step['name']!r} lies outside the job's own time")
+    if attempt == 1 and job["created_at"] > job["started_at"]:
+        raise AuthorityError(f"{job['name']} began before its record was made, in a first attempt")
+
+
+def _known_chain_job(name: str, job: Mapping[str, Any], run: Mapping[str, Any], attempt: int, now: datetime) -> None:
+    """A chain job in a state the rules know and with times that can be used, or an error: an odd state is never read as "nothing happened"."""
     if job["conclusion"] is not None and job["conclusion"] not in CHAIN_JOB_CONCLUSIONS:
         raise AuthorityError(f"{job['name']} ended as {job['conclusion']}")
     for step in (PREFIX_STEP, CHAIN_STEP) if name == "stage-b-admission" else (SHARD_STEP,):
         if job["conclusion"] == "success" and _step(job, step) not in ("success", "skipped"):
             raise AuthorityError(f"{job['name']} says success, and its step {step!r} is {_step(job, step)}")
-    if job["conclusion"] == "success" and (job["started_at"] is None or job["started_at"] > job["completed_at"]):
-        raise AuthorityError(f"{job['name']} says success, and has no usable start and end")
+    _usable_times(job, run, attempt, now)
 
 
-def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, finished: bool) -> dict:
+def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, finished: bool, run: Mapping[str, Any], now: datetime) -> dict:
     """What one attempt of one run shows about the chain: green, red, pending or nothing.
 
-    ``jobs`` are jobs as ``jobs_of`` gives them. ``finished`` says whether the
-    attempt has ended. A red has no end (None) until its attempt has one: an
-    unfinished red is newer than everything. The environment is not judged
-    here: a green still has to show one for all nine jobs (``environment_of``).
+    ``jobs`` are jobs as ``jobs_of`` gives them, ``run`` the run's record as a
+    listing gave it. ``finished`` says whether the attempt has ended. The
+    environment is not judged here: a green still has to show one for all
+    nine jobs (``environment_of``).
+
+    The attempt's time (D15.4, D15.15). A green began when the first of its
+    nine jobs began and ended when the last of them ended. A red that has
+    ended ended at the latest time any of its chain jobs shows, start or end:
+    a job that never began can carry a start later than its end. A red has no
+    end (None) until its attempt has one: an unfinished red is newer than
+    everything.
+
+    A job that a partial re-run did not run again is listed in the new
+    attempt with that attempt's number and its old times (seen in run
+    50254210477). It counts as it stands: a red job is red in every attempt
+    that lists it, and nothing but a first attempt is green.
     """
     ran: dict[str, Mapping[str, Any]] = {}
     for job in jobs:
@@ -590,21 +715,26 @@ def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, fi
             continue  # carried over from an earlier attempt: it did not run in this one
         if name in ran:
             raise AuthorityError(f"{job['name']} is listed twice in attempt {attempt}")
-        _known_chain_job(name, job)
+        _known_chain_job(name, job, run, attempt, now)
         ran[name] = job
+    if ran and not run["calls_chain"]:
+        raise AuthorityError(f"run {run['id']} lists the chain's jobs, and does not say that it calls the chain")
     still = sorted(name for name, job in ran.items() if job["status"] != "completed")
     if finished and still:
         raise AuthorityError(f"the attempt has ended, and {still[0]} has not")
-    began = [job["started_at"] for job in ran.values() if job["started_at"] is not None]
-    ended = [job["completed_at"] for job in ran.values() if job["completed_at"] is not None]
+    began = [job["started_at"] for job in ran.values() if _began(job)]
+    latest = [max(job["started_at"], job["completed_at"]) for job in ran.values() if job["completed_at"] is not None]
     admission = ran.get("stage-b-admission")
     prefix_step = _step(admission, PREFIX_STEP) if admission else None
     # What a step has shown counts at once: a job that is still clearing up, or that was cancelled after its step went red, does not take it back.
     red = sorted(name for name, job in ran.items() if name != "stage-b-admission" and (job["conclusion"] in RED or _broken(job, SHARD_STEP)))
-    if admission is not None and prefix_step == "success" and _broken(admission, CHAIN_STEP):
+    # The admission job is red when its chain went red or was broken off behind a green prefix. It is red too when it
+    # ended red and lists no step at all (GitHub lists a job so when its runner was lost; seen for shards in main runs
+    # 50130794873 and 50983464823): it cannot be shown that it was the prefix that failed.
+    if admission is not None and ((prefix_step == "success" and _broken(admission, CHAIN_STEP)) or (admission["conclusion"] in RED and not admission["steps"])):
         red.insert(0, "stage-b-admission")
     if red:
-        return {"state": "red", "why": f"{', '.join(red)} red or broken off", "start": min(began, default=None), "end": max(ended) if finished and ended else None}
+        return {"state": "red", "why": f"{', '.join(red)} red or broken off", "start": min(began, default=None), "end": max(latest) if finished else None}
     if not finished:
         return {"state": "pending", "why": "the attempt has not finished"}
     missing = [name for name in chain.REQUIRED_CHAIN_JOBS if name not in ran]
@@ -620,10 +750,10 @@ def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, fi
         return {"state": "none", "why": f"{lazy[0]} did not run its shard step"}
     if attempt != 1:
         return {"state": "none", "why": "green, but not in the first attempt"}
-    return {"state": "green", "why": "nine jobs green in the first attempt", "start": min(began), "end": max(ended), "job_ids": {name: ran[name]["id"] for name in chain.REQUIRED_CHAIN_JOBS}}
+    return {"state": "green", "why": "nine jobs green in the first attempt", "start": min(began), "end": max(job["completed_at"] for job in ran.values()), "job_ids": {name: ran[name]["id"] for name in chain.REQUIRED_CHAIN_JOBS}}
 
 
-def survey(api: Api, repo: str, runs: Mapping[int, Mapping[str, Any]], line: Mainline, *, as_of: datetime | None = None) -> tuple[list[dict], list[dict], dict]:
+def survey(api: Api, repo: str, runs: Mapping[int, Mapping[str, Any]], line: Mainline, *, now: datetime, as_of: datetime | None = None) -> tuple[list[dict], list[dict], dict]:
     """Every piece of chain evidence in these runs, the attempts still open, and what was looked at."""
     evidence: list[dict] = []
     pending: list[dict] = []
@@ -633,6 +763,8 @@ def survey(api: Api, repo: str, runs: Mapping[int, Mapping[str, Any]], line: Mai
         source = run["source"]
         if as_of is not None and run["created_at"] > as_of:
             continue
+        if as_of is None and run["updated_at"] > now + chain.CLOCK_SKEW:
+            raise AuthorityError(f"run {run['id']} last changed at a time that has not been yet")
         may_stand = source.green and run["event"] in GREEN_EVENTS and run["head_branch"] == "main" and run["head_sha"] in line.on_line
         plain = run["status"] == "completed" and run["conclusion"] == "success" and run["run_attempt"] == 1
         if plain and not may_stand and as_of is None:
@@ -646,7 +778,7 @@ def survey(api: Api, repo: str, runs: Mapping[int, Mapping[str, Any]], line: Mai
                 if not begun and attempt > 1:
                     break
             looked["attempts_read"] += 1
-            found = classify(jobs, attempt, caller=source.caller, finished=finished)
+            found = classify(jobs, attempt, caller=source.caller, finished=finished, run=run, now=now)
             where = {"run_id": run["id"], "run_attempt": attempt, "workflow": source.workflow}
             if found["state"] == "red" and plain and as_of is None:
                 raise AuthorityError(f"run {run['id']} says success, and a chain job of it is red")
@@ -663,6 +795,8 @@ def weigh(evidence: Iterable[Mapping[str, Any]], *, now: datetime, max_age_days:
     for item in evidence:
         if any(moment is not None and moment > now + chain.CLOCK_SKEW for moment in (item.get("start"), item.get("end"))):
             raise AuthorityError(f"run {item['run_id']} has a time that has not been yet")
+        if item.get("start") is not None and item.get("end") is not None and item["start"] > item["end"]:
+            raise AuthorityError(f"run {item['run_id']} attempt {item.get('run_attempt')} ended before it began")
     greens = sorted((item for item in evidence if item["state"] == "green"), key=lambda item: item["end"], reverse=True)
     reds = sorted((item for item in evidence if item["state"] == "red"), key=lambda item: (item["end"] is None, item["end"] or now), reverse=True)
     if not greens:
@@ -843,12 +977,12 @@ def decide(api: Api, repo: str, sha: str, environment: str, *, now: datetime, ro
             raise AuthorityError("called without the environment of the runner that asks")
         if isinstance(max_age_days, bool) or not isinstance(max_age_days, int) or not MAX_AGE_DAYS[0] <= max_age_days <= MAX_AGE_DAYS[1]:
             raise AuthorityError(f"the age limit must be {MAX_AGE_DAYS[0]} to {MAX_AGE_DAYS[1]} days")
-        recent = now - timedelta(days=max_age_days + 1)
+        recent = (now - timedelta(days=max_age_days + 1)).replace(microsecond=0)
         inputs = Inputs(_not_here, repo, root)  # main's commits are fingerprinted from this clone's git objects, never through the API
         asked = chain.compute(root, sha)
         fingerprint = asked["chain_fingerprint"]
         line, same, runs = _read(counted, repo, root, main_ref, asked, inputs, recent)
-        evidence, pending, looked = survey(counted, repo, runs, line)
+        evidence, pending, looked = survey(counted, repo, runs, line, now=now)
         rule, newest, decisive, why = weigh(evidence, now=now, max_age_days=max_age_days)
         source = _source(decisive, why)
         if rule is None and OPEN_ATTEMPTS_BLOCK and pending:
@@ -862,11 +996,11 @@ def decide(api: Api, repo: str, sha: str, environment: str, *, now: datetime, ro
                 rule, source["why"] = "environment", said if ran_in is None else f"the chain ran in {ran_in}"
         if rule is None:
             # Nothing may have moved while it was read: main and every listing once more, and a second look at what was open.
-            if github_main(counted, repo) != line.tip or _marks(read_runs(counted, repo, line, same, recent=recent)) != _marks(runs):
+            if github_main(counted, repo) != line.tip or _facts(read_runs(counted, repo, line, same, recent=recent)) != _facts(runs):
                 rule, source["why"] = "unsettled", "the history changed while it was read"
             for open_ in pending if rule is None else ():
                 run = runs[open_["run_id"]]
-                again = classify(jobs_of(counted, repo, run, open_["run_attempt"]), open_["run_attempt"], caller=run["source"].caller, finished=False)
+                again = classify(jobs_of(counted, repo, run, open_["run_attempt"]), open_["run_attempt"], caller=run["source"].caller, finished=False, run=run, now=now)
                 if again["state"] == "red":
                     rule, newest = "red", "red"
                     source = {**open_, "git_sha": run["head_sha"], "event": run["event"], "start": _stamp(again["start"]), "end": None, "why": again["why"], "environment": None}
@@ -893,8 +1027,8 @@ def look_back(api: Api, repo: str, sha: str, *, as_of: datetime, root: Path, mai
     try:
         asked = chain.compute(root, sha)
         fingerprint = report["chain_fingerprint"] = asked["chain_fingerprint"]
-        line, same, runs = _read(api, repo, root, main_ref, asked, Inputs(_not_here, repo, root, known), as_of - timedelta(days=max_age_days + 1))
-        evidence, pending, looked = survey(api, repo, runs, line, as_of=as_of)
+        line, same, runs = _read(api, repo, root, main_ref, asked, Inputs(_not_here, repo, root, known), (as_of - timedelta(days=max_age_days + 1)).replace(microsecond=0))
+        evidence, pending, looked = survey(api, repo, runs, line, now=as_of, as_of=as_of)
         rule, newest, decisive, why = weigh(evidence, now=as_of, max_age_days=max_age_days)
         if rule is None and OPEN_ATTEMPTS_BLOCK and pending:
             rule = "pending"
