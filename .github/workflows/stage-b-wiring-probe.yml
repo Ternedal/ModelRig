@@ -1,0 +1,477 @@
+name: stage-b-wiring-probe
+
+# A one-off probe of the shadow wiring (ADR-SYS-005 D15.16) in Actions, with
+# the workflow's own token. The asking job, its asking step and the shadow job
+# are the ones in exact-head-qualification.yml, taken as they stand; the nine
+# jobs carry the chain's own report step. It runs only on this branch, gates
+# nothing, and is not meant to land.
+on:
+  push:
+    branches: [probe/stage-b-authority-contract]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  stage-b-slices:
+    uses: ./.github/workflows/_probe-wiring-nine.yml
+
+  # The job as it stands: this commit's machinery is not main's, so nothing is asked.
+  stage-b-authority:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      lookup: ${{ steps.ask.outputs.lookup }}
+      rule: ${{ steps.ask.outputs.rule }}
+    env:
+      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+      # Commits and trees, no file contents: main's first-parent line back to
+      # its first commit, and the tree of every commit on it (D15.2, D15.9).
+      - name: Fetch the whole history of main as git objects
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: git fetch --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+      - name: Ask the run history
+        id: ask
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo '### Stage B run-history authority (shadow, gates nothing)' >> "$GITHUB_STEP_SUMMARY"
+          git rev-parse --quiet --verify "refs/remotes/origin/main^{commit}" > /dev/null || {
+            echo "Not asked: the history of main is not in this clone." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # The decision is made by main's own code or not at all. These are
+          # the files stage_b_chain.REQUIRED_SELF_INPUTS names.
+          for path in stage_b_chain_inputs.txt scripts/stage_b_chain.py scripts/stage_b_authority.py scripts/release_fingerprint.py .github/workflows/_stage_b_slices.yml .github/workflows/exact-head-qualification.yml; do
+            mine="$(git rev-parse --quiet --verify "$EXPECTED_SHA:$path" || true)"
+            mains="$(git rev-parse --quiet --verify "refs/remotes/origin/main:$path" || true)"
+            if [ -z "$mine" ] || [ "$mine" != "$mains" ]; then
+              echo "Not asked: \`$path\` of this commit is not the file main has." >> "$GITHUB_STEP_SUMMARY"
+              echo "lookup=none" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+          # Bounded below the step's own limit, so a question that hangs ends
+          # here as "no answer" and not as a step that said nothing.
+          timeout 420 python3 scripts/stage_b_authority.py ask "$EXPECTED_SHA" --environment "$environment" --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/stage-b-authority.json" || {
+            echo "Asked, and the tool gave no answer." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=unreadable" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          {
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-authority.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  stage-b-chain-shadow:
+    needs: [stage-b-authority, stage-b-slices]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    env:
+      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      # A red admission prefix (product code) says nothing about the chain, so
+      # that run is not held against what the run history said.
+      ACTUAL: ${{ needs.stage-b-slices.result }}
+      # Empty when the asking job did not get as far as an answer.
+      LOOKUP: ${{ needs.stage-b-authority.outputs.lookup }}
+      RULE: ${{ needs.stage-b-authority.outputs.rule }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+      - name: Shadow comparison
+        id: shadow
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -uo pipefail
+          # The runner starts bash with -e. Exit 3 is the disagreement this step
+          # exists to report, so it must not end the step before the report.
+          status=0
+          python3 scripts/stage_b_authority.py shadow --lookup "$LOOKUP" --rule "$RULE" --actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?
+          cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
+          {
+            echo '### Stage B chain reuse (shadow, gates nothing)'
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # One notice on this check run, so the shadow period can be counted
+          # from the check runs (scripts/stage_b_shadow_report.py).
+          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true
+          if [ "$status" = "3" ]; then
+            echo "::warning title=Stage B chain shadow::The run history said a green chain run on main could stand in for these chain inputs, but this full run did not succeed."
+          fi
+
+  # The same job with one line changed: the ref the step holds the machinery
+  # against is made to point at this checkout, so the step goes on to ask.
+  asked-step:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      lookup: ${{ steps.ask.outputs.lookup }}
+      rule: ${{ steps.ask.outputs.rule }}
+    env:
+      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+      # Commits and trees, no file contents: main's first-parent line back to
+      # its first commit, and the tree of every commit on it (D15.2, D15.9).
+      - name: Fetch the whole history of main as git objects
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: git update-ref refs/remotes/origin/main HEAD
+      - name: Ask the run history
+        id: ask
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo '### Stage B run-history authority (shadow, gates nothing)' >> "$GITHUB_STEP_SUMMARY"
+          git rev-parse --quiet --verify "refs/remotes/origin/main^{commit}" > /dev/null || {
+            echo "Not asked: the history of main is not in this clone." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # The decision is made by main's own code or not at all. These are
+          # the files stage_b_chain.REQUIRED_SELF_INPUTS names.
+          for path in stage_b_chain_inputs.txt scripts/stage_b_chain.py scripts/stage_b_authority.py scripts/release_fingerprint.py .github/workflows/_stage_b_slices.yml .github/workflows/exact-head-qualification.yml; do
+            mine="$(git rev-parse --quiet --verify "$EXPECTED_SHA:$path" || true)"
+            mains="$(git rev-parse --quiet --verify "refs/remotes/origin/main:$path" || true)"
+            if [ -z "$mine" ] || [ "$mine" != "$mains" ]; then
+              echo "Not asked: \`$path\` of this commit is not the file main has." >> "$GITHUB_STEP_SUMMARY"
+              echo "lookup=none" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+          # Bounded below the step's own limit, so a question that hangs ends
+          # here as "no answer" and not as a step that said nothing.
+          timeout 420 python3 scripts/stage_b_authority.py ask "$EXPECTED_SHA" --environment "$environment" --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/stage-b-authority.json" || {
+            echo "Asked, and the tool gave no answer." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=unreadable" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          {
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-authority.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  asked-step-shadow:
+    needs: [asked-step, stage-b-slices]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    env:
+      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      # A red admission prefix (product code) says nothing about the chain, so
+      # that run is not held against what the run history said.
+      ACTUAL: ${{ needs.stage-b-slices.result }}
+      # Empty when the asking job did not get as far as an answer.
+      LOOKUP: ${{ needs.asked-step.outputs.lookup }}
+      RULE: ${{ needs.asked-step.outputs.rule }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+      - name: Shadow comparison
+        id: shadow
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -uo pipefail
+          # The runner starts bash with -e. Exit 3 is the disagreement this step
+          # exists to report, so it must not end the step before the report.
+          status=0
+          python3 scripts/stage_b_authority.py shadow --lookup "$LOOKUP" --rule "$RULE" --actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?
+          cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
+          {
+            echo '### Stage B chain reuse (shadow, gates nothing)'
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # One notice on this check run, so the shadow period can be counted
+          # from the check runs (scripts/stage_b_shadow_report.py).
+          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true
+          if [ "$status" = "3" ]; then
+            echo "::warning title=Stage B chain shadow::The run history said a green chain run on main could stand in for these chain inputs, but this full run did not succeed."
+          fi
+
+  second-question:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      lookup: ${{ steps.ask.outputs.lookup }}
+      rule: ${{ steps.ask.outputs.rule }}
+      asked: ${{ steps.ask.outputs.asked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Fetch the whole history of main as git objects
+        shell: bash
+        run: git fetch --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+      - name: The tool's own ask, for the inputs main's tip has (main's list does not name the tool yet)
+        id: ask
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+          python3 - "$environment" <<'PROBE'
+          import io, contextlib, json, os, subprocess, sys
+          sys.dont_write_bytecode = True
+          sys.path.insert(0, "scripts")
+          import stage_b_authority as tool
+          tool.chain.REQUIRED_SELF_INPUTS = tuple(path for path in tool.chain.REQUIRED_SELF_INPUTS if path != "scripts/stage_b_authority.py")
+          tip = subprocess.run(["git", "rev-parse", tool.MAIN_REF], capture_output=True, text=True, check=True).stdout.strip()
+          out = io.StringIO()
+          with contextlib.redirect_stdout(out):
+              code = tool.main(["ask", tip, "--environment", sys.argv[1], "--repo", os.environ["GITHUB_REPOSITORY"], "--outputs", os.environ["GITHUB_OUTPUT"]])
+          print(out.getvalue())
+          said = json.loads(out.getvalue())
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              outputs.write(f"asked={tip}\n")
+          print(f"exit {code}; asked about main's tip {tip}: {said['lookup']} {said['rule']} ({said['why']}); calls: {(said['verdict'].get('history') or {}).get('api_calls')}")
+          sys.exit(code)
+          PROBE
+
+  second-question-shadow:
+    needs: [second-question, stage-b-slices]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    env:
+      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      # A red admission prefix (product code) says nothing about the chain, so
+      # that run is not held against what the run history said.
+      ACTUAL: ${{ needs.stage-b-slices.result }}
+      # Empty when the asking job did not get as far as an answer.
+      LOOKUP: ${{ needs.second-question.outputs.lookup }}
+      RULE: ${{ needs.second-question.outputs.rule }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+      - name: Shadow comparison
+        id: shadow
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -uo pipefail
+          # The runner starts bash with -e. Exit 3 is the disagreement this step
+          # exists to report, so it must not end the step before the report.
+          status=0
+          python3 scripts/stage_b_authority.py shadow --lookup "$LOOKUP" --rule "$RULE" --actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?
+          cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
+          {
+            echo '### Stage B chain reuse (shadow, gates nothing)'
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # One notice on this check run, so the shadow period can be counted
+          # from the check runs (scripts/stage_b_shadow_report.py).
+          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true
+          if [ "$status" = "3" ]; then
+            echo "::warning title=Stage B chain shadow::The run history said a green chain run on main could stand in for these chain inputs, but this full run did not succeed."
+          fi
+
+  read:
+    needs: [stage-b-slices, stage-b-authority, stage-b-chain-shadow, asked-step, asked-step-shadow, second-question, second-question-shadow]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Read what the wiring left, with the workflow's own token
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NINE: ${{ needs.stage-b-slices.result }}
+          SAID: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PROBE'
+          import json, os, re, sys, time
+          from pathlib import Path
+          sys.dont_write_bytecode = True
+          sys.path.insert(0, "scripts")
+          import stage_b_authority as tool
+          chain = tool.chain
+          repo, run_id, attempt = os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+          needs = json.loads(os.environ["SAID"])
+          ok = True
+          def say(label, good, detail=""):
+              global ok
+              ok = ok and bool(good)
+              print(("PASS " if good else "FAIL ") + label + (f": {detail}" if detail != "" else ""), flush=True)
+          api = tool.gh_api
+
+          print("== 0. the probe runs the real jobs and steps ==")
+          caller = Path(".github/workflows/exact-head-qualification.yml").read_text()
+          chainwf = Path(".github/workflows/_stage_b_slices.yml").read_text()
+          probe = Path(".github/workflows/stage-b-wiring-probe.yml").read_text()
+          nine = Path(".github/workflows/_probe-wiring-nine.yml").read_text()
+          def step(text, name):
+              return "      - name: " + name + "\n" + text.split("      - name: " + name + "\n", 1)[1].split("\n\n", 1)[0].split("\n      - ", 1)[0]
+          ask_step, shadow_step, notice = step(caller, "Ask the run history"), step(caller, "Shadow comparison"), step(chainwf, "Report the environment of this job")
+          say("the asking step of the probe is the one in exact-head-qualification.yml, line for line, in both asking jobs", probe.count(ask_step) == 2, f"{len(ask_step.splitlines())} lines")
+          say("the shadow step is the one in exact-head-qualification.yml, in all three shadow jobs", probe.count(shadow_step) == 3, f"{len(shadow_step.splitlines())} lines")
+          say("the report step of the nine jobs is the one in _stage_b_slices.yml", nine.count(notice) == 2 and chainwf.count(notice) == 2, notice.splitlines()[-1].strip())
+          for line in ("    permissions:\n      contents: read\n      actions: read\n      checks: read\n    outputs:\n      lookup: ${{ steps.ask.outputs.lookup }}\n      rule: ${{ steps.ask.outputs.rule }}\n",):
+              say("the asking job's permissions and outputs are the real job's", caller.count(line) == 1 and probe.count(line) == 2)
+
+          print("== 1. the nine jobs, as GitHub lists them ==")
+          this = api(f"repos/{repo}/actions/runs/{run_id}")
+          run = {"id": this["id"], "head_sha": this["head_sha"]}
+          jobs = {job["name"]: job for job in tool.jobs_of(api, repo, run, attempt)}
+          print(sorted(jobs))
+          named = {name: jobs.get(f"stage-b-slices / {name}") for name in chain.REQUIRED_CHAIN_JOBS}
+          say("a called workflow with the admission job and the shard matrix gives nine jobs under the names the tool reads", all(named.values()) and os.environ["NINE"] == "success",
+              ", ".join(f"{name}={job['conclusion'] if job else None}" for name, job in named.items()))
+
+          print("== 2. each of the nine reported its environment once, and all the same (D15.6) ==")
+          mine = "{}-py{}".format(os.environ.get("ImageOS", "unknown"), __import__("platform").python_version())
+          green = {"job_ids": {name: job["id"] for name, job in named.items() if job}, "run_id": run_id, "git_sha": run["head_sha"], "caller": "stage-b-slices"}
+          ran_in, why, waited = None, "", 0
+          for pause in (0, 10, 20, 30, 60):
+              time.sleep(pause)
+              waited += pause
+              try:
+                  ran_in, why = tool.environment_of(api, repo, green)
+              except tool.AuthorityError as exc:
+                  ran_in, why = None, str(exc)
+              if ran_in is not None:
+                  break
+              print(f"  after {waited} s: {why}", flush=True)
+          say("environment_of reads one notice from each of the nine check runs, bound to its job, and they name one environment", ran_in is not None and why == "one environment", f"{ran_in!r} ({why}); waited {waited} s")
+          say("and it is the key this job, on the same image and Python, makes for itself: the asking job asks for the chain's environment", ran_in == mine, f"{ran_in!r} against {mine!r}")
+
+          print("== 3. what each asking job said, as the job's outputs ==")
+          for name, want in (("stage-b-authority", ("none", "")), ("asked-step", ("not-reusable", "incomplete"))):
+              got = (needs[name]["outputs"].get("lookup", ""), needs[name]["outputs"].get("rule", ""))
+              say(f"{name}: result {needs[name]['result']}, outputs {got}", needs[name]["result"] == "success" and got == want, f"expected {want}")
+          second = needs["second-question"]["outputs"]
+          say("second-question: the tool's ask for main's tip gave a whole word through the outputs it wrote itself", needs["second-question"]["result"] == "success" and second.get("lookup") == "not-reusable" and second.get("rule") in tool.RULES,
+              f"{second.get('lookup')} {second.get('rule')} for {second.get('asked')}")
+
+          print("== 4. what each shadow job stated, read back from its check run ==")
+          for asker, shadow in (("stage-b-authority", "stage-b-chain-shadow"), ("asked-step", "asked-step-shadow"), ("second-question", "second-question-shadow")):
+              said = needs[asker]["outputs"]
+              want = tool.shadow(said.get("lookup", ""), said.get("rule", ""), os.environ["NINE"])
+              job = jobs.get(shadow)
+              notes, error = None, ""
+              for pause in (0, 10, 20, 30):
+                  time.sleep(pause)
+                  try:
+                      notes = tool.notices_of(api, repo, job["id"], run_id=run_id, git_sha=run["head_sha"], name=shadow)
+                  except tool.AuthorityError as exc:
+                      error = str(exc)
+                      continue
+                  if any(note["title"] == chain.SHADOW_NOTICE_TITLE for note in notes):
+                      break
+              stated = [chain.parse_shadow_notice(note["message"]) for note in notes or [] if note["title"] == chain.SHADOW_NOTICE_TITLE and note["level"] == "notice"]
+              say(f"{shadow}: one notice, a line the count reads back, and it is the report for what {asker} said next to the nine's result",
+                  needs[shadow]["result"] == "success" and stated == [{key: want[key] for key in ("outcome", "lookup", "rule", "actual")}], f"{[note['message'] for note in notes or []]} {error}")
+              say(f"{shadow}: no warning, since nothing here is a yes next to a red chain", not any(note["level"] == "warning" and "Stage B chain shadow" in (note["title"] or "") for note in notes or []))
+
+          try:
+              core = api("rate_limit")["resources"]["core"]
+              print(f"== the token's budget afterwards: {core['remaining']} of {core['limit']} calls left this hour ==")
+          except Exception as exc:
+              print(f"== the token's budget is not readable ({exc}) ==")
+          print("ALL PASS" if ok else "SOMETHING FAILED")
+          sys.exit(0 if ok else 1)
+
+          PROBE

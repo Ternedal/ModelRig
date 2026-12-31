@@ -1,0 +1,38 @@
+name: _probe-wiring-nine
+
+# Nine jobs under the names of the nine chain jobs, each with the chain's own
+# report step and nothing else. For the wiring probe; not meant to land.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  stage-b-admission:
+    name: stage-b-admission
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Report the environment of this job
+        shell: bash
+        run: echo "::notice title=stage-b-environment::${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+
+  stage-b-shard:
+    name: stage-b-${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [midchain-1, midchain-2, midchain-2b, midchain-3, downstream-1, downstream-2, downstream-3, downstream-4]
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Report the environment of this job
+        shell: bash
+        run: echo "::notice title=stage-b-environment::${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
