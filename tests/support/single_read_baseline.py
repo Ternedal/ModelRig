@@ -6,7 +6,9 @@
     git worktree add --detach /tmp/before 951a93d37a88e3a0c5c395aaf5f2691361ebecde
     PYTHONPATH=/tmp/before/devcontrol/src python3 tests/support/single_read_baseline.py --write
 
-It holds one whole document, in which all seven types are found, and for each type a
+The document that is stored is kept, and asked about again; without one a new is made.
+
+It holds one whole document, in which all ten types are found, and for each type a
 digest of every verdict and how often the nested document was read. The tests ask the
 code as it is now the same questions. They share no code with it but the questions.
 """
@@ -20,6 +22,7 @@ import json
 import subprocess
 import sys
 from collections import OrderedDict, UserDict
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from unittest import mock
@@ -29,12 +32,13 @@ COMMIT = "951a93d37a88e3a0c5c395aaf5f2691361ebecde"
 _OUTER = ("packet", "execution_authorization_proof", "authorization", "execution_requirements")
 _MIDDLE = _OUTER + ("admission_attestation_proof", "attestation")
 _INNER = _MIDDLE + ("packet", "admission_requirements")
+_START = _INNER + ("start_receipt", "authorization_proof", "authorization")
 
 # class -> module, nested field, where the document is found in the whole one
 TYPES = {
     "PilotRuntimePreflightAttestation": (
         "_improvement_pilot_runtime_preflight_attestation_impl", "packet",
-        _INNER + ("start_receipt", "authorization_proof", "authorization", "preflight_proof", "attestation")),
+        _START + ("preflight_proof", "attestation")),
     "PilotExecutionAdmissionRequirements": (
         "improvement_pilot_execution_admission_requirements", "start_receipt", _INNER),
     "PilotExecutionAdmissionObservationPacket": (
@@ -47,6 +51,14 @@ TYPES = {
         "improvement_pilot_exact_task_execution_revalidation_observation", "execution_authorization_proof", ("packet",)),
     "PilotExactTaskExecutionRevalidationAttestation": (
         "_improvement_pilot_exact_task_execution_revalidation_attestation_impl", "packet", ()),
+    "PilotIntegrationHumanSelection": (
+        "_improvement_pilot_integration_human_selection_impl", "candidate_proof",
+        _START + ("preflight_proof", "attestation", "packet", "selection_proof", "selection")),
+    "PilotStartAuthorization": (
+        "_improvement_pilot_start_authorization_impl", "preflight_proof", _START),
+    "PilotExactTaskExecutionAuthorization": (
+        "_improvement_pilot_exact_task_execution_authorization_impl", "execution_requirements",
+        ("packet", "execution_authorization_proof", "authorization")),
 }
 
 WRONG = [None, True, False, 1, 1.0, "x", "0" * 64, "2027-01-01T00:00:00Z", ["x"], ("x",), {}, float("nan")]
@@ -107,6 +119,22 @@ def excess():
     return {"too deep": deep, "a circle": circle, "too many": [0] * 100_000, "too many keys": dict.fromkeys(map(str, range(50_000)))}
 
 
+class List(list):
+    pass
+
+
+def odd_notes():
+    """Notes are a list in the document and a tuple in the object."""
+    return {
+        "none": [], "one": ["a note"], "sixteen": [str(n) for n in range(16)], "seventeen": [str(n) for n in range(17)],
+        "far too many": [str(n) for n in range(5000)], "twice the same": ["a", "a"], "an empty one": [""],
+        "space around": [" a "], "a zero byte": ["a\x00"], "as long as may be": ["æ" * 1024], "too long": ["æ" * 1024 + "a"],
+        "not text": [1], "nothing in it": [None], "a list in it": [["a"]], "a document in it": [{"a": 1}],
+        "a tuple": ("a note",), "text": "a note", "list subclass": List(["a note"]), "text subclass in it": [Text("a note")],
+        "a set": {"a note"}, "missing": None,
+    }
+
+
 def verdict(call):
     """The object, or the whole chain of errors with type and text."""
     try:
@@ -125,7 +153,7 @@ def digest(value):
 
 
 class Subject:
-    """One of the seven types, with its part of the stored document."""
+    """One of the ten types, with its part of the stored document."""
 
     def __init__(self, name, whole):
         module, self.field, path = TYPES[name]
@@ -143,7 +171,7 @@ class Subject:
             if key.startswith("build_") and inspect.signature(value).return_annotation == name
         )
 
-    def build(self, nested=None):
+    def build(self, nested=None, **other):
         """The type's own builder, with the content of the real object."""
         arguments = {}
         for position, name in enumerate(inspect.signature(self.builder).parameters):
@@ -154,7 +182,7 @@ class Subject:
                 arguments[name] = {item: getattr(self.value, item) for item in names}
             else:
                 arguments[name] = getattr(self.value, name)
-        return self.builder(**arguments)
+        return self.builder(**{**arguments, **other})
 
     def altered_nested(self):
         nested = copy.copy(getattr(self.value, self.field))
@@ -220,6 +248,15 @@ class Subject:
         yield "constructor", False, lambda: kind(**self.fields())
         yield "constructor, altered nested", True, lambda: kind(**{**self.fields(), field: self.altered_nested()})
         yield "constructor, nested is a document", False, lambda: kind(**{**self.fields(), field: doc[field]})
+        yield "replace, read for real", True, lambda: replace(self.value)
+        yield "replace, altered nested", True, lambda: replace(self.value, **{field: self.altered_nested()})
+        yield "replace, wrong hash", False, lambda: replace(self.value, **{self.hash_field: "0" * 64})
+        yield "builder, read for real", True, self.build
+        if "notes" in doc:
+            for name, notes in odd_notes().items():
+                yield f"notes: {name}", False, lambda n=notes: read({**doc, "notes": n})
+                yield f"notes, constructor: {name}", False, lambda n=notes: kind(**{**self.fields(), "notes": n})
+                yield f"notes, builder: {name}", False, lambda n=notes: self.build(notes=n)
         yield "builder", False, self.build
         yield "builder, altered nested", True, lambda: self.build(self.altered_nested())
         yield "builder, nested is a document", False, lambda: self.build(doc[field])
@@ -249,11 +286,14 @@ def _write():
     dirty = subprocess.run(["git", "-C", root, "status", "--porcelain", "devcontrol/src"], capture_output=True, text=True, check=True).stdout
     if head != COMMIT or dirty:
         raise SystemExit(f"the baseline is written with the clean package from {COMMIT}, not {head}")
-    import rsi_pilot_exact_task_execution_revalidation_attestation_contract as contract
+    if BASELINE.exists():
+        whole = load()["document"]
+    else:
+        import rsi_pilot_exact_task_execution_revalidation_attestation_contract as contract
 
-    temp, *_, packet = contract._material()
-    whole = contract._claim(packet).to_dict()
-    temp.cleanup()
+        temp, *_, packet = contract._material()
+        whole = contract._claim(packet).to_dict()
+        temp.cleanup()
     answers = {}
     for name in TYPES:
         answers[name] = Subject(name, whole).answers()

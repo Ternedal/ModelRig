@@ -1828,6 +1828,30 @@
      0
     ]
    ],
+   "replace, read for real": [
+    "d82c45706d731f0d",
+    [
+     1
+    ]
+   ],
+   "replace, altered nested": [
+    "f299f75c6ad8853b",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "79e181c3a4227e62",
+    [
+     1
+    ]
+   ],
+   "builder, read for real": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
    "builder": [
     "d82c45706d731f0d",
     [
@@ -3352,6 +3376,30 @@
      0
     ]
    ],
+   "replace, read for real": [
+    "c85f84c1409b5f32",
+    [
+     2
+    ]
+   ],
+   "replace, altered nested": [
+    "8718b92eb706215e",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "99d627bf01506898",
+    [
+     2
+    ]
+   ],
+   "builder, read for real": [
+    "c85f84c1409b5f32",
+    [
+     4
+    ]
+   ],
    "builder": [
     "c85f84c1409b5f32",
     [
@@ -4686,6 +4734,30 @@
      0
     ]
    ],
+   "replace, read for real": [
+    "76447a6bcca11a29",
+    [
+     1
+    ]
+   ],
+   "replace, altered nested": [
+    "ce208fbf203372d7",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "9d9f7226deaf5704",
+    [
+     1
+    ]
+   ],
+   "builder, read for real": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
    "builder": [
     "76447a6bcca11a29",
     [
@@ -6018,6 +6090,30 @@
     "4efc3105a591c63a",
     [
      0
+    ]
+   ],
+   "replace, read for real": [
+    "868330e86e90c693",
+    [
+     1
+    ]
+   ],
+   "replace, altered nested": [
+    "f67a9a1bea5570c2",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "0bd46af1a803321c",
+    [
+     1
+    ]
+   ],
+   "builder, read for real": [
+    "868330e86e90c693",
+    [
+     2
     ]
    ],
    "builder": [
@@ -7616,6 +7712,30 @@
     "6d88ecc380162479",
     [
      0
+    ]
+   ],
+   "replace, read for real": [
+    "9388466e090e67dd",
+    [
+     2
+    ]
+   ],
+   "replace, altered nested": [
+    "9f2b3ec3c7877a7d",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "f3ece580e0068c76",
+    [
+     2
+    ]
+   ],
+   "builder, read for real": [
+    "9388466e090e67dd",
+    [
+     4
     ]
    ],
    "builder": [
@@ -9406,6 +9526,30 @@
      0
     ]
    ],
+   "replace, read for real": [
+    "ba397307747fcd31",
+    [
+     2
+    ]
+   ],
+   "replace, altered nested": [
+    "8f965f83bcd1b94d",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "3d0b1739f4dd062d",
+    [
+     2
+    ]
+   ],
+   "builder, read for real": [
+    "ba397307747fcd31",
+    [
+     4
+    ]
+   ],
    "builder": [
     "ba397307747fcd31",
     [
@@ -10980,6 +11124,30 @@
      0
     ]
    ],
+   "replace, read for real": [
+    "f2f0cf857f1005af",
+    [
+     1
+    ]
+   ],
+   "replace, altered nested": [
+    "9ef660879b8eabc7",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "97ace816fb34db0d",
+    [
+     1
+    ]
+   ],
+   "builder, read for real": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
    "builder": [
     "f2f0cf857f1005af",
     [
@@ -10994,6 +11162,4566 @@
    ],
    "builder, nested is a document": [
     "e818346a379d8603",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotIntegrationHumanSelection": {
+   "the real document": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "wrong schema": [
+    "82c9ce2938d5a045",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong selection_id": [
+    "2f0f53d48eef6bc8",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without selection_id": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong candidate_proof": [
+    "8445913847c926f0",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without candidate_proof": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong candidate_proof_sha256": [
+    "0c3ebea66ff946f3",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without candidate_proof_sha256": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong selection_maker_actor_id": [
+    "3e9e0aa2fbbc5020",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selection_maker_actor_id": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong selected_at_utc": [
+    "d6a5c3f3a1215d7a",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selected_at_utc": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong notes": [
+    "8c4338d1bf598855",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     2,
+     0,
+     0,
+     0,
+     0
+    ]
+   ],
+   "without notes": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong human_selection_intent": [
+    "9513feaf9ea42d8d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without human_selection_intent": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong human_selection_recorded": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without human_selection_recorded": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_observed": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without preflight_observed": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_satisfied": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without preflight_satisfied": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong pilot_start_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pilot_start_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "759c8936e0790754",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "a6fe1628e2b5a923",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authority": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "09376fedbaa636ce",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "ecfae570feb67aa5",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "025fcd2aa0548fb0",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "09376fedbaa636ce",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "ecfae570feb67aa5",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "025fcd2aa0548fb0",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "09376fedbaa636ce",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "ecfae570feb67aa5",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "025fcd2aa0548fb0",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "09376fedbaa636ce",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "ecfae570feb67aa5",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "025fcd2aa0548fb0",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "b23ea4b240cd7b62",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "nested is OrderedDict": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "root is UserDict": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "nested is UserDict": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "root is dict subclass": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "nested is dict subclass": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "root is proxy": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "nested is proxy": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "text subclass at the root": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "text subclass as a key": [
+    "7cbda24a19496482",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "not a mapping": [
+    "d3187f4780cae607",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "575464c8c8bf21c8",
+    [
+     2
+    ]
+   ],
+   "child passive: built": [
+    "575464c8c8bf21c8",
+    [
+     1
+    ]
+   ],
+   "child passive: wrong": [
+    "119dfb83ddd0f687",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: read": [
+    "575464c8c8bf21c8",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: built": [
+    "575464c8c8bf21c8",
+    [
+     1
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "119dfb83ddd0f687",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "575464c8c8bf21c8",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "575464c8c8bf21c8",
+    [
+     1
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "119dfb83ddd0f687",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     1
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "119dfb83ddd0f687",
+    [
+     2
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "575464c8c8bf21c8",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "575464c8c8bf21c8",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "95fe1e09af64ed18",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "d37024e0a89b3a59",
+    [
+     1
+    ]
+   ],
+   "constructor, altered nested": [
+    "17f1aafc6296a32c",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "26acb14a6c33c51a",
+    [
+     0
+    ]
+   ],
+   "replace, read for real": [
+    "d37024e0a89b3a59",
+    [
+     1
+    ]
+   ],
+   "replace, altered nested": [
+    "17f1aafc6296a32c",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "119dfb83ddd0f687",
+    [
+     1
+    ]
+   ],
+   "builder, read for real": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "notes: none": [
+    "14214e6f438aa1f4",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: none": [
+    "14214e6f438aa1f4",
+    [
+     1
+    ]
+   ],
+   "notes, builder: none": [
+    "14214e6f438aa1f4",
+    [
+     2
+    ]
+   ],
+   "notes: one": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: one": [
+    "8e0ceacce8803f21",
+    [
+     1
+    ]
+   ],
+   "notes, builder: one": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes: sixteen": [
+    "c5fc39e76ec51d0e",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: sixteen": [
+    "c5fc39e76ec51d0e",
+    [
+     1
+    ]
+   ],
+   "notes, builder: sixteen": [
+    "c5fc39e76ec51d0e",
+    [
+     2
+    ]
+   ],
+   "notes: seventeen": [
+    "77fb1cad16c0323a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: seventeen": [
+    "77fb1cad16c0323a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: seventeen": [
+    "77fb1cad16c0323a",
+    [
+     2
+    ]
+   ],
+   "notes: far too many": [
+    "c52e052b3dff4a95",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: far too many": [
+    "c52e052b3dff4a95",
+    [
+     1
+    ]
+   ],
+   "notes, builder: far too many": [
+    "c52e052b3dff4a95",
+    [
+     1
+    ]
+   ],
+   "notes: twice the same": [
+    "24719221f4d94989",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: twice the same": [
+    "24719221f4d94989",
+    [
+     1
+    ]
+   ],
+   "notes, builder: twice the same": [
+    "24719221f4d94989",
+    [
+     1
+    ]
+   ],
+   "notes: an empty one": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: an empty one": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: an empty one": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: space around": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: space around": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: space around": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: a zero byte": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a zero byte": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a zero byte": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: as long as may be": [
+    "885a31b283c7acec",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: as long as may be": [
+    "885a31b283c7acec",
+    [
+     1
+    ]
+   ],
+   "notes, builder: as long as may be": [
+    "885a31b283c7acec",
+    [
+     2
+    ]
+   ],
+   "notes: too long": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: too long": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: too long": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: not text": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: not text": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: not text": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: nothing in it": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: nothing in it": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: nothing in it": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: a list in it": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a list in it": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a list in it": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: a document in it": [
+    "6801e3e3497e9427",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a document in it": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a document in it": [
+    "6801e3e3497e9427",
+    [
+     1
+    ]
+   ],
+   "notes: a tuple": [
+    "55d7aeff558953f5",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: a tuple": [
+    "8e0ceacce8803f21",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a tuple": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes: text": [
+    "55d7aeff558953f5",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: text": [
+    "07d7f36586a49518",
+    [
+     1
+    ]
+   ],
+   "notes, builder: text": [
+    "07d7f36586a49518",
+    [
+     1
+    ]
+   ],
+   "notes: list subclass": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: list subclass": [
+    "8e0ceacce8803f21",
+    [
+     1
+    ]
+   ],
+   "notes, builder: list subclass": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes: text subclass in it": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: text subclass in it": [
+    "8e0ceacce8803f21",
+    [
+     1
+    ]
+   ],
+   "notes, builder: text subclass in it": [
+    "8e0ceacce8803f21",
+    [
+     2
+    ]
+   ],
+   "notes: a set": [
+    "55d7aeff558953f5",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: a set": [
+    "07d7f36586a49518",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a set": [
+    "07d7f36586a49518",
+    [
+     1
+    ]
+   ],
+   "notes: missing": [
+    "55d7aeff558953f5",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: missing": [
+    "07d7f36586a49518",
+    [
+     1
+    ]
+   ],
+   "notes, builder: missing": [
+    "07d7f36586a49518",
+    [
+     1
+    ]
+   ],
+   "builder": [
+    "d37024e0a89b3a59",
+    [
+     2
+    ]
+   ],
+   "builder, altered nested": [
+    "17f1aafc6296a32c",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "26acb14a6c33c51a",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotStartAuthorization": {
+   "the real document": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "wrong schema": [
+    "4944e8987404c7d8",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong authorization_id": [
+    "b6b4adc90e84c1f2",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without authorization_id": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_proof": [
+    "5f43d88c02152a13",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without preflight_proof": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_proof_sha256": [
+    "f659c76275851a9e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without preflight_proof_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong attestation_sha256": [
+    "d0626bc7b91705ec",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attestation_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong packet_sha256": [
+    "ae55af327ff6dc90",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without packet_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong selection_proof_sha256": [
+    "95c57a04b7a885ae",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selection_proof_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong candidate_proof_sha256": [
+    "3c93f70f55324e76",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without candidate_proof_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong requirements_sha256": [
+    "8b5230ef330fdb7e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without requirements_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong trial_scope_sha256": [
+    "6e17905b3b38d7d3",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trial_scope_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong repository": [
+    "48b52a8ca72deac5",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without repository": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong base_sha": [
+    "e371f1bcc49b9123",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without base_sha": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong requested_main_sha": [
+    "473f3289e5dd4fc3",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without requested_main_sha": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong trial_id": [
+    "88a3cbe89e907ee4",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trial_id": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong operator_surface": [
+    "9ed80f36fd43ad0e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without operator_surface": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong selected_pilot_task_id": [
+    "9baebc75739eb9e1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selected_pilot_task_id": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong workspace_root_path_sha256": [
+    "b6708dd98d36a03b",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without workspace_root_path_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong local_commits_allowed": [
+    "b883ee2c9019fd9b",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commits_allowed": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong observer_actor_id": [
+    "4282fe8cf12c6cec",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observer_actor_id": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong observer_host_id": [
+    "5ea811f4e38c7810",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observer_host_id": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong start_authorizer_actor_id": [
+    "f792c179b12db3bc",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_authorizer_actor_id": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong authorized_at_utc": [
+    "b26f3b5c4d4a0744",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authorized_at_utc": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong expires_at_utc": [
+    "b3174ec66e7c5de0",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without expires_at_utc": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong start_nonce_sha256": [
+    "9167d52e42ef0cbc",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_nonce_sha256": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong notes": [
+    "686773f2446731e1",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     2,
+     0,
+     0,
+     0,
+     0
+    ]
+   ],
+   "without notes": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong human_start_intent": [
+    "3d2ea5b8d80d882c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without human_start_intent": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong one_shot_start_required": [
+    "e81991b0a9cae974",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without one_shot_start_required": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong start_consumed": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_consumed": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong pilot_start_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pilot_start_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "b766561ae68f5141",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "54f45bf211179032",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authority": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "c238cde0c62b09ab",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "a9a05ac7d3a53174",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "dbb5714a70a80f37",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "c238cde0c62b09ab",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "a9a05ac7d3a53174",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "dbb5714a70a80f37",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "c238cde0c62b09ab",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "a9a05ac7d3a53174",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "dbb5714a70a80f37",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "c238cde0c62b09ab",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "a9a05ac7d3a53174",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "dbb5714a70a80f37",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "ef6e9032bc8d8b30",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     2
+    ]
+   ],
+   "root is OrderedDict": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "nested is OrderedDict": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "root is UserDict": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "nested is UserDict": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "root is dict subclass": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "nested is dict subclass": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "root is proxy": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "nested is proxy": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "text subclass at the root": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "text subclass as a key": [
+    "b8b989dd20ed2951",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "not a mapping": [
+    "7139a3be43e34f78",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "aea3c3c4200cbbb7",
+    [
+     2
+    ]
+   ],
+   "child passive: built": [
+    "aea3c3c4200cbbb7",
+    [
+     1
+    ]
+   ],
+   "child passive: wrong": [
+    "52444b72c6409c57",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: read": [
+    "aea3c3c4200cbbb7",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: built": [
+    "aea3c3c4200cbbb7",
+    [
+     1
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "52444b72c6409c57",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "aea3c3c4200cbbb7",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "aea3c3c4200cbbb7",
+    [
+     1
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "52444b72c6409c57",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     1
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "52444b72c6409c57",
+    [
+     2
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "aea3c3c4200cbbb7",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "aea3c3c4200cbbb7",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "177e9133a0d6d0a7",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "ba08d376eb049ee0",
+    [
+     1
+    ]
+   ],
+   "constructor, altered nested": [
+    "ea5a73ba5bd10db9",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "070788d12ba80246",
+    [
+     0
+    ]
+   ],
+   "replace, read for real": [
+    "ba08d376eb049ee0",
+    [
+     1
+    ]
+   ],
+   "replace, altered nested": [
+    "ea5a73ba5bd10db9",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "52444b72c6409c57",
+    [
+     1
+    ]
+   ],
+   "builder, read for real": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "notes: none": [
+    "34974143e8ff4864",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: none": [
+    "34974143e8ff4864",
+    [
+     1
+    ]
+   ],
+   "notes, builder: none": [
+    "34974143e8ff4864",
+    [
+     2
+    ]
+   ],
+   "notes: one": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: one": [
+    "c6ea14aaba476aa5",
+    [
+     1
+    ]
+   ],
+   "notes, builder: one": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes: sixteen": [
+    "7ca651cddabd9fb2",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: sixteen": [
+    "7ca651cddabd9fb2",
+    [
+     1
+    ]
+   ],
+   "notes, builder: sixteen": [
+    "7ca651cddabd9fb2",
+    [
+     2
+    ]
+   ],
+   "notes: seventeen": [
+    "7ae3b1ee6de8f570",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: seventeen": [
+    "7ae3b1ee6de8f570",
+    [
+     1
+    ]
+   ],
+   "notes, builder: seventeen": [
+    "7ae3b1ee6de8f570",
+    [
+     1
+    ]
+   ],
+   "notes: far too many": [
+    "7ae3b1ee6de8f570",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: far too many": [
+    "7ae3b1ee6de8f570",
+    [
+     1
+    ]
+   ],
+   "notes, builder: far too many": [
+    "7ae3b1ee6de8f570",
+    [
+     1
+    ]
+   ],
+   "notes: twice the same": [
+    "e756fef0a4f75273",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: twice the same": [
+    "e756fef0a4f75273",
+    [
+     1
+    ]
+   ],
+   "notes, builder: twice the same": [
+    "e756fef0a4f75273",
+    [
+     1
+    ]
+   ],
+   "notes: an empty one": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: an empty one": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: an empty one": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: space around": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: space around": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: space around": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: a zero byte": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a zero byte": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a zero byte": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: as long as may be": [
+    "ff4c342e4c724032",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: as long as may be": [
+    "ff4c342e4c724032",
+    [
+     1
+    ]
+   ],
+   "notes, builder: as long as may be": [
+    "ff4c342e4c724032",
+    [
+     2
+    ]
+   ],
+   "notes: too long": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: too long": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: too long": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: not text": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: not text": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: not text": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: nothing in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: nothing in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: nothing in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: a list in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a list in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a list in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: a document in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a document in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a document in it": [
+    "cf4fd6b7494bcb6a",
+    [
+     1
+    ]
+   ],
+   "notes: a tuple": [
+    "fcfa131ddd7b2035",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: a tuple": [
+    "c6ea14aaba476aa5",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a tuple": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes: text": [
+    "fcfa131ddd7b2035",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: text": [
+    "fcfa131ddd7b2035",
+    [
+     1
+    ]
+   ],
+   "notes, builder: text": [
+    "fcfa131ddd7b2035",
+    [
+     1
+    ]
+   ],
+   "notes: list subclass": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: list subclass": [
+    "c6ea14aaba476aa5",
+    [
+     1
+    ]
+   ],
+   "notes, builder: list subclass": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes: text subclass in it": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: text subclass in it": [
+    "c6ea14aaba476aa5",
+    [
+     1
+    ]
+   ],
+   "notes, builder: text subclass in it": [
+    "c6ea14aaba476aa5",
+    [
+     2
+    ]
+   ],
+   "notes: a set": [
+    "fcfa131ddd7b2035",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: a set": [
+    "fcfa131ddd7b2035",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a set": [
+    "fcfa131ddd7b2035",
+    [
+     1
+    ]
+   ],
+   "notes: missing": [
+    "fcfa131ddd7b2035",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: missing": [
+    "fcfa131ddd7b2035",
+    [
+     1
+    ]
+   ],
+   "notes, builder: missing": [
+    "fcfa131ddd7b2035",
+    [
+     1
+    ]
+   ],
+   "builder": [
+    "ba08d376eb049ee0",
+    [
+     2
+    ]
+   ],
+   "builder, altered nested": [
+    "ea5a73ba5bd10db9",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "070788d12ba80246",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExactTaskExecutionAuthorization": {
+   "the real document": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "wrong schema": [
+    "7e1ff017103d4ab8",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong authorization_id": [
+    "9743feeb9caec8da",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     4,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without authorization_id": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong execution_requirements": [
+    "073cb4c14fa7a30c",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without execution_requirements": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong execution_requirements_sha256": [
+    "1a9d36799cd8d3a6",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_requirements_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_proof_sha256": [
+    "652e81fe8ec6d956",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_proof_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_sha256": [
+    "a2bb214ad793c4d3",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_signature_sha256": [
+    "d57c03a26541c47c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_signature_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong admission_packet_sha256": [
+    "edbc5f7b85e9888d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_packet_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong start_receipt_sha256": [
+    "74b56ed6f2b374ec",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_receipt_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong repository": [
+    "8439ed503bff0eff",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without repository": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong base_sha": [
+    "6bb3ed6b1471a525",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without base_sha": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong requested_main_sha": [
+    "f128bb5dc785918d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without requested_main_sha": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong trial_id": [
+    "917c469c3c357173",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trial_id": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong operator_surface": [
+    "72b05506f84418a1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without operator_surface": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong selected_pilot_task_id": [
+    "f1eea7683080773e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selected_pilot_task_id": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong workspace_root_path_sha256": [
+    "5a2ffcecaf44980f",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without workspace_root_path_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong local_commits_allowed_by_human_scope": [
+    "a281cabaa90f373a",
+    [
+     2,
+     3,
+     4,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commits_allowed_by_human_scope": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorizer_actor_id": [
+    "972530b30bcf668a",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     4,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_authorizer_actor_id": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong authorized_at_utc": [
+    "e73027da58217e64",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without authorized_at_utc": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong expires_at_utc": [
+    "6a684f82484ff983",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without expires_at_utc": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong execution_nonce_sha256": [
+    "e49a8a2d3399d631",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     4,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_nonce_sha256": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong notes": [
+    "67eabacb3f352aff",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     4,
+     0,
+     0,
+     0,
+     0
+    ]
+   ],
+   "without notes": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong human_execution_intent": [
+    "cef5c726470c0711",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without human_execution_intent": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong one_shot_execution_required": [
+    "21fdfb38385044a6",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without one_shot_execution_required": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorization_consumed": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without execution_authorization_consumed": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong human_task_execution_authorization_verified": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without human_task_execution_authorization_verified": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_admission_observed": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without task_execution_admission_observed": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without task_execution_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_started": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without task_execution_started": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "64862077a1f43ebc",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "fbdc9897f9adde0b",
+    [
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     2
+    ]
+   ],
+   "without authority": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "293c8d00a631a1fa",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "6d6442feb23a0d34",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "416ba277a1a4f611",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "293c8d00a631a1fa",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "6d6442feb23a0d34",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "416ba277a1a4f611",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "293c8d00a631a1fa",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "6d6442feb23a0d34",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "416ba277a1a4f611",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "293c8d00a631a1fa",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "6d6442feb23a0d34",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "416ba277a1a4f611",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "5ab4f0d24d13b304",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     4
+    ]
+   ],
+   "root is OrderedDict": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "nested is OrderedDict": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "root is UserDict": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "nested is UserDict": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "root is dict subclass": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "nested is dict subclass": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "root is proxy": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "nested is proxy": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "text subclass at the root": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "text subclass as a key": [
+    "5639a2f3d6dba337",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "2aee82f3f5a5001a",
+    [
+     4
+    ]
+   ],
+   "not a mapping": [
+    "90e8f0a9a928b5e3",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "f8e43a901a6fe4fc",
+    [
+     4
+    ]
+   ],
+   "child passive: built": [
+    "f8e43a901a6fe4fc",
+    [
+     3
+    ]
+   ],
+   "child passive: wrong": [
+    "333aa4ac137c0642",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: read": [
+    "f8e43a901a6fe4fc",
+    [
+     4
+    ]
+   ],
+   "child has its own _check: built": [
+    "f8e43a901a6fe4fc",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "333aa4ac137c0642",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "f8e43a901a6fe4fc",
+    [
+     4
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "f8e43a901a6fe4fc",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "333aa4ac137c0642",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     4
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "333aa4ac137c0642",
+    [
+     3
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "f8e43a901a6fe4fc",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "f8e43a901a6fe4fc",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "2405cac624185e5a",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "2aee82f3f5a5001a",
+    [
+     3
+    ]
+   ],
+   "constructor, altered nested": [
+    "1dccaed292c09231",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "2f10c698dac8b2a6",
+    [
+     0
+    ]
+   ],
+   "replace, read for real": [
+    "2aee82f3f5a5001a",
+    [
+     3
+    ]
+   ],
+   "replace, altered nested": [
+    "1dccaed292c09231",
+    [
+     1
+    ]
+   ],
+   "replace, wrong hash": [
+    "333aa4ac137c0642",
+    [
+     2
+    ]
+   ],
+   "builder, read for real": [
+    "2aee82f3f5a5001a",
+    [
+     5
+    ]
+   ],
+   "notes: none": [
+    "7629e6cf0be56007",
+    [
+     4
+    ]
+   ],
+   "notes, constructor: none": [
+    "7629e6cf0be56007",
+    [
+     3
+    ]
+   ],
+   "notes, builder: none": [
+    "7629e6cf0be56007",
+    [
+     5
+    ]
+   ],
+   "notes: one": [
+    "2d1e9ab651dddbb4",
+    [
+     4
+    ]
+   ],
+   "notes, constructor: one": [
+    "2d1e9ab651dddbb4",
+    [
+     3
+    ]
+   ],
+   "notes, builder: one": [
+    "2d1e9ab651dddbb4",
+    [
+     5
+    ]
+   ],
+   "notes: sixteen": [
+    "fe0220f68ad9f289",
+    [
+     4
+    ]
+   ],
+   "notes, constructor: sixteen": [
+    "fe0220f68ad9f289",
+    [
+     3
+    ]
+   ],
+   "notes, builder: sixteen": [
+    "fe0220f68ad9f289",
+    [
+     5
+    ]
+   ],
+   "notes: seventeen": [
+    "1c2332b7244603f1",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: seventeen": [
+    "1c2332b7244603f1",
+    [
+     1
+    ]
+   ],
+   "notes, builder: seventeen": [
+    "1c2332b7244603f1",
+    [
+     1
+    ]
+   ],
+   "notes: far too many": [
+    "1c2332b7244603f1",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: far too many": [
+    "1c2332b7244603f1",
+    [
+     1
+    ]
+   ],
+   "notes, builder: far too many": [
+    "1c2332b7244603f1",
+    [
+     1
+    ]
+   ],
+   "notes: twice the same": [
+    "1d5f82afcc838eb9",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: twice the same": [
+    "1d5f82afcc838eb9",
+    [
+     1
+    ]
+   ],
+   "notes, builder: twice the same": [
+    "1d5f82afcc838eb9",
+    [
+     1
+    ]
+   ],
+   "notes: an empty one": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: an empty one": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: an empty one": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: space around": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: space around": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: space around": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: a zero byte": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a zero byte": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a zero byte": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: as long as may be": [
+    "42e2245f6b14af49",
+    [
+     4
+    ]
+   ],
+   "notes, constructor: as long as may be": [
+    "42e2245f6b14af49",
+    [
+     3
+    ]
+   ],
+   "notes, builder: as long as may be": [
+    "42e2245f6b14af49",
+    [
+     5
+    ]
+   ],
+   "notes: too long": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: too long": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: too long": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: not text": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: not text": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: not text": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: nothing in it": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: nothing in it": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: nothing in it": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: a list in it": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a list in it": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a list in it": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: a document in it": [
+    "7859f423208e4756",
+    [
+     2
+    ]
+   ],
+   "notes, constructor: a document in it": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a document in it": [
+    "7859f423208e4756",
+    [
+     1
+    ]
+   ],
+   "notes: a tuple": [
+    "d9b7b6b663320d61",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: a tuple": [
+    "2d1e9ab651dddbb4",
+    [
+     3
+    ]
+   ],
+   "notes, builder: a tuple": [
+    "2d1e9ab651dddbb4",
+    [
+     5
+    ]
+   ],
+   "notes: text": [
+    "d9b7b6b663320d61",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: text": [
+    "b2935b34bdb7e1d6",
+    [
+     1
+    ]
+   ],
+   "notes, builder: text": [
+    "b2935b34bdb7e1d6",
+    [
+     1
+    ]
+   ],
+   "notes: list subclass": [
+    "2d1e9ab651dddbb4",
+    [
+     4
+    ]
+   ],
+   "notes, constructor: list subclass": [
+    "2d1e9ab651dddbb4",
+    [
+     3
+    ]
+   ],
+   "notes, builder: list subclass": [
+    "2d1e9ab651dddbb4",
+    [
+     5
+    ]
+   ],
+   "notes: text subclass in it": [
+    "2d1e9ab651dddbb4",
+    [
+     4
+    ]
+   ],
+   "notes, constructor: text subclass in it": [
+    "2d1e9ab651dddbb4",
+    [
+     3
+    ]
+   ],
+   "notes, builder: text subclass in it": [
+    "2d1e9ab651dddbb4",
+    [
+     5
+    ]
+   ],
+   "notes: a set": [
+    "d9b7b6b663320d61",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: a set": [
+    "b2935b34bdb7e1d6",
+    [
+     1
+    ]
+   ],
+   "notes, builder: a set": [
+    "b2935b34bdb7e1d6",
+    [
+     1
+    ]
+   ],
+   "notes: missing": [
+    "d9b7b6b663320d61",
+    [
+     0
+    ]
+   ],
+   "notes, constructor: missing": [
+    "b2935b34bdb7e1d6",
+    [
+     1
+    ]
+   ],
+   "notes, builder: missing": [
+    "b2935b34bdb7e1d6",
+    [
+     1
+    ]
+   ],
+   "builder": [
+    "2aee82f3f5a5001a",
+    [
+     5
+    ]
+   ],
+   "builder, altered nested": [
+    "1dccaed292c09231",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "2f10c698dac8b2a6",
     [
      0
     ]

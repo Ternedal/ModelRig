@@ -12,7 +12,7 @@ from single_read_baseline import COMMIT, Subject, load, places, verdict
 
 
 class SingleReadChecks:
-    """Mixin. Set: name (one of the seven types)."""
+    """Mixin. Set: name (one of the ten types)."""
 
     name = ""
 
@@ -44,12 +44,16 @@ class SingleReadChecks:
                     saved.add(group)
         self.assertIn("the real document", saved)
         for group in saved:
-            self.assertTrue(group == "the real document" or group.startswith("wrong "), group)
+            self.assertTrue(group == "the real document" or group.startswith(("wrong ", "notes: ")), group)
+        self.assertFalse(saved & {"notes: list subclass", "notes: text subclass in it", "notes: a tuple"})
 
     def test_the_baseline_asks_what_it_should(self):
         for group in ("root is OrderedDict", "nested is UserDict", "text subclass inside", "child passive: read"):
             self.assertGreater(self.expected[group][1][0], 1, group)
         self.assertGreater(self.expected["builder"][1][0], 1)
+        for way in ("builder", "replace"):
+            self.assertGreaterEqual(self.expected[f"{way}, read for real"][1][0], 1)
+        self.assertEqual("notes" in self.subject.document, "notes: one" in self.expected)
         # A subclass's own _check changes nothing: it is answered as a passive one.
         for way in ("read", "built", "wrong"):
             passive = self.expected[f"child passive: {way}"]
