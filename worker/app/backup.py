@@ -433,7 +433,8 @@ def _is_conversation(path: str) -> bool:
     """Whether a name is one of the backend's, in its folder, also if the folder is come to by another way."""
     if os.path.normcase(os.path.realpath(os.path.dirname(path))) != os.path.normcase(_conversations_folder()):
         return False
-    return any(conversation_logs.is_the_backends(os.path.basename(name)) for name in (path, os.path.realpath(path)))  # Windows has short names too
+    # Windows has short names too, and those are its own. What a link leads to is another file, wherever it is.
+    return any(conversation_logs.is_the_backends(os.path.basename(name)) for name in ((path,) if os.path.islink(path) else (path, os.path.realpath(path))))
 
 
 def _backends_files() -> list[str]:
@@ -445,17 +446,20 @@ def _backends_files() -> list[str]:
         return []
 
 
-def _on_the_disk(paths: list[str]) -> set[tuple[int, int]]:
-    """Which files they are, by whatever names and links."""
-    found = set()
+def _on_the_disk(paths: list[str]) -> tuple[set[tuple[int, int]], bool]:
+    """Which files they are, by whatever names and links, and whether that is told of all of them."""
+    found, all_told = set(), True
     for path in paths:
         try:
             there = os.stat(path)
-        except OSError:  # gone meanwhile, a link to nothing, or the lock, which nobody can look at on Windows
+        except OSError:  # taken away since it was listed, or out of reach
+            all_told = False
             continue
         if there.st_ino:
             found.add((there.st_dev, there.st_ino))
-    return found
+        else:
+            all_told = False
+    return found, all_told
 
 
 def _add_conversations(tar: tarfile.TarFile, folder: str) -> dict:
@@ -550,12 +554,16 @@ def _create(out_dir: str, work: str) -> str:
                     manifest["files"][it.key] = _add_conversations(tar, it.path)
                     continue
                 files, links = _walk(it.path)
-                conversations = _on_the_disk(_backends_files())
+                # The lock holds nothing, and nobody can look at it on Windows. If one of the others went before it was
+                # known which file it is, it can be here by another name: then this backup has 30 days too.
+                conversations, all_told = _on_the_disk([path for path in _backends_files() if conversation_logs.is_one_of_its(os.path.basename(path))])
+                if not all_told:
+                    manifest["unsure"] = [CONVERSATIONS_KEY]
                 left_out += [f"{it.key}/{os.path.relpath(link, it.path)}".replace(os.sep, "/") for link in links]
                 for f in files:
                     if _is_conversation(f):
                         continue  # it is in the backup as what it is, and must not come back as a note
-                    if _on_the_disk([f]) & conversations:
+                    if _on_the_disk([f])[0] & conversations:
                         left_out.append(f"{it.key}/{os.path.relpath(f, it.path)}".replace(os.sep, "/"))  # another name of one
                         continue
                     # A note is copied as the file it is, whatever is in it, and so is what lies beside it. Copied
@@ -742,8 +750,8 @@ def _may_hold(archive: BinaryIO) -> bool | str:
         return True
     if any(conversation_logs.id_of(name) for name in manifest["files"].get(CONVERSATIONS_KEY, {}).get("files", ())):
         return True  # Anders, 29/12: conversations too, and an answer in one can be built on a memory
-    if seen.conversations:
-        return True  # a copy of one among the notes
+    if seen.conversations or manifest.get("unsure"):
+        return True  # a copy of one among the notes, or what may be one
     main = f"data/{MEMORY_KEY}"
     if any(whose not in (AGENT3, NEW) for member, whose in seen.memories.items() if member != main):
         return True  # among the notes, also in the old format: a log need not say whose it is
@@ -1284,7 +1292,7 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
                     clashes += [dest] if os.path.lexists(dest) else []
             if merged != here:
                 list_of_deleted = its_list, merged
-            if total > conversation_logs.MAX_ALL or len(gone) + len(in_folder) > conversation_logs.MAX_IDS:
+            if total > conversation_logs.MAX_ALL or len(gone.keys() | (in_folder.keys() - {""})) > conversation_logs.MAX_IDS:
                 raise ValueError("the conversations here and those in the backup are together more than Kaliv reads. Nothing has been changed")
         else:
             for rel, digest in meta["files"].items():

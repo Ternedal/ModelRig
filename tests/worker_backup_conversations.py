@@ -6,6 +6,7 @@ one at $MODELRIG_BIN; without it that is said. Run: PYTHONPATH=worker python3 te
 import io
 import json
 import os
+import random
 import shutil
 import socket
 import subprocess
@@ -183,6 +184,21 @@ with mock.patch.object(logs, "MAX_ALL", len(sound) + 10):
     rig({f"{B}.jsonl": log(B, "to")})
     check("more than Kaliv reads" in refused(lone, force=True) and set(there()) == {f"{B}.jsonl"}, "more than the backend can read together is refused")
 
+for what, archive_log in (("a field of another kind of event", log(A).replace(b"}", b',"media_jobs":[{"unknown":"field"}]}')), ("a number that is too great", log(A).replace(b"}", b',"seq":9223372036854775808}')), ("no whole line", log(A)[:50])):
+    rig({f"{A}.jsonl": archive_log})
+    hurt = made()
+    rig({f"{A}.jsonl": sound})
+    backup.restore(hurt, force=True)
+    check(there()[f"{A}.jsonl"] == sound and backup.verify(hurt)["unreadable"] == [f"{A}.jsonl"], f"one in the backup with {what} does not take the place of a sound one, with --force")
+for tail in (b'{"v":\\', b'{"v":1,\xc3'):
+    rig({f"{A}.jsonl": sound + tail})
+    check(A in refused(whole) and backup.restore(whole, force=True)["replaced"] == [A], f"{tail} is no write that was cut off")
+with mock.patch.object(logs, "MAX_IDS", 2):
+    for files, fits in (({LIST: gone(A) + gone(B)}, True), ({LIST: gone(A), f"{B}.jsonl": log(B)}, True), ({LIST: gone(A) + gone(B), f"{A}.jsonl": log(A)}, True), ({LIST: gone(A) + gone(B), f"{C}.jsonl": log(C)}, False)):
+        rig(files | {".owner.lock": b""})
+        why = refused(made(), force=True)
+        check(("more than Kaliv reads" in why) is not fits, f"{len(files)} files with {'just as many' if fits else 'more'} ids {'are put back on their own rig' if fits else 'are refused'}", why)
+
 print("the same file by another name")
 NOTES = DATA / "notes"
 
@@ -201,6 +217,35 @@ for how in (os.link,) if os.name == "nt" else (os.link, os.symlink):
         (NOTES / "min.md").write_bytes(b"min")
         archive = made()
         check(filed(archive, "notes") == ["min.md"] and backup.verify(archive)["left_out"] == ["notes/min kopi.txt"], f"{how.__name__}: a log is not taken in as a note, deleted {deleted_too}", filed(archive, "notes"))
+# One is deleted between the look at what there is and the look at which files they are, and a note is the same file.
+for start in (b"hurt", b""):
+    clean()
+    rig({f"{A}.jsonl": start + sound})
+    os.link(HERE / f"{A}.jsonl", NOTES / "min kopi.txt")
+
+    def and_deleted(real=backup._backends_files):
+        listed = real()
+        (HERE / LIST).write_bytes(gone(A))
+        (HERE / f"{A}.jsonl").unlink(missing_ok=True)
+        return listed
+
+    with mock.patch.object(backup, "_backends_files", and_deleted):
+        archive = made()
+    archive = aged(archive, 50 if start else 51)
+    backup.prune(str(OUT))
+    check(not Path(archive).exists(), f"one that is deleted meanwhile, {'hurt' if start else 'whole'}, does not outlive the 30 days as a note")
+clean()
+rig({f"{A}.jsonl": sound})
+check("unsure" not in backup._read_manifest(made()), "and nothing is unsure in a backup where nothing went")
+if os.name != "nt":
+    outside = DATA / "00000000-0000-4000-8000-0000000000ff.jsonl"
+    outside.write_bytes(b"helt almindelig")
+    (HERE / "min note.txt").symlink_to(outside)
+    (HERE / "alias.txt").symlink_to(HERE / f"{A}.jsonl")
+    with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(HERE)}):
+        archive = made()
+    check(filed(archive, "notes") == ["min note.txt"] and backup.verify(archive)["left_out"] == ["notes/alias.txt"], "a link to a file that only is called as one is a note, and one to a real one is said", (filed(archive, "notes"), backup.verify(archive)["left_out"]))
+    outside.unlink()
 clean()
 rig({})
 (NOTES / "kopi.txt").write_bytes(sound)
@@ -233,7 +278,7 @@ rig({LIST: torn})
 backup.restore(whole)
 check(set(logs.deleted(there()[LIST])) == {A, C} and there()[LIST].endswith(b"\n") and set(there()) == {f"{B}.jsonl", LIST}, "a last line that was cut off counts, if it says which", there())
 twice = f'{{"id":"{A}","ID":"{B}","at":"2026-12-30T12:00:00Z","device":"d"}}'.encode()
-for what, content in (("a time that is none", gone(C).replace(b"2026-12-30", b"2026-13-30")), ("no time", gone(C).replace(b"2026-12-30T12", b"0001-01-01T00")), ("a field in other letters", twice + b"\n"),
+for what, content in (("no text", gone(C).replace(b"2026", b"\xff026")), ("a time that is none", gone(C).replace(b"2026-12-30", b"2026-13-30")), ("no time", gone(C).replace(b"2026-12-30T12", b"0001-01-01T00")), ("a field in other letters", twice + b"\n"),
                       ("one in the last line", twice), ("a field more", gone(C).replace(b"}", b',"x":1}')), ("a line in it", b"{}\n" + gone(C)), ("its end", gone(C) + b'{"id":"12'), ("an id that is none", gone(C).replace(C.encode(), b"x"))):
     bad = {LIST: content}
     rig(bad)
@@ -247,6 +292,15 @@ for what, content in (("a time that is none", gone(C).replace(b"2026-12-30", b"2
     with mock.patch.object(backup, "_files_of", side_effect=lambda manifest, real=backup._files_of: [about.pop("damaged", None) for about in manifest["files"].values()] and real(manifest)):
         check("damaged in the backup" in refused(hurt), "it is seen in the list itself, whatever the archive says of it")
     check("damaged in the backup" in refused(hurt), "it does not put conversations back that may be deleted")
+    clean()
+    (NOTES / "min.md").write_bytes(b"min")
+    rig(bad)
+    with_note = made()
+    (NOTES / "min.md").unlink()
+    rig({})
+    backup.restore(with_note, skip_damaged=True)
+    check((NOTES / "min.md").read_bytes() == b"min" and there() == {}, "and a note in the same backup is put back without them")
+    clean()
     backup.restore(hurt, skip_damaged=True)
     check(there() == {}, "but the rest can be")
 
@@ -367,6 +421,8 @@ else:
         "control": first(title="a\tb"), "label": first(model="a b"), "long label": first(model="x" * 101), "job": then(media_jobs=[{"job_id": "x", "kind": "image"}]), "two jobs": then(media_jobs=[job, job]),
         "kind": then(kind="other"), "unknown field": then(more="x"), "time": base.replace(b"2026-12-30", b"2026-02-30"), "no time": base.replace(b"2026-12-30T12:00:00.123Z", b"0001-01-01T00:00:00Z"), "hour": base.replace(b"T12:", b"T24:"),
         "device": base.replace(b'"device":"d"', b'"device":""'), "empty line": base + b"\n", "array": b"[]\n", "no text": first() + event(2, "message", **{k: v for k, v in m.items() if k != "content"}), "bad inside": base + b'{"v":1,xx',
+        "a job of another kind of event": first(media_jobs=[{"unknown": "field"}]), "numbers as jobs": first(media_jobs=[1]), "seq too great": first(seq=2**63), "id as number": then(media_jobs=[{"job_id": 1, "kind": "image"}]),
+        "escape outside a text": base + b'{"v":\\', "half a sign outside a text": base + b'{"v":1,\xc3', "no such escape": base + b'{"v":"\\x', "leading zero": base + b'{"v":01', "half a word": base + b'{"v":tx',
         "closed twice": base + b'{"v":1}}', "carriage": base.replace(b"}\n", b"}\r\n", 1) + b"x",
     }
     lots, files = {}, {}
@@ -377,8 +433,21 @@ else:
     here = {ident: logs.is_sound(ident, files[f"{ident}.jsonl"]) for ident in lots}
     lists = {"one": gone(A), "two": gone(A) + gone(B), "twice": gone(A) + gone(A), "cut off": gone(A) + gone(B)[:70], "whole without end": gone(A) + gone(B)[:-1], "none": b"",
              "time": gone(A).replace(b"2026-12-30", b"2026-13-30"), "no time": gone(A).replace(b"2026-12-30T12", b"0001-01-01T00"), "names none": gone(A) + b'{"id":"12', "field": gone(A).replace(b"}", b',"x":1}'),
+             "no text": gone(A).replace(b"2026", b"\xff026"), "no text, last": gone(A).replace(b"2026", b"\xff026")[:-1],
              "in other letters": twice + b"\n", "in other letters, last": twice, "id": gone(A).replace(A.encode(), b"x"), "empty line": gone(A) + b"\n", "offset": gone(A).replace(b"00Z", b"00+01:00")}
-    strict = {"in other letters", "in other letters, last", "offset"}  # the backend reads these, and never writes them
+    # And logs that are hurt by chance. None may be called sound here that is not read there.
+    chance, whole_one = random.Random(3), then(content='æ\\" x', media_jobs=[job]) + event(3, "title", title="Ø") + event(4, "message", **{**m, "seq": 2, "client_message_id": str(uuid.uuid4())})
+    bits = [b"\\", b'"', b"{", b"}", b"[", b"]", b",", b":", b"\n", b"\xc3", b"\x00", b"0", b"9" * 20, b"null", b"tru", b"-", b"1e5", b".5", b"\\u12", b'"media_jobs":[{"a":1}],', b'"seq":7,', b'"V":2,', b" "]
+    hurt_ones = {}
+    for number in range(700):
+        raw, ident = bytearray(whole_one), str(uuid.UUID(int=5000 + number, version=4))
+        if chance.random() < 0.5:
+            del raw[chance.randrange(1, len(raw)):]
+        for _ in range(chance.randint(0, 2)):
+            at = chance.randrange(len(raw))
+            raw[at:at + chance.choice((0, 0, 1, 1, chance.randint(2, 30)))] = chance.choice(bits)
+        hurt_ones[f"{ident}.jsonl"] = bytes(raw).replace(A.encode(), ident.encode())
+    strict = {"in other letters", "in other letters, last", "no text, last", "offset"}  # the backend reads these, and never writes them
 
     rig({})
     with Backend():
@@ -399,7 +468,7 @@ else:
         with mock.patch.dict(os.environ, {"MODELRIG_DATA": str(DATA / "another" / "devices.json"), "MODELRIG_CONVERSATIONS_DIR": str(HERE)}):
             check("stop Kaliv" in refused(running, force=True), "a restore does not go under it, also with another device list")
     kept = there()
-    rig(files)
+    rig(files | hurt_ones)
     with Backend():
         read, cursor = {}, ""
         while True:
@@ -409,6 +478,11 @@ else:
             cursor = page.get("next_cursor") or ""
             if not cursor:
                 break
+    by_chance = {name[:-6]: logs.is_sound(name[:-6], content) for name, content in hurt_ones.items()}
+    wrongly = [hurt_ones[f"{ident}.jsonl"][-90:] for ident, sound_here in by_chance.items() if sound_here and not read.get(ident)]
+    stricter = [hurt_ones[f"{ident}.jsonl"] for ident, sound_here in by_chance.items() if not sound_here and read.get(ident)]
+    check(not wrongly and 100 < sum(by_chance.values()) < 600, f"{len(by_chance)} hurt by chance: {sum(by_chance.values())} are sound here and there, {len(stricter)} only there", (wrongly[:3], sum(by_chance.values())))
+    read = {ident: is_read for ident, is_read in read.items() if ident in here}
     check(here == read and [lots[ident] for ident in here if here[ident]] == list(good), f"{len(lots)} logs are read here as the backend reads them", [(lots[i], here[i], read.get(i)) for i in here if here[i] != read.get(i)])
     for what, content in lists.items():
         rig({LIST: content, f"{A}.jsonl": sound, f"{B}.jsonl": log(B, "to")})

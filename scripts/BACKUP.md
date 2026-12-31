@@ -255,7 +255,8 @@ They are in the backup from schema 3 on, as the backend keeps them (`conversatio
 - The restore needs the backend to be stopped, also one with another device list that uses the same folder.
 - **Among the notes** a conversation is not taken in as a note: not where the one folder is in the other, and not by a
   link or a hard link to it, which is said as `NOT IN THE BACKUP`. A copy among the notes is taken in, and gives the
-  backup 30 days too, if it is a file that begins as a log does. In an archive, or with something before it, it is not seen.
+  backup 30 days too, if it is a file that begins as a log does. In an archive, or with something before it, it is not seen. If the backend
+  takes a conversation away in the moment the backup looks for them, it gets 30 days whatever is in it.
 
 ## Guarantees
 

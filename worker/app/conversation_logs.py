@@ -6,7 +6,6 @@ backup: what is on the list of either stays deleted, and of two logs where one g
 """
 from __future__ import annotations
 
-import codecs
 import json
 import os
 import re
@@ -20,12 +19,15 @@ _ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _LOG = re.compile(rf"({_ID})\.jsonl")
 # As the backend reads a last line that was cut off: the id is written first.
 _BEGINS = re.compile(rf'\{{"id":"({_ID})"'.encode())
-_TOMBSTONE = re.compile(rf'\{{"id":"({_ID})","at":"([^"\\]*)","device":"[A-Za-z0-9_-]{{1,64}}"\}}'.encode())
+_TOMBSTONE = re.compile(rf'\{{"id":"({_ID})","at":"([0-9T:.Z-]*)","device":"[A-Za-z0-9_-]{{1,64}}"\}}'.encode())
 _TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.(\d{1,9}))?Z", re.ASCII)
 _DEVICE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _LABEL = re.compile(r"[A-Za-z0-9._:/+@-]*")
 _FIELDS = {"v": int, "rev": int, "type": str, "at": str, "device": str, "id": str, "title": str, "source": str, "model": str,
            "seq": int, "client_message_id": str, "role": str, "content": str, "media_jobs": list}
+_IN_ALL = ("v", "rev", "type", "at", "device")
+_ITS_OWN = {"created": ("id", "title", "source", "model"), "title": ("title",), "message": ("seq", "client_message_id", "role", "content", "media_jobs")}
+_DIGITS, _HEX, _ESCAPED = ({bytes([one]) for one in signs} for signs in (b"0123456789", b"0123456789abcdefABCDEF", b'"\\/bfnrt'))
 _OWNER = ".owner.lock"
 # The backend's own limits (model.go). What is beyond them is on the disk, and is not read.
 MAX_IDS, MAX_LOG, MAX_ALL = 200_000, 64 << 20, 1 << 30
@@ -112,20 +114,23 @@ def _json(text: str):
 
 
 def _follows(event: object, ident: str, rev: int, seq: int, said: set[str]) -> bool:
-    """Whether the backend takes an event as the next one of the conversation (model.go, check). What it reads and
-    never writes, such as a field in other letters, is not taken here: no log is called sound that it does not read."""
-    if not isinstance(event, dict) or any(key not in _FIELDS or type(value) is not _FIELDS[key] for key, value in event.items()):
+    """Whether the backend takes an event as the next one of the conversation (model.go, check). Only what it writes in
+    one of that type is taken: it reads the other fields too, and refuses the log for them, or does not, by rules of its own."""
+    if not isinstance(event, dict) or event.get("type") not in _ITS_OWN:
+        return False
+    kind = event["type"]
+    if any(key not in _FIELDS or type(value) is not _FIELDS[key] or key not in (*_IN_ALL, *_ITS_OWN[kind]) for key, value in event.items()):
         return False
     get = event.get
     if get("v") != 1 or get("rev") != rev + 1 or not _when(get("at")) or not _DEVICE.fullmatch(get("device", "")):
         return False
-    if (get("type") == "created") != (rev == 0):
+    if (kind == "created") != (rev == 0):
         return False
-    if get("type") == "created":
+    if kind == "created":
         return get("id") == ident and _title(get("title", "")) and all(len(get(label, "")) <= 100 and _LABEL.fullmatch(get(label, "")) for label in ("source", "model"))
-    if get("type") == "title":
+    if kind == "title":
         return "title" in event and _title(event["title"])
-    if get("type") != "message" or get("seq") != seq + 1 or "content" not in event or get("role") not in ("user", "assistant"):
+    if get("seq") != seq + 1 or "content" not in event or get("role") not in ("user", "assistant"):
         return False
     jobs = get("media_jobs", [])
     whole = all(isinstance(job, dict) and job.keys() == {"job_id", "kind"} and isinstance(job["job_id"], str) and re.fullmatch(r"[0-9a-f]{32}", job["job_id"]) and job["kind"] in ("image", "video") for job in jobs)
@@ -138,36 +143,101 @@ def _title(title: str) -> bool:
     return len(title) <= 200 and len(title.encode()) <= 800 and not any(unicodedata.category(sign) == "Cc" for sign in title)
 
 
+class _Ends(Exception):
+    """The bytes end before the value does."""
+
+
+def _value(raw: bytes, at: int) -> int:
+    """Where the JSON value that begins at [at] ends. By bytes, as the backend's own reader goes: _Ends if there is too
+    little, and ValueError at the first one that cannot be there."""
+
+    def sign(where: int) -> bytes:
+        if where >= len(raw):
+            raise _Ends
+        return raw[where:where + 1]
+
+    def past(where: int) -> int:
+        while sign(where) in b" \t\r\n":
+            where += 1
+        return where
+
+    def text(where: int) -> int:
+        if sign(where) != b'"':
+            raise ValueError("no text")
+        where += 1
+        while (one := sign(where)) != b'"':
+            if one < b" ":
+                raise ValueError("a control character")
+            if one == b"\\":
+                where += 1
+                if sign(where) == b"u":
+                    for _ in range(4):
+                        where += 1
+                        if sign(where) not in _HEX:
+                            raise ValueError("no such character")
+                elif sign(where) not in _ESCAPED:
+                    raise ValueError("no such escape")
+            where += 1
+        return where + 1
+
+    at = past(at)
+    first = sign(at)
+    if first == b'"':
+        return text(at)
+    if first in (b"{", b"["):
+        end = b"}" if first == b"{" else b"]"
+        at = past(at + 1)
+        if sign(at) == end:
+            return at + 1
+        while True:
+            if first == b"{":
+                at = past(text(past(at)))
+                if sign(at) != b":":
+                    raise ValueError("no colon")
+                at += 1
+            at = past(_value(raw, at))
+            if sign(at) == end:
+                return at + 1
+            if sign(at) != b",":
+                raise ValueError("no comma")
+            at += 1
+    for word in (b"true", b"false", b"null"):
+        if first == word[:1]:
+            for number in range(len(word)):
+                if sign(at + number) != word[number:number + 1]:
+                    raise ValueError("no such word")
+            return at + len(word)
+    if first == b"-":
+        at += 1
+    if sign(at) not in _DIGITS:
+        raise ValueError("no value")
+    at = at + 1 if sign(at) == b"0" else _digits(sign, at)
+    if sign(at) == b".":
+        at = _digits(sign, at + 1)
+    if sign(at) in (b"e", b"E"):
+        at = _digits(sign, at + 2 if sign(at + 1) in (b"+", b"-") else at + 1)
+    return at
+
+
+def _digits(sign, at: int) -> int:
+    if sign(at) not in _DIGITS:
+        raise ValueError("no digit")
+    while sign(at) in _DIGITS:
+        at += 1
+    return at
+
+
 def _cut_off(tail: bytes) -> bool:
     """Whether this is the beginning of one line, so a write that was cut off. A whole line without its end is not,
     nor is anything else: the backend does not guess at those, and calls the conversation unavailable."""
     if not tail.startswith(b"{"):
         return False
     try:
-        text = codecs.getincrementaldecoder("utf-8")().decode(tail)  # the last sign can be cut off too
-    except UnicodeDecodeError:
+        _value(tail, 0)
+    except _Ends:
+        return True
+    except (ValueError, RecursionError):
         return False
-    text = re.sub(r"(?<!\\)((?:\\\\)*)\\(?:u[0-9a-fA-F]{0,3})?\Z", r"\1", text)
-    open_ones, in_text, skip = [], False, False
-    for sign in text:
-        if skip:
-            skip = False
-        elif in_text:
-            in_text, skip = sign != '"', sign == "\\"
-        elif sign == '"':
-            in_text = True
-        elif sign in "{[":
-            open_ones.append("}" if sign == "{" else "]")
-        elif sign in "}]":
-            if not open_ones or open_ones.pop() != sign or not open_ones:
-                return False
-    end = "".join(reversed(open_ones))
-    for more in ('"', '":0') if in_text else ("", "0", ":0", '"":0'):
-        try:
-            json.loads(text + more + end, parse_constant=_no)
-            return True
-        except ValueError:
-            continue
     return False
 
 
@@ -188,7 +258,7 @@ def is_sound(ident: str, content: bytes) -> bool:
                 said.add(event["client_message_id"])
     except (ValueError, RecursionError):
         return False
-    return not tail or _cut_off(tail)
+    return rev > 0 and (not tail or _cut_off(tail))  # one that was never begun is taken away when it starts
 
 
 def looks_like_one(content: bytes) -> bool:
