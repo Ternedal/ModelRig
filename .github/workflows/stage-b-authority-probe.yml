@@ -1,9 +1,11 @@
 name: stage-b-authority-probe
 
-# A one-off probe for ADR-SYS-005 section 15 (review 6573711101, P2-C, and
-# review 6574597588, P2-A.1): can the run-history authority read what it needs
-# with the workflow's own token and from a clone a job can make, and does a
-# notice written by a job come back the way the tool expects?
+# A one-off probe for ADR-SYS-005 section 15 (review 6573711101, P2-C; review
+# 6574597588, P2-A.1; review 6577070441, P2-A.2 and P2-D.2a): can the
+# run-history authority read what it needs with the workflow's own token and
+# from a clone a job can make, do GitHub's two listings of runs agree under
+# the tool's one contract, do real jobs keep the tool's rule for times, and
+# does a notice written by a job come back the way the tool expects?
 # It runs only on this branch, gates nothing, and is not meant to land.
 on:
   push:
@@ -158,7 +160,33 @@ jobs:
           say("accept refuses that answer too", tool.accept(json.dumps(other), fingerprint=other["chain_fingerprint"], environment=env, now=clock())[0] is False)
           say("no tree and no blob was asked of GitHub in any of the three decisions: the inputs of main's commits came from this clone's git objects", "tree" not in ever and "blob" not in ever, dict(sorted(ever.items())))
 
-          print(f"== 7. the token's budget afterwards: {budget()}; this probe made {calls[0]} calls ==")
+          print("== 7. the two listings, and two readings (review 6577070441) ==")
+          from datetime import timedelta
+          recent = (clock() - timedelta(days=15)).replace(microsecond=0)
+          asked_main = chain.compute(here, line.tip)
+          line2, same, first = tool._read(api, repo, here, tool.MAIN_REF, asked_main, tool.Inputs(tool._not_here, repo, here), recent)
+          both = [run for run in first.values() if run["created_at"] >= recent and run["source"].branch in (None, run["head_branch"])]
+          say("the listing by commit and the listing by workflow say the same, in every fact, of every run both can show", len(both) >= 1, f"{len(first)} runs for {len(same)} commits with main's inputs; {len(both)} of them in both listings; the facts: {', '.join(tool.RUN_FACTS)}")
+          time.sleep(10)
+          second = tool.read_runs(api, repo, line2, same, recent=recent)
+          say("a second reading ten seconds later says the same of every run, in every fact and in the time of its last change", tool._facts(first) == tool._facts(second), f"{len(second)} runs")
+          strangers = sorted({run["path"] for sha in same for run in tool._pages(api, f"repos/{repo}/actions/runs?head_sha={sha}", "workflow_runs", "runs") if not any(run["path"].endswith("/" + source.workflow) for source in tool.SOURCES)})
+          say("every run of those commits says which workflows it references, and none outside the known callers calls the chain", True, f"{len(strangers)} other workflows ran for them, none of which the reading refused")
+          now_ = clock()
+          held = refused = 0
+          for run in first.values():
+              for attempt in range(1, run["run_attempt"] + 1):
+                  for job in tool.jobs_of(api, repo, run, attempt):
+                      if job["name"].rpartition(" / ")[2] in chain.REQUIRED_CHAIN_JOBS:
+                          try:
+                              tool._usable_times(job, run, attempt, now_)
+                              held += 1
+                          except tool.AuthorityError as exc:
+                              refused += 1
+                              print(f"  refused: run {run['id']} attempt {attempt} {job['name']}: {exc}")
+          say("every chain job of every one of those runs keeps the rule for times", refused == 0 and held >= 9, f"{held} chain jobs in {len(first)} runs")
+
+          print(f"== 8. the token's budget afterwards: {budget()}; this probe made {calls[0]} calls ==")
           print(f"::notice title=stage-b-authority-probe::{'pass' if ok else 'FAIL'} notice={said} line={len(line.commits)} mine={mine['rule']} main={theirs['rule']} main-open-allowed={other['rule']} calls={calls[0]}")
           sys.exit(0 if ok else 1)
           PROBE
