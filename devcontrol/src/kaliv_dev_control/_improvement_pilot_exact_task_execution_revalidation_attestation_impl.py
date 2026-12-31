@@ -328,9 +328,13 @@ class PilotExactTaskExecutionRevalidationAttestation:
     schema: str = PILOT_EXACT_TASK_EXECUTION_REVALIDATION_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_packet)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExactTaskExecutionRevalidationAttestation._check(self, _require_packet)
 
-    def _check(self, require_nested: Callable[[Any], PilotExactTaskExecutionRevalidationObservationPacket]) -> None:
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExactTaskExecutionRevalidationObservationPacket],
+    ) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_REVALIDATION_ATTESTATION_SCHEMA:
             raise PilotExactTaskExecutionRevalidationAttestationError(
                 "exact-task revalidation attestation schema is unsupported"
@@ -438,7 +442,12 @@ class PilotExactTaskExecutionRevalidationAttestation:
             raise PilotExactTaskExecutionRevalidationAttestationError(
                 "revalidation packet is invalid"
             )
-        plain = plain_json_copy(data) if cls is PilotExactTaskExecutionRevalidationAttestation else None
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExactTaskExecutionRevalidationAttestation and type(value) is dict
+            else None
+        )
         if plain is not None:
             data = plain
             packet = data["packet"]

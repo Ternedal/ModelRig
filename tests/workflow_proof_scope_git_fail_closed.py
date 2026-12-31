@@ -182,7 +182,7 @@ for changed in ("android/app/src/main/Voice.kt", "android/gradle.properties"):
     check(felled({changed: "b"}) == PHONE, f"{changed}: the proofs made with the phone, and Stage A")
 for changed in ("desktop/composeApp/src/main/kotlin/App.kt", "desktop/gradlew.bat"):
     check(felled({changed: "b"}) == {"t023"}, f"{changed}: t023, which is tried in the desktop app too")
-for changed in ("scripts/physical_validation_campaign_core.py", "scripts/evidence_age.py", "scripts/proof_scope.py"):
+for changed in P._DOMMERNE:
     check(felled({changed: "b"}) == RECEIPTS, f"{changed}, a judge: only the receipts, which nobody judges again")
 moved = "scripts/measures.py"
 check(felled({moved: None, "tests/measures.py": "the same text\n" * 9}, {moved: "the same text\n" * 9}) == CHAIN,

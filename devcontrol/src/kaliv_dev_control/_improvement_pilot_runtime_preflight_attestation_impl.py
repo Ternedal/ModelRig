@@ -260,7 +260,8 @@ class PilotRuntimePreflightAttestation:
     schema: str = PILOT_RUNTIME_PREFLIGHT_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_packet)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotRuntimePreflightAttestation._check(self, _require_packet)
 
     def _check(
         self,
@@ -326,8 +327,11 @@ class PilotRuntimePreflightAttestation:
             )
         # Read from a private copy of plain JSON, the packet has been held by nobody
         # else, and is not read again. Everything else takes the ordinary way.
+        # Asked of the input itself: data is already a plain dict of it.
         plain = (
-            plain_json_copy(data) if cls is PilotRuntimePreflightAttestation else None
+            plain_json_copy(data)
+            if cls is PilotRuntimePreflightAttestation and type(value) is dict
+            else None
         )
         if plain is not None:
             data = plain

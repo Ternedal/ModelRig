@@ -242,9 +242,13 @@ class PilotExecutionAdmissionObservationPacket:
     schema: str = PILOT_EXECUTION_ADMISSION_OBSERVATION_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_requirements)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExecutionAdmissionObservationPacket._check(self, _require_requirements)
 
-    def _check(self, require_nested: Callable[[Any], PilotExecutionAdmissionRequirements]) -> None:
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExecutionAdmissionRequirements],
+    ) -> None:
         if self.schema != PILOT_EXECUTION_ADMISSION_OBSERVATION_SCHEMA:
             raise PilotExecutionAdmissionObservationError(
                 "execution-admission observation schema is unsupported"
@@ -306,7 +310,12 @@ class PilotExecutionAdmissionObservationPacket:
             raise PilotExecutionAdmissionObservationError(
                 "admission_requirements must be an object"
             )
-        plain = plain_json_copy(data) if cls is PilotExecutionAdmissionObservationPacket else None
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExecutionAdmissionObservationPacket and type(value) is dict
+            else None
+        )
         if plain is not None:
             data = plain
             requirements = data["admission_requirements"]

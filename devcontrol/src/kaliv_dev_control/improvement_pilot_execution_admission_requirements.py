@@ -188,9 +188,13 @@ class PilotExecutionAdmissionRequirements:
     schema: str = PILOT_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_consumed_receipt)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExecutionAdmissionRequirements._check(self, _require_consumed_receipt)
 
-    def _check(self, require_nested: Callable[[Any], PilotStartConsumptionReceipt]) -> None:
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotStartConsumptionReceipt],
+    ) -> None:
         if self.schema != PILOT_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA:
             raise PilotExecutionAdmissionRequirementsError("requirements schema unsupported")
         receipt = require_nested(self.start_receipt)
@@ -283,7 +287,12 @@ class PilotExecutionAdmissionRequirements:
         nested = data.get("start_receipt")
         if not isinstance(nested, Mapping):
             raise PilotExecutionAdmissionRequirementsError("start_receipt must be an object")
-        plain = plain_json_copy(data) if cls is PilotExecutionAdmissionRequirements else None
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExecutionAdmissionRequirements and type(value) is dict
+            else None
+        )
         if plain is not None:
             data = plain
             nested = data["start_receipt"]

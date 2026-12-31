@@ -301,9 +301,13 @@ class PilotExactTaskExecutionRevalidationObservationPacket:
     schema: str = PILOT_EXACT_TASK_EXECUTION_REVALIDATION_OBSERVATION_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_authorization_proof)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExactTaskExecutionRevalidationObservationPacket._check(self, _require_authorization_proof)
 
-    def _check(self, require_nested: Callable[[Any], PilotExactTaskExecutionAuthorizationProof]) -> None:
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExactTaskExecutionAuthorizationProof],
+    ) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_REVALIDATION_OBSERVATION_SCHEMA:
             raise PilotExactTaskExecutionRevalidationObservationError(
                 "exact-task revalidation observation schema is unsupported"
@@ -402,7 +406,12 @@ class PilotExactTaskExecutionRevalidationObservationPacket:
             raise PilotExactTaskExecutionRevalidationObservationError(
                 "execution_authorization_proof must be an object"
             )
-        plain = plain_json_copy(data) if cls is PilotExactTaskExecutionRevalidationObservationPacket else None
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExactTaskExecutionRevalidationObservationPacket and type(value) is dict
+            else None
+        )
         if plain is not None:
             data = plain
             proof = data["execution_authorization_proof"]

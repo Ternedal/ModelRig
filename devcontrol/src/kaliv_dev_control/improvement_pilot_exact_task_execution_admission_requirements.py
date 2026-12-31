@@ -191,9 +191,13 @@ class PilotExactTaskExecutionAdmissionRequirements:
     schema: str = PILOT_EXACT_TASK_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_satisfied_attestation)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExactTaskExecutionAdmissionRequirements._check(self, _require_satisfied_attestation)
 
-    def _check(self, require_nested: Callable[[Any], PilotExecutionAdmissionAttestationProof]) -> None:
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExecutionAdmissionAttestationProof],
+    ) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA:
             raise PilotExactTaskExecutionAdmissionRequirementsError(
                 "exact-task execution-admission requirements schema unsupported"
@@ -303,7 +307,12 @@ class PilotExactTaskExecutionAdmissionRequirements:
             raise PilotExactTaskExecutionAdmissionRequirementsError(
                 "admission_attestation_proof must be an object"
             )
-        plain = plain_json_copy(data) if cls is PilotExactTaskExecutionAdmissionRequirements else None
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExactTaskExecutionAdmissionRequirements and type(value) is dict
+            else None
+        )
         if plain is not None:
             data = plain
             proof = data["admission_attestation_proof"]

@@ -3164,28 +3164,49 @@ private fun ChatScreen(
                 TextButton(onClick = { openAttempt++ }) { Text("Prøv igen", color = KalivTheme.colors.signal) }
             }
         } else if (messages.isEmpty()) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
-                // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
-                ChatEmptyState(
-                    source = dk.ternedal.modelrig.logic.AnswerSource.text(
-                        mode = mode,
-                        hasCloudKey = store.cloudKey != null,
-                        voiceUsesCloud = voiceUsesCloud,
-                        autoCloudFallback = autoFallback,
-                    ),
-                    suggestions = listOf(
-                        "Opsummér et dokument",
-                        "Forklar en fejl i min kode",
-                        "Udkast til en e-mail",
-                    ),
-                    onSuggestion = { input = it },
-                )
+            // U5-V4b: read again after every stored change, so a conversation that was deleted or
+            // renamed meanwhile is not offered as it was. One that cannot be read is not offered.
+            val stored by ChatDb.historyChanges.collectAsState()
+            val last by produceState<ChatDb.Continue?>(null, stored, convId) {
+                value = withContext(Dispatchers.IO) { runCatching { db.toContinue(except = convId) }.getOrNull() }
             }
+            // Checked when it is pressed, not when it was drawn, and closed for every new turn in
+            // that same step: a Send that follows at once must not land in the conversation
+            // left behind (P2.2 on #2788). The draft and its picture stay in the field.
+            val goOn = { offer: ChatDb.Continue ->
+                if (!opening.closed && !busy && !recording && !voiceBusy) {
+                    val chosen = opening.begin()
+                    scope.launch {
+                        opening.choose(
+                            chosen,
+                            still = { withContext(Dispatchers.IO) { db.canContinue(offer) } },
+                            // The same way in as from the list of conversations. The attempt makes
+                            // sure it is read also when the id is the one already asked for.
+                            go = { onConvChanged(offer.id); openAttempt++ },
+                        )
+                    }
+                }
+            }
+            // Tom-tilstanden 1:1 (skaerm 1). Tilstandsteksterne fra den gamle
+            // velkomst baeres nu af routing-strippen + RAG-/Tools-chipsene.
+            ChatEmptyState(
+                source = dk.ternedal.modelrig.logic.AnswerSource.text(
+                    mode = mode,
+                    hasCloudKey = store.cloudKey != null,
+                    voiceUsesCloud = voiceUsesCloud,
+                    autoCloudFallback = autoFallback,
+                ),
+                suggestions = listOf(
+                    "Opsummér et dokument",
+                    "Forklar en fejl i min kode",
+                    "Udkast til en e-mail",
+                ),
+                onSuggestion = { input = it },
+                modifier = Modifier.weight(1f),
+                // Not while another one is being opened, nor in the middle of a spoken turn.
+                last = last?.takeIf { !opening.closed && !busy && !recording && !voiceBusy },
+                onContinue = goOn,
+            )
         } else {
             dk.ternedal.modelrig.ui.chat.ReadingList(
                 state = listState,
@@ -3299,45 +3320,34 @@ private fun ChatScreen(
                 // Pending image chip: shows an image is attached to the next
                 // message, with an ✕ to remove it before sending.
                 pendingImageB64?.let {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("🖼 Billede vedhæftet", color = KalivTheme.colors.signal, fontSize = 12.sp)
-                        Spacer(Modifier.weight(1f))
+                    dk.ternedal.modelrig.ui.chat.PendingPicture(
                         // Save the photo into the RAG index instead of (or as well
                         // as) sending it to chat: a vision model on the rig reads
                         // it and it becomes searchable knowledge. Needs a paired
                         // backend + KALIV_VISION_MODEL -- the worker says so with a
                         // clear 501 if it's off, surfaced here.
-                        TextButton(
-                            enabled = imageIngestStatus != "gemmer" && store.token != null,
-                            onClick = {
-                                val b64 = pendingImageB64 ?: return@TextButton
-                                imageIngestStatus = "gemmer"
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
-                                            ModelRigClient(store.baseUrl ?: "", store.token)
-                                                .ingestImage("foto ${java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale("da")).format(java.util.Date())}", bytes)
-                                        }
-                                    }
-                                    res.onSuccess {
-                                        imageIngestStatus = "✓ gemt i Viden (${it.chunksAdded} chunks)"
-                                        pendingImageB64 = null
-                                    }.onFailure {
-                                        imageIngestStatus = friendlyError(it)
+                        saveEnabled = imageIngestStatus != "gemmer" && store.token != null,
+                        onSave = save@{
+                            val b64 = pendingImageB64 ?: return@save
+                            imageIngestStatus = "gemmer"
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+                                        ModelRigClient(store.baseUrl ?: "", store.token)
+                                            .ingestImage("foto ${java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale("da")).format(java.util.Date())}", bytes)
                                     }
                                 }
-                            },
-                        ) {
-                            Text("＋ Gem i Viden", color = KalivTheme.colors.signal, fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { pendingImageB64 = null; imageIngestStatus = null }) {
-                            Text("✕ Fjern", color = KalivTheme.colors.textMuted, fontSize = 12.sp)
-                        }
-                    }
+                                res.onSuccess {
+                                    imageIngestStatus = "✓ gemt i Viden (${it.chunksAdded} chunks)"
+                                    pendingImageB64 = null
+                                }.onFailure {
+                                    imageIngestStatus = friendlyError(it)
+                                }
+                            }
+                        },
+                        onRemove = { pendingImageB64 = null; imageIngestStatus = null },
+                    )
                 }
                 imageIngestStatus?.let {
                     Text(it,
@@ -3743,8 +3753,9 @@ private fun ChatScreen(
                         )
                     }) else null,
                     onSend = {
-                        if (rigDeleted) {
-                            // U1-S3c: read-only; nothing is sent or queued.
+                        if (rigDeleted || opening.closed) {
+                            // U1-S3c: read-only; nothing is sent or queued. Nor while a
+                            // conversation is being opened: the draft waits for it.
                         } else if (rigOffline) {
                             // Riggen er væk: beskeden LÆGGES i kø. Den sendes
                             // først når du selv trykker Send nu bagefter —
