@@ -451,65 +451,76 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
         check(chain.parse_shadow_notice(bad) is None, f"shadow notice: {label} is not read as a report")
 
     caller_text = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
-    shadow_script = Path(tmp) / "shadow.sh"
-    shadow_script.write_text(step_script("Shadow comparison", caller_text), encoding="utf-8")
-    # D15.16: the two words are the asking job's outputs. Nothing is stored, looked up or minted.
-    for case, lookup, rule, actual, expected in (
-        ("agree", "reusable", "", "success", "agree lookup=reusable rule=- actual=success"),
-        ("disagree", "reusable", "", "failure", "disagree lookup=reusable rule=- actual=failure"),
-        ("not-asked", "none", "", "success", "would-miss lookup=none rule=- actual=success"),
-        ("nothing-said", "", "", "failure", "would-miss lookup=none rule=- actual=failure"),
-        ("a-no", "not-reusable", "pending", "success", "would-miss lookup=not-reusable rule=pending actual=success"),
-        ("run-not-finished", "reusable", "", "skipped", "not-comparable lookup=reusable rule=- actual=skipped"),
-        ("unreadable", "unreadable", "", "failure", "would-miss lookup=unreadable rule=- actual=failure"),
-        ("a-yes-with-a-rule", "reusable", "red", "failure", "would-miss lookup=unreadable rule=- actual=failure"),
-        ("a-no-without-a-rule", "not-reusable", "", "failure", "would-miss lookup=unreadable rule=- actual=failure"),
-    ):
-        code, outputs, summary = run_step(shadow_script, f"shadow-{case}", sha=same_inputs, extra={"ACTUAL": actual, "LOOKUP": lookup, "RULE": rule})
-        notices = [line for line in run_step.stdout.splitlines() if line.startswith("::notice")]
-        check(code == 0 and outputs == {} and notices == [f"::notice title={chain.SHADOW_NOTICE_TITLE}::{expected}"] and f'"outcome": "{expected.split(" ", 1)[0]}"' in summary,
-              f"shadow step, {case}: one notice states the outcome, the summary shows the report, and the step is not red ({code}, {notices})")
-        check(("::warning title=Stage B chain shadow::" in run_step.stdout) == (case == "disagree"), f"shadow step, {case}: the warning is for a disagreement only")
-        check(chain.parse_shadow_notice(notices[0].split("::", 2)[2]) is not None if notices else False, f"shadow step, {case}: the notice is a line the tool reads back")
-    code, outputs, summary = run_step(shadow_script, "shadow-no-result", sha=same_inputs, extra={"ACTUAL": "", "LOOKUP": "reusable", "RULE": ""})
-    check(code == 0 and "::notice" not in run_step.stdout and "::warning" not in run_step.stdout, "shadow step, a chain without a result: nothing is stated, and the step is not red")
 
-    # --- 8b. the asking step, run the way the runner runs it (ADR-SYS-005 D15.16) ---------
-    ask_script = Path(tmp) / "ask.sh"
+    # --- 8b. the two jobs' own steps, run the way the runner runs them (ADR-SYS-005 D15.16) ----
+    # Review 6579505844, P2.1: the code that runs is main's own, out of main's git objects. The fixture's main
+    # therefore holds the real tool as committed files: nothing is laid over a working tree, and no job has one.
+    take_script, ask_script, shadow_script = Path(tmp) / "take.sh", Path(tmp) / "ask.sh", Path(tmp) / "shadow.sh"
+    take_script.write_text(step_script("Take the code of main", caller_text), encoding="utf-8")
     ask_script.write_text(step_script("Ask the run history", caller_text), encoding="utf-8")
-    ask_repo = Path(tmp) / "ask-repo"
-    ask_repo.mkdir()
-    git(ask_repo, "init", "-q", "-b", "trunk")
-    write(ask_repo, "stage_b_chain_inputs.txt", FIXTURE_LIST.replace("scripts/stage_b_authority.py\n", ""))
-    for relative in ("devcontrol/core.py", "scripts/stage_b_chain.py", "scripts/release_fingerprint.py", ".github/workflows/_stage_b_slices.yml", ".github/workflows/exact-head-qualification.yml", "android/App.kt"):
-        write(ask_repo, relative, f"content of {relative}\n")
-    main_before_the_tool = commit_all(ask_repo, "main, before the tool was one of its inputs")
-    write(ask_repo, "stage_b_chain_inputs.txt", FIXTURE_LIST)
-    write(ask_repo, "scripts/stage_b_authority.py", "content of scripts/stage_b_authority.py\n")
-    on_main = commit_all(ask_repo, "main's tip")
-    write(ask_repo, "android/App.kt", "product change, chain inputs untouched\n")
-    product = commit_all(ask_repo, "a pull request: the inputs main has")
-    write(ask_repo, "devcontrol/core.py", "authority change\n")
-    new_inputs = commit_all(ask_repo, "a pull request: inputs main never had")
-    not_mains = {}
-    for path in chain.REQUIRED_SELF_INPUTS:
-        git(ask_repo, "checkout", "-q", "-f", "--detach", product)
-        write(ask_repo, path, (ask_repo / path).read_text(encoding="utf-8") + "# one line more\n")
-        not_mains[path] = commit_all(ask_repo, f"a pull request that changes {path}")
-    git(ask_repo, "checkout", "-q", "-f", "--detach", product)
-    git(ask_repo, "rm", "-q", "scripts/release_fingerprint.py")
-    without_one = commit_all(ask_repo, "a pull request that removes a file of the machinery")
-    fake_bin = Path(tmp) / "ask-bin"
+    shadow_script.write_text(step_script("Shadow comparison", caller_text), encoding="utf-8")
+    remote = Path(tmp) / "server" / "owner" / "repo"
+    remote.mkdir(parents=True)
+    git(remote, "init", "-q", "-b", "work")
+    git(remote, "config", "uploadpack.allowFilter", "true")
+    git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+    CODE_FILES = ("scripts/stage_b_authority.py", "scripts/stage_b_chain.py", "scripts/release_fingerprint.py")
+    write(remote, "stage_b_chain_inputs.txt", FIXTURE_LIST.replace("scripts/stage_b_authority.py\n", ""))
+    for relative in ("devcontrol/core.py", ".github/workflows/_stage_b_slices.yml", ".github/workflows/exact-head-qualification.yml", "android/App.kt"):
+        write(remote, relative, f"content of {relative}\n")
+    for relative in CODE_FILES[1:]:
+        (remote / relative).parent.mkdir(parents=True, exist_ok=True)
+        (remote / relative).write_bytes((ROOT / relative).read_bytes())
+    main_before_the_tool = commit_all(remote, "main, before the tool was one of its inputs")
+    write(remote, "stage_b_chain_inputs.txt", FIXTURE_LIST)
+    (remote / CODE_FILES[0]).write_bytes((ROOT / CODE_FILES[0]).read_bytes())
+    main_with_the_tool = commit_all(remote, "main: the tool")
+    write(remote, "android/App.kt", "another product change on main\n")
+    on_main = commit_all(remote, "main's tip")
+    write(remote, "android/App.kt", "product change, chain inputs untouched\n")
+    product = commit_all(remote, "a pull request: the inputs main has")
+    write(remote, "devcontrol/core.py", "authority change\n")
+    new_inputs = commit_all(remote, "a pull request: inputs main never had")
+    marker = Path(tmp) / "candidate-code-ran"
+    HOSTILE = f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"
+    git(remote, "checkout", "-q", "-f", "--detach", product)
+    for relative in ("scripts/stage_b_authority.py", "scripts/json.py", "scripts/subprocess.py", "platform.py", "json.py", "sitecustomize.py", "usercustomize.py"):
+        write(remote, relative, HOSTILE)
+    hostile = commit_all(remote, "a pull request whose tool, and modules beside it, are not main's")
+
+    def a_main(label: str, change) -> str:
+        """A main whose tip differs from the real one in one way."""
+        git(remote, "checkout", "-q", "-f", "--detach", on_main)
+        change()
+        return commit_all(remote, f"main where {label}")
+
+    def as_link() -> None:
+        (remote / CODE_FILES[1]).unlink()
+        os.symlink("release_fingerprint.py", remote / CODE_FILES[1])
+
+    def as_directory() -> None:
+        (remote / CODE_FILES[2]).unlink()
+        write(remote, CODE_FILES[2] + "/__init__.py", "")
+
+    odd_mains = {"one code file is a link": a_main("one code file is a link", as_link), "one code file is a directory": a_main("one code file is a directory", as_directory),
+                 "one code file is gone": a_main("one code file is gone", lambda: (remote / CODE_FILES[2]).unlink())}
+    executable = a_main("the code files are executable", lambda: [os.chmod(remote / relative, 0o755) for relative in CODE_FILES])
+    git(remote, "checkout", "-q", "-f", "work")
+    fake_bin = Path(tmp) / "fake-bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text("""#!/usr/bin/env python3
-import json, os, sys
+    # gh is a program of its own on a runner, not a Python script: the stand-in runs isolated, so that what a test puts on the Python path reaches the tool or nothing.
+    (fake_bin / "gh").write_text(f"#!/bin/bash\nexec python3 -I {fake_bin / 'gh.py'} \"$@\"\n", encoding="utf-8")
+    (fake_bin / "gh.py").write_text("""import json, os, sys
 path = sys.argv[-1]
 with open(os.environ["GH_LOG"], "a", encoding="utf-8") as log:
     log.write(path + "\\n")
 if os.environ.get("GH_DOWN"):
     sys.stderr.write("gh: no network")
     sys.exit(1)
-if path == "repos/owner/repo/git/ref/heads/main":
+answers = json.load(open(os.environ["GH_MAP"], encoding="utf-8")) if os.environ.get("GH_MAP") else {}
+if path in answers:
+    print(json.dumps(answers[path]))
+elif path == "repos/owner/repo/git/ref/heads/main":
     print(json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": os.environ["GH_MAIN"]}}))
 elif "/actions/runs?head_sha=" in path or ("/actions/workflows/" in path and "/runs?" in path):
     print(json.dumps({"total_count": 0, "workflow_runs": []}))
@@ -518,70 +529,284 @@ else:
     sys.exit(1)
 """, encoding="utf-8")
     (fake_bin / "gh").chmod(0o755)
+    hostile_modules = Path(tmp) / "hostile-modules"
+    hostile_modules.mkdir()
+    for name in ("platform.py", "json.py", "argparse.py", "sitecustomize.py", "stage_b_chain.py"):
+        (hostile_modules / name).write_text(HOSTILE, encoding="utf-8")
+    real_git = subprocess.run(["bash", "-c", "command -v git"], capture_output=True, text=True, check=True).stdout.strip()
+    bad_git = Path(tmp) / "bad-git"
+    bad_git.mkdir()
+    (bad_git / "git").write_text(f"""#!/bin/bash
+# git, but a blob comes out with one byte more than it has
+if [ "$1" = "cat-file" ] && [ "$2" = "blob" ]; then
+  {real_git} "$@" && printf '#'
+else
+  exec {real_git} "$@"
+fi
+""", encoding="utf-8")
+    (bad_git / "git").chmod(0o755)
 
-    def ask_step(case: str, sha: str, *, main: str | None = on_main, head: str | None = None, extra: dict | None = None) -> tuple[int, dict, str, list[str], dict | None]:
-        git(ask_repo, "checkout", "-q", "-f", "--detach", head or sha)
-        if main is None:
-            subprocess.run(["git", "update-ref", "-d", "refs/remotes/origin/main"], cwd=str(ask_repo), check=True)
-        else:
-            git(ask_repo, "update-ref", "refs/remotes/origin/main", main)
-        # The real tool over the fixture's placeholders, as in section 7; only files the checkout has.
-        for name in ("stage_b_authority.py", "stage_b_chain.py", "release_fingerprint.py"):
-            if (ask_repo / "scripts" / name).is_file():
-                (ask_repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
-        runner_temp = Path(tmp) / f"runner-ask-{case}"
-        runner_temp.mkdir()
-        output, summary, log, answer = runner_temp / "output.txt", runner_temp / "summary.md", runner_temp / "gh.log", runner_temp / "stage-b-authority.json"
-        env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary), "EXPECTED_SHA": sha,
-               "ImageOS": "ubuntu24", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "not-a-token", "GH_LOG": str(log), "GH_MAIN": main or "", **(extra or {})}
-        env.pop("GH_DOWN", None) if not (extra or {}).get("GH_DOWN") else None
-        proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(ask_script)], cwd=str(ask_repo), env=env, capture_output=True, text=True)
-        outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()) if output.is_file() else {}
-        said = None
-        if answer.is_file() and answer.read_text(encoding="utf-8").strip():
-            said = json.loads(answer.read_text(encoding="utf-8"))
-        return proc.returncode, outputs, summary.read_text(encoding="utf-8") if summary.is_file() else "", log.read_text(encoding="utf-8").split() if log.is_file() else [], said
+    class Job:
+        """One job of the calling workflow on a runner of its own: no checkout, an empty workspace, its own temp directory."""
 
-    code, outputs, summary, calls, said = ask_step("same-inputs", product)
-    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "none"} and said is not None and said["verdict"]["history"]["same_input_commits"] == 1 and said["verdict"]["history"]["main"] == on_main
-          and said["verdict"]["chain_fingerprint"] == chain.compute(ask_repo, product)["chain_fingerprint"] == chain.compute(ask_repo, on_main)["chain_fingerprint"],
-          f"asking step, a commit with main's machinery and main's inputs: asked, and the answer (no run on main to stand in) is the step's two outputs ({code}, {outputs})")
-    check(calls[:1] == ["repos/owner/repo/git/ref/heads/main"] and sum(f"/actions/runs?head_sha={on_main}" in call for call in calls) == 1 and not any(main_before_the_tool in call for call in calls)
-          and "### Stage B run-history authority (shadow, gates nothing)" in summary and '"lookup": "not-reusable"' in summary and "Not asked" not in summary,
-          "...GitHub is asked through gh for main and for the runs of main's commit with those inputs, and the summary shows the answer")
+        def __init__(self, case: str, sha: str, *, main: str | None = on_main, github_main: str | None = None, extra: dict | None = None, hostile_workspace: bool = False) -> None:
+            self.temp = Path(tmp) / f"runner-{case}"
+            self.temp.mkdir()
+            self.workspace = self.temp / "workspace"
+            self.workspace.mkdir()
+            if hostile_workspace:
+                for name in ("platform.py", "json.py", "sitecustomize.py"):
+                    (self.workspace / name).write_text(HOSTILE, encoding="utf-8")
+            if main is None:
+                subprocess.run(["git", "update-ref", "-d", "refs/heads/main"], cwd=str(remote), check=True)
+            else:
+                git(remote, "update-ref", "refs/heads/main", main)
+            self.log, self.summary = self.temp / "gh.log", self.temp / "summary.md"
+            self.env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(self.temp), "GITHUB_STEP_SUMMARY": str(self.summary), "EXPECTED_SHA": sha,
+                        "ImageOS": "ubuntu24", "GITHUB_SERVER_URL": f"file://{Path(tmp) / 'server'}", "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "7001", "GITHUB_RUN_ATTEMPT": "1",
+                        "GH_LOG": str(self.log), "GH_MAIN": github_main or main or "", **(extra or {})}
+            for name in ("GH_TOKEN", "GH_DOWN", "GH_MAP", "PYTHONPATH", "PYTHONSTARTUP"):
+                if name not in (extra or {}):
+                    self.env.pop(name, None)
+            self.code = ""
+            self.stdout = ""
+
+        def step(self, script: Path, name: str, **more: str) -> tuple[int, dict]:
+            output = self.temp / f"output-{name}.txt"
+            proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=str(self.workspace), env={**self.env, "GITHUB_OUTPUT": str(output), **more}, capture_output=True, text=True)
+            self.stdout = proc.stdout
+            return proc.returncode, dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()) if output.is_file() else {}
+
+        def take(self, **more: str) -> tuple[int, dict]:
+            code, outputs = self.step(take_script, "take", **more)
+            self.code = outputs.get("dir", "")
+            return code, outputs
+
+        def ask(self, **more: str) -> tuple[int, dict]:
+            return self.step(ask_script, "ask", **{"GH_TOKEN": "not-a-token", "CODE": self.code, **more})
+
+        def shadow(self, lookup: str, rule: str, actual: str, asked_in: str = "", **more: str) -> tuple[int, dict]:
+            return self.step(shadow_script, "shadow", **{"GH_TOKEN": "not-a-token", "CODE": self.code, "LOOKUP": lookup, "RULE": rule, "ACTUAL": actual, "ASKED_IN": asked_in, **more})
+
+        @property
+        def calls(self) -> list[str]:
+            return self.log.read_text(encoding="utf-8").split() if self.log.is_file() else []
+
+        @property
+        def said(self) -> dict | None:
+            answer = self.temp / "stage-b-authority.json"
+            return json.loads(answer.read_text(encoding="utf-8")) if answer.is_file() and answer.read_text(encoding="utf-8").strip() else None
+
+        @property
+        def summary_text(self) -> str:
+            return self.summary.read_text(encoding="utf-8") if self.summary.is_file() else ""
+
+        @property
+        def notices(self) -> list[str]:
+            return [line for line in self.stdout.splitlines() if line.startswith("::notice")]
+
+        def code_files(self) -> list[str]:
+            return sorted(str(path.relative_to(self.code)) for path in Path(self.code).rglob("*") if path.is_file() and ".git" not in path.relative_to(self.code).parts) if self.code else []
+
+    def asked(case: str, sha: str, **more) -> Job:
+        job = Job(case, sha, **more)
+        job.take()
+        job.outcome = job.ask()
+        return job
+
+    job = asked("same-inputs", product)
+    code, outputs = job.outcome
+    said = job.said
+    check(code == 0 and {key: outputs.get(key) for key in ("lookup", "rule")} == {"lookup": "not-reusable", "rule": "none"} and re.fullmatch(r"ubuntu24-py3\.\d+\.\d+\S*", outputs.get("environment", "")) is not None
+          and sorted(outputs) == ["environment", "lookup", "rule"] and said is not None and said["verdict"]["history"]["same_input_commits"] == 2 and said["verdict"]["history"]["main"] == on_main
+          and said["verdict"]["chain_fingerprint"] == chain.compute(remote, product)["chain_fingerprint"] == chain.compute(remote, on_main)["chain_fingerprint"],
+          f"asking job, a commit with the inputs main has: asked, and the answer (no run on main to stand in) is the step's outputs, with the asker's environment ({code}, {outputs})")
+    check(job.calls[:1] == ["repos/owner/repo/git/ref/heads/main"] and sum(f"/actions/runs?head_sha={on_main}" in call for call in job.calls) == 1 and sum(f"/actions/runs?head_sha={main_with_the_tool}" in call for call in job.calls) == 1
+          and "### Stage B run-history authority (shadow, gates nothing)" in job.summary_text and '"lookup": "not-reusable"' in job.summary_text and "Not asked" not in job.summary_text and f"`{on_main}`" in job.summary_text,
+          "...GitHub is asked through gh for main and for the runs of main's commit with those inputs; the summary names the commit the code was taken from and shows the answer")
+    check(job.code_files() == sorted(CODE_FILES) and all((Path(job.code) / relative).read_bytes() == (ROOT / relative).read_bytes() for relative in CODE_FILES) and list(job.workspace.iterdir()) == []
+          and not (Path(job.code) / ".git" / "shallow").exists(),
+          "P2.1: the directory the code runs in holds the three files of the tool, byte for byte main's, and nothing else: no file of the candidate is written anywhere, and nothing is cut off")
     try:
         authority.check_verdict(said["verdict"])
-        whole = said["verdict"]["environment"].startswith("ubuntu24-py3.")
+        whole = said["verdict"]["environment"] == outputs["environment"] and said["environment"] == outputs["environment"]
     except Exception:  # noqa: BLE001
         whole = False
     check(whole, "...and the answer is a whole verdict for the environment the step named: the runner image and its Python")
-    code, outputs, summary, calls, said = ask_step("new-inputs", new_inputs)
-    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "none"} and said["verdict"]["history"]["same_input_commits"] == 0 and not any("head_sha=" in call for call in calls) and len(calls) >= 1,
-          "asking step, main's machinery and inputs main never had: asked, and no commit of main has them")
-    code, outputs, summary, calls, said = ask_step("github-down", product, extra={"GH_DOWN": "1"})
-    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "unreadable"} and said["verdict"]["reuse"] is False, "asking step, GitHub cannot be reached: a no, and the step is not red")
-    code, outputs, summary, calls, said = ask_step("main-moved", product, extra={"GH_MAIN": main_before_the_tool})
-    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "incomplete"}, "asking step, GitHub's main is another commit than the clone's: a no (incomplete)")
-    for path, sha in not_mains.items():
-        code, outputs, summary, calls, said = ask_step("changed-" + re.sub(r"[^a-z_]", "-", path), sha)
-        check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and f"Not asked: `{path}` of this commit is not the file main has." in summary,
-              f"asking step, a commit whose {path} is not main's: nothing is asked, no line of the tool runs, and the summary names the file")
-    code, outputs, summary, calls, said = ask_step("file-removed", without_one)
-    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "`scripts/release_fingerprint.py`" in summary, "asking step, a commit without a file of the machinery: nothing is asked")
-    code, outputs, summary, calls, said = ask_step("main-without-the-tool", on_main, main=main_before_the_tool)
-    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "Not asked" in summary, "asking step, main does not have the tool yet (the pull request that brings it): nothing is asked")
-    code, outputs, summary, calls, said = ask_step("the-tool-in-neither", main_before_the_tool, main=main_before_the_tool)
-    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "Not asked: `scripts/stage_b_authority.py` of this commit is not the file main has." in summary,
-          "asking step, a file of the machinery that neither the commit nor main has: nothing is asked (two absences are not the same file)")
-    code, outputs, summary, calls, said = ask_step("no-main", product, main=None)
-    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "the history of main is not in this clone" in summary, "asking step, main was not fetched: nothing is asked")
-    code, outputs, summary, calls, said = ask_step("another-checkout", new_inputs, head=product)
-    check(code != 0 and outputs == {} and calls == [] and said is None, "asking step, the checkout is another commit than the one asked about: the step stops there, with no output")
-    code, outputs, summary, calls, said = ask_step("no-usable-call", product, extra={"ImageOS": "not a key!"})
-    check(code == 0 and outputs == {"lookup": "unreadable"} and calls == [] and said is None and "the tool gave no answer" in summary, "asking step, the tool cannot be called as written: unreadable, and the step is not red")
-    report_file = Path(tmp) / "runner-shadow-agree" / "stage-b-chain-shadow.json"
-    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(report_file)], capture_output=True, text=True)
-    check(proc.returncode == 0 and proc.stdout == "::notice title=stage-b-chain-shadow::agree lookup=reusable rule=- actual=success\n", "CLI: shadow-notice prints the workflow command and nothing else")
+    job = asked("new-inputs", new_inputs)
+    check(job.outcome[0] == 0 and job.outcome[1].get("lookup") == "not-reusable" and job.outcome[1].get("rule") == "none" and job.said["verdict"]["history"]["same_input_commits"] == 0 and not any("head_sha=" in call for call in job.calls) and job.calls,
+          "asking job, inputs main never had: asked, and no commit of main has them")
+    job = asked("push-to-main", on_main)
+    check(job.outcome[1].get("rule") == "none" and job.said["verdict"]["history"]["first_parent_commits"] == 3 and job.said["verdict"]["history"]["same_input_commits"] == 2,
+          "asking job, the commit asked about is main's tip (a push): main's line is whole, three commits back to its first, and is not cut off at the commit asked about")
+    job = asked("main-is-executable", product, main=executable)
+    check(job.outcome[1].get("lookup") == "not-reusable" and job.said is not None, "asking job, main's code files are executable files: plain files still, and asked")
+    job = asked("github-down", product, extra={"GH_DOWN": "1"})
+    check(job.outcome[0] == 0 and (job.outcome[1].get("lookup"), job.outcome[1].get("rule")) == ("not-reusable", "unreadable") and job.said["verdict"]["reuse"] is False, "asking job, GitHub cannot be reached: a no, and the step is not red")
+    job = asked("main-moved", product, github_main=main_with_the_tool)
+    check(job.outcome[0] == 0 and (job.outcome[1].get("lookup"), job.outcome[1].get("rule")) == ("not-reusable", "incomplete"), "asking job, GitHub's main is another commit than the one fetched: a no (incomplete)")
+    job = asked("no-image-named", product, extra={"ImageOS": ""})
+    check(job.outcome[0] == 0 and job.outcome[1] == {"lookup": "not-reusable", "rule": "unreadable", "environment": ""} and job.calls == [],
+          "P2.2: asking job on a runner that names no image: the question is refused before anything is read, and no environment is handed on")
+    job = asked("no-usable-call", product, extra={"ImageOS": "not a key!"})
+    check(job.outcome[0] == 0 and job.outcome[1] == {"lookup": "unreadable"} and job.calls == [] and job.said is None and "the tool gave no answer" in job.summary_text, "asking job, the tool cannot be called as written: unreadable, and the step is not red")
+
+    # P2.1: the candidate is data. Whatever its tree holds, the code that runs is main's.
+    job = asked("hostile-candidate", hostile, hostile_workspace=True, extra={"PYTHONPATH": str(hostile_modules), "PYTHONSTARTUP": str(hostile_modules / "sitecustomize.py")})
+    check(job.outcome[0] == 0 and (job.outcome[1].get("lookup"), job.outcome[1].get("rule")) == ("not-reusable", "none") and job.said["verdict"]["history"]["same_input_commits"] == 0 and job.code_files() == sorted(CODE_FILES) and not marker.exists(),
+          "P2.1: a commit whose own tool, and modules of the standard library's names beside it, are something else, on a runner whose workspace and Python path hold more of the same: asked with main's code, answered (inputs main never had), and no line of any of it ran")
+    for label, sha in odd_mains.items():
+        job = Job("odd-main-" + label.replace(" ", "-"), product, main=sha)
+        taken = job.take()
+        code, outputs = job.ask()
+        check(taken == (0, {}) and code == 0 and outputs == {"lookup": "none"} and job.calls == [] and job.said is None and "Main has no plain file" in job.summary_text and "Not asked: the code of main is not at hand." in job.summary_text and not marker.exists(),
+              f"P2.1: asking job, a main where {label}: its code is not taken, and nothing is asked")
+    job = Job("main-without-the-tool", on_main, main=main_before_the_tool)
+    taken = job.take()
+    code, outputs = job.ask()
+    check(taken == (0, {}) and code == 0 and outputs == {"lookup": "none"} and job.calls == [] and "`scripts/stage_b_authority.py`" in job.summary_text, "asking job, main does not have the tool yet (the pull request that brings it): nothing is asked")
+    job = Job("no-main", product, main=None)
+    taken = job.take()
+    code, outputs = job.ask()
+    check(taken[0] != 0 and taken[1] == {} and code == 0 and outputs == {"lookup": "none"} and job.calls == [], "asking job, main cannot be fetched: the code is not taken, and nothing is asked")
+    job = Job("no-server", product, extra={"GITHUB_SERVER_URL": f"file://{Path(tmp) / 'nowhere'}"})
+    taken = job.take()
+    check(taken[0] != 0 and taken[1] == {} and job.ask() == (0, {"lookup": "none"}) and job.calls == [], "asking job, the repository cannot be reached: nothing is asked")
+    job = Job("bytes-not-mains", product, extra={"PATH": f"{bad_git}{os.pathsep}{fake_bin}{os.pathsep}{os.environ['PATH']}"})
+    taken = job.take()
+    check(taken[0] != 0 and taken[1] == {} and job.ask(PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}") == (0, {"lookup": "none"}) and job.calls == [],
+          "P2.1: asking job, a file that comes out of git with other bytes than main's tree names: the step stops there, the code is not handed on, and nothing is asked")
+    job = asked("commit-not-there", "0123456789abcdef0123456789abcdef01234567")
+    check(job.outcome == (0, {"lookup": "none"}) and job.calls == [] and job.said is None and "the commit asked about could not be fetched" in job.summary_text, "asking job, the commit asked about is not in the repository: nothing is asked")
+    job = asked("not-a-commit-id", "main")
+    check(job.outcome == (0, {"lookup": "none"}) and job.calls == [] and job.said is None, "asking job, what is asked about is a name and not a commit's id: it can be fetched, it is not that commit, and nothing is asked")
+    for label, spoil in (("one of the files was changed after it was taken", lambda code: (Path(code) / CODE_FILES[1]).write_bytes((Path(code) / CODE_FILES[1]).read_bytes() + b"\n")),
+                         ("a module was put beside the files", lambda code: (Path(code) / "scripts" / "json.py").write_text(HOSTILE, encoding="utf-8")),
+                         ("one of the files was replaced by a link", lambda code: ((Path(code) / CODE_FILES[2]).unlink(), os.symlink(str(hostile_modules / "json.py"), Path(code) / CODE_FILES[2]))),
+                         ("one of the files was replaced by a link to a file with the very bytes main has", lambda code: ((Path(code) / CODE_FILES[2]).unlink(), os.symlink(str(ROOT / CODE_FILES[2]), Path(code) / CODE_FILES[2]))),
+                         ("one of the files is gone", lambda code: (Path(code) / CODE_FILES[0]).unlink())):
+        job = Job("spoiled-" + label.replace(" ", "-"), product)
+        job.take()
+        spoil(job.code)
+        check(job.ask() == (0, {"lookup": "none"}) and job.calls == [] and job.said is None and not marker.exists() and "Not asked: the code of main is not at hand." in job.summary_text,
+              f"P2.1: asking job, {label}: the code is held against main once more where it is used, and nothing is asked")
+    job = Job("no-code-handed-on", product)
+    check(job.ask() == (0, {"lookup": "none"}) and job.ask(CODE=str(job.workspace)) == (0, {"lookup": "none"}) and job.calls == [], "asking job, no directory, or one that is not the code's, is handed on: nothing is asked")
+
+    # The shadow step. What the chain's nine jobs of this run reported comes from GitHub, here from a stand-in.
+    def this_run(sha: str, environments, *, run_id: int = 7001, attempt: int = 1) -> dict:
+        """GitHub's answers for the nine chain jobs of one attempt of one run: the jobs, their check runs and their notices."""
+        jobs, answers = [], {}
+        for index, name in enumerate(chain.REQUIRED_CHAIN_JOBS):
+            job_id = run_id * 100 + index
+            jobs.append({"id": job_id, "run_id": run_id, "head_sha": sha, "name": f"stage-b-slices / {name}", "run_attempt": attempt, "status": "completed", "conclusion": "success",
+                         "created_at": "2026-12-30T10:00:00Z", "started_at": "2026-12-30T10:00:05Z", "completed_at": "2026-12-30T11:00:00Z", "steps": []})
+            said = environments.get(name) if isinstance(environments, dict) else environments
+            notes = [] if said is None else [{"title": authority.ENVIRONMENT_NOTICE_TITLE, "annotation_level": "notice", "message": said}]
+            answers[f"repos/owner/repo/check-runs/{job_id}"] = {"id": job_id, "head_sha": sha, "name": f"stage-b-slices / {name}", "app": {"id": authority.ACTIONS_APP_ID}, "status": "completed",
+                                                                "details_url": f"https://github.com/owner/repo/actions/runs/{run_id}/job/{job_id}", "output": {"annotations_count": len(notes)}}
+            if notes:
+                answers[f"repos/owner/repo/check-runs/{job_id}/annotations?per_page=100&page=1"] = notes
+        answers[f"repos/owner/repo/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=1"] = {"total_count": len(jobs), "jobs": jobs}
+        return answers
+
+    HERE, ELSEWHERE = "ubuntu24-py3.12.3", "ubuntu26-py3.12.16"
+
+    def shadowed(case: str, lookup: str, rule: str, actual: str, asked_in: str = "", *, environments=HERE, take: bool = True, extra: dict | None = None, **more) -> Job:
+        answers = Path(tmp) / f"answers-{case}.json"
+        answers.write_text(json.dumps(this_run(product, environments)), encoding="utf-8")
+        job = Job("shadow-" + case, product, extra={"GH_MAP": str(answers), **(extra or {})}, **more)
+        if take:
+            job.take()
+        job.outcome = job.shadow(lookup, rule, actual, asked_in)
+        return job
+
+    v2 = " authority=run-history environment="
+    for case, lookup, rule, actual, asked_in, more, expected, calls in (
+        ("agree", "reusable", "", "success", HERE, {}, "agree lookup=reusable rule=- actual=success" + v2 + "same", 19),
+        ("chain-ran-elsewhere", "reusable", "", "success", HERE, {"environments": ELSEWHERE}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "differs", 19),
+        ("one-job-elsewhere", "reusable", "", "success", HERE, {"environments": {**{name: HERE for name in chain.REQUIRED_CHAIN_JOBS}, "stage-b-downstream-2": ELSEWHERE}}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "unknown", 19),
+        ("one-job-without-a-report", "reusable", "", "success", HERE, {"environments": {**{name: HERE for name in chain.REQUIRED_CHAIN_JOBS}, "stage-b-midchain-2b": None}}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "unknown", None),
+        ("no-reports", "reusable", "", "success", HERE, {"environments": None}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "unknown", None),
+        ("image-nobody-named", "reusable", "", "success", "unknown-py3.12.3", {"environments": "unknown-py3.12.3"}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "unknown", None),
+        ("no-askers-environment", "reusable", "", "success", "", {}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "unknown", 19),
+        ("github-down", "reusable", "", "success", HERE, {"extra": {"GH_DOWN": "1"}}, "not-comparable lookup=reusable rule=- actual=success" + v2 + "unknown", None),
+        ("disagree", "reusable", "", "failure", HERE, {}, "disagree lookup=reusable rule=- actual=failure" + v2 + "same", 19),
+        ("disagree-elsewhere", "reusable", "", "failure", HERE, {"environments": ELSEWHERE}, "disagree lookup=reusable rule=- actual=failure" + v2 + "differs", 19),
+        ("disagree-github-down", "reusable", "", "failure", HERE, {"extra": {"GH_DOWN": "1"}}, "disagree lookup=reusable rule=- actual=failure" + v2 + "unknown", None),
+        ("run-not-finished", "reusable", "", "skipped", HERE, {}, "not-comparable lookup=reusable rule=- actual=skipped" + v2 + "-", 0),
+        ("a-no", "not-reusable", "pending", "success", HERE, {}, "would-miss lookup=not-reusable rule=pending actual=success" + v2 + "-", 0),
+        ("unreadable", "unreadable", "", "failure", HERE, {}, "would-miss lookup=unreadable rule=- actual=failure" + v2 + "-", 0),
+        ("a-yes-with-a-rule", "reusable", "red", "failure", HERE, {}, "would-miss lookup=unreadable rule=- actual=failure" + v2 + "-", 0),
+        ("a-no-without-a-rule", "not-reusable", "", "failure", HERE, {}, "would-miss lookup=unreadable rule=- actual=failure" + v2 + "-", 0),
+        ("hostile-runner", "reusable", "", "success", HERE, {"hostile_workspace": True, "extra": {"PYTHONPATH": str(hostile_modules)}}, "agree lookup=reusable rule=- actual=success" + v2 + "same", 19),
+    ):
+        job = shadowed(case, lookup, rule, actual, asked_in, **more)
+        code, outputs = job.outcome
+        check(code == 0 and outputs == {} and job.notices == [f"::notice title={chain.SHADOW_NOTICE_TITLE}::{expected}"] and f'"outcome": "{expected.split(" ", 1)[0]}"' in job.summary_text and (calls is None or len(job.calls) == calls)
+              and not marker.exists(),
+              f"shadow step, {case}: one notice states the outcome, the summary shows the report, and the step is not red ({code}, {job.notices}, {len(job.calls)} calls)")
+        check(("::warning title=Stage B chain shadow::run-history: " in job.stdout) == case.startswith("disagree") and job.stdout.count("::warning") == (1 if case.startswith("disagree") else 0),
+              f"shadow step, {case}: the warning is for a yes next to a red chain only, and says which mechanism it is of")
+        stated = chain.parse_shadow_statement(job.notices[0].split("::", 2)[2]) if job.notices else None
+        check(stated is not None and stated["authority"] == "run-history" and chain.parse_shadow_notice(job.notices[0].split("::", 2)[2]) is None,
+              f"shadow step, {case}: the notice is a line of the run-history authority, read back as that and not as a line of the record mechanism")
+    agreed = Path(tmp) / "runner-shadow-agree" / "stage-b-chain-shadow.json"
+    report = json.loads(agreed.read_text(encoding="utf-8"))
+    check((report["asked_in"], report["ran_in"], report["ran_in_why"], report["environment"]) == (HERE, HERE, "one environment", "same"), "P2.2: the report names the environment asked for and the one the chain's nine jobs reported")
+    for actual in chain.ACTUAL_RESULTS:
+        for lookup in ("none", ""):
+            job = shadowed(f"not-asked-{lookup or 'nothing'}-{actual}", lookup, "", actual, take=False)
+            line = chain.shadow_notice(authority.shadow(lookup, "", actual))
+            check(job.outcome == (0, {}) and job.notices == [f"::notice title={chain.SHADOW_NOTICE_TITLE}::{line}"] and job.calls == [] and "::warning" not in job.stdout and job.code == "",
+                  f"shadow step, nothing asked ({lookup or 'no word'}), the chain ended {actual}: the one line written without code is the line the tool writes for it, and GitHub is not asked")
+    job = shadowed("no-result", "reusable", "", "", HERE)
+    check(job.outcome[0] == 0 and job.notices == [] and "::warning" not in job.stdout, "shadow step, a chain without a result: nothing is stated, and the step is not red")
+    job = shadowed("not-asked-no-result", "none", "", "", take=False)
+    check(job.outcome == (0, {}) and job.notices == [] and job.calls == [], "shadow step, nothing asked and a chain without a result: nothing is stated")
+    job = shadowed("yes-without-code", "reusable", "", "success", HERE, take=False)
+    check(job.outcome == (0, {}) and job.notices == [] and job.calls == [] and "No report: the code of main is not at hand." in job.summary_text, "P2.1: shadow step, a yes to report and no code of main at hand: no report is made, and the step is not red")
+    job = shadowed("yes-main-without-tool", "reusable", "", "failure", HERE, main=main_before_the_tool)
+    check(job.outcome == (0, {}) and job.notices == [] and job.calls == [], "shadow step, main does not have the tool: no report is made")
+    for label, spoil in (("one of the files was changed after it was taken", lambda code: (Path(code) / CODE_FILES[0]).write_bytes((Path(code) / CODE_FILES[0]).read_bytes() + b"\n")),
+                         ("a module was put beside the files", lambda code: (Path(code) / "scripts" / "platform.py").write_text(HOSTILE, encoding="utf-8"))):
+        answers = Path(tmp) / f"answers-spoiled-{label[:6].strip()}.json"
+        answers.write_text(json.dumps(this_run(product, HERE)), encoding="utf-8")
+        job = Job("shadow-spoiled-" + label.replace(" ", "-"), product, extra={"GH_MAP": str(answers)})
+        job.take()
+        spoil(job.code)
+        check(job.shadow("reusable", "", "success", HERE) == (0, {}) and job.notices == [] and job.calls == [] and not marker.exists(), f"P2.1: shadow step, {label}: no report is made, and GitHub is not asked")
+    check(not marker.exists(), "P2.1: in all of the above, no line of a candidate's file, of a module in the workspace or of one on the Python path ran")
+
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(agreed)], capture_output=True, text=True)
+    check(proc.returncode == 0 and proc.stdout == "::notice title=stage-b-chain-shadow::agree lookup=reusable rule=- actual=success authority=run-history environment=same\n", "CLI: shadow-notice prints the workflow command and nothing else")
+    record_report = Path(tmp) / "record-report.json"
+    record_report.write_text(json.dumps({"outcome": "agree", "lookup": "reusable", "actual": "success", "rule": None, "ok": True, "source": None}), encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(record_report)], capture_output=True, text=True)
+    check(proc.returncode == 0 and proc.stdout == "::notice title=stage-b-chain-shadow::agree lookup=reusable rule=- actual=success\n", "CLI: a report that names no authority is written as the record mechanism wrote it")
+    # P2.3: the two mechanisms' lines are never read as each other.
+    good = {"outcome": "agree", "lookup": "reusable", "actual": "success", "rule": None, "authority": "run-history", "environment": "same"}
+    for label, bad in (
+        ("agree where the chain ran elsewhere", {**good, "environment": "differs"}), ("agree where the chain's environment is not known", {**good, "environment": "unknown"}), ("agree with no word on the environment", {**good, "environment": None}),
+        ("agree next to a red chain", {**good, "actual": "failure"}), ("not-comparable for a green chain in the asker's environment", {**good, "outcome": "not-comparable"}),
+        ("disagree with no word on the environment", {**good, "outcome": "disagree", "actual": "failure", "environment": None}), ("would-miss with a word on the environment", {**good, "outcome": "would-miss", "lookup": "none"}),
+        ("a chain that did not finish with a word on the environment", {**good, "outcome": "not-comparable", "actual": "skipped"}), ("an environment word that is not one", {**good, "environment": "probably"}),
+        ("the record mechanism named as authority", {**good, "authority": "record", "environment": None}), ("an authority that is not one", {**good, "authority": "cache"}), ("no authority's name", {**good, "authority": None}),
+        ("a no without a rule", {**good, "outcome": "would-miss", "lookup": "not-reusable", "environment": None}),
+    ):
+        check(refuses(lambda bad=bad: chain.shadow_notice(bad), "shadow report"), f"run-history notice: {label} is not written")
+    for label, bad in (
+        ("agree where the chain ran elsewhere", "agree lookup=reusable rule=- actual=success authority=run-history environment=differs"), ("agree with no word on the environment", "agree lookup=reusable rule=- actual=success authority=run-history environment=-"),
+        ("the record mechanism named", "agree lookup=reusable rule=- actual=success authority=record environment=-"), ("no environment", "agree lookup=reusable rule=- actual=success authority=run-history"),
+        ("text after", "agree lookup=reusable rule=- actual=success authority=run-history environment=same x"), ("a trailing newline", "agree lookup=reusable rule=- actual=success authority=run-history environment=same\n"),
+        ("would-miss with an environment", "would-miss lookup=none rule=- actual=success authority=run-history environment=same"), ("disagree next to a green chain", "disagree lookup=reusable rule=- actual=success authority=run-history environment=same"),
+        ("not text", 7), ("nothing", ""),
+    ):
+        check(chain.parse_shadow_statement(bad) is None, f"run-history notice: {label} is not read as a statement")
+    old_line = "agree lookup=reusable rule=- actual=success"
+    check(chain.parse_shadow_statement(old_line) == {"outcome": "agree", "lookup": "reusable", "rule": None, "actual": "success", "authority": "record", "environment": None}
+          and chain.parse_shadow_statement(old_line + v2 + "same")["authority"] == "run-history" and chain.SHADOW_AUTHORITIES == ("record", "run-history") and chain.SHADOW_ENVIRONMENTS == ("same", "differs", "unknown"),
+          "P2.3: a line without an authority is the record mechanism's and is read as that; a line that names the run-history authority is read as that; the words are pinned")
     for label, content in (("a missing file", None), ("an empty file", ""), ("a report that does not hang together", json.dumps({"outcome": "agree", "lookup": "none", "actual": "success", "rule": None}))):
         target = Path(tmp) / "bad-shadow-report.json"
         target.unlink(missing_ok=True)
@@ -640,7 +865,7 @@ check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result =
 # Review 6542977432, P2.3: nothing in these jobs may make the run red, a hang included.
 def gates_nothing(name: str, body: str, count: int) -> list[str]:
     head = body.split("\n    steps:\n", 1)[0]
-    steps = re.split(r"\n      - ", body.split("\n    steps:\n", 1)[1])
+    steps = [step.removeprefix("      - ") for step in re.split(r"\n      - ", body.split("\n    steps:\n", 1)[1])]
     limits = [re.findall(r"^        timeout-minutes: (\d+)$", step, flags=re.MULTILINE) for step in steps]
     job_limit = re.findall(r"^    timeout-minutes: (\d+)$", head, flags=re.MULTILINE)
     check(len(steps) == count and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), f"every one of the {count} steps of {name} carries continue-on-error")
@@ -652,44 +877,94 @@ def gates_nothing(name: str, body: str, count: int) -> list[str]:
     return steps
 
 
-gates_nothing("the shadow job", shadow_job, 3)
-asking_steps = gates_nothing("the asking job", asking_job, 4)
+shadow_steps = gates_nothing("the shadow job", shadow_job, 3)
+asking_steps = gates_nothing("the asking job", asking_job, 3)
+ask_step, shadow_step = asking_steps[2], shadow_steps[2]
 
-# D15.16: the token that may read runs and checks is in the asking job and in no job that runs the candidate's tests.
-check("\npermissions:\n  contents: read\n" in caller and caller.count("permissions:") == 2 and "    permissions:\n      contents: read\n      actions: read\n      checks: read\n    outputs:\n" in asking_job
-      and caller.count("actions: read") == 1 and caller.count("checks: read") == 1 and ": write" not in caller,
-      "the calling workflow grants contents: read, and the asking job alone may also read Actions and checks; nothing may be written")
+# Review 6579505844, P2.1: who may read runs and checks, and where the token is.
+READS = "    permissions:\n      contents: read\n      actions: read\n      checks: read\n"
+check("\npermissions:\n  contents: read\n" in caller and caller.count("permissions:") == 3 and READS + "    outputs:\n" in asking_job and READS + "    env:\n" in shadow_job
+      and caller.count("actions: read") == 2 and caller.count("checks: read") == 2 and ": write" not in caller,
+      "P2.1: the calling workflow grants contents: read; the asking job and the shadow job, and no other job, may also read Actions and checks; nothing may be written")
 check("\npermissions:\n  contents: read\n" in workflow and workflow.count("permissions:") == 1 and "actions: " not in workflow and "checks: " not in workflow and "github.token" not in workflow and "GH_TOKEN" not in workflow,
       "the called workflow, where the candidate's tests run, has contents: read and no token in any step")
-ask_step = asking_job.split("      - name: Ask the run history\n", 1)[1]
-check(caller.count("github.token") == 1 and "          GH_TOKEN: ${{ github.token }}\n" in ask_step and "secrets." not in asking_job, "the token is handed to the asking step, and to no other step of the workflow")
-check([step.split("\n", 1)[0].split("@", 1)[0].strip().removeprefix("- ") for step in asking_steps] == ["uses: actions/checkout", "uses: actions/setup-python", "name: Fetch the whole history of main as git objects", "name: Ask the run history"],
-      "the asking job is a checkout, the runner's Python, a fetch and the question, in that order")
-before_asking = "\n".join(asking_steps[:3]).replace("actions/setup-python", "").replace("python-version", "")
-check(not re.search(r"python|scripts/|\bpip\b|\bgo\b|\bbash [^\n]|\bsh ", before_asking) and before_asking.count("        run: ") == 1,
-      "nothing of the candidate runs before the question: the three steps before it run one command, and it is git's")
-check("        run: git fetch --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'\n" in asking_steps[2] + "\n" and authority.MAIN_REF == "refs/remotes/origin/main",
-      "main's history is fetched as commits and trees, without file contents, into the ref the tool reads")
-listed = re.search(r"^          for path in (.*); do$", ask_step, flags=re.MULTILINE)
-check(listed is not None and tuple(listed.group(1).split()) == chain.REQUIRED_SELF_INPUTS, "the files held against main before anything is asked are exactly the machinery the chain's own list must name, in its order")
-loop = ask_step.split("          for path in ", 1)[1].split("          done\n", 1)[0]
-check('mine="$(git rev-parse --quiet --verify "$EXPECTED_SHA:$path" || true)"' in loop and 'mains="$(git rev-parse --quiet --verify "refs/remotes/origin/main:$path" || true)"' in loop
-      and 'if [ -z "$mine" ] || [ "$mine" != "$mains" ]; then' in loop and 'echo "lookup=none" >> "$GITHUB_OUTPUT"' in loop and "              exit 0\n" in loop and "python" not in loop,
-      "a file of the machinery that is missing, or is not main's, ends the step with nothing asked, and git alone says so")
-check(ask_step.index('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"') < ask_step.index('"refs/remotes/origin/main^{commit}"') < ask_step.index("for path in ") < ask_step.index("          done\n") < ask_step.index("python3")
-      and "scripts/" not in ask_step[:ask_step.index("for path in ")],
-      "the checkout is the commit asked about, main is in the clone, and the machinery is main's, before the first line of the candidate's files runs")
-key = "${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
-check(ask_step.count(key) == 1 and caller.count(key) == 1 and workflow.count(key) == 2, "the asking job names its environment with the very expression the chain jobs report theirs with")
+check(caller.count("github.token") == 2 and all(step.count("          GH_TOKEN: ${{ github.token }}\n") == 1 for step in (ask_step, shadow_step)) and "secrets." not in asking_job + shadow_job
+      and all("GH_TOKEN" not in step and "github.token" not in step for step in asking_steps[:2] + shadow_steps[:2]),
+      "P2.1: the token is handed to the asking step and to the reporting step, and to no other step of either job")
+check("actions/checkout" not in asking_job + shadow_job and "persist-credentials" not in asking_job + shadow_job,
+      "P2.1: neither job has a checkout: no candidate file is written to the runner, and no action stores the job's token in a git configuration")
+check(all(step.startswith("uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0") and '          python-version: "3.12"\n          token: ""\n' in step + "\n" for step in (asking_steps[0], shadow_steps[0]))
+      and (asking_job + shadow_job).count("uses: ") == 2,
+      "P2.1: the one action in each job is setup-python, at its pin, and it is given no token")
+check([step.split("\n", 1)[0].split("@", 1)[0].strip() for step in asking_steps] == ["uses: actions/setup-python", "name: Take the code of main", "name: Ask the run history"]
+      and [step.split("\n", 1)[0].split("@", 1)[0].strip() for step in shadow_steps] == ["uses: actions/setup-python", "name: Take the code of main", "name: Shadow comparison"],
+      "each job is the runner's Python, the taking of main's code, and its one step with the token, in that order")
+
+# P2.1: the code that runs is main's, out of main's git objects, and it is all the code there is.
+take_step = asking_steps[1]
+check(take_step == shadow_steps[1] and "env:" not in take_step and "python" not in take_step and "${{" not in take_step, "P2.1: both jobs take main's code with the same step, word for word; it has no token, no expression and runs no Python")
+check('          work="$(mktemp -d "$RUNNER_TEMP/stage-b-authority.XXXXXX")"\n          cd "$work"\n          git init --quiet .\n          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"\n' in take_step,
+      "P2.1: the code goes into a new, empty directory of its own, with a git repository made there")
+check("          git fetch --quiet --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'\n" in take_step and "--depth" not in asking_job + shadow_job and authority.MAIN_REF == "refs/remotes/origin/main",
+      "main's history is fetched whole, as commits and trees without file contents, into the ref the tool reads; nothing is fetched to a depth")
+listed = re.search(r"^          for path in (.*); do$", take_step, flags=re.MULTILINE)
+import ast  # noqa: E402
+
+
+def imported_by(relative: str) -> set[str]:
+    """The top-level modules one file of scripts/ imports."""
+    tree = ast.parse((ROOT / relative).read_text(encoding="utf-8"))
+    return {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names} | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module and node.level == 0}
+
+
+closure, queue = set(), ["scripts/stage_b_authority.py"]
+while queue:
+    relative = queue.pop()
+    if relative in closure:
+        continue
+    closure.add(relative)
+    queue.extend(f"scripts/{module}.py" for module in imported_by(relative) if (ROOT / "scripts" / f"{module}.py").is_file())
+outside = sorted({module for relative in closure for module in imported_by(relative)} - set(sys.stdlib_module_names) - {Path(relative).stem for relative in closure})
+check(listed is not None and sorted(listed.group(1).split()) == sorted(closure) == sorted(("scripts/stage_b_authority.py", "scripts/stage_b_chain.py", "scripts/release_fingerprint.py")) and outside == [],
+      f"P2.1: the files taken from main are the tool and everything it imports from scripts/, and nothing in them imports anything else but the standard library ({outside})")
+check('            entry="$(git ls-tree "$main" -- "$path")"\n' in take_step and '[ "$entry" != "100644 blob $oid"$\'\\t\'"$path" ] && [ "$entry" != "100755 blob $oid"$\'\\t\'"$path" ]' in take_step
+      and '            git cat-file blob "$oid" > "$path"\n            test "$(git hash-object --no-filters "$path")" = "$oid"\n' in take_step and take_step.index("exit 0") < take_step.index("git cat-file blob") < take_step.index('echo "dir=$work"'),
+      "P2.1: each file must be a plain file in main's tree; it is written from main's object, and its bytes must hash to the id main's tree names before the directory is handed on")
+HELD = '''          ready=false
+          if [ -n "$CODE" ] && [ -d "$CODE/.git" ] && [ "$(ls -A "$CODE/scripts" 2> /dev/null | sort | tr '\\n' ' ')" = "release_fingerprint.py stage_b_authority.py stage_b_chain.py " ]; then
+            ready=true
+            for path in scripts/stage_b_authority.py scripts/stage_b_chain.py scripts/release_fingerprint.py; do
+              if [ -L "$CODE/$path" ] || [ "$(git -C "$CODE" hash-object --no-filters "$path")" != "$(git -C "$CODE" rev-parse --verify --quiet "refs/remotes/origin/main:$path")" ]; then
+                ready=false
+              fi
+            done
+          fi
+          if [ "$ready" != "true" ]; then
+'''
+check(ask_step.count(HELD) == 1 and shadow_step.count(HELD) == 1 and ask_step.index(HELD) < ask_step.index("python3") and shadow_step.index(HELD) < shadow_step.index("python3")
+      and all("          CODE: ${{ steps.code.outputs.dir }}\n" in step for step in (ask_step, shadow_step)) and "        id: code\n" in take_step,
+      "P2.1: where the code is used it is held against main once more, the same way in both jobs and before the first line of Python: three plain files, nothing beside them, each the bytes main's tip has")
+pythons = re.findall(r"python3[^\n]*", asking_job + shadow_job)
+check(len(pythons) == 4 and all(call.startswith("python3 -I ") for call in pythons) and sum(call.startswith("python3 -I -B scripts/") for call in pythons) == 3 and "python " not in asking_job + shadow_job,
+      f"P2.1: every Python in the two jobs runs isolated (-I): the working directory and the environment add no module; the three that run a file run main's, and write no bytecode beside it ({pythons})")
+check(ask_step.index('          cd "$CODE"\n') < ask_step.index('git fetch --quiet --no-tags --filter=blob:none origin "$EXPECTED_SHA"') < ask_step.index("python3")
+      and 'if ! git fetch --quiet --no-tags --filter=blob:none origin "$EXPECTED_SHA" || [ "$(git rev-parse --verify --quiet "$EXPECTED_SHA^{commit}")" != "$EXPECTED_SHA" ]; then' in ask_step
+      and "checkout" not in ask_step and "git show" not in ask_step and "git archive" not in ask_step,
+      "P2.1: the commit asked about is fetched as git objects into the code's own repository and must be that commit; nothing of it is checked out or written out")
+key = "${ImageOS:-}-py$(python3 -I -c 'import platform; print(platform.python_version())')"
+check(ask_step.count(key) == 1 and caller.count(key) == 1 and workflow.count(key) == 2 and "ImageOS:-unknown" not in caller + workflow,
+      "P2.2: the asking job names its environment with the very expression the chain jobs report theirs with, and none of them has a word to fall back on for an image that is not known")
 check("    runs-on: ubuntu-latest\n" in asking_job and workflow.count("    runs-on: ubuntu-latest\n") == 2 and '          python-version: "3.12"\n' in asking_job and workflow.count('          python-version: "3.12"\n') == 2,
-      "the asking job runs on the runner image and the Python the chain jobs run on, so the environment it asks for is theirs")
-check('          timeout 420 python3 scripts/stage_b_authority.py ask "$EXPECTED_SHA" --environment "$environment" --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/stage-b-authority.json" || {\n' in ask_step
-      and 'echo "lookup=unreadable" >> "$GITHUB_OUTPUT"' in ask_step and ask_step.count("scripts/stage_b_authority.py") == 2 and ask_step.count("python3 scripts/") == 1 and ask_step.count("python3") == 2,
+      "the asking job runs on the runner image and the Python the chain jobs run on, so the environment it asks for is the one the chain is to run in")
+check('          timeout 420 python3 -I -B scripts/stage_b_authority.py ask "$EXPECTED_SHA" --environment="$environment" --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/stage-b-authority.json" || {\n' in ask_step
+      and 'echo "lookup=unreadable" >> "$GITHUB_OUTPUT"' in ask_step and ask_step.count("scripts/stage_b_authority.py") == 2 and ask_step.count("python3") == 2,
       "the question is the tool's ask, about the qualified commit; a tool that gives no answer is unreadable, and the step is not red")
-check(420 < 60 * int(re.search(r"^        timeout-minutes: (\d+)$", ask_step, flags=re.MULTILINE).group(1)), "the question is bounded below its step's own limit, so a question that hangs is an answer that did not come, not a step that said nothing")
-check("    outputs:\n      lookup: ${{ steps.ask.outputs.lookup }}\n      rule: ${{ steps.ask.outputs.rule }}\n" in asking_job and "        id: ask\n" in ask_step
-      and "      LOOKUP: ${{ needs.stage-b-authority.outputs.lookup }}\n      RULE: ${{ needs.stage-b-authority.outputs.rule }}\n" in shadow_job and "outputs." not in slices_job.replace("needs.release-class.outputs.docs_only", ""),
-      "what the asking job says reaches the shadow job as two words through that job's own outputs, and reaches the chain not at all")
+check(420 < 60 * int(re.search(r"^        timeout-minutes: (\d+)$", ask_step, flags=re.MULTILINE).group(1)) and 240 < 60 * int(re.search(r"^        timeout-minutes: (\d+)$", shadow_step, flags=re.MULTILINE).group(1)),
+      "the question and the report are each bounded below their step's own limit, so one that hangs is an answer that did not come, not a step that said nothing")
+check("    outputs:\n      lookup: ${{ steps.ask.outputs.lookup }}\n      rule: ${{ steps.ask.outputs.rule }}\n      environment: ${{ steps.ask.outputs.environment }}\n" in asking_job and "        id: ask\n" in ask_step
+      and "      LOOKUP: ${{ needs.stage-b-authority.outputs.lookup }}\n      RULE: ${{ needs.stage-b-authority.outputs.rule }}\n      ASKED_IN: ${{ needs.stage-b-authority.outputs.environment }}\n" in shadow_job
+      and "outputs." not in slices_job.replace("needs.release-class.outputs.docs_only", ""),
+      "P2.2: what the asking job says reaches the shadow job as two words and the environment it asked for, through that job's own outputs, and reaches the chain not at all")
 
 # D15.6: each chain job says which environment it ran in, where the tool reads it.
 notice_step = ("      - name: Report the environment of this job\n        shell: bash\n        run: echo \"::notice title=" + authority.ENVIRONMENT_NOTICE_TITLE + "::" + key + "\"\n")
@@ -777,8 +1052,8 @@ def evaluate(expression: str, context: dict[str, str], *, cancelled: bool = Fals
 check(evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}) and not evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}, cancelled=True)
       and not evaluate("a == 'x' || b == 'x' && a == 'z'", {"a": "y", "b": "x"}) and evaluate("(a == 'x' || b == 'x') && a == 'y'", {"a": "y", "b": "x"}),
       "the evaluator reads comparisons, && before ||, parentheses and cancelled()")
-check('--actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n' in shadow_job and "          status=0\n" in shadow_job, "exit 3 does not end the comparison step before it has reported (the runner's bash has -e)")
-check('--actual "$ACTUAL"' in shadow_job and "      ACTUAL: ${{ needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure' && 'skipped' || needs.stage-b-slices.result }}\n" in shadow_job, "the comparison is against the chain's result; a red admission prefix is not held against a chain verdict")
+check('--sha "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n' in shadow_job and "          status=0\n" in shadow_job, "exit 3 does not end the comparison step before it has reported (the runner's bash has -e)")
+check('--actual="$ACTUAL"' in shadow_job and "      ACTUAL: ${{ needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure' && 'skipped' || needs.stage-b-slices.result }}\n" in shadow_job, "the comparison is against the chain's result; a red admission prefix is not held against a chain verdict")
 check("    outputs:\n      admission_prefix:\n" in workflow and "        value: ${{ jobs.stage-b-admission.outputs.prefix }}\n" in workflow and "    outputs:\n      prefix: ${{ steps.admission_prefix.outcome }}\n" in workflow, "the called workflow reports the outcome of the admission prefix step")
 prefix_step = workflow.split("      - name: Run Stage-B admission prefix\n", 1)[1].split("\n\n", 1)[0]
 chain_step = workflow.split("      - name: Run Stage-B admission chain and publish canonical cache root\n", 1)[1].split("\n\n", 1)[0]
@@ -843,11 +1118,17 @@ check(workflow.index(materialize_line) < workflow.index("Run Stage-B admission c
 check(workflow.count("          EXPECTED_SHA: ${{ inputs.head_sha }}\n") >= 4, "the materialized commit is the qualified head")
 
 # --- 9. the shadow job states its outcome where it can be counted ---------------------
-shadow_step = shadow_job.split("      - name: Shadow comparison\n", 1)[1]
-notice_call = '          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true\n'
-check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and caller.count("shadow-notice") == 1
-      and shadow_step.index('python3 scripts/stage_b_authority.py shadow --lookup "$LOOKUP" --rule "$RULE" --actual "$ACTUAL"') < shadow_step.index("shadow-notice") < shadow_step.index('if [ "$status" = "3" ]; then'),
-      "the shadow step writes one notice, after the comparison and before the warning, and a notice that cannot be written does not end the step")
+notice_call = '          python3 -I -B scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true\n'
+shadow_call = ('          timeout 240 python3 -I -B scripts/stage_b_authority.py shadow --lookup="$LOOKUP" --rule="$RULE" --actual="$ACTUAL" --asked-in="$ASKED_IN" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" '
+               '--sha "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n')
+check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and caller.count("shadow-notice") == 1 and shadow_call in shadow_step and "          status=0\n" in shadow_step
+      and shadow_step.index(shadow_call) < shadow_step.index("shadow-notice") < shadow_step.index('if [ "$status" = "3" ]; then'),
+      "the shadow step compares, with this run and its commit named so the chain's own reports can be read (P2.2), writes one notice after that and before the warning; exit 3 does not end the step, and a notice that cannot be written does not either")
+by_hand = '                echo "::notice title=stage-b-chain-shadow::would-miss lookup=none rule=- actual=$ACTUAL authority=run-history environment=-"\n'
+check(shadow_step.count("::notice") == 1 and by_hand in shadow_step and '          if [ -z "$LOOKUP" ] || [ "$LOOKUP" = "none" ]; then\n' in shadow_step and "              success|failure|cancelled|skipped)\n" in shadow_step
+      and shadow_step.index(by_hand) < shadow_step.index("            exit 0\n") < shadow_step.index(HELD) and "python" not in shadow_step[:shadow_step.index(HELD)],
+      "when nothing was asked the one line that says so is written by the step itself, for a result GitHub gives and no other, and the step ends there: before any code is used")
+check('echo "::warning title=Stage B chain shadow::run-history: ' in shadow_step and shadow_step.count("::warning") == 1, "P2.3: the warning says which mechanism it is of, so a disagreement without a readable notice is still counted where it belongs")
 check(chain.SHADOW_NOTICE_TITLE == "stage-b-chain-shadow" and chain.SHADOW_OUTCOMES == ("agree", "disagree", "would-miss", "not-comparable")
       and chain.SHADOW_LOOKUPS == ("reusable", "not-reusable", "none", "unreadable"), "the notice's title and words are pinned")
 

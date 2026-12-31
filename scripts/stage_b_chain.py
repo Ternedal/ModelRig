@@ -130,6 +130,18 @@ _SHADOW_NOTICE = re.compile(
     r"rule=(-|[a-z-]{1,40}) actual=(success|failure|cancelled|skipped)$"
 )
 SHADOW_DISAGREE_EXIT = 3
+# ADR-SYS-005 D15.16. A notice says which mechanism made it: a line without
+# ``authority=`` is the record mechanism's (a stored verdict, retired), a line
+# with ``authority=run-history`` is the run-history authority's. The second
+# also says what is known of the environment the compared chain ran in, held
+# against the asker's: a yes is compared with a green chain only when the two
+# are the same.
+SHADOW_AUTHORITIES: tuple[str, ...] = ("record", "run-history")
+SHADOW_ENVIRONMENTS: tuple[str, ...] = ("same", "differs", "unknown")
+_SHADOW_NOTICE_RUN_HISTORY = re.compile(
+    r"^(agree|disagree|would-miss|not-comparable) lookup=(reusable|not-reusable|none|unreadable) "
+    r"rule=(-|[a-z-]{1,40}) actual=(success|failure|cancelled|skipped) authority=run-history environment=(same|differs|unknown|-)$"
+)
 
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 _SHA64 = re.compile(r"^[0-9a-f]{64}$")
@@ -597,8 +609,33 @@ def _shadow_outcome(lookup: str, actual: str) -> str:
     return {"success": "agree", "failure": "disagree"}.get(actual, "not-comparable")
 
 
+def run_history_outcome(lookup: str, actual: str, environment: str | None) -> str | None:
+    """What the run-history authority's answer amounts to next to a full chain run, or None when the three do not go together.
+
+    * no yes: ``would-miss``, and nothing is said of the environment;
+    * a yes and a red chain: ``disagree``, in whatever environment the chain
+      ran. A yes says the chain need not run, so a red chain next to it is to
+      be explained, and what is known of the environment is part of that;
+    * a yes and a green chain: ``agree`` only when the chain's nine jobs each
+      reported the asker's environment; else ``not-comparable``;
+    * a yes and a chain that did not finish: ``not-comparable``.
+    """
+    compared = lookup == "reusable" and actual in ("success", "failure")
+    if compared != (environment in SHADOW_ENVIRONMENTS) or (not compared and environment is not None):
+        return None
+    if lookup != "reusable":
+        return "would-miss"
+    if actual == "failure":
+        return "disagree"
+    return "agree" if actual == "success" and environment == "same" else "not-comparable"
+
+
 def shadow_notice(report: object) -> str:
-    """A shadow report as one line: ``<outcome> lookup=<lookup> rule=<rule or -> actual=<actual>``.
+    """A shadow report as one line.
+
+    The record mechanism's: ``<outcome> lookup=<lookup> rule=<rule or -> actual=<actual>``.
+    The run-history authority's (a report that names it) adds
+    `` authority=run-history environment=<same|differs|unknown|->``.
 
     Refuses a report that does not hang together, so a line that is read back
     later was a report this tool could have made.
@@ -607,6 +644,12 @@ def shadow_notice(report: object) -> str:
         raise ChainError("the shadow report is not a JSON object")
     stated = {key: report.get(key) for key in ("outcome", "lookup", "rule", "actual")}
     message = f"{stated['outcome']} lookup={stated['lookup']} rule={stated['rule'] or '-'} actual={stated['actual']}"
+    if "authority" in report:
+        stated.update(authority=report.get("authority"), environment=report.get("environment"))
+        message += f" authority={stated['authority']} environment={stated['environment'] or '-'}"
+        if parse_shadow_statement(message) != stated:
+            raise ChainError("the shadow report does not hang together and is not written as a notice")
+        return message
     # The reader decides: what it reads back must be exactly what was stated.
     if parse_shadow_notice(message) != stated:
         raise ChainError("the shadow report does not hang together and is not written as a notice")
@@ -622,6 +665,26 @@ def parse_shadow_notice(message: object) -> dict | None:
     if outcome != _shadow_outcome(lookup, actual) or (lookup == "not-reusable") != (rule != "-"):
         return None
     return {"outcome": outcome, "lookup": lookup, "rule": None if rule == "-" else rule, "actual": actual}
+
+
+def parse_shadow_statement(message: object) -> dict | None:
+    """Read a notice of either mechanism, and say which it is; None for anything else.
+
+    A line of the record mechanism comes back with ``authority`` "record" and
+    no environment. The two are never read as each other: a count of one
+    mechanism's agreements is not evidence for the other.
+    """
+    old = parse_shadow_notice(message)
+    if old is not None:
+        return {**old, "authority": "record", "environment": None}
+    match = _SHADOW_NOTICE_RUN_HISTORY.fullmatch(message) if isinstance(message, str) else None
+    if match is None:
+        return None
+    outcome, lookup, rule, actual, environment = match.groups()
+    environment = None if environment == "-" else environment
+    if outcome != run_history_outcome(lookup, actual, environment) or (lookup == "not-reusable") != (rule != "-"):
+        return None
+    return {"outcome": outcome, "lookup": lookup, "rule": None if rule == "-" else rule, "actual": actual, "authority": "run-history", "environment": environment}
 
 
 # -------------------------------------------------------------------- cli ---
