@@ -179,6 +179,7 @@ class Trial:
                 or self.port in NOT_OURS or self.worker_port in {*NOT_OURS, PORT, self.port}):
             raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
         self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
+        self._reader = None, None  # id and token of the script's own device
         self._uses = [Path(path).resolve() for path in (folder, source, backend)]
         # All that were started and not yet seen to end, and those of them that have been found alone on their port.
         self.processes, self._approved = [], []
@@ -410,35 +411,62 @@ class Trial:
         return json.loads(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
 
     def devices(self):
-        """Id, name and saved access of each, from one reading: the words of the prompt."""
-        return [(d["id"], d["name"], [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])]) for d in self._paired()]
+        """Id, name and saved access of each but the script's own, from one reading: the words of the prompt."""
+        return [(d["id"], d["name"], [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])])
+                for d in self._paired() if d["id"] != self._reader[0]]
+
+    def _told(self, method, path, body=None, token=None, headers=None):
+        """What the rig says, or [Refused]: half an answer is none."""
+        where = f"{method} {path.partition('?')[0]}"
+        try:
+            status, answer = self.ask(method, path, body, token, headers)
+            said = json.loads(answer) if status == 200 else None
+        except (http.client.HTTPException, OSError, ValueError) as why:
+            raise Refused(f"Intet helt svar på {where} ({type(why).__name__}).") from why
+        if not isinstance(said, dict):
+            raise Refused(f"Riggen svarede {status} på {where}.")
+        return said
+
+    def begin_reading(self):
+        """The script's own device, for [on_the_rig]: one for the whole trial, paired before the prompt opens. Whatever
+        goes wrong here ends the trial, and it goes with the folder, so there is never one that nobody knows about."""
+        said = self._told("POST", "/api/v1/pair/claim", {"device_name": "scriptet selv", "code": self.pairing_code()})
+        if not all(isinstance(said.get(key), str) and said[key] for key in ("device_id", "token")):
+            raise Refused("Riggen svarede ikke, hvem scriptet er.")
+        self._reader = said["device_id"], said["token"]
+        self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/conversations", headers=self.admin)
+
+    def _revisions(self):
+        page = self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1])
+        if page["has_more"] is not False:
+            raise Refused("Der er flere end 500 samtaler.")
+        for one in page["conversations"]:
+            if one.get("unavailable"):
+                raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
+        return {one["id"]: one["revision"] for one in page["conversations"]}
 
     def on_the_rig(self):
-        """Title, number of messages and the last one of each conversation, as the rig tells a device that is paired
-        for this one question: it has no copy of its own to show instead."""
-        def told(method, path, body=None, token=None, headers=None):
-            status, answer = self.ask(method, path, body, token, headers)
-            if status != 200:
-                raise Refused(f"Riggen svarede {status} på {method} {path.partition('?')[0]}.")
-            return json.loads(answer)
-
-        ours = told("POST", "/api/v1/pair/claim", {"device_name": "prøvens egen", "code": self.pairing_code()})
+        """Every conversation as the rig has it, whole, and all from the same moment: id, revision, title and messages. The
+        script has no copy to show instead. A list before and one after must name the revisions that were read."""
         try:
-            told("PUT", f"/api/v1/admin/devices/{ours['device_id']}/grants/conversations", headers=self.admin)
-            page = told("GET", "/api/v1/conversations?limit=500", token=ours["token"])
-            if page["has_more"]:
-                raise Refused("Der er flere end 500 samtaler.")
-            found = []
-            for one in page["conversations"]:
-                if one.get("unavailable"):
-                    raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
-                last = told("GET", f"/api/v1/conversations/{one['id']}/messages?after_seq={max(one['last_seq'] - 1, 0)}", token=ours["token"])["messages"]
-                found.append((one["title"], one["message_count"], last[-1]["content"] if last else ""))
-            return found
-        finally:
-            status = self.ask("DELETE", f"/api/v1/devices/{ours['device_id']}", token=ours["token"])[0]
-            if status != 200:
-                raise Refused(f"Prøvens egen enhed kunne ikke fjernes igen ({status}). Se: enheder")
+            for _ in range(3):
+                before, found = self._revisions(), []
+                for ident in before:
+                    try:
+                        said = self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1])
+                    except Refused:
+                        if self._revisions() != before:  # it was deleted meanwhile
+                            break
+                        raise
+                    about, messages = said["conversation"], said["messages"]
+                    if said["has_more"] is not False or about["message_count"] != len(messages) or [m["seq"] for m in messages] != list(range(1, len(messages) + 1)):
+                        raise Refused(f"Samtalen {ident} kom ikke hel.")
+                    found.append((about["id"], about["revision"], about["title"], [(m["role"], m["content"]) for m in messages]))
+                if {ident: revision for ident, revision, *_ in found} == before == self._revisions():
+                    return found
+        except (KeyError, TypeError, AttributeError) as why:
+            raise Refused(f"Riggens svar kan ikke læses ({type(why).__name__}).") from why
+        raise Refused("Samtalerne ændrer sig, mens der spørges. Vent, til svarene er færdige, og skriv: samtaler")
 
 
 def _git(repo, *args, send=None):
@@ -588,7 +616,7 @@ HELP = """
   adgang hukommelse <navn>    giv enheden adgang til hukommelsen
   fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
   fratag hukommelse <navn>    (hele navnet; hedder flere det samme, så brug id'et, som enheder viser)
-  samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene
+  samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene (scriptet har sin egen enhed til det)
   genstart                    stop og start backend og worker
   backup                      tag en backup af prøvens egne data, mens det hele kører
   gendan                      stop, læg den nyeste backup tilbage, og start igen
@@ -618,13 +646,17 @@ def at_the_rig(trial, say=print, read=input):
         elif word == "samtaler":
             try:
                 there = trial.on_the_rig()
-            except (Refused, OSError) as why:
+            except Refused as why:
                 if trial.lost:
                     raise
                 say(f"  Ikke set: {why}")
                 continue
-            say("\n".join(f"  {title or '(uden titel)'}: {count} beskeder, sidst: {' '.join(last.split())[:80]}" for title, count, last in there)
-                or "  Riggen har ingen samtaler.")
+            for ident, revision, title, messages in there:
+                say(f"  {title or '(uden titel)'}: {len(messages)} beskeder (id {ident}, revision {revision})")
+                for role, text in messages[-2:]:
+                    text = " ".join(text.split())
+                    say(f"    {({'user': 'spurgt', 'assistant': 'svaret'}).get(role, role)}: {text[:100]}{' ...' if len(text) > 100 else ''}")
+            say(f"  I alt {len(there)}." if there else "  Riggen har ingen samtaler.")
         elif word in ("adgang", "fratag"):
             what, _, name = name.strip().partition(" ")
             if what.casefold() not in ACCESS:
@@ -671,6 +703,7 @@ def main(argv=None):
         source = take_out(options.sha, folder)
         trial = Trial(folder, build(source, folder), model=options.model, admin_key=secrets.token_hex(16), source=source, host="0.0.0.0")
         trial.start()
+        trial.begin_reading()
         print(f"Kører {options.sha} med {options.model} på port {trial.port}. Alt ligger i {folder}")
         at_the_rig(trial)
         status = 0

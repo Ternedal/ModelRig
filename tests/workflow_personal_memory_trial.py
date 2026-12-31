@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/personal_memory_trial.py refuses what it must (U2-M1d). Starting and isolating the two
 processes is tested by tests/backend_personal_memory_journey.py, which starts them through it."""
+import http.client
 import importlib.util
 import io
 import json
@@ -307,6 +308,7 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             it = self.trial()
             it.folder = trial.new_folder()
             it._uses = [it.folder]
+            it.begin_reading = lambda: None  # these processes pair nobody
 
             def read(_prompt):
                 word = next(typed)
@@ -735,11 +737,80 @@ class AtTheRig(unittest.TestCase):
         self.assertIn("0 enheder hedder ''", said[-1])
 
     def test_what_the_rig_has_is_shown_or_it_is_said_that_it_was_not_seen(self):
-        it = mock.Mock(lost=None)
-        it.on_the_rig.side_effect = [[("Digt", 4, "Et\nkort  digt"), ("", 0, "")], [], trial.Refused("Riggen svarede 503."), TimeoutError("væk")]
-        self.assertEqual(self._said(it, *["samtaler"] * 4), [
-            "  Digt: 4 beskeder, sidst: Et kort digt\n  (uden titel): 0 beskeder, sidst: ", "  Riggen har ingen samtaler.",
-            "  Ikke set: Riggen svarede 503.", "  Ikke set: væk"])
+        it, long = mock.Mock(lost=None), "ord " * 40
+        it.on_the_rig.side_effect = [[("i1", 5, "Digt", [("user", "a"), ("assistant", "b"), ("user", "Et\nkort  digt"), ("assistant", long)]), ("i2", 1, "", [])],
+                                     [], trial.Refused("Riggen svarede 503.")]
+        self.assertEqual(self._said(it, *["samtaler"] * 3), [
+            "  Digt: 4 beskeder (id i1, revision 5)", "    spurgt: Et kort digt", f"    svaret: {long[:100]} ...", "  (uden titel): 0 beskeder (id i2, revision 1)", "  I alt 2.",
+            "  Riggen har ingen samtaler.", "  Ikke set: Riggen svarede 503."])
+
+    def _asked(self, *answers):
+        """A trial whose rig gives these answers, one after the other: a status and a body, or what is raised."""
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it = trial.Trial(folder, "backend", model="m", admin_key="k")
+        given = iter(answers)
+
+        def ask(*_a, **_k):
+            answer = next(given)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer[0], answer[1] if isinstance(answer[1], str) else json.dumps(answer[1])
+        it.ask = ask
+        return it, given
+
+    def test_what_is_seen_is_whole_and_from_one_moment(self):
+        def listed(**revisions):
+            return 200, {"conversations": [{"id": i, "revision": r} for i, r in revisions.items()], "has_more": False}
+
+        def read(ident, revision, *said, **more):
+            return 200, {"conversation": {"id": ident, "revision": revision, "title": "T", "message_count": len(said)}, "has_more": False,
+                         "messages": [{"seq": n, "role": "user", "content": text} for n, text in enumerate(said, 1)], **more}
+        whole = [("a", 3, "T", [("user", "x"), ("user", "y")])]
+        short = read("a", 3, "x")
+        short[1]["conversation"]["message_count"] = 2
+        gap = read("a", 3, "x", "y")
+        gap[1]["messages"][1]["seq"] = 3
+        good = (listed(a=3), read("a", 3, "x", "y"), listed(a=3))
+        for what, answers, seen in (
+            ("still", good, whole), ("none", (listed(), listed()), []),
+            ("a message meanwhile", (listed(a=2), read("a", 3, "x", "y"), *good), whole),
+            ("a message after it was read", (listed(a=2), read("a", 2, "x"), listed(a=3), *good), whole),
+            ("a new one meanwhile", (listed(), listed(a=3), *good), whole),
+            ("one deleted meanwhile", (listed(a=3, b=1), read("a", 3, "x", "y"), (410, "{}"), listed(a=3), *good), whole),
+        ):
+            with self.subTest(what):
+                it, given = self._asked(*answers)
+                self.assertEqual((it.on_the_rig(), list(given)), (seen, []))
+        moving = (listed(a=2), read("a", 3, "x", "y"))
+        for what, answers in {
+            "never still": moving * 3, "refused": [(403, "{}")], "no answer": [TimeoutError()], "cut off": [http.client.IncompleteRead(b"")],
+            "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"has_more": False})], "more of them": [(200, {"conversations": [], "has_more": True})],
+            "one that cannot be read": [(200, {"conversations": [{"id": "a", "revision": 1, "unavailable": True}], "has_more": False})],
+            "one that is refused": [listed(a=3), (503, "{}"), listed(a=3)], "fewer messages than it has": [listed(a=3), short], "one is missing": [listed(a=3), gap],
+            "more messages": [listed(a=3), read("a", 3, "x", "y", has_more=True)], "the last list fails": [*good[:2], (500, "{}")],
+        }.items():
+            with self.subTest(what), self.assertRaises(trial.Refused):
+                self._asked(*answers)[0].on_the_rig()
+
+    def test_the_scripts_own_device_is_there_from_the_start_or_there_is_no_trial(self):
+        code, ours = (200, {"code": "AAAA-BBBB"}), (200, {"device_id": "s1", "token": "t"})
+        it, given = self._asked(code, ours, (200, {}))
+        it.begin_reading()
+        self.assertEqual(list(given), [])
+        Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [{"id": "s1", "name": "scriptet selv"}, {"id": "a1", "name": "pc"}]}), encoding="utf-8")
+        self.assertEqual(it.devices(), [("a1", "pc", [])])
+        for answers in ([(500, "")], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
+                        [code, ours, (503, "{}")], [code, ours, ConnectionResetError()]):
+            with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
+                self._asked(*answers)[0].begin_reading()
+        it = mock.Mock(lost=None, port=1)
+        it.begin_reading.side_effect = trial.Refused("nej")
+        with mock.patch.multiple(trial, check_checkout=mock.DEFAULT, check_model=mock.DEFAULT, take_out=mock.DEFAULT, build=mock.DEFAULT, at_the_rig=mock.DEFAULT, Trial=lambda *_a, **_k: it) as did, \
+                mock.patch("sys.stdout", io.TextIOWrapper(io.BytesIO())), mock.patch("sys.stderr", io.TextIOWrapper(io.BytesIO())):
+            self.assertEqual(trial.main(["--sha", "x", "--model", "m"]), 1)
+        did["at_the_rig"].assert_not_called()
+        it.stop.assert_called_once_with()
 
 
     def test_a_backup_and_a_restore_say_what_came_of_them(self):
